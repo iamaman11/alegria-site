@@ -193,7 +193,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
             },
             corpus: GraphCorpusV1::SiteRevision,
             revision: "r1".into(),
-            source: origin,
+            source: origin.clone(),
             node_count: nodes.len() as u64,
             edge_count: edges.len() as u64,
             content_hash: GraphSnapshotV1::body_hash(&nodes, &edges).unwrap(),
@@ -287,6 +287,64 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         assert!(forged.validate("tenant").is_err());
     }
     eprintln!("CI_SITE_GRAPH_COMMUNITIES=PASS wcc louvain leiden exact_partition isolated_node foreign_scope incomplete_denied");
+
+    let mut similarity_graph = full.clone();
+    similarity_graph.projection.revision = "similarity-r1".into();
+    let second = make(GraphNodeKindV1::PageRevision, "second-guide");
+    let mut second_edge = similarity_graph.edges[0].clone();
+    second_edge.from = second.id.clone();
+    similarity_graph.nodes.push(second.clone());
+    similarity_graph.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    similarity_graph.edges.push(second_edge);
+    similarity_graph.edges.sort();
+    similarity_graph.projection.node_count = similarity_graph.nodes.len() as u64;
+    similarity_graph.projection.edge_count = similarity_graph.edges.len() as u64;
+    similarity_graph.projection.content_hash =
+        GraphSnapshotV1::body_hash(&similarity_graph.nodes, &similarity_graph.edges).unwrap();
+    let similarity_graph = similarity_graph.seal("tenant").unwrap();
+    site_graph::materialize(graph, &similarity_graph, "tenant")
+        .await
+        .unwrap();
+    for metric in [
+        GraphSimilarityMetricV1::Jaccard,
+        GraphSimilarityMetricV1::Overlap,
+        GraphSimilarityMetricV1::Cosine,
+    ] {
+        let similarity_request = GraphSimilarityQueryV1 {
+            projection: similarity_graph.projection.clone(),
+            selection: GraphSimilaritySelectionV1 {
+                metric,
+                relations: BTreeSet::from([GraphRelationV1::Cites]),
+                include_candidates: false,
+                minimum_degree: 1,
+                cutoff_millis: 500,
+                top_k: 2,
+                top_n: 10,
+            },
+        };
+        let result = site_graph::node_similarity(graph, &similarity_request, "tenant")
+            .await
+            .unwrap();
+        assert_eq!(result.selected_edges, 2);
+        assert!(result.pairs.iter().any(|pair| {
+            pair.source == page.id && pair.target == second.id && pair.score == 1.0
+        }));
+        assert!(result.pairs.iter().all(|pair| {
+            (pair.source == page.id && pair.target == second.id)
+                || (pair.source == second.id && pair.target == page.id)
+        }));
+        assert!(site_graph::node_similarity(graph, &similarity_request, "foreign")
+            .await
+            .is_err());
+        let mut no_edges = similarity_request.clone();
+        no_edges.selection.relations = BTreeSet::from([GraphRelationV1::LinksTo]);
+        assert!(site_graph::node_similarity(graph, &no_edges, "tenant")
+            .await
+            .unwrap()
+            .pairs
+            .is_empty());
+    }
+    eprintln!("CI_SITE_GRAPH_SIMILARITY=PASS jaccard overlap cosine exact_scope directed_pairs relation_filter");
 
     let request = GraphNeighborhoodQueryV1 {
         projection: full.projection.clone(),

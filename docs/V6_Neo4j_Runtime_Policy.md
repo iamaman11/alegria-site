@@ -188,3 +188,17 @@ community IDs and no silent truncation. Community detection is structural
 advice, not an authoritative factual or editorial conclusion. The current
 complete partition remains bounded by the existing artifact budget; scalable
 partition delivery and crash/orphan cleanup still require acceptance.
+
+## 12. Native structural similarity (G05)
+
+G05 uses directed, unweighted GDS Node Similarity (Jaccard, Overlap or Cosine),
+with explicit edge types, candidate-evidence inclusion, minimum degree,
+positive cutoff and bounded native top-K/top-N. Results use canonical business
+IDs and identify their exact revision and selection. Both directions can occur;
+this is not an exhaustive matrix and native tie selection at the top-N boundary
+is not a deterministic completeness guarantee. The shared lifecycle verifies
+scope and canonical digest, checks the GDS memory estimate and releases the
+in-memory projection. No durable relationship or truth is written. Physical
+provider tests cover two pages sharing a neighbor, foreign scope and empty edge
+selection; native owner tests cover both binding modes. Installed acceptance,
+resource measurements and crash cleanup remain open.

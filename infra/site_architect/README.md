@@ -1034,3 +1034,11 @@ its History login must not have that authority. Installed topic policy must incl
 `neo4j.graph.communities.analyze`. Both G03 and G04 use the same verified temporary
 projection lifecycle. No result is represented as complete if the typed transport
 budget is exceeded. Physical acceptance and production sizing remain open.
+
+`graph.similarity.analyze@1` accepts the same exact graph revision and a typed
+selection of Jaccard, Overlap or Cosine, outgoing relationship types, evidence,
+minimum degree, cutoff and native top-K/top-N. Results are ordered directed pairs,
+not an exhaustive matrix or semantic document similarity. The graph login needs
+EXECUTE on `pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea)`;
+its History login must not have it. Installed topic policy must permit the
+`neo4j.graph.similarity.analyze` effect. No new queue or caller approval.

@@ -13,6 +13,7 @@ const REQUIRED_PROCEDURES: &[&str] = &[
     "gds.louvain.stream",
     "gds.louvain.stream.estimate",
     "gds.nodeSimilarity.stream",
+    "gds.nodeSimilarity.stream.estimate",
     "gds.pageRank.stream",
     "gds.pageRank.stream.estimate",
     "gds.wcc.stream",

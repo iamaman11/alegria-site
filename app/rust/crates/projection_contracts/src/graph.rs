@@ -1195,9 +1195,138 @@ impl GraphCommunityResultV1 {
             || self.groups.iter().any(|group| {
                 group.is_empty()
                     || group.windows(2).any(|p| p[0] >= p[1])
-                    || group.iter().any(|node| !node.valid() || !unique.insert(node))
+                    || group
+                        .iter()
+                        .any(|node| !node.valid() || !unique.insert(node))
             })
             || unique.len() as u64 != self.projection.node_count
+        {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        if wire_len(self)? > GRAPH_ARTIFACT_BYTES {
+            return Err(GraphFailureV1::ResultTooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// G05: similarity of outgoing neighbor sets, not of document text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphSimilarityMetricV1 {
+    Jaccard,
+    Overlap,
+    Cosine,
+}
+
+impl GraphSimilarityMetricV1 {
+    pub fn as_gds(self) -> &'static str {
+        match self {
+            Self::Jaccard => "JACCARD",
+            Self::Overlap => "OVERLAP",
+            Self::Cosine => "COSINE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSimilaritySelectionV1 {
+    pub metric: GraphSimilarityMetricV1,
+    pub relations: BTreeSet<GraphRelationV1>,
+    pub include_candidates: bool,
+    pub minimum_degree: u16,
+    /// Positive score threshold in thousandths.
+    pub cutoff_millis: u16,
+    /// Native directed top-K per source, then global top-N.
+    pub top_k: u16,
+    pub top_n: u16,
+}
+
+impl GraphSimilaritySelectionV1 {
+    pub fn validate(&self) -> Result<(), GraphFailureV1> {
+        if self.relations.is_empty()
+            || self.minimum_degree == 0
+            || !(1..=1000).contains(&self.cutoff_millis)
+            || !(1..=100).contains(&self.top_k)
+            || !(1..=1000).contains(&self.top_n)
+        {
+            return Err(GraphFailureV1::InvalidQuery);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSimilarityQueryV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphSimilaritySelectionV1,
+}
+
+impl GraphSimilarityQueryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        self.projection.validate(tenant)?;
+        self.selection.validate()?;
+        if self.projection.node_count > GRAPH_ANALYTICS_MAX_NODES
+            || self.projection.edge_count > GRAPH_ANALYTICS_MAX_EDGES
+        {
+            return Err(GraphFailureV1::ResultTooLarge);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSimilarityPairV1 {
+    pub source: GraphNodeIdV1,
+    pub target: GraphNodeIdV1,
+    pub score: f64,
+}
+
+/// A bounded native ranking, not an exhaustive similarity matrix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSimilarityResultV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphSimilaritySelectionV1,
+    pub gds_version: String,
+    pub selected_edges: u64,
+    pub estimated_algorithm_bytes_max: u64,
+    pub pairs: Vec<GraphSimilarityPairV1>,
+}
+
+impl GraphSimilarityResultV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        GraphSimilarityQueryV1 {
+            projection: self.projection.clone(),
+            selection: self.selection.clone(),
+        }
+        .validate(tenant)?;
+        let mut unique = BTreeSet::new();
+        let mut per_source = BTreeMap::<_, usize>::new();
+        let cutoff = f64::from(self.selection.cutoff_millis) / 1000.0;
+        if self.gds_version.is_empty()
+            || self.selected_edges > self.projection.edge_count
+            || self.estimated_algorithm_bytes_max > GRAPH_ANALYTICS_MEMORY_BYTES
+            || self.pairs.len() > usize::from(self.selection.top_n)
+            || self.pairs.iter().any(|pair| {
+                let count = per_source.entry(&pair.source).or_default();
+                *count += 1;
+                !pair.source.valid()
+                    || !pair.target.valid()
+                    || pair.source == pair.target
+                    || !pair.score.is_finite()
+                    || !(cutoff..=1.0).contains(&pair.score)
+                    || !unique.insert((&pair.source, &pair.target))
+                    || *count > usize::from(self.selection.top_k)
+            })
+            || self.pairs.windows(2).any(|p| {
+                p[0].score < p[1].score
+                    || (p[0].score == p[1].score
+                        && (&p[0].source, &p[0].target) >= (&p[1].source, &p[1].target))
+            })
         {
             return Err(GraphFailureV1::ProjectionIncomplete);
         }
@@ -1321,6 +1450,40 @@ impl Operation for AnalyzeGraphCommunities {
                 "selection".into(),
                 operation_protocol::ArtifactSchema {
                     id: "graph.community_selection".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
+    }
+}
+
+pub struct AnalyzeGraphSimilarity;
+
+impl Operation for AnalyzeGraphSimilarity {
+    type Input = GraphSimilarityQueryV1;
+    type Output = GraphSimilarityResultV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = graph_effect_contract(
+            "graph.similarity.analyze",
+            "graph.revision",
+            "graph.similarity_result",
+            "neo4j.graph.similarity.analyze",
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                "projection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.revision".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                "selection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.similarity_selection".into(),
                     revision: 1,
                 },
             ),

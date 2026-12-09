@@ -9,7 +9,8 @@ use projection_contracts::graph::{
     GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1,
     GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
     GraphPageRankNodeV1, GraphPageRankQueryV1, GraphPageRankResultV1, GraphRelationV1,
-    GraphRevisionV1, GraphSnapshotV1, GRAPH_ANALYTICS_MEMORY_BYTES, GRAPH_ARTIFACT_BYTES,
+    GraphRevisionV1, GraphSimilarityPairV1, GraphSimilarityQueryV1, GraphSimilarityResultV1,
+    GraphSnapshotV1, GRAPH_ANALYTICS_MEMORY_BYTES, GRAPH_ARTIFACT_BYTES,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -736,7 +737,6 @@ fn analytics_node(
         .context(GraphFailureV1::ProjectionIncomplete)?)
 }
 
-
 async fn page_rank_inner(
     graph: &Graph,
     request: &GraphPageRankQueryV1,
@@ -844,8 +844,12 @@ pub async fn communities(
 ) -> Result<GraphCommunityResultV1> {
     request.validate(tenant)?;
     let name = analytics_name()?;
-    with_analytics_projection(graph, &name, communities_inner(graph, request, tenant, &name))
-        .await
+    with_analytics_projection(
+        graph,
+        &name,
+        communities_inner(graph, request, tenant, &name),
+    )
+    .await
 }
 
 async fn communities_inner(
@@ -896,7 +900,11 @@ async fn communities_inner(
          YIELD nodeCount,relationshipCount,bytesMax RETURN nodeCount,relationshipCount,bytesMax"
     );
     let mut rows = graph
-        .execute(query(&estimate_cypher).param("name", name).param("seed", seed))
+        .execute(
+            query(&estimate_cypher)
+                .param("name", name)
+                .param("seed", seed),
+        )
         .await?;
     let estimate = rows
         .next()
@@ -934,6 +942,142 @@ async fn communities_inner(
         group.sort();
     }
     result.groups.sort();
+    scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await?;
+    result.validate(tenant)?;
+    Ok(result)
+}
+
+/// Directed native GDS Node Similarity, with the same verified projection
+/// lifecycle as PageRank and community detection.
+pub async fn node_similarity(
+    graph: &Graph,
+    request: &GraphSimilarityQueryV1,
+    tenant: &str,
+) -> Result<GraphSimilarityResultV1> {
+    request.validate(tenant)?;
+    let name = analytics_name()?;
+    with_analytics_projection(
+        graph,
+        &name,
+        similarity_inner(graph, request, tenant, &name),
+    )
+    .await
+}
+
+async fn similarity_inner(
+    graph: &Graph,
+    request: &GraphSimilarityQueryV1,
+    tenant: &str,
+    name: &str,
+) -> Result<GraphSimilarityResultV1> {
+    let expected = &request.projection;
+    let selection = &request.selection;
+    let (identities, selected_edges) = project_analytics(
+        graph,
+        expected,
+        tenant,
+        &selection.relations,
+        selection.include_candidates,
+        name,
+        false,
+    )
+    .await?;
+    let mut result = GraphSimilarityResultV1 {
+        projection: expected.clone(),
+        selection: selection.clone(),
+        gds_version: super::capability::GDS_VERSION.into(),
+        selected_edges,
+        estimated_algorithm_bytes_max: 0,
+        pairs: Vec::new(),
+    };
+    if selected_edges == 0 || identities.len() < 2 {
+        result.validate(tenant)?;
+        return Ok(result);
+    }
+    let metric = selection.metric.as_gds();
+    let cutoff = f64::from(selection.cutoff_millis) / 1000.0;
+    let degree = i64::from(selection.minimum_degree);
+    let top_k = i64::from(selection.top_k);
+    let top_n = i64::from(selection.top_n);
+    let config = "{concurrency:1,similarityMetric:$metric,similarityCutoff:$cutoff,degreeCutoff:$degree,topK:$top_k,topN:$top_n}";
+    let estimate = format!(
+        "CYPHER 25 CALL gds.nodeSimilarity.stream.estimate($name,{config}) \\
+         YIELD nodeCount,relationshipCount,bytesMax RETURN nodeCount,relationshipCount,bytesMax"
+    );
+    let mut rows = graph
+        .execute(
+            query(&estimate)
+                .param("name", name)
+                .param("metric", metric)
+                .param("cutoff", cutoff)
+                .param("degree", degree)
+                .param("top_k", top_k)
+                .param("top_n", top_n),
+        )
+        .await?;
+    let estimate = rows
+        .next()
+        .await?
+        .context(GraphFailureV1::ProjectionUnavailable)?;
+    ensure!(
+        estimate.get::<i64>("nodeCount")? == i64::try_from(expected.node_count)?
+            && estimate.get::<i64>("relationshipCount")? == i64::try_from(selected_edges)?
+            && rows.next().await?.is_none(),
+        GraphFailureV1::ProjectionIncomplete
+    );
+    result.estimated_algorithm_bytes_max = u64::try_from(estimate.get::<i64>("bytesMax")?)?;
+    ensure!(
+        result.estimated_algorithm_bytes_max <= GRAPH_ANALYTICS_MEMORY_BYTES,
+        GraphFailureV1::ResultTooLarge
+    );
+    let cypher = format!(
+        "CYPHER 25 CALL gds.nodeSimilarity.stream($name,{config}) \\
+         YIELD node1,node2,similarity \\
+         WITH gds.util.asNode(node1) AS a,gds.util.asNode(node2) AS b,similarity \\
+         RETURN a.revision_key AS source_revision,a.ordinal AS source_ordinal,a.uid AS source_uid,\\
+         b.revision_key AS target_revision,b.ordinal AS target_ordinal,b.uid AS target_uid,similarity"
+    );
+    let key = expected.physical_key()?;
+    let mut rows = graph
+        .execute(
+            query(&cypher)
+                .param("name", name)
+                .param("metric", metric)
+                .param("cutoff", cutoff)
+                .param("degree", degree)
+                .param("top_k", top_k)
+                .param("top_n", top_n),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let source = ordinal(&row, "source_ordinal")?;
+        let target = ordinal(&row, "target_ordinal")?;
+        ensure!(
+            row.get::<String>("source_revision")? == key
+                && row.get::<String>("target_revision")? == key
+                && row.get::<String>("source_uid")? == uid(&key, source)
+                && row.get::<String>("target_uid")? == uid(&key, target)
+                && result.pairs.len() < usize::from(selection.top_n),
+            GraphFailureV1::ProjectionIncomplete
+        );
+        result.pairs.push(GraphSimilarityPairV1 {
+            source: identities
+                .get(&source)
+                .context(GraphFailureV1::ProjectionIncomplete)?
+                .clone(),
+            target: identities
+                .get(&target)
+                .context(GraphFailureV1::ProjectionIncomplete)?
+                .clone(),
+            score: row.get("similarity")?,
+        });
+    }
+    result.pairs.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.target.cmp(&b.target))
+    });
     scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await?;
     result.validate(tenant)?;
     Ok(result)

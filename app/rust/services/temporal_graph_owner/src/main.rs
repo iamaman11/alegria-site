@@ -14,10 +14,11 @@ use operation_protocol::{
     OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 use projection_contracts::graph::{
-    AnalyzeGraphCommunities, AnalyzeGraphPageRank, GraphCommunityQueryV1, GraphCommunityResultV1,
-    GraphCommunitySelectionV1, GraphCorpusV1, GraphCoverageV1, GraphFailureV1 as Failure,
-    GraphNeighborhoodQueryV1, GraphNeighborhoodSelectionV1, GraphPageRankQueryV1,
-    GraphPageRankResultV1, GraphPageRankSelectionV1, GraphRevisionV1, GraphSnapshotV1,
+    AnalyzeGraphCommunities, AnalyzeGraphPageRank, AnalyzeGraphSimilarity, GraphCommunityQueryV1,
+    GraphCommunityResultV1, GraphCommunitySelectionV1, GraphCorpusV1, GraphCoverageV1,
+    GraphFailureV1 as Failure, GraphNeighborhoodQueryV1, GraphNeighborhoodSelectionV1,
+    GraphPageRankQueryV1, GraphPageRankResultV1, GraphPageRankSelectionV1, GraphRevisionV1,
+    GraphSimilarityQueryV1, GraphSimilarityResultV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
     MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
@@ -43,14 +44,17 @@ const NEIGHBORHOOD_SQL: &str =
 const PAGERANK_SQL: &str = "pipeline.authorize_graph_pagerank_v1(uuid,text,bytea,text,bytea,bytea)";
 const COMMUNITIES_SQL: &str =
     "pipeline.authorize_graph_communities_v1(uuid,text,bytea,text,bytea,bytea)";
+const SIMILARITY_SQL: &str =
+    "pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea)";
 const HISTORY_SQL: &str = "pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)";
 
-fn contracts() -> [OperationContract; 4] {
+fn contracts() -> [OperationContract; 5] {
     [
         MaterializeGraphProjection::contract(),
         ReadGraphNeighborhood::contract(),
         AnalyzeGraphPageRank::contract(),
         AnalyzeGraphCommunities::contract(),
+        AnalyzeGraphSimilarity::contract(),
     ]
 }
 
@@ -123,6 +127,11 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
                 (
                     descriptor::<GraphCommunitySelectionV1>(&contract.inputs[&selection], true)?,
                     descriptor::<GraphCommunityResultV1>(&contract.outputs[&output], false)?,
+                )
+            } else if contract.reference == AnalyzeGraphSimilarity::contract().reference {
+                (
+                    descriptor::<GraphSimilaritySelectionV1>(&contract.inputs[&selection], true)?,
+                    descriptor::<GraphSimilarityResultV1>(&contract.outputs[&output], false)?,
                 )
             } else {
                 (
@@ -235,6 +244,16 @@ fn validate_request(
             selection.validate()?;
             if let Some(input) = request.external_inputs.get(&PortId::from("projection")) {
                 GraphCommunityQueryV1 {
+                    projection: decode(&input.payload, 8192)?,
+                    selection,
+                }
+                .validate(tenant)?;
+            }
+        } else if contract.reference == AnalyzeGraphSimilarity::contract().reference {
+            let selection = decode::<GraphSimilaritySelectionV1>(&selection.payload, 8192)?;
+            selection.validate()?;
+            if let Some(input) = request.external_inputs.get(&PortId::from("projection")) {
+                GraphSimilarityQueryV1 {
                     projection: decode(&input.payload, 8192)?,
                     selection,
                 }
@@ -439,6 +458,26 @@ impl GraphActivities {
                     .await
                     .map_err(provider_error)?;
                 serde_json::to_vec(&result)
+            } else if contract.reference == AnalyzeGraphSimilarity::contract().reference {
+                let request = GraphSimilarityQueryV1 {
+                    projection,
+                    selection: decode(&selection.artifact.payload, 8192).map_err(terminal)?,
+                };
+                request.validate(tenant).map_err(terminal)?;
+                sqlx::query("SELECT pipeline.authorize_graph_similarity_v1($1,$2,$3,$4,$5,$6)")
+                    .bind(run)
+                    .bind(&invocation.parent.run_id)
+                    .bind(proof.parent_start_bytes())
+                    .bind(checked.instance.as_str())
+                    .bind(&bound.artifact.payload)
+                    .bind(&selection.artifact.payload)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(sql_error)?;
+                let result = site_graph::node_similarity(&self.graph, &request, tenant)
+                    .await
+                    .map_err(provider_error)?;
+                serde_json::to_vec(&result)
             } else {
                 let request = GraphNeighborhoodQueryV1 {
                     projection,
@@ -567,7 +606,13 @@ async fn run_worker() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("graph admission database unavailable"))?;
     check_role(
         &pool,
-        &[MATERIALIZE_SQL, NEIGHBORHOOD_SQL, PAGERANK_SQL, COMMUNITIES_SQL],
+        &[
+            MATERIALIZE_SQL,
+            NEIGHBORHOOD_SQL,
+            PAGERANK_SQL,
+            COMMUNITIES_SQL,
+            SIMILARITY_SQL,
+        ],
     )
     .await?;
     let history_writer = PgPool::connect(&std::env::var("GRAPH_HISTORY_DATABASE_URL")?)
@@ -581,13 +626,15 @@ async fn run_worker() -> Result<()> {
          AND NOT has_function_privilege(current_user,$2,'EXECUTE')
          AND NOT has_function_privilege(current_user,$3,'EXECUTE')
          AND NOT has_function_privilege(current_user,$4,'EXECUTE')
-         AND NOT has_function_privilege(current_user,$5,'EXECUTE')",
+         AND NOT has_function_privilege(current_user,$5,'EXECUTE')
+         AND NOT has_function_privilege(current_user,$6,'EXECUTE')",
     )
     .bind(HISTORY_SQL)
     .bind(MATERIALIZE_SQL)
     .bind(NEIGHBORHOOD_SQL)
     .bind(PAGERANK_SQL)
     .bind(COMMUNITIES_SQL)
+    .bind(SIMILARITY_SQL)
     .fetch_one(&history_writer)
     .await?;
     ensure!(can_record, "separate installed History principal required");
@@ -896,6 +943,47 @@ mod tests {
     }
 
     #[test]
+    fn similarity_preflight_accepts_saved_or_produced_revision() {
+        use projection_contracts::graph::GraphSimilarityMetricV1;
+
+        let contract = AnalyzeGraphSimilarity::contract();
+        let snapshot = snapshot();
+        let selection = GraphSimilaritySelectionV1 {
+            metric: GraphSimilarityMetricV1::Jaccard,
+            relations: [GraphRelationV1::DependsOn].into(),
+            include_candidates: false,
+            minimum_degree: 1,
+            cutoff_millis: 500,
+            top_k: 10,
+            top_n: 100,
+        };
+        let selection_bytes = serde_json::to_vec(&selection).unwrap();
+        let saved = request(
+            &contract,
+            vec![
+                (
+                    "projection",
+                    serde_json::to_vec(&snapshot.projection).unwrap(),
+                ),
+                ("selection", selection_bytes.clone()),
+            ],
+        );
+        assert!(validate_request(&saved).unwrap().accepted);
+        let produced = request(&contract, vec![("selection", selection_bytes)]);
+        assert!(validate_request(&produced).unwrap().accepted);
+        let mut invalid = selection;
+        invalid.cutoff_millis = 0;
+        let rejected = request(
+            &contract,
+            vec![("selection", serde_json::to_vec(&invalid).unwrap())],
+        );
+        assert_eq!(
+            validate_request(&rejected).unwrap_err(),
+            Failure::InvalidQuery
+        );
+    }
+
+    #[test]
     fn graph_owner_contracts_pin_exact_shared_ports() {
         for contract in contracts() {
             schema(&contract).unwrap().validate(&contract).unwrap();
@@ -917,9 +1005,14 @@ mod tests {
             project.outputs[&"output".into()],
             communities.inputs[&"projection".into()]
         );
+        let similarity = AnalyzeGraphSimilarity::contract();
+        assert_eq!(
+            project.outputs[&"output".into()],
+            similarity.inputs[&"projection".into()]
+        );
         let document: serde_json::Value =
             serde_json::from_str(&catalog_document(&"a".repeat(40)).unwrap()).unwrap();
-        assert_eq!(document["entries"].as_array().unwrap().len(), 4);
+        assert_eq!(document["entries"].as_array().unwrap().len(), 5);
         assert!(catalog_document("dev").is_err());
     }
 }
