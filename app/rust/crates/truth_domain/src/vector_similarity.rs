@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::vector_embedding_contract::{
-    EmbeddedItemV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1, EmbeddingProfileV1,
-    EmbeddingReferenceV1, EmbeddingSetV1,
+    EmbeddedItemV1, EmbeddingFailureV1, EmbeddingIdentityV1, EmbeddingModeV1,
+    EmbeddingPointAddressV1, EmbeddingProfileV1, EmbeddingReferenceV1, EmbeddingSetV1,
 };
 use crate::vector_sources::source_point_id;
 
@@ -229,6 +229,32 @@ pub struct SourceMatrixPairV1 {
     pub same_source: bool,
 }
 
+/// An exact logical item in a confirmed embedding result. Its physical
+/// address may be shared with another logical peer item through reuse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixMemberLineageV1 {
+    pub item_key: String,
+    pub origin: String,
+    pub request_sha256: String,
+    pub result_sha256: String,
+    pub result_ordinal: usize,
+    pub point: EmbeddingPointAddressV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MatrixGroupingAlgorithmV1 {
+    CompleteLinkStableKeyV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixGroupRefV1 {
+    pub analysis_revision: String,
+    pub ordinal: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceMatrixReportV1 {
@@ -236,7 +262,11 @@ pub struct SourceMatrixReportV1 {
     pub profile: EmbeddingProfileV1,
     pub policy: SimilarityPolicyV1,
     pub input_hash: String,
+    /// Content address of the exact result, not a mutable "current" pointer.
+    pub analysis_revision: String,
+    pub algorithm: MatrixGroupingAlgorithmV1,
     pub identities: Vec<EmbeddingIdentityV1>,
+    pub lineage: Vec<MatrixMemberLineageV1>,
     pub compared_pairs: usize,
     /// Every unordered pair over the explicit selection, even below threshold.
     pub pairs: Vec<SourceMatrixPairV1>,
@@ -330,12 +360,37 @@ impl SourceMatrixRequestV1 {
         let first = &self.references[0];
         let bytes = serde_json::to_vec(self).map_err(|_| Failure::InvalidCorpus)?;
         let keys: Vec<_> = identities.iter().map(|item| item.key.clone()).collect();
-        Ok(SourceMatrixReportV1 {
+        let mut lineage = Vec::with_capacity(n);
+        for reference in &self.references {
+            for (ordinal, point) in reference.points.iter().enumerate() {
+                lineage.push(MatrixMemberLineageV1 {
+                    item_key: String::new(),
+                    origin: reference.origin.clone(),
+                    request_sha256: reference.request_sha256.clone(),
+                    result_sha256: reference.result_sha256.clone(),
+                    result_ordinal: ordinal,
+                    point: point.clone(),
+                });
+            }
+        }
+        let lineage = order
+            .iter()
+            .zip(&identities)
+            .map(|(&i, identity)| {
+                let mut member = lineage[i].clone();
+                member.item_key = identity.key.clone();
+                member
+            })
+            .collect();
+        let mut report = SourceMatrixReportV1 {
             scope: first.scope.clone(),
             profile: first.profile,
             policy: self.policy,
             input_hash: blake3::hash(&bytes).to_hex().to_string(),
+            analysis_revision: String::new(),
+            algorithm: MatrixGroupingAlgorithmV1::CompleteLinkStableKeyV1,
             identities,
+            lineage,
             compared_pairs: pairs.len(),
             groups: complete_link_groups(
                 &matrix,
@@ -343,6 +398,77 @@ impl SourceMatrixRequestV1 {
                 &keys,
             ),
             pairs,
+        };
+        report.analysis_revision = report.content_revision()?;
+        Ok(report)
+    }
+}
+
+impl SourceMatrixReportV1 {
+    fn content_revision(&self) -> Result<String, EmbeddingFailureV1> {
+        // Exclude the derived revision itself. Include exact input identity,
+        // result lineage, scores, policy, grouping algorithm and membership.
+        let bytes = serde_json::to_vec(&(
+            "source-matrix-report-v1",
+            &self.scope,
+            self.profile,
+            self.policy,
+            &self.input_hash,
+            self.algorithm,
+            &self.identities,
+            &self.lineage,
+            self.compared_pairs,
+            &self.pairs,
+            &self.groups,
+        ))
+        .map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+        Ok(blake3::hash(&bytes).to_hex().to_string())
+    }
+
+    /// Check the exact input and reconstruct every pair, membership and
+    /// content address. This is structural verification, not a substitute
+    /// for the trusted owner's exact vector readback or server History.
+    pub fn validate_for(
+        &self,
+        request: &SourceMatrixRequestV1,
+        tenant: &str,
+    ) -> Result<(), EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        let identities = request.identities(tenant)?;
+        let n = identities.len();
+        if self.compared_pairs != n * (n - 1) / 2 || self.pairs.len() != self.compared_pairs {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut scores = vec![vec![1.0; n]; n];
+        let mut seen = BTreeSet::new();
+        for pair in &self.pairs {
+            let i = identities
+                .iter()
+                .position(|item| item.key == pair.left)
+                .ok_or(Failure::ReceiptInvalid)?;
+            let j = identities
+                .iter()
+                .position(|item| item.key == pair.right)
+                .ok_or(Failure::ReceiptInvalid)?;
+            if i == j || !seen.insert((i.min(j), i.max(j))) {
+                return Err(Failure::ReceiptInvalid);
+            }
+            scores[i][j] = pair.cosine;
+            scores[j][i] = pair.cosine;
+        }
+        if request.report(&scores, tenant)? != *self {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+
+    /// Address a group within this immutable analysis, never by its mutable
+    /// editor label. Consumers must first verify the report's provenance.
+    pub fn group_reference(&self, ordinal: usize) -> Option<MatrixGroupRefV1> {
+        self.groups.get(ordinal)?;
+        Some(MatrixGroupRefV1 {
+            analysis_revision: self.analysis_revision.clone(),
+            ordinal,
         })
     }
 }
@@ -484,6 +610,33 @@ mod tests {
         assert!(report.pairs.iter().all(|pair| !pair.same_source));
         assert_eq!(report.groups[0], vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(report.groups.len(), 3);
+        report.validate_for(&request, "tenant").unwrap();
+        assert_eq!(report.lineage.len(), 4);
+        assert_eq!(report.lineage[0].item_key, "a");
+        assert_eq!(report.lineage[0].origin, "a".repeat(64));
+        assert_eq!(report.lineage[2].origin, "b".repeat(64));
+        assert_eq!(report.lineage[2].result_ordinal, 0);
+        let group = report.group_reference(0).unwrap();
+        assert_eq!(group.analysis_revision, report.analysis_revision);
+        assert!(report.group_reference(3).is_none());
+        assert_eq!(
+            report.analysis_revision,
+            request.report(&scores, "tenant").unwrap().analysis_revision
+        );
+        let mut changed_scores = scores.clone();
+        changed_scores[0][1] = 0.9;
+        changed_scores[1][0] = 0.9;
+        let changed_report = request.report(&changed_scores, "tenant").unwrap();
+        assert_ne!(report.analysis_revision, changed_report.analysis_revision);
+        let mut changed = report.clone();
+        changed.lineage[0].result_sha256 = "c".repeat(64);
+        assert!(changed.validate_for(&request, "tenant").is_err());
+        changed = report.clone();
+        changed.pairs[1] = changed.pairs[0].clone();
+        assert!(changed.validate_for(&request, "tenant").is_err());
+        changed = report.clone();
+        changed.groups.reverse();
+        assert!(changed.validate_for(&request, "tenant").is_err());
         let mut invalid = request.clone();
         invalid.references[1].items[0].key = "a".into();
         assert!(invalid.validate("tenant").is_err());

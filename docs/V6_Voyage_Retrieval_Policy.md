@@ -181,6 +181,13 @@ including cross-batch pairs, reads exact vector receipts and uses native
 Qdrant Search Matrix over distinct physical points. Reused vectors are
 expanded to their logical items without additional inference. Peer items
 do not need source-index activation or fabricated source references.
+Every matrix report has an explicit stable-key complete-link algorithm
+revision and a content-addressed analysis revision. Each logical member
+retains its confirmed result origin, request/result digest, result ordinal
+and physical point address. A group is addressable by analysis revision and
+ordinal; a structural verifier reconstructs all pairs and groups against
+the exact input, rejecting duplicate or missing pairs, altered identities
+and lineage. This does not replace trusted owner History or prove storage.
 These groups are advisory and bounded. The existing MCP demand-page reader
 can also prepare a peer batch from the exact verified archived rows:
 select the target site/topic, explicit general-text model and dimension,
