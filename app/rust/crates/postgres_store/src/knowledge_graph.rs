@@ -710,7 +710,8 @@ fn validate_snapshot(
     if snapshot.projection.scope.site_key != scope.site_key
         || &snapshot.projection.corpus != corpus
         || snapshot.coverage != GraphCoverageV1::WholeRevision
-        || snapshot.projection.revision != digest(&(scope, corpus, &snapshot.projection.content_hash))?
+        || snapshot.projection.revision
+            != digest(&(scope, corpus, &snapshot.projection.content_hash))?
         || serde_json::to_vec(snapshot).map_err(|_| Failure::WireInvalid)? != bytes
     {
         return Err(Failure::ReceiptInvalid);
