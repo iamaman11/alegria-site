@@ -151,3 +151,23 @@ The graph worker's function-only login cannot record source receipts or
 History proof; the existing separate History login records Produced
 inputs. No new History principal is required. Native worker compilation, physical cross-owner fixture and
 release packaging are still pending acceptance.
+
+## 10. Native PageRank adapter (G03)
+
+G03 calculates directed, unweighted structural centrality on one exact
+physical graph revision. Relations, candidate inclusion, top-K, damping
+and iteration ceiling are explicit typed inputs. All vertices (including
+isolated ones) are projected. Scope and canonical revision digest are
+checked before and after the algorithm; every score is matched to an
+exact business identity before deterministic top-K selection. Uses
+`gds.graph.project`, `gds.pageRank.stream.estimate`, and
+`gds.pageRank.stream` in Cypher 25. No durable scores or truth mutation.
+The algorithm memory estimate is capped at 64 MiB (not total server memory);
+10,000 nodes, 100,000 edges and 100 iterations are initial execution
+ceilings, not limits on the stored site. The client timeout is not a
+server-side cancellation guarantee. Temporary projections are dropped by
+exact name; crash/timeout orphan reconciliation and production memory/time
+measurements remain required before installed acceptance.
+Native provider tests exercise isolation, relationship filtering, ranking,
+result bounds, memory estimate and damaged revision rejection. No separate
+operation is declared in the machine matrix until native routing is added.

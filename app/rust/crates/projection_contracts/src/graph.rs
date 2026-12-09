@@ -1016,6 +1016,112 @@ mod tests {
     }
 }
 
+/// G03: directed, unweighted PageRank on an exact immutable graph revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphPageRankSelectionV1 {
+    pub relations: BTreeSet<GraphRelationV1>,
+    pub include_candidates: bool,
+    pub top_k: u16,
+    /// Integer thousandths avoid ambiguous floating-point configuration.
+    pub damping_millis: u16,
+    pub max_iterations: u16,
+}
+
+/// Per-execution safety ceilings, not limits on a site's stored graph.
+pub const GRAPH_ANALYTICS_MAX_NODES: u64 = 10_000;
+pub const GRAPH_ANALYTICS_MAX_EDGES: u64 = 100_000;
+pub const GRAPH_ANALYTICS_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+
+impl GraphPageRankSelectionV1 {
+    pub fn validate(&self) -> Result<(), GraphFailureV1> {
+        if self.relations.is_empty()
+            || !(1..=100).contains(&self.top_k)
+            || !(1..=999).contains(&self.damping_millis)
+            || !(1..=100).contains(&self.max_iterations)
+        {
+            return Err(GraphFailureV1::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    pub fn includes(&self, edge: &GraphEdgeV1) -> bool {
+        self.relations.contains(&edge.relation)
+            && (self.include_candidates || edge.evidence == GraphEvidenceV1::Confirmed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphPageRankQueryV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphPageRankSelectionV1,
+}
+
+impl GraphPageRankQueryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        self.projection.validate(tenant)?;
+        self.selection.validate()?;
+        if self.projection.node_count > GRAPH_ANALYTICS_MAX_NODES
+            || self.projection.edge_count > GRAPH_ANALYTICS_MAX_EDGES
+        {
+            return Err(GraphFailureV1::ResultTooLarge);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphPageRankNodeV1 {
+    pub node: GraphNodeIdV1,
+    /// Native unnormalized GDS score, not a probability or Google ranking.
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphPageRankResultV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphPageRankSelectionV1,
+    pub gds_version: String,
+    pub scored_nodes: u64,
+    pub selected_edges: u64,
+    /// GDS algorithm estimate; excludes the in-memory projection itself.
+    pub estimated_algorithm_bytes_max: u64,
+    pub top: Vec<GraphPageRankNodeV1>,
+}
+
+impl GraphPageRankResultV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        GraphPageRankQueryV1 {
+            projection: self.projection.clone(),
+            selection: self.selection.clone(),
+        }
+        .validate(tenant)?;
+        let mut unique = BTreeSet::new();
+        if self.gds_version.is_empty()
+            || self.scored_nodes != self.projection.node_count
+            || self.selected_edges > self.projection.edge_count
+            || self.estimated_algorithm_bytes_max > GRAPH_ANALYTICS_MEMORY_BYTES
+            || self.top.len() as u64 != self.scored_nodes.min(u64::from(self.selection.top_k))
+            || self.top.iter().any(|row| {
+                !row.node.valid()
+                    || !row.score.is_finite()
+                    || row.score < 0.0
+                    || !unique.insert(&row.node)
+            })
+            || self.top.windows(2).any(|p| {
+                p[0].score < p[1].score
+                    || (p[0].score == p[1].score && p[0].node >= p[1].node)
+            })
+        {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        Ok(())
+    }
+}
+
 /// Native graph operations, with provider-independent, exact typed ports.
 /// These declarations are not yet installed owner routes.
 pub struct MaterializeGraphProjection;

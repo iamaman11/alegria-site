@@ -222,6 +222,42 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     site_graph::materialize(graph, &foreign, "tenant")
         .await
         .unwrap();
+    let rank_request = GraphPageRankQueryV1 {
+        projection: full.projection.clone(),
+        selection: GraphPageRankSelectionV1 {
+            relations: BTreeSet::from([GraphRelationV1::Cites]),
+            include_candidates: false,
+            top_k: 3,
+            damping_millis: 850,
+            max_iterations: 20,
+        },
+    };
+    let rank = site_graph::page_rank(graph, &rank_request, "tenant")
+        .await
+        .unwrap();
+    assert_eq!(rank.scored_nodes, 3);
+    assert_eq!(rank.selected_edges, 1);
+    assert_eq!(rank.top[0].node, source.id);
+    assert_eq!(rank.top.len(), 3);
+    assert!(rank.estimated_algorithm_bytes_max <= GRAPH_ANALYTICS_MEMORY_BYTES);
+    let mut limited = rank_request.clone();
+    limited.selection.top_k = 1;
+    let top = site_graph::page_rank(graph, &limited, "tenant")
+        .await
+        .unwrap();
+    assert_eq!(top.top, rank.top[..1]);
+    assert!(site_graph::page_rank(graph, &rank_request, "foreign")
+        .await
+        .is_err());
+    let mut unrelated = rank_request.clone();
+    unrelated.selection.relations = BTreeSet::from([GraphRelationV1::LinksTo]);
+    let no_links = site_graph::page_rank(graph, &unrelated, "tenant")
+        .await
+        .unwrap();
+    assert_eq!(no_links.selected_edges, 0);
+    assert_eq!(no_links.scored_nodes, 3);
+    eprintln!("CI_SITE_GRAPH_PAGERANK=PASS exact_revision isolated_nodes edge_filter memory_estimate top_k foreign_scope");
+
     let request = GraphNeighborhoodQueryV1 {
         projection: full.projection.clone(),
         selection: GraphNeighborhoodSelectionV1 {
@@ -325,6 +361,11 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         .await
         .unwrap();
     assert!(site_graph::read_revision(graph, &foreign.projection, "tenant")
+        .await
+        .is_err());
+    let mut damaged_rank = rank_request.clone();
+    damaged_rank.projection = foreign.projection.clone();
+    assert!(site_graph::page_rank(graph, &damaged_rank, "tenant")
         .await
         .is_err());
     let mut damaged = request.clone();

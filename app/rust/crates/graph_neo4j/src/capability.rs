@@ -10,6 +10,7 @@ const REQUIRED_PROCEDURES: &[&str] = &[
     "gds.graph.drop",
     "gds.nodeSimilarity.stream",
     "gds.pageRank.stream",
+    "gds.pageRank.stream.estimate",
     "gds.wcc.stream",
 ];
 
