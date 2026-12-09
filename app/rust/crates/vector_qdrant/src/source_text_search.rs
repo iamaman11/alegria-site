@@ -40,6 +40,7 @@ pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> R
         "source_key",
         "snapshot_ref",
         "section_id",
+        "text_hash",
     ] {
         if let Some(installed) = schema.get(field) {
             ensure!(

@@ -589,11 +589,7 @@ pub async fn count_filtered_points(
     filter: Filter,
 ) -> Result<u64> {
     Ok(client
-        .count(
-            CountPointsBuilder::new(collection)
-                .filter(filter)
-                .exact(true),
-        )
+        .count(CountPointsBuilder::new(collection).filter(filter).exact(true))
         .await?
         .result
         .context("missing Qdrant count result")?

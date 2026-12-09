@@ -628,11 +628,14 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     inspect.policy.inspect=vec![
         ExpectedSourceSectionV1 {source:source.clone(),text_hash:set.items[0].identity.text_hash.clone()},
         ExpectedSourceSectionV1 {source:truth_domain::operations::FactSourceV1 {section_id:"missing".into(),..source.clone()},text_hash:set.items[0].identity.text_hash.clone()},
+        ExpectedSourceSectionV1 {source:next_source.clone(),text_hash:set.items[0].identity.text_hash.clone()},
     ];
     let before=search_source_vectors(&client,&collection,&inspect,"tenant").await.unwrap().index_observation.unwrap();
     assert_eq!(before.sections[0].active_points,0);
     assert_eq!(before.sections[0].inactive_points,1);
     assert_eq!(before.sections[1].active_points+before.sections[1].inactive_points,0);
+    assert_eq!(before.sections[2].active_points,0);
+    assert_eq!(before.sections[2].inactive_points,1);
     assert!(index_source_vectors(&client,&reference,"tenant").await.is_err());
     publish_source_texts(&client,&request,&reference,"tenant").await.unwrap();
     assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
@@ -652,6 +655,8 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(after.sections[0].active_points,1);
     assert_eq!(after.sections[0].inactive_points,0);
     assert_eq!(after.sections[1].active_points+after.sections[1].inactive_points,0);
+    assert_eq!(after.sections[2].active_points,0);
+    assert_eq!(after.sections[2].inactive_points,1);
     let mut foreign=inspect.clone();foreign.query.scope.topic_key="foreign".into();
     let foreign=search_source_vectors(&client,&collection,&foreign,"tenant").await.unwrap().index_observation.unwrap();
     assert_eq!(foreign.active_points,0);
@@ -667,15 +672,20 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(lexical_found.hits.len(),1);
     assert_eq!(lexical_found.hits[0].identity.source.as_ref(),Some(&source));
     assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"foreign").await.is_err());
+    lexical.inspect=inspect.policy.inspect.clone();
     lexical.text="absentterm".into();
-    assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap().hits.is_empty());
+    let empty=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
+    assert!(empty.hits.is_empty());
+    assert_eq!(empty.index_observation.unwrap().sections,after.sections);
     lexical.profile.mode=EmbeddingModeV1::Query;
     assert!(lexical.validate("tenant").is_err());
     let mut hybrid=search.clone();
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
+    hybrid.policy.inspect=inspect.policy.inspect.clone();
     let hybrid_found=search_source_vectors(&client,&collection,&hybrid,"tenant").await.unwrap();
     assert_eq!(hybrid_found.score_kind,SourceVectorScoreKindV1::ReciprocalRankFusion);
     hybrid_found.validate("tenant").unwrap();
+    assert_eq!(hybrid_found.index_observation.as_ref().unwrap().sections,after.sections);
     assert_eq!(hybrid_found.hits.len(),1);
     assert_eq!(hybrid_found.hits[0].identity.source.as_ref(),Some(&source));
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"different query".into(),prefetch:20};
@@ -738,9 +748,11 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(discovered.hits[0].identity.source.as_ref(),Some(&candidate_source));
     discovered.validate("tenant").unwrap();
     let mut next=discovery.clone();next.exclude=vec![discovered.hits[0].identity.key.clone()];
+    next.inspect=inspect.policy.inspect.clone();
     let exhausted=knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&next,"tenant").await.unwrap();
     assert!(exhausted.hits.is_empty());
     assert_eq!(exhausted.query_hash,discovered.query_hash);
+    assert_eq!(exhausted.index_observation.unwrap().sections,after.sections);
     eprintln!("CI_SOURCE_SEARCH_CONTINUATION=PASS dense hybrid lexical discovery native_exclusions");
     let mut changed=discovery.clone();
     changed.pairs[0].negative=changed.pairs[0].positive.clone();
