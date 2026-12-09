@@ -333,8 +333,12 @@ failure before the committed permit; exact reuse needs neither media
 nor an API credential. The shared store retains its existing Unix
 permission checks. Shared media DTOs live in the provider-free
 `media_asset_contracts` crate; the store cannot depend on editorial or vector
-owners. Native Windows media I/O and live owner acceptance
-are not asserted by this implementation.
+owners. The native Windows reader opens only local drive roots, rejects
+reparse points, pins directories during lookup and holds the exact final
+file handle against write/delete sharing while hashing. Windows
+installation must provision a private ACL-controlled media tree; the
+reader does not grant or change ACLs. Native Windows materialization
+and physical acceptance are not asserted by this implementation.
 
 The existing History evidence login must remain distinct from that vector
 effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the

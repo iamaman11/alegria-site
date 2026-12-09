@@ -1,9 +1,16 @@
 //! Private content-addressed media I/O below the authenticated publication
 //! owner. Never accepts a caller-selected path or grants publication rights.
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Cursor, Read, Write};
+#[cfg(unix)]
+use std::fs::{self, DirBuilder};
+use std::fs::{File, OpenOptions};
+#[cfg(unix)]
+use std::io::Write;
+use std::io::{self, Cursor, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use crate::{
     MediaContentV1, MediaDimensionsV1, MediaFailureV1 as Failure, MediaFormatV1,
@@ -19,6 +26,7 @@ fn read_error(_: io::Error) -> Failure {
     Failure::ContentMismatch
 }
 
+#[cfg(unix)]
 fn checked_directory(path: &Path, private: bool) -> Result<(), Failure> {
     let meta = fs::symlink_metadata(path).map_err(storage_error)?;
     let forbidden = if private { 0o077 } else { 0o022 };
@@ -29,6 +37,7 @@ fn checked_directory(path: &Path, private: bool) -> Result<(), Failure> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn private_directory(path: &Path, create: bool) -> Result<(), Failure> {
     if create {
         match DirBuilder::new().mode(0o700).create(path) {
@@ -40,6 +49,7 @@ fn private_directory(path: &Path, create: bool) -> Result<(), Failure> {
     checked_directory(path, true)
 }
 
+#[cfg(unix)]
 fn scope_directory(
     root: &Path,
     namespace: &str,
@@ -60,6 +70,7 @@ fn scope_directory(
     Ok(context_dir)
 }
 
+#[cfg(unix)]
 fn open_private_file(path: &Path, expected_size: u64) -> Result<File, Failure> {
     let meta = fs::symlink_metadata(path).map_err(storage_error)?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.permissions().mode() & 0o077 != 0 {
@@ -69,6 +80,31 @@ fn open_private_file(path: &Path, expected_size: u64) -> Result<File, Failure> {
         return Err(Failure::ContentMismatch);
     }
     File::open(path).map_err(storage_error)
+}
+
+#[cfg(unix)]
+fn open_scoped_file(
+    root: &Path,
+    namespace: &str,
+    tenant: &str,
+    context: &str,
+    filename: &str,
+    expected_size: u64,
+) -> Result<File, Failure> {
+    let directory = scope_directory(root, namespace, tenant, context, false)?;
+    open_private_file(&directory.join(filename), expected_size)
+}
+
+#[cfg(windows)]
+fn open_scoped_file(
+    root: &Path,
+    namespace: &str,
+    tenant: &str,
+    context: &str,
+    filename: &str,
+    expected_size: u64,
+) -> Result<File, Failure> {
+    super::windows::open_scoped_file(root, namespace, tenant, context, filename, expected_size)
 }
 
 fn source_reader<'a>(
@@ -81,9 +117,14 @@ fn source_reader<'a>(
     match &source.content {
         MediaContentV1::Inline { bytes } => Ok(Box::new(Cursor::new(bytes.as_slice()))),
         MediaContentV1::Staged => {
-            let directory = scope_directory(root, "media-inbox-v1", tenant, context, false)?;
-            let path = directory.join(format!("{}.source", source.content_hash));
-            Ok(Box::new(open_private_file(&path, source.byte_length)?))
+            Ok(Box::new(open_scoped_file(
+                root,
+                "media-inbox-v1",
+                tenant,
+                context,
+                &format!("{}.source", source.content_hash),
+                source.byte_length,
+            )?))
         }
     }
 }
@@ -337,9 +378,14 @@ fn addressed_reader(
     format: MediaFormatV1,
 ) -> Result<File, Failure> {
     source.validate()?;
-    let directory = scope_directory(root, "media-assets-v1", tenant, context, false)?;
-    let path = directory.join(format!("{}.{}", source.content_hash, format.extension()));
-    open_private_file(&path, source.byte_length)
+    open_scoped_file(
+        root,
+        "media-assets-v1",
+        tenant,
+        context,
+        &format!("{}.{}", source.content_hash, format.extension()),
+        source.byte_length,
+    )
 }
 
 pub fn verify_manifest(
@@ -413,6 +459,7 @@ fn read_verified_bytes(
     Ok((bytes, actual))
 }
 
+#[cfg(unix)]
 pub fn materialize(
     root: &Path,
     tenant: &str,
@@ -465,7 +512,7 @@ pub fn materialize(
     result
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 

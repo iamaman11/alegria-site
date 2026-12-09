@@ -5,7 +5,11 @@ pub use media_asset_contracts::{
     MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1, MediaSourceV1,
 };
 
+#[cfg(any(unix, windows))]
+mod store;
+#[cfg(windows)]
+mod windows;
 #[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-pub use unix::{inspect, materialize, read_addressed_media, read_manifest_bytes, verify_manifest};
+pub use store::materialize;
+#[cfg(any(unix, windows))]
+pub use store::{inspect, read_addressed_media, read_manifest_bytes, verify_manifest};

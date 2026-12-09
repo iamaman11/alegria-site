@@ -10,7 +10,7 @@ truth_domain = { path = "../truth_domain" }
 vector_qdrant = { path = "../vector_qdrant" }
 voyage_api = { path = "../voyage_api" }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(any(unix, windows))'.dependencies]
 base64 = "0.22.1"
 
 [target.'cfg(unix)'.dev-dependencies]

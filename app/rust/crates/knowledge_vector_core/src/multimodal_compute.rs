@@ -9,19 +9,19 @@ use voyage_api::{multimodal::MultimodalInput, VoyageInputType};
 /// Build a provider part from a private, already materialized asset.
 /// This is a local read/encoding adapter, not authorization to send,
 /// a license decision, media decoding, or a new storage implementation.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub struct PreparedMaterializedMedia {
     data_url: String,
     kind: PreparedMediaKind,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 enum PreparedMediaKind {
     Image,
     Video,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl PreparedMaterializedMedia {
     pub fn as_part(&self) -> voyage_api::multimodal::MultimodalPart<'_> {
         use voyage_api::multimodal::MultimodalPart;
@@ -36,7 +36,7 @@ impl PreparedMaterializedMedia {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn prepare_materialized_media(
     root: &std::path::Path,
     tenant: &str,
@@ -53,7 +53,7 @@ pub fn prepare_materialized_media(
     encode_verified_media(bytes, &manifest.inspection)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn encode_verified_media(
     bytes: Vec<u8>,
     inspection: &media_asset_store::MediaInspectionV1,
@@ -104,7 +104,7 @@ pub struct PreparedMultimodalBatch {
 
 enum PreparedPart {
     Text(String),
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Media(PreparedMaterializedMedia),
 }
 
@@ -126,7 +126,7 @@ impl PreparedMultimodalBatch {
                     .iter()
                     .map(|part| match part {
                         PreparedPart::Text(text) => MultimodalPart::Text { text },
-                        #[cfg(unix)]
+                        #[cfg(any(unix, windows))]
                         PreparedPart::Media(media) => media.as_part(),
                     })
                     .collect()
@@ -159,7 +159,7 @@ pub fn prepare_multimodal_batch(
             parts.push(match part {
                 MultimodalContentV1::Text { text } => PreparedPart::Text(text.clone()),
                 MultimodalContentV1::Media { asset } => {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     {
                         PreparedPart::Media(prepare_addressed_media(
                             root.ok_or(Failure::StorageUnavailable)?,
@@ -168,7 +168,7 @@ pub fn prepare_multimodal_batch(
                             asset,
                         )?)
                     }
-                    #[cfg(not(unix))]
+                    #[cfg(not(any(unix, windows)))]
                     {
                         let _ = (root, asset);
                         return Err(Failure::StorageUnavailable);
@@ -190,7 +190,7 @@ pub fn prepare_multimodal_batch(
     })
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn prepare_addressed_media(
     root: &Path,
     tenant: &str,
@@ -262,7 +262,7 @@ pub async fn execute_admitted_multimodal(
 // ISO BMFF is also used by audio-only files, HEIF and other non-MP4
 // formats. Require an MP4-compatible major brand and a video handler.
 // This validates container structure, not decoded frames or codec support.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn mp4_video_container(bytes: &[u8]) -> bool {
     fn boxes(mut bytes: &[u8], mut visit: impl FnMut(&[u8; 4], &[u8]) -> bool) -> bool {
         while !bytes.is_empty() {
