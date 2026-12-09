@@ -486,7 +486,7 @@ impl VectorActivities {
         };
         let receipt = format!(
             "{}:{}:{}:{}",
-            checked.operation.id,
+            checked.operation.id.as_str(),
             checked.execution_key,
             reference.origin,
             owner_content_hash(&bytes)
