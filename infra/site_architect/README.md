@@ -132,6 +132,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)`
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,
@@ -998,3 +999,5 @@ Dense, BM25 and hybrid searches return the same typed `knowledge.source_search_c
 Native `knowledge.source_vectors.discover` accepts one confirmed query target and selected positive/negative pairs from confirmed source-prepared document references in the same model, dimension and scope. Uses Qdrant universal Query API Discover (not legacy Discover endpoint), excludes examples by logical source identity, groups and scope-filters the remaining candidates, preserves signed native scores under a distinct score kind, and emits the same candidate schema for PostgreSQL freshness review. No new provider send. The complete request digest includes selected examples; the target text alone is not the discovery identity. Per-request bounds are 8 pairs, 16 references and 32 candidates. Inputs are currently authored references; independently produced composite input preparation and full physical acceptance remain open.
 
 Native `knowledge.source_vectors.analyze` performs a full similarity matrix on explicitly selected confirmed source-prepared document references (2–32 sections per request), not a random corpus sample. Qdrant Search Matrix is constrained by exact IDs and scope, and every directed pair must be present. Compare scores with exact stored vectors; reject missing, foreign, inconsistent or duplicate pairs. Reuse the same deterministic complete-link grouping algorithm as peer analysis. Return all unordered pairs, exact text-hash equality, same-source versus distinct-source identity, threshold and groups. This is advisory similarity analysis, not a finding of plagiarism, factual contradiction or SEO cannibalization; page/query/intent and Search Console evidence remain necessary for SEO conclusions. No provider send or new storage. Larger corpus analysis needs explicit typed batches and cross-batch coverage, not silent truncation.
+
+The knowledge-history graph producer uses `postgres.graph.knowledge_history.prepare` in the installed topic policy. Its output is a typed historical corpus, not present-day fact eligibility or a grant to read other topics.

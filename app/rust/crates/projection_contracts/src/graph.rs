@@ -36,6 +36,17 @@ fn valid_key(value: &str, max: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn scope_key_valid(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 fn digest_valid(value: &str) -> bool {
     value.len() == 64
         && value
@@ -54,16 +65,7 @@ impl SiteGraphScopeV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         if self.tenant_id != tenant
             || !valid_key(&self.tenant_id, 128)
-            || !(1..=64).contains(&self.site_key.len())
-            || !self
-                .site_key
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            || !self
-                .site_key
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+            || !scope_key_valid(&self.site_key)
         {
             return Err(GraphFailureV1::InvalidScope);
         }
@@ -313,11 +315,9 @@ impl GraphCorpusV1 {
 
     fn validate(&self) -> Result<(), GraphFailureV1> {
         if let Self::TopicKnowledgeHistory { topic_key } = self {
-            SiteGraphScopeV1 {
-                tenant_id: "scope".into(),
-                site_key: topic_key.clone(),
+            if !scope_key_valid(topic_key) {
+                return Err(GraphFailureV1::InvalidScope);
             }
-            .validate("scope")?;
         }
         Ok(())
     }

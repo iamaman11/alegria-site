@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::TryStreamExt;
 use operation_protocol::{owner_content_hash, IdempotencyPolicy, Operation, OperationContract};
-use projection_contracts::graph::*;
+use projection_contracts::graph::{
+    GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1,
+    GraphNodeV1, GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_ARTIFACT_BYTES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, PgPool};
@@ -141,7 +144,12 @@ impl HistoryGraph {
         to: &GraphNodeIdV1,
         relation: GraphRelationV1,
     ) -> Result<(), Failure> {
-        let origin = self.nodes.get(from).ok_or(Failure::ReceiptInvalid)?.origin.clone();
+        let origin = self
+            .nodes
+            .get(from)
+            .ok_or(Failure::ReceiptInvalid)?
+            .origin
+            .clone();
         let edge = GraphEdgeV1 {
             from: from.clone(),
             to: to.clone(),
