@@ -35,6 +35,7 @@ use url::Url;
 use uuid::Uuid;
 
 mod embeddings;
+mod multimodal;
 mod rerank;
 mod source_index;
 mod source_search;
@@ -525,6 +526,10 @@ impl VectorActivities {
     ) -> Result<OwnerResultV1, ActivityError> {
         if embeddings::is_embedding(&invocation.checked_dispatch.operation) {
             self.execute_embedding(&ctx, &invocation).await
+        } else if multimodal::is_read(&invocation.checked_dispatch.operation)
+            || multimodal::is_search(&invocation.checked_dispatch.operation)
+        {
+            self.execute_multimodal_read_or_search(&ctx, &invocation).await
         } else if rerank::is_rerank(&invocation.checked_dispatch.operation) {
             self.execute_rerank(&ctx, &invocation).await
         } else if source_search::is_text_search(&invocation.checked_dispatch.operation)
@@ -565,6 +570,15 @@ impl AlegriaOwnerValidateV1Workflow {
                     ))
                 },
             )
+        } else if multimodal::is_read(&request.operation)
+            || multimodal::is_search(&request.operation)
+        {
+            truth_domain::operation_owner_schema_json::validate_multimodal_read_or_search(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.multimodal.invalid: {error}")),
+                    ))
+                })
         } else if rerank::is_rerank(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_rerank_request(&request).map_err(
                 |error| {
@@ -782,6 +796,26 @@ async fn run_worker() -> Result<()> {
         &matrix.reference,
         &truth_domain::operation_owner_schema_json::source_matrix_owner_schema()?,
     )?;
+    for (contract, schema) in [
+        (
+            multimodal::read_contract(),
+            truth_domain::operation_owner_schema_json::multimodal_read_owner_schema()?,
+        ),
+        (
+            multimodal::search_contract(),
+            truth_domain::operation_owner_schema_json::multimodal_search_owner_schema()?,
+        ),
+    ] {
+        ensure!(
+            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route_for(&build, contract.clone())?]
+                && bundle.native_start_mode(&contract.reference)
+                    == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+            "installed multimodal route mismatch"
+        );
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
+    }
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
     // refusal, never a paid claim. No caller/plan/catalog contains secrets.
@@ -888,6 +922,8 @@ async fn main() -> Result<()> {
                     &route_for(&build, source_search::text_contract())?,
                     &route_for(&build, source_search::discovery_contract())?,
                     &route_for(&build, source_search::matrix_contract())?,
+                    &route_for(&build, multimodal::read_contract())?,
+                    &route_for(&build, multimodal::search_contract())?,
                 )?
             );
             return Ok(());

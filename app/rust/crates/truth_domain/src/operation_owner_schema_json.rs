@@ -354,6 +354,53 @@ pub fn decode_multimodal_search_policy(
     Ok(policy)
 }
 
+/// Structural validation has no provider, storage or budget side effect.
+pub fn validate_multimodal_read_or_search(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    let search = request.operation == SearchMultimodal::contract().reference;
+    let contract = if search {
+        SearchMultimodal::contract()
+    } else {
+        ReadMultimodal::contract()
+    };
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    let tenant = &request.scope.tenant_id;
+    let port = PortId::from(if search { "query" } else { "input" });
+    let policy = if search {
+        let policy = request
+            .external_inputs
+            .get(&PortId::from("policy"))
+            .ok_or(Failure::InvalidCorpus)?;
+        Some(decode_multimodal_search_policy(&policy.payload)?)
+    } else {
+        None
+    };
+    if let Some(input) = request.external_inputs.get(&port) {
+        let reference = decode_multimodal_reference(&input.payload, tenant)?;
+        if let Some(policy) = policy {
+            MultimodalSearchInputV1 {
+                query: reference,
+                policy,
+            }
+            .validate(tenant)?;
+        }
+    } else if !request.produced_input_ports.contains(&port) {
+        return Err(Failure::InvalidCorpus);
+    }
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidCorpus)
+}
+
 fn encode_multimodal_artifact<T: Serialize>(value: &T) -> Result<Vec<u8>, EmbeddingFailureV1> {
     let bytes = serde_json::to_vec(value).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
     if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
@@ -1062,6 +1109,8 @@ pub fn encode_vector_search_catalog(
     text_search_route: &operation_protocol::PinnedOwnerRouteV1,
     discovery_route: &operation_protocol::PinnedOwnerRouteV1,
     matrix_route: &operation_protocol::PinnedOwnerRouteV1,
+    multimodal_read_route: &operation_protocol::PinnedOwnerRouteV1,
+    multimodal_search_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
     use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
 
@@ -1080,6 +1129,10 @@ pub fn encode_vector_search_catalog(
         source_discovery_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let matrix_schema =
         source_matrix_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let multimodal_read_schema =
+        multimodal_read_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let multimodal_search_schema =
+        multimodal_search_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     serde_json::to_string(&serde_json::json!({
         "schema_revision": 3,
         "entries": [{
@@ -1134,6 +1187,18 @@ pub fn encode_vector_search_catalog(
             "route": matrix_route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": matrix_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": ReadMultimodal::contract(),
+            "route": multimodal_read_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": multimodal_read_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": SearchMultimodal::contract(),
+            "route": multimodal_search_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": multimodal_search_schema,
             "native_effect_admission": "local_policy_v1",
         }],
     }))

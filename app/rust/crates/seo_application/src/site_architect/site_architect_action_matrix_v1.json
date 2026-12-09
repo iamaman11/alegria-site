@@ -762,6 +762,20 @@
       ]
     },
     {
+      "id": "KN-VEC-14",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.multimodal.read@1"
+      ]
+    },
+    {
+      "id": "KN-VEC-15",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.multimodal.search@1"
+      ]
+    },
+    {
       "id": "KN-VEC-03",
       "decision": "KEEP",
       "operations": [
@@ -892,6 +906,8 @@
     "evidence.sources.prepare_embeddings@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.source_vectors.index@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.embeddings.read@1": "app/rust/crates/truth_domain/src/vector_embedding_contract.rs",
+    "knowledge.multimodal.read@1": "app/rust/crates/truth_domain/src/vector_multimodal.rs",
+    "knowledge.multimodal.search@1": "app/rust/crates/truth_domain/src/vector_multimodal.rs",
     "knowledge.rerank@1": "app/rust/crates/truth_domain/src/vector_rerank.rs",
     "evidence.sources.prepare_rerank@1": "app/rust/crates/truth_domain/src/vector_rerank.rs",
     "knowledge.source_text.search@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
