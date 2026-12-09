@@ -60,9 +60,10 @@ impl SiteGraphScopeV1 {
                 .as_bytes()
                 .first()
                 .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            || !self.site_key.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
-            })
+            || !self
+                .site_key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
         {
             return Err(GraphFailureV1::InvalidScope);
         }
@@ -70,7 +71,9 @@ impl SiteGraphScopeV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphNodeKindV1 {
     Topic,
@@ -130,7 +133,9 @@ pub struct GraphNodeV1 {
     pub origin: GraphOriginV1,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphRelationV1 {
     /// Dependency directions are always dependent -> dependency.
@@ -160,7 +165,9 @@ impl GraphRelationV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphEvidenceV1 {
     Confirmed,
@@ -243,8 +250,8 @@ impl GraphSnapshotV1 {
         nodes: &[GraphNodeV1],
         edges: &[GraphEdgeV1],
     ) -> Result<String, GraphFailureV1> {
-        let bytes = serde_json::to_vec(&(nodes, edges))
-            .map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+        let bytes =
+            serde_json::to_vec(&(nodes, edges)).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
         Ok(owner_content_hash(&bytes))
     }
 
@@ -265,7 +272,10 @@ impl GraphSnapshotV1 {
             || self.edges.len() as u64 > self.projection.edge_count
             || self.nodes.windows(2).any(|p| p[0].id >= p[1].id)
             || self.edges.windows(2).any(|p| p[0] >= p[1])
-            || self.nodes.iter().any(|n| !n.id.valid() || !n.origin.valid())
+            || self
+                .nodes
+                .iter()
+                .any(|n| !n.id.valid() || !n.origin.valid())
         {
             return Err(Failure::InvalidSnapshot);
         }
@@ -635,9 +645,10 @@ mod tests {
             .find(|path| path.affected.key == "guide-pl")
             .unwrap();
         assert_eq!(translation.edge_ordinals.len(), 3);
-        assert!(translation.edge_ordinals.iter().all(|&ordinal| {
-            snapshot.edges[ordinal].evidence == GraphEvidenceV1::Confirmed
-        }));
+        assert!(translation
+            .edge_ordinals
+            .iter()
+            .all(|&ordinal| { snapshot.edges[ordinal].evidence == GraphEvidenceV1::Confirmed }));
         assert!(analyze_impact(&snapshot, &query, "foreign").is_err());
     }
 
