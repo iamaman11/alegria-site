@@ -201,6 +201,10 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       const actions = ["cancel_run", "compare_runs", "diagnostics", "execute", "execute_dag",
         "get_operation", "get_run", "list_operations", "validate"];
       assert.deepEqual(listed.tools.map(tool => tool.name).sort(), actions.map(action => "site_architect_" + action));
+      const dag = listed.tools.find(tool => tool.name === "site_architect_execute_dag");
+      assert.match(dag.description, /kind:'produced',step,port/);
+      assert.match(dag.description, /Do not copy intermediate artifacts into the chat/);
+      assert.match(dag.description, /not a mandatory recipe/);
       for (const tool of listed.tools) {
         assert.equal(tool.outputSchema.type, "object");
         assert.deepEqual(tool.outputSchema.required, ["schema_revision", "result"]);

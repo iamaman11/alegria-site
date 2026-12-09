@@ -310,3 +310,30 @@ temporary projections remain after the analytics tests. This is a
 normal/handled-failure lifecycle check, not proof of recovery after worker
 death or a late server-side projection creation. No blanket prefix-based
 deletion is allowed in a shared catalog. [Native graph existence check](https://neo4j.com/docs/graph-data-science/current/management-ops/graph-exists/).
+
+
+### User-facing graph work and transport boundary
+
+The primary MCP user chooses a business scope and a desired operation.
+Inspect installed contracts when needed. Use a single ordinary DAG with
+Produced port bindings to prepare an authoritative graph, materialize it
+and run one or several selected analyses; independent execution against a
+previously obtained exact revision remains available. Do not require the
+user to copy intermediate snapshots, choose batches, manage cursor state,
+or issue database commands. This is an example composition, not a fixed
+workflow. A fresh source read is required when the task needs the latest
+state; a saved revision deliberately describes historical state.
+
+Exact-head CI #1851 (9d58613) proved independent link discovery and native
+streaming of a 2,048-node graph, including detection of out-of-selection
+corruption. Existing GDS cleanup was also proved. The producer/materializer
+still have a 448 KiB graph artifact limit; the seeded provider fixture does
+not prove transport of a graph of that size from PostgreSQL. No user-facing
+operation or existing supported data path is removed by deleting the
+unconnected experimental revision-part module. Do not introduce a graph-only
+transport protocol, manual part operations, a second orchestrator, or increase
+the existing message budgets. If a concrete required corpus exceeds the
+budget, implement the automatic bounded delivery as a shared internal runtime
+capability under the existing Temporal authority and exact provenance, with
+end-to-end evidence. Until then return the existing typed size failure;
+never silently truncate or label a partial corpus as whole-site coverage.

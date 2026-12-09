@@ -8,12 +8,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-mod parts;
-pub use parts::{
-    read_graph_revision_part, GraphRevisionCursorV1, GraphRevisionPartRowsV1, GraphRevisionPartV1,
-    GraphRevisionStreamVerifierV1, GRAPH_PART_MAX_BYTES, GRAPH_PART_MAX_ROWS,
-};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphFailureV1 {
