@@ -1074,3 +1074,12 @@ EXECUTE on `pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)
 and the installed topic policy must include `postgres.graph.page_inventory.prepare`.
 Physical verification, actual rendered links and cross-topic site assembly
 remain open.
+
+G06 final contract (unreleased stage 4): `graph.impact.analyze@1` consumes
+`snapshot:graph.snapshot@1` (G02 output) and `selection:graph.impact_selection@1`.
+A Produced snapshot is tied to `graph.neighborhood.read@1` by actual
+Temporal History and exact SQL admission; no second graph traversal.
+A saved External snapshot is independently compared with the immutable
+physical neighborhood before returning the same evidence and completeness.
+This supersedes the earlier revision-based convenience contract, not the
+native traversal helper. No extra operation or owner is introduced.

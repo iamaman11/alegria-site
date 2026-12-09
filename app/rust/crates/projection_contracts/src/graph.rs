@@ -1492,6 +1492,15 @@ impl GraphRevisionImpactQueryV1 {
     }
 }
 
+/// G06 consumes the exact bounded G02 artifact, rather than issuing a new
+/// traversal. Provider/History authority is established by its owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSnapshotImpactQueryV1 {
+    pub snapshot: GraphSnapshotV1,
+    pub selection: GraphImpactSelectionV1,
+}
+
 /// Self-contained evidence. Ordinals in the analysis refer exclusively
 /// to the included snapshot, not Neo4j IDs or a mutable graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1844,22 +1853,22 @@ impl Operation for AnalyzeGraphSimilarity {
 pub struct AnalyzeGraphImpact;
 
 impl Operation for AnalyzeGraphImpact {
-    type Input = GraphRevisionImpactQueryV1;
+    type Input = GraphSnapshotImpactQueryV1;
     type Output = GraphRevisionImpactResultV1;
     type Failure = GraphFailureV1;
 
     fn contract() -> OperationContract {
         let mut contract = graph_effect_contract(
             "graph.impact.analyze",
-            "graph.revision",
+            "graph.snapshot",
             "graph.impact_result",
             "neo4j.graph.impact.analyze",
         );
         contract.inputs = BTreeMap::from([
             (
-                "projection".into(),
+                "snapshot".into(),
                 operation_protocol::ArtifactSchema {
-                    id: "graph.revision".into(),
+                    id: "graph.snapshot".into(),
                     revision: 1,
                 },
             ),

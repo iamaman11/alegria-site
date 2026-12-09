@@ -18,7 +18,7 @@ use projection_contracts::graph::{
     GraphCommunityQueryV1, GraphCommunityResultV1, GraphCommunitySelectionV1, GraphCorpusV1,
     GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphNeighborhoodQueryV1,
     GraphNeighborhoodSelectionV1, GraphPageRankQueryV1, GraphPageRankResultV1,
-    GraphPageRankSelectionV1, GraphRevisionImpactQueryV1, GraphRevisionImpactResultV1,
+    GraphPageRankSelectionV1, GraphRevisionImpactResultV1,
     GraphRevisionV1, GraphSimilarityQueryV1, GraphSimilarityResultV1, GraphSimilaritySelectionV1,
     GraphSnapshotV1, MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
 };
@@ -117,6 +117,22 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
             )]),
             descriptor::<GraphRevisionV1>(&contract.outputs[&output], false)?,
         )
+    } else if contract.reference == AnalyzeGraphImpact::contract().reference {
+        let snapshot = PortId::from("snapshot");
+        let selection = PortId::from("selection");
+        (
+            BTreeMap::from([
+                (
+                    snapshot.clone(),
+                    descriptor::<GraphSnapshotV1>(&contract.inputs[&snapshot], true)?,
+                ),
+                (
+                    selection.clone(),
+                    descriptor::<GraphImpactSelectionV1>(&contract.inputs[&selection], true)?,
+                ),
+            ]),
+            descriptor::<GraphRevisionImpactResultV1>(&contract.outputs[&output], false)?,
+        )
     } else {
         let projection = PortId::from("projection");
         let selection = PortId::from("selection");
@@ -135,11 +151,6 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
                 (
                     descriptor::<GraphSimilaritySelectionV1>(&contract.inputs[&selection], true)?,
                     descriptor::<GraphSimilarityResultV1>(&contract.outputs[&output], false)?,
-                )
-            } else if contract.reference == AnalyzeGraphImpact::contract().reference {
-                (
-                    descriptor::<GraphImpactSelectionV1>(&contract.inputs[&selection], true)?,
-                    descriptor::<GraphRevisionImpactResultV1>(&contract.outputs[&output], false)?,
                 )
             } else {
                 (
@@ -271,7 +282,13 @@ fn validate_request(
                 .validate(tenant)?;
             }
         } else if contract.reference == AnalyzeGraphImpact::contract().reference {
-            decode::<GraphImpactSelectionV1>(&selection.payload, 8192)?.validate()?;
+            let selection = decode::<GraphImpactSelectionV1>(&selection.payload, 8192)?;
+            selection.validate()?;
+            if let Some(input) = request.external_inputs.get(&PortId::from("snapshot")) {
+                let snapshot: GraphSnapshotV1 = decode(&input.payload, GRAPH_ARTIFACT_BYTES)?;
+                validate_revision(&snapshot.projection, tenant)?;
+                GraphRevisionImpactResultV1::from_snapshot(snapshot, selection, tenant)?;
+            }
         } else {
             decode::<GraphNeighborhoodSelectionV1>(&selection.payload, 8192)?.validate()?;
         }
@@ -346,7 +363,14 @@ impl GraphActivities {
                 .ok_or_else(|| terminal(Failure::HistoryUnverified))?,
         };
         let materialize = contract.reference == MaterializeGraphProjection::contract().reference;
-        let port = PortId::from(if materialize { "input" } else { "projection" });
+        let impact = contract.reference == AnalyzeGraphImpact::contract().reference;
+        let port = PortId::from(if materialize {
+            "input"
+        } else if impact {
+            "snapshot"
+        } else {
+            "projection"
+        });
         let bound = invocation
             .bound_inputs
             .get(&port)
@@ -363,6 +387,8 @@ impl GraphActivities {
                 id: id.into(),
                 revision: 1,
             }
+        } else if impact {
+            ReadGraphNeighborhood::contract().reference
         } else {
             MaterializeGraphProjection::contract().reference
         };
@@ -434,8 +460,13 @@ impl GraphActivities {
             if !matches!(&selection.source, ArtifactBinding::External { .. }) {
                 return Err(terminal(Failure::AdmissionDenied));
             }
-            let projection: GraphRevisionV1 =
-                decode(&bound.artifact.payload, 8192).map_err(terminal)?;
+            let projection: GraphRevisionV1 = if impact {
+                decode::<GraphSnapshotV1>(&bound.artifact.payload, GRAPH_ARTIFACT_BYTES)
+                    .map_err(terminal)?
+                    .projection
+            } else {
+                decode(&bound.artifact.payload, 8192).map_err(terminal)?
+            };
             validate_revision(&projection, tenant).map_err(terminal)?;
             let page_rank = contract.reference == AnalyzeGraphPageRank::contract().reference;
             if page_rank {
@@ -498,12 +529,17 @@ impl GraphActivities {
                     .await
                     .map_err(provider_error)?;
                 serde_json::to_vec(&result)
-            } else if contract.reference == AnalyzeGraphImpact::contract().reference {
-                let request = GraphRevisionImpactQueryV1 {
-                    projection,
-                    selection: decode(&selection.artifact.payload, 8192).map_err(terminal)?,
-                };
-                request.validate(tenant).map_err(terminal)?;
+            } else if impact {
+                let snapshot: GraphSnapshotV1 =
+                    decode(&bound.artifact.payload, GRAPH_ARTIFACT_BYTES).map_err(terminal)?;
+                let selection_value: GraphImpactSelectionV1 =
+                    decode(&selection.artifact.payload, 8192).map_err(terminal)?;
+                let result = GraphRevisionImpactResultV1::from_snapshot(
+                    snapshot,
+                    selection_value,
+                    tenant,
+                )
+                .map_err(terminal)?;
                 sqlx::query("SELECT pipeline.authorize_graph_impact_v1($1,$2,$3,$4,$5,$6)")
                     .bind(run)
                     .bind(&invocation.parent.run_id)
@@ -514,9 +550,24 @@ impl GraphActivities {
                     .execute(&self.pool)
                     .await
                     .map_err(sql_error)?;
-                let result = site_graph::impact(&self.graph, &request, tenant)
+                // A produced snapshot is attested to G02's actual History.
+                // A saved external snapshot must be corroborated against
+                // the immutable physical revision before claiming closure.
+                if matches!(&bound.source, ArtifactBinding::External { .. }) {
+                    let actual = site_graph::neighborhood(
+                        &self.graph,
+                        &GraphNeighborhoodQueryV1 {
+                            projection,
+                            selection: result.selection.neighborhood(),
+                        },
+                        tenant,
+                    )
                     .await
                     .map_err(provider_error)?;
+                    if actual != result.snapshot {
+                        return Err(terminal(Failure::ProjectionIncomplete));
+                    }
+                }
                 serde_json::to_vec(&result)
             } else {
                 let request = GraphNeighborhoodQueryV1 {
@@ -1027,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn impact_preflight_accepts_saved_or_produced_revision() {
+    fn impact_preflight_accepts_saved_or_produced_snapshot() {
         let contract = AnalyzeGraphImpact::contract();
         let snapshot = snapshot();
         let selection = GraphImpactSelectionV1 {
@@ -1036,18 +1087,35 @@ mod tests {
             max_nodes: 100,
             max_edges: 100,
         };
+        let bounded = projection_contracts::graph::select_neighborhood(
+            &snapshot,
+            &GraphNeighborhoodQueryV1 {
+                projection: snapshot.projection.clone(),
+                selection: selection.neighborhood(),
+            },
+            "tenant",
+        )
+        .unwrap();
         let selection_bytes = serde_json::to_vec(&selection).unwrap();
         let saved = request(
             &contract,
             vec![
                 (
-                    "projection",
-                    serde_json::to_vec(&snapshot.projection).unwrap(),
+                    "snapshot",
+                    serde_json::to_vec(&bounded).unwrap(),
                 ),
                 ("selection", selection_bytes.clone()),
             ],
         );
         assert!(validate_request(&saved).unwrap().accepted);
+        let forged = request(
+            &contract,
+            vec![
+                ("snapshot", serde_json::to_vec(&snapshot).unwrap()),
+                ("selection", selection_bytes.clone()),
+            ],
+        );
+        assert!(validate_request(&forged).is_err());
         let produced = request(&contract, vec![("selection", selection_bytes)]);
         assert!(validate_request(&produced).unwrap().accepted);
         let mut invalid = selection;
@@ -1091,8 +1159,8 @@ mod tests {
         );
         let impact = AnalyzeGraphImpact::contract();
         assert_eq!(
-            project.outputs[&"output".into()],
-            impact.inputs[&"projection".into()]
+            read.outputs[&"output".into()],
+            impact.inputs[&"snapshot".into()]
         );
         let document: serde_json::Value =
             serde_json::from_str(&catalog_document(&"a".repeat(40)).unwrap()).unwrap();

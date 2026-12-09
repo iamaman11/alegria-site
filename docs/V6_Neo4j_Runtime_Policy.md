@@ -244,3 +244,14 @@ No inferred confirmed LinksTo edge, fake content dependency or whole-site
 coverage is allowed. The graph materializer verifies the selected producer
 against the corpus and actual History. The topic inventory is not the final
 SiteRevision required for G07, and does not replace the authoritative CMS.
+
+### G06 exact composition contract
+
+The unreleased G06 operation now takes the bounded G02 snapshot directly,
+plus its matching dependency selection. A produced snapshot is verified
+against the G02 child History and exact admitted bytes. A separately
+supplied snapshot is corroborated by the same native bounded neighborhood
+and rejected if different. Analysis references the supplied snapshot's edge
+ordinals and does not traverse again on the attested produced path. The
+native revision-based helper remains for direct integration tests. No
+claim of current factual eligibility or full-site coverage follows.

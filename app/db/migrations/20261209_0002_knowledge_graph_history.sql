@@ -251,6 +251,7 @@ RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_projection JSONB;v_context TEXT;v_parent JSONB;v_node JSONB;
     v_binding JSONB;v_artifact TEXT;v_bytes JSONB;v_effect TEXT;v_schema TEXT;
+    v_port TEXT:='projection';v_input_schema TEXT:='graph.revision';v_limit INTEGER:=8192;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
     CASE p_operation
@@ -264,14 +265,16 @@ BEGIN
         v_effect:='neo4j.graph.similarity.analyze';v_schema:='graph.similarity_selection';
       WHEN 'graph.impact.analyze' THEN
         v_effect:='neo4j.graph.impact.analyze';v_schema:='graph.impact_selection';
+        v_port:='snapshot';v_input_schema:='graph.snapshot';v_limit:=458752;
       ELSE RAISE EXCEPTION 'Graph selected operation denied' USING ERRCODE='AV001';
     END CASE;
     IF v_tenant IS NULL OR p_run IS NULL OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
        OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
-       OR coalesce(octet_length(p_revision),0) NOT BETWEEN 1 AND 8192
+       OR coalesce(octet_length(p_revision),0) NOT BETWEEN 1 AND v_limit
        OR coalesce(octet_length(p_selection),0) NOT BETWEEN 1 AND 8192
     THEN RAISE EXCEPTION 'Graph selected revision input denied' USING ERRCODE='AV001'; END IF;
     v_projection:=convert_from(p_revision,'UTF8')::jsonb;
+    IF v_port='snapshot' THEN v_projection:=v_projection->'projection'; END IF;
     v_context:=pipeline.require_knowledge_graph_projection_v1(v_projection,NULL);
     v_parent:=convert_from(p_parent,'UTF8')::jsonb;
     IF v_parent->>'schema_revision' IS DISTINCT FROM '6'
@@ -288,7 +291,7 @@ BEGIN
        OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'graph_neo4j'
        OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR ((v_node->'inputs')-ARRAY['projection','selection']::text[]) IS DISTINCT FROM '{}'::jsonb
+       OR ((v_node->'inputs')-ARRAY[v_port,'selection']::text[]) IS DISTINCT FROM '{}'::jsonb
     THEN RAISE EXCEPTION 'Graph selected revision exact node denied' USING ERRCODE='AV001'; END IF;
     v_artifact:=v_node#>>'{inputs,selection,artifact}';
     SELECT jsonb_agg(get_byte(p_selection,idx) ORDER BY idx) INTO v_bytes
@@ -299,23 +302,23 @@ BEGIN
        OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_bytes
     THEN RAISE EXCEPTION 'Graph selected revision selection binding denied' USING ERRCODE='AV001'; END IF;
-    v_binding:=v_node#>'{inputs,projection}';v_artifact:=v_binding->>'artifact';
+    v_binding:=v_node->'inputs'->v_port;v_artifact:=v_binding->>'artifact';
     IF v_binding->>'source'='external' THEN
         SELECT jsonb_agg(get_byte(p_revision,idx) ORDER BY idx) INTO v_bytes
             FROM generate_series(0,octet_length(p_revision)-1) AS bytes(idx);
         IF v_artifact IS NULL
            OR v_binding IS DISTINCT FROM jsonb_build_object('source','external','artifact',v_artifact)
-           OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"graph.revision","revision":1}'::jsonb
+           OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',v_input_schema,'revision',1)
            OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
            OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_bytes
         THEN RAISE EXCEPTION 'Graph selected revision external revision denied' USING ERRCODE='AV001'; END IF;
     ELSIF v_binding->>'source'='produced' THEN
         IF has_function_privilege(session_user,'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)','EXECUTE')
            OR NOT EXISTS(SELECT 1 FROM pipeline.site_architect_produced_inputs_v1 a
-               WHERE a.run_id=p_run AND a.instance=p_instance AND a.port='projection'
+               WHERE a.run_id=p_run AND a.instance=p_instance AND a.port=v_port
                  AND a.tenant_id=v_tenant AND a.context_key=v_context AND a.parent_run=p_parent_run
                  AND a.parent_sha256=encode(public.digest(p_parent,'sha256'),'hex')
-                 AND a.schema_id='graph.revision' AND a.schema_revision=1
+                 AND a.schema_id=v_input_schema AND a.schema_revision=1
                  AND a.input_sha256=encode(public.digest(p_revision,'sha256'),'hex')
                  AND a.recorded_by<>session_user
                  AND v_binding=jsonb_build_object('source','produced',
