@@ -122,6 +122,19 @@ ranks; the continuation does not freeze a corpus snapshot or establish
 cross-request score comparability. Authoritative freshness is re-assessed
 for each returned set.
 
+Empty searches report the native exact physical count of active points in
+the selected scope and profile before exclusions. An optional bounded list
+of exact source section references and hashes returned by the source
+catalog requests an additional per-section observation of active and
+inactive physical points. This distinguishes no matching stored vector,
+a stored vector awaiting activation and a marked indexed vector for the
+specified immutable section. Counts may include duplicate physical copies;
+they are not a global index revision, proof of exact vector bytes or
+authoritative freshness. Counts and queries are separate reads and may
+observe concurrent updates. Normal nonempty searches without inspection
+do not incur the additional count requests. The current per-batch
+inspection bound is the embedding batch limit, not a corpus limit.
+
 The provider-free peer-analysis core compares cosine similarity within one
 validated embedding profile, returns exact item identities and qualifying
 pairs, and groups by deterministic complete-link membership. It includes

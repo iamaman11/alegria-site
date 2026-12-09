@@ -1533,7 +1533,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             scope:schema_scope.clone(),profile:EmbeddingProfileV1 {
                 model:EmbeddingModelV1::Voyage4,dimension:EmbeddingDimensionV1::D256,
                 mode:EmbeddingModeV1::Document,
-            },text:"warranty".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
+            },text:"warranty".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
         };
         let input=serde_json::to_vec(&lexical).unwrap();
         let run=Uuid::new_v4();
@@ -1582,7 +1582,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             pairs:vec![DiscoveryPairV1 {
                 positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
                 negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
-            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
+            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
         };
         let input=serde_json::to_vec(&discovery).unwrap();
         let run=Uuid::new_v4();let parent_run=Uuid::new_v4().to_string();
@@ -2350,7 +2350,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             query:None,query_hash:blake3::hash(b"warranty").to_hex().to_string(),
             profile:preparation.profile,scope:material.scope.clone(),
             score_kind:SourceVectorScoreKindV1::LexicalBm25,
-            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,exclude:vec![],
+            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,exclude:vec![],index_observation:None,
             hits:vec![hit(exact.source.clone(),&exact.text,5.0),
                 hit(other.source.clone(),&other.text,4.0),
                 hit(exact.source.clone(),"tampered",3.0),
@@ -2694,7 +2694,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let current_review=SourceSearchCandidatesV1 {
             scope:schema_scope.clone(),profile,query:None,query_hash:blake3::hash(b"warranty").to_hex().to_string(),
             score_kind:SourceVectorScoreKindV1::LexicalBm25,
-            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,exclude:vec![],
+            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,exclude:vec![],index_observation:None,
             hits:vec![SourceVectorHitV1 {identity,score:1.0,read:exact_source_read(&schema_scope,section.source)}],
         };
         let mut historical_review=current_review.clone();historical_review.freshness=SourceSearchFreshnessV1::IncludeHistorical;

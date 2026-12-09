@@ -582,6 +582,24 @@ pub async fn mark_source_points_indexed(
     ensure_completed_grpc_update(response)
 }
 
+/// Exact native count. Scope/filter construction remains the owner's job.
+pub async fn count_filtered_points(
+    client: &Qdrant,
+    collection: &str,
+    filter: Filter,
+) -> Result<u64> {
+    Ok(client
+        .count(
+            CountPointsBuilder::new(collection)
+                .filter(filter)
+                .exact(true),
+        )
+        .await?
+        .result
+        .context("missing Qdrant count result")?
+        .count)
+}
+
 /// One hit per canonical source identity, even when overlapping paid
 /// requests produced independently addressed immutable artifacts.
 pub async fn search_dense_grouped(

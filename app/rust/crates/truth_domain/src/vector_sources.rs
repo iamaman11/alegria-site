@@ -30,9 +30,63 @@ fn valid_source_exclusions(keys: &[String]) -> bool {
     let mut seen = BTreeSet::new();
     keys.len() <= MAX_SOURCE_EXCLUSIONS
         && keys.iter().all(|key| {
-            uuid::Uuid::parse_str(key).is_ok_and(|id| id.to_string() == *key)
-                && seen.insert(key)
+            uuid::Uuid::parse_str(key).is_ok_and(|id| id.to_string() == *key) && seen.insert(key)
         })
+}
+
+/// Exact section and content identity obtained from the source catalog.
+/// An index observation is not an authoritative catalog or freshness claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedSourceSectionV1 {
+    pub source: FactSourceV1,
+    pub text_hash: String,
+}
+
+fn valid_index_inspection(sections: &[ExpectedSourceSectionV1]) -> bool {
+    let mut seen = BTreeSet::new();
+    sections.len() <= MAX_EMBEDDING_ITEMS
+        && sections.iter().all(|section| {
+            section.source.reference_valid()
+                && section.text_hash.len() == 64
+                && section
+                    .text_hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && seen.insert(source_key(&section.source))
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIndexSectionObservationV1 {
+    pub expected: ExpectedSourceSectionV1,
+    /// Exact physical point count with the activation marker.
+    pub active_points: u64,
+    /// Exact physical point count without the activation marker.
+    pub inactive_points: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIndexObservationV1 {
+    /// Physical points in the scoped profile, before query exclusions.
+    /// Counts include independently addressed copies of a logical section.
+    pub active_points: u64,
+    /// Only explicitly requested source sections, never the entire corpus.
+    pub sections: Vec<SourceIndexSectionObservationV1>,
+}
+
+impl SourceIndexObservationV1 {
+    fn valid(&self) -> bool {
+        valid_index_inspection(
+            &self
+                .sections
+                .iter()
+                .map(|section| section.expected.clone())
+                .collect::<Vec<_>>(),
+        )
+    }
 }
 
 /// Ordered contiguous sections of one immutable source snapshot.
@@ -207,11 +261,17 @@ pub struct SourceVectorSearchPolicyV1 {
     /// Logical hit keys to omit, including all their physical copies.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Optional bounded inspection of exact expected saved sections.
+    #[serde(default)]
+    pub inspect: Vec<ExpectedSourceSectionV1>,
 }
 
 impl SourceVectorSearchPolicyV1 {
     pub fn validate(&self) -> Result<(), EmbeddingFailureV1> {
-        if !(1..=MAX_SOURCE_HITS).contains(&self.limit) || !valid_source_exclusions(&self.exclude) {
+        if !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+            || !valid_source_exclusions(&self.exclude)
+            || !valid_index_inspection(&self.inspect)
+        {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
         if let SourceVectorSearchModeV1::Hybrid { text, prefetch } = &self.mode {
@@ -262,6 +322,9 @@ pub struct SourceTextSearchV1 {
     /// Logical hit keys to omit, including all their physical copies.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Optional bounded inspection of exact expected saved sections.
+    #[serde(default)]
+    pub inspect: Vec<ExpectedSourceSectionV1>,
 }
 
 impl SourceTextSearchV1 {
@@ -276,6 +339,7 @@ impl SourceTextSearchV1 {
             || self.text.len() > 16 * 1024
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
             || !valid_source_exclusions(&self.exclude)
+            || !valid_index_inspection(&self.inspect)
         {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
@@ -339,6 +403,9 @@ pub struct SourceDiscoveryV1 {
     /// Logical hit keys to omit, including all their physical copies.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Optional bounded inspection of exact expected saved sections.
+    #[serde(default)]
+    pub inspect: Vec<ExpectedSourceSectionV1>,
 }
 
 impl SourceDiscoveryV1 {
@@ -364,6 +431,7 @@ impl SourceDiscoveryV1 {
             || self.pairs.len() > MAX_DISCOVERY_PAIRS
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
             || !valid_source_exclusions(&self.exclude)
+            || !valid_index_inspection(&self.inspect)
         {
             return Err(Failure::InvalidCorpus);
         }
@@ -410,6 +478,7 @@ impl SourceDiscoveryV1 {
     pub fn query_hash(&self) -> Result<String, EmbeddingFailureV1> {
         let mut query = self.clone();
         query.exclude.clear();
+        query.inspect.clear();
         let bytes = serde_json::to_vec(&query).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
         Ok(blake3::hash(&bytes).to_hex().to_string())
     }
@@ -517,6 +586,8 @@ pub struct SourceSearchCandidatesV1 {
     pub limit: u16,
     /// Exclusions applied to this bounded request, not a coverage claim.
     pub exclude: Vec<String>,
+    /// Native count observations, not a transactionally consistent snapshot.
+    pub index_observation: Option<SourceIndexObservationV1>,
     /// Ranked candidates, not authoritative evidence or a complete corpus.
     pub hits: Vec<SourceVectorHitV1>,
 }
@@ -546,6 +617,10 @@ impl SourceSearchCandidatesV1 {
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
             || self.hits.len() > usize::from(self.limit)
             || !valid_source_exclusions(&self.exclude)
+            || self
+                .index_observation
+                .as_ref()
+                .is_some_and(|observation| !observation.valid())
             || !digest(&self.query_hash)
             || match (&self.query, self.score_kind) {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
@@ -634,6 +709,8 @@ pub struct ReviewedSourceSearchV1 {
     pub candidate_count: usize,
     pub accepted_count: usize,
     pub continuation: SourceSearchContinuationV1,
+    /// Original non-authoritative Qdrant counts, not revalidated by PostgreSQL.
+    pub index_observation: Option<SourceIndexObservationV1>,
     /// Original candidate ordering retained. Excluded entries are diagnostic
     /// locators, not evidence. Review never claims index coverage or refill.
     pub assessments: Vec<SourceSearchAssessmentV1>,
@@ -824,6 +901,7 @@ impl SourceSearchCandidatesV1 {
                 .filter(|item| item.exclusion.is_none())
                 .count(),
             continuation: self.continuation(),
+            index_observation: self.index_observation.clone(),
             assessments,
         })
     }
@@ -1062,6 +1140,7 @@ mod tests {
             freshness: SourceSearchFreshnessV1::CurrentLatest,
             limit: 1,
             exclude: Vec::new(),
+            index_observation: None,
             hits: vec![SourceVectorHitV1 {
                 identity,
                 score: 0.5,
@@ -1069,6 +1148,15 @@ mod tests {
             }],
         };
         assert!(candidates.validate("tenant").is_ok());
+        let expected = ExpectedSourceSectionV1 {
+            source: candidates.hits[0].identity.source.clone().unwrap(),
+            text_hash: candidates.hits[0].identity.text_hash.clone(),
+        };
+        assert!(valid_index_inspection(std::slice::from_ref(&expected)));
+        assert!(!valid_index_inspection(&[expected.clone(), expected.clone()]));
+        let mut bad_hash = expected;
+        bad_hash.text_hash = "invalid".into();
+        assert!(!valid_index_inspection(&[bad_hash]));
         let SourceSearchContinuationV1::Retry { exclude } = candidates.continuation() else {
             panic!("expected continuation");
         };
@@ -1091,7 +1179,9 @@ mod tests {
             bounded.continuation(),
             SourceSearchContinuationV1::ExclusionBudgetReached
         );
-        bounded.exclude.push(uuid::Uuid::from_u128(1000).to_string());
+        bounded
+            .exclude
+            .push(uuid::Uuid::from_u128(1000).to_string());
         assert!(bounded.validate("tenant").is_err());
         let mut bad = candidates.clone();
         bad.query.as_mut().unwrap().context = None;

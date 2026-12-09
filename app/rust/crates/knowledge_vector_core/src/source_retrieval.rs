@@ -10,7 +10,8 @@ use truth_domain::vector_embedding_contract::{
     EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, SourceDiscoveryV1, SourceSearchCandidatesV1,
+    exact_source_read, source_point_id, ExpectedSourceSectionV1, SourceDiscoveryV1,
+    SourceIndexObservationV1, SourceIndexSectionObservationV1, SourceSearchCandidatesV1,
     SourceTextSearchV1, SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
     SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
@@ -171,6 +172,56 @@ fn parse_hit(
     })
 }
 
+/// Count only the selected source profile and exact expected section hashes.
+/// No counts are taken on the usual nonempty search path unless requested.
+async fn observe_index(
+    client: &Qdrant,
+    collection: &str,
+    scope: &KnowledgeScopeV1,
+    profile: EmbeddingProfileV1,
+    expected: &[ExpectedSourceSectionV1],
+    empty: bool,
+) -> Result<Option<SourceIndexObservationV1>> {
+    if !empty && expected.is_empty() {
+        return Ok(None);
+    }
+    let mut base = partition(scope, profile);
+    base.remove("source_indexed");
+    let base = Filter::must(
+        base.into_iter()
+            .map(|(key, value)| Condition::matches(key, value))
+            .collect::<Vec<_>>(),
+    );
+    let marker = Condition::matches("source_indexed", "true".to_owned());
+    let mut active = base.clone();
+    active.must.push(marker.clone());
+    let active_points = vector_qdrant::count_filtered_points(client, collection, active).await?;
+    let mut sections = Vec::with_capacity(expected.len());
+    for item in expected {
+        let mut exact = base.clone();
+        exact.must.extend([
+            Condition::matches("source_key", item.source.source_key.clone()),
+            Condition::matches("snapshot_ref", item.source.snapshot_ref.clone()),
+            Condition::matches("section_id", item.source.section_id.clone()),
+            Condition::matches("text_hash", item.text_hash.clone()),
+        ]);
+        let mut active = exact.clone();
+        active.must.push(marker.clone());
+        exact.must_not.push(marker.clone());
+        let active_points = vector_qdrant::count_filtered_points(client, collection, active).await?;
+        let inactive_points = vector_qdrant::count_filtered_points(client, collection, exact).await?;
+        sections.push(SourceIndexSectionObservationV1 {
+            expected: item.clone(),
+            active_points,
+            inactive_points,
+        });
+    }
+    Ok(Some(SourceIndexObservationV1 {
+        active_points,
+        sections,
+    }))
+}
+
 fn exclude_hits(filter: &mut Filter, keys: &[String]) {
     filter.must_not.extend(
         keys.iter()
@@ -256,6 +307,15 @@ pub async fn search_source_vectors(
         freshness: query.policy.freshness,
         limit: query.policy.limit,
         exclude: query.policy.exclude.clone(),
+        index_observation: observe_index(
+            client,
+            collection,
+            &query.query.scope,
+            query.query.profile,
+            &query.policy.inspect,
+            hits.is_empty(),
+        )
+        .await?,
         hits,
     };
     result.validate(tenant)?;
@@ -312,6 +372,15 @@ pub async fn search_source_text(
         freshness: request.freshness,
         limit: request.limit,
         exclude: request.exclude.clone(),
+        index_observation: observe_index(
+            client,
+            &collection,
+            &request.scope,
+            request.profile,
+            &request.inspect,
+            hits.is_empty(),
+        )
+        .await?,
         hits,
     };
     result.validate(tenant)?;
@@ -400,6 +469,15 @@ pub async fn discover_source_vectors(
         freshness: request.freshness,
         limit: request.limit,
         exclude: request.exclude.clone(),
+        index_observation: observe_index(
+            client,
+            &collection,
+            &request.target.scope,
+            profile,
+            &request.inspect,
+            hits.is_empty(),
+        )
+        .await?,
         hits,
     };
     result.validate(tenant)?;

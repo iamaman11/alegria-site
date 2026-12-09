@@ -617,10 +617,22 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     persist_embedding_result(&client,&query_request,&query,&query_origin,"tenant").await.unwrap();
     let search=SourceVectorSearchV1 {
         query:read_embedding_reference(&client,&query_reference,"tenant").await.unwrap(),
-        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![]},
+        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![]},
     };
     let collection=source_vector_collection(request.profile);
-    assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
+    let before=search_source_vectors(&client,&collection,&search,"tenant").await.unwrap();
+    assert!(before.hits.is_empty());
+    assert_eq!(before.index_observation.unwrap().active_points,0);
+    let mut inspect=search.clone();
+    use truth_domain::vector_sources::ExpectedSourceSectionV1;
+    inspect.policy.inspect=vec![
+        ExpectedSourceSectionV1 {source:source.clone(),text_hash:set.items[0].identity.text_hash.clone()},
+        ExpectedSourceSectionV1 {source:truth_domain::operations::FactSourceV1 {section_id:"missing".into(),..source.clone()},text_hash:set.items[0].identity.text_hash.clone()},
+    ];
+    let before=search_source_vectors(&client,&collection,&inspect,"tenant").await.unwrap().index_observation.unwrap();
+    assert_eq!(before.sections[0].active_points,0);
+    assert_eq!(before.sections[0].inactive_points,1);
+    assert_eq!(before.sections[1].active_points+before.sections[1].inactive_points,0);
     assert!(index_source_vectors(&client,&reference,"tenant").await.is_err());
     publish_source_texts(&client,&request,&reference,"tenant").await.unwrap();
     assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
@@ -634,8 +646,19 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.hits[0].score,1.0);
     assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
     found.validate("tenant").unwrap();
+    assert!(found.index_observation.is_none());
+    let after=search_source_vectors(&client,&collection,&inspect,"tenant").await.unwrap().index_observation.unwrap();
+    assert_eq!(after.active_points,1);
+    assert_eq!(after.sections[0].active_points,1);
+    assert_eq!(after.sections[0].inactive_points,0);
+    assert_eq!(after.sections[1].active_points+after.sections[1].inactive_points,0);
+    let mut foreign=inspect.clone();foreign.query.scope.topic_key="foreign".into();
+    let foreign=search_source_vectors(&client,&collection,&foreign,"tenant").await.unwrap().index_observation.unwrap();
+    assert_eq!(foreign.active_points,0);
+    assert!(foreign.sections.iter().all(|s|s.active_points==0 && s.inactive_points==0));
+    eprintln!("CI_SOURCE_INDEX_OBSERVATION=PASS missing inactive active foreign_scope");
     let mut lexical=truth_domain::vector_sources::SourceTextSearchV1 {
-        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
+        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
     };
     let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
     assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);
@@ -696,7 +719,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(!next.policy.exclude.contains(&second.hits[0].identity.key));
     let lexical_next=truth_domain::vector_sources::SourceTextSearchV1 {
         scope:scope.clone(),profile:request.profile,text:"table".into(),limit:10,
-        freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:next.policy.exclude.clone(),
+        freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:next.policy.exclude.clone(),inspect:vec![],
     };
     let second=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical_next,"tenant").await.unwrap();
     assert_eq!(second.hits.len(),1);
@@ -706,7 +729,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
         pairs:vec![DiscoveryPairV1 {
             positive:DiscoveryExampleV1 {reference_index:0,key:"fragment".into()},
             negative:DiscoveryExampleV1 {reference_index:1,key:"negative".into()},
-        }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],
+        }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
     };
     let discovered=knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.unwrap();
     assert_eq!(discovered.score_kind,SourceVectorScoreKindV1::Discovery);
