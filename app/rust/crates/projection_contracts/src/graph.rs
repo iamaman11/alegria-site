@@ -901,6 +901,38 @@ mod tests {
     }
 
     #[test]
+    fn revision_impact_preserves_paths_and_declares_truncation() {
+        let (full, query) = fixture();
+        let selection = GraphImpactSelectionV1 {
+            changed: query.changed,
+            max_hops: 16,
+            max_nodes: 100,
+            max_edges: 100,
+        };
+        let request = GraphRevisionImpactQueryV1 {
+            projection: full.projection.clone(),
+            selection: selection.clone(),
+        };
+        let snapshot = select_neighborhood(&full, &request.neighborhood(), "tenant").unwrap();
+        let result = GraphRevisionImpactResultV1::from_snapshot(snapshot, selection, "tenant")
+            .unwrap();
+        assert!(result.complete_for_dependencies);
+        assert_eq!(result.analysis.confirmed_in_snapshot.len(), 3);
+        assert_eq!(result.analysis.possible_in_snapshot.len(), 1);
+        assert!(result.validate("tenant").is_ok());
+        let mut forged = result.clone();
+        forged.analysis.confirmed_in_snapshot.clear();
+        assert!(forged.validate("tenant").is_err());
+        let mut bounded = request;
+        bounded.selection.max_hops = 1;
+        let snapshot = select_neighborhood(&full, &bounded.neighborhood(), "tenant").unwrap();
+        let result =
+            GraphRevisionImpactResultV1::from_snapshot(snapshot, bounded.selection, "tenant")
+                .unwrap();
+        assert!(!result.complete_for_dependencies);
+    }
+
+    #[test]
     fn streaming_body_digest_preserves_canonical_identity() {
         let (snapshot, _) = fixture();
         for (nodes, edges) in [
@@ -1337,6 +1369,116 @@ impl GraphSimilarityResultV1 {
     }
 }
 
+/// G06: follow every incoming dependency kind, never advisory links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphImpactSelectionV1 {
+    pub changed: GraphNodeIdV1,
+    pub max_hops: u8,
+    pub max_nodes: u16,
+    pub max_edges: u16,
+}
+
+impl GraphImpactSelectionV1 {
+    pub fn neighborhood(&self) -> GraphNeighborhoodSelectionV1 {
+        GraphNeighborhoodSelectionV1 {
+            root: self.changed.clone(),
+            direction: GraphDirectionV1::Incoming,
+            relations: [
+                GraphRelationV1::DependsOn,
+                GraphRelationV1::DerivedFrom,
+                GraphRelationV1::Cites,
+                GraphRelationV1::UsesMedia,
+                GraphRelationV1::UsesTemplate,
+                GraphRelationV1::TranslationOf,
+            ]
+            .into(),
+            max_hops: self.max_hops,
+            max_nodes: self.max_nodes,
+            max_edges: self.max_edges,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), GraphFailureV1> {
+        self.neighborhood().validate()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphRevisionImpactQueryV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphImpactSelectionV1,
+}
+
+impl GraphRevisionImpactQueryV1 {
+    pub fn neighborhood(&self) -> GraphNeighborhoodQueryV1 {
+        GraphNeighborhoodQueryV1 {
+            projection: self.projection.clone(),
+            selection: self.selection.neighborhood(),
+        }
+    }
+
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        self.neighborhood().validate(tenant)
+    }
+}
+
+/// Self-contained evidence. Ordinals in the analysis refer exclusively
+/// to the included snapshot, not Neo4j IDs or a mutable graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphRevisionImpactResultV1 {
+    pub selection: GraphImpactSelectionV1,
+    pub snapshot: GraphSnapshotV1,
+    pub analysis: GraphImpactV1,
+    /// Complete incoming dependency closure of this exact corpus, not
+    /// proof of current factual eligibility or of the whole site's state.
+    pub complete_for_dependencies: bool,
+}
+
+impl GraphRevisionImpactResultV1 {
+    pub fn from_snapshot(
+        snapshot: GraphSnapshotV1,
+        selection: GraphImpactSelectionV1,
+        tenant: &str,
+    ) -> Result<Self, GraphFailureV1> {
+        selection.validate()?;
+        let complete_for_dependencies = match &snapshot.coverage {
+            GraphCoverageV1::BoundedNeighborhood {
+                selection: actual,
+                depth_boundary,
+                budget_boundary,
+            } if actual == &selection.neighborhood() => !depth_boundary && !budget_boundary,
+            _ => return Err(GraphFailureV1::ProjectionIncomplete),
+        };
+        let analysis = analyze_impact(
+            &snapshot,
+            &GraphImpactQueryV1 {
+                changed: selection.changed.clone(),
+            },
+            tenant,
+        )?;
+        let result = Self {
+            selection,
+            snapshot,
+            analysis,
+            complete_for_dependencies,
+        };
+        if wire_len(&result)? > GRAPH_ARTIFACT_BYTES {
+            return Err(GraphFailureV1::ResultTooLarge);
+        }
+        Ok(result)
+    }
+
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        if Self::from_snapshot(self.snapshot.clone(), self.selection.clone(), tenant)? != *self {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        Ok(())
+    }
+}
+
 /// Native graph operations, with provider-independent, exact typed ports.
 /// These declarations are not yet installed owner routes.
 pub struct MaterializeGraphProjection;
@@ -1484,6 +1626,40 @@ impl Operation for AnalyzeGraphSimilarity {
                 "selection".into(),
                 operation_protocol::ArtifactSchema {
                     id: "graph.similarity_selection".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
+    }
+}
+
+pub struct AnalyzeGraphImpact;
+
+impl Operation for AnalyzeGraphImpact {
+    type Input = GraphRevisionImpactQueryV1;
+    type Output = GraphRevisionImpactResultV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = graph_effect_contract(
+            "graph.impact.analyze",
+            "graph.revision",
+            "graph.impact_result",
+            "neo4j.graph.impact.analyze",
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                "projection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.revision".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                "selection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.impact_selection".into(),
                     revision: 1,
                 },
             ),

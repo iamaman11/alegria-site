@@ -198,6 +198,8 @@ BEGIN
         v_effect:='neo4j.graph.communities.analyze';v_schema:='graph.community_selection';
       WHEN 'graph.similarity.analyze' THEN
         v_effect:='neo4j.graph.similarity.analyze';v_schema:='graph.similarity_selection';
+      WHEN 'graph.impact.analyze' THEN
+        v_effect:='neo4j.graph.impact.analyze';v_schema:='graph.impact_selection';
       ELSE RAISE EXCEPTION 'Graph selected operation denied' USING ERRCODE='AV001';
     END CASE;
     IF v_tenant IS NULL OR p_run IS NULL OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
@@ -307,6 +309,17 @@ BEGIN
 END;
 $;
 REVOKE ALL ON FUNCTION pipeline.authorize_graph_similarity_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.authorize_graph_impact_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $
+BEGIN
+    PERFORM pipeline.authorize_graph_selected_revision_v1(
+        p_run,p_parent_run,p_parent,p_instance,p_revision,p_selection,'graph.impact.analyze');
+END;
+$;
+REVOKE ALL ON FUNCTION pipeline.authorize_graph_impact_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.authorize_graph_materialize_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)

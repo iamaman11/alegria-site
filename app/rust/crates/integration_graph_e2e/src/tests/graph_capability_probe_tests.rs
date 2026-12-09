@@ -151,8 +151,8 @@ async fn graph_capability_probe_binds_context_key() {
         .await
         .unwrap();
     eprintln!("CI_GRAPH_STAGE4_PROVIDER=PASS neo4j_2026_10_2 gds_2026_10_2 cypher25_acyclic scoped_projection pagerank wcc node_similarity");
-    verify_site_revision(&graph).await;
-    verify_large_neighborhood(&graph).await;
+    Box::pin(verify_site_revision(&graph)).await;
+    Box::pin(verify_large_neighborhood(&graph)).await;
 }
 
 async fn verify_site_revision(graph: &graph_neo4j::Graph) {
@@ -205,13 +205,13 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     }
     .seal("tenant")
     .unwrap();
-    assert!(site_graph::read_revision(graph, &full.projection, "tenant")
+    assert!(Box::pin(site_graph::read_revision(graph, &full.projection, "tenant"))
         .await
         .is_err());
-    site_graph::materialize(graph, &full, "tenant").await.unwrap();
-    site_graph::materialize(graph, &full, "tenant").await.unwrap();
+    Box::pin(site_graph::materialize(graph, &full, "tenant")).await.unwrap();
+    Box::pin(site_graph::materialize(graph, &full, "tenant")).await.unwrap();
     assert_eq!(
-        site_graph::read_revision(graph, &full.projection, "tenant")
+        Box::pin(site_graph::read_revision(graph, &full.projection, "tenant"))
             .await
             .unwrap(),
         full
@@ -219,7 +219,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     let mut foreign = full.clone();
     foreign.projection.scope.site_key = "furniture".into();
     let foreign = foreign.seal("tenant").unwrap();
-    site_graph::materialize(graph, &foreign, "tenant")
+    Box::pin(site_graph::materialize(graph, &foreign, "tenant"))
         .await
         .unwrap();
     let rank_request = GraphPageRankQueryV1 {
@@ -232,7 +232,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
             max_iterations: 20,
         },
     };
-    let rank = site_graph::page_rank(graph, &rank_request, "tenant")
+    let rank = Box::pin(site_graph::page_rank(graph, &rank_request, "tenant"))
         .await
         .unwrap();
     assert_eq!(rank.scored_nodes, 3);
@@ -242,16 +242,16 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     assert!(rank.estimated_algorithm_bytes_max <= GRAPH_ANALYTICS_MEMORY_BYTES);
     let mut limited = rank_request.clone();
     limited.selection.top_k = 1;
-    let top = site_graph::page_rank(graph, &limited, "tenant")
+    let top = Box::pin(site_graph::page_rank(graph, &limited, "tenant"))
         .await
         .unwrap();
     assert_eq!(top.top, rank.top[..1]);
-    assert!(site_graph::page_rank(graph, &rank_request, "foreign")
+    assert!(Box::pin(site_graph::page_rank(graph, &rank_request, "foreign"))
         .await
         .is_err());
     let mut unrelated = rank_request.clone();
     unrelated.selection.relations = BTreeSet::from([GraphRelationV1::LinksTo]);
-    let no_links = site_graph::page_rank(graph, &unrelated, "tenant")
+    let no_links = Box::pin(site_graph::page_rank(graph, &unrelated, "tenant"))
         .await
         .unwrap();
     assert_eq!(no_links.selected_edges, 0);
@@ -271,7 +271,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
                 include_candidates: false,
             },
         };
-        let communities = site_graph::communities(graph, &community_request, "tenant")
+        let communities = Box::pin(site_graph::communities(graph, &community_request, "tenant"))
             .await
             .unwrap();
         assert_eq!(communities.selected_edges, 1);
@@ -279,7 +279,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         assert!(communities.groups.iter().any(|group| {
             group.len() == 2 && group.contains(&page.id) && group.contains(&source.id)
         }));
-        assert!(site_graph::communities(graph, &community_request, "foreign")
+        assert!(Box::pin(site_graph::communities(graph, &community_request, "foreign"))
             .await
             .is_err());
         let mut forged = communities;
@@ -302,7 +302,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     similarity_graph.projection.content_hash =
         GraphSnapshotV1::body_hash(&similarity_graph.nodes, &similarity_graph.edges).unwrap();
     let similarity_graph = similarity_graph.seal("tenant").unwrap();
-    site_graph::materialize(graph, &similarity_graph, "tenant")
+    Box::pin(site_graph::materialize(graph, &similarity_graph, "tenant"))
         .await
         .unwrap();
     for metric in [
@@ -322,7 +322,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
                 top_n: 10,
             },
         };
-        let result = site_graph::node_similarity(graph, &similarity_request, "tenant")
+        let result = Box::pin(site_graph::node_similarity(graph, &similarity_request, "tenant"))
             .await
             .unwrap();
         assert_eq!(result.selected_edges, 2);
@@ -333,12 +333,12 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
             (pair.source == page.id && pair.target == second.id)
                 || (pair.source == second.id && pair.target == page.id)
         }));
-        assert!(site_graph::node_similarity(graph, &similarity_request, "foreign")
+        assert!(Box::pin(site_graph::node_similarity(graph, &similarity_request, "foreign"))
             .await
             .is_err());
         let mut no_edges = similarity_request.clone();
         no_edges.selection.relations = BTreeSet::from([GraphRelationV1::LinksTo]);
-        assert!(site_graph::node_similarity(graph, &no_edges, "tenant")
+        assert!(Box::pin(site_graph::node_similarity(graph, &no_edges, "tenant"))
             .await
             .unwrap()
             .pairs
@@ -357,7 +357,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
             max_edges: 10,
         },
     };
-    let actual = site_graph::neighborhood(graph, &request, "tenant")
+    let actual = Box::pin(site_graph::neighborhood(graph, &request, "tenant"))
         .await
         .unwrap();
     assert_eq!(
@@ -366,6 +366,36 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     );
     assert_eq!(actual.nodes.len(), 2);
     assert_eq!(actual.edges.len(), 1);
+    let impact_request = GraphRevisionImpactQueryV1 {
+        projection: full.projection.clone(),
+        selection: GraphImpactSelectionV1 {
+            changed: source.id.clone(),
+            max_hops: 2,
+            max_nodes: 10,
+            max_edges: 10,
+        },
+    };
+    let impact = Box::pin(site_graph::impact(graph, &impact_request, "tenant"))
+        .await
+        .unwrap();
+    assert!(impact.complete_for_dependencies);
+    assert_eq!(impact.analysis.confirmed_in_snapshot.len(), 1);
+    let path = &impact.analysis.confirmed_in_snapshot[0];
+    assert_eq!(path.affected, page.id);
+    assert_eq!(path.edge_ordinals.len(), 1);
+    assert_eq!(impact.snapshot.edges[path.edge_ordinals[0]].from, page.id);
+    assert!(impact.validate("tenant").is_ok());
+    let mut bounded_impact = impact_request.clone();
+    bounded_impact.selection.max_nodes = 1;
+    let bounded = Box::pin(site_graph::impact(graph, &bounded_impact, "tenant"))
+        .await
+        .unwrap();
+    assert!(!bounded.complete_for_dependencies);
+    assert!(Box::pin(site_graph::impact(graph, &impact_request, "foreign"))
+        .await
+        .is_err());
+    eprintln!("CI_SITE_GRAPH_IMPACT=PASS native_dependency_paths evidence bounded_coverage foreign_scope");
+
     for direction in [
         GraphDirectionV1::Incoming,
         GraphDirectionV1::Outgoing,
@@ -376,14 +406,14 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
             selected.selection.direction = direction;
             selected.selection.max_nodes = max_nodes;
             assert_eq!(
-                site_graph::neighborhood(graph, &selected, "tenant")
+                Box::pin(site_graph::neighborhood(graph, &selected, "tenant"))
                     .await
                     .unwrap(),
                 select_neighborhood(&full, &selected, "tenant").unwrap()
             );
         }
     }
-    assert!(site_graph::neighborhood(graph, &request, "foreign")
+    assert!(Box::pin(site_graph::neighborhood(graph, &request, "foreign"))
         .await
         .is_err());
     let mut changed = full.clone();
@@ -391,7 +421,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     changed.projection.content_hash =
         GraphSnapshotV1::body_hash(&changed.nodes, &changed.edges).unwrap();
     let changed = changed.seal("tenant").unwrap();
-    assert!(site_graph::materialize(graph, &changed, "tenant").await.is_err());
+    assert!(Box::pin(site_graph::materialize(graph, &changed, "tenant")).await.is_err());
     let key = full.projection.physical_key().unwrap();
     let foreign_key = foreign.projection.physical_key().unwrap();
     graph
@@ -406,10 +436,10 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    assert!(site_graph::read_revision(graph, &full.projection, "tenant")
+    assert!(Box::pin(site_graph::read_revision(graph, &full.projection, "tenant"))
         .await
         .is_err());
-    assert!(site_graph::read_revision(graph, &foreign.projection, "tenant")
+    assert!(Box::pin(site_graph::read_revision(graph, &foreign.projection, "tenant"))
         .await
         .is_err());
     graph
@@ -419,7 +449,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         .await
         .unwrap();
     assert_eq!(
-        site_graph::read_revision(graph, &full.projection, "tenant").await.unwrap(),
+        Box::pin(site_graph::read_revision(graph, &full.projection, "tenant")).await.unwrap(),
         full
     );
     graph
@@ -431,7 +461,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    assert!(site_graph::read_revision(graph, &full.projection, "tenant")
+    assert!(Box::pin(site_graph::read_revision(graph, &full.projection, "tenant"))
         .await
         .is_err());
     // Tamper a separate complete revision so the missing-edge test
@@ -448,17 +478,17 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    assert!(site_graph::read_revision(graph, &foreign.projection, "tenant")
+    assert!(Box::pin(site_graph::read_revision(graph, &foreign.projection, "tenant"))
         .await
         .is_err());
     let mut damaged_rank = rank_request.clone();
     damaged_rank.projection = foreign.projection.clone();
-    assert!(site_graph::page_rank(graph, &damaged_rank, "tenant")
+    assert!(Box::pin(site_graph::page_rank(graph, &damaged_rank, "tenant"))
         .await
         .is_err());
     let mut damaged = request.clone();
     damaged.projection = foreign.projection.clone();
-    assert!(site_graph::neighborhood(graph, &damaged, "tenant")
+    assert!(Box::pin(site_graph::neighborhood(graph, &damaged, "tenant"))
         .await
         .is_err());
     eprintln!("CI_SITE_GRAPH_REVISION=PASS native_nodes native_edges exact_manifest immutable_reuse cross_site isolated_node tamper_denied missing_edge cross_scope_edge neighborhood");
@@ -545,7 +575,7 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    assert!(site_graph::read_revision(graph, &projection, "tenant")
+    assert!(Box::pin(site_graph::read_revision(graph, &projection, "tenant"))
         .await
         .is_err());
     let request = GraphNeighborhoodQueryV1 {
@@ -563,7 +593,7 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
             max_edges: 10,
         },
     };
-    let result = site_graph::neighborhood(graph, &request, "tenant")
+    let result = Box::pin(site_graph::neighborhood(graph, &request, "tenant"))
         .await
         .unwrap();
     assert_eq!(result.nodes.len(), 1);
@@ -589,7 +619,7 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    assert!(site_graph::neighborhood(graph, &request, "tenant")
+    assert!(Box::pin(site_graph::neighborhood(graph, &request, "tenant"))
         .await
         .is_err());
     eprintln!("CI_SITE_GRAPH_STREAM=PASS 2048_nodes beyond_transport_budget bounded_neighborhood off_neighborhood_tamper");

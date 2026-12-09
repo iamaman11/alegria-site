@@ -202,3 +202,16 @@ in-memory projection. No durable relationship or truth is written. Physical
 provider tests cover two pages sharing a neighbor, foreign scope and empty edge
 selection; native owner tests cover both binding modes. Installed acceptance,
 resource measurements and crash cleanup remain open.
+
+## 13. Native dependency impact (G06)
+
+G06 independently consumes the exact graph revision and a typed changed node
+with explicit traversal bounds. It reuses G02's native verified incoming
+neighborhood and the existing deterministic shortest-path algorithm. Confirmed
+and possible-in-snapshot paths remain distinct even on cycles. The complete
+result includes the evidence snapshot; edge ordinals are directly resolvable.
+The completeness flag applies only to dependency closure of that exact corpus;
+no authoritative freshness or cross-corpus inference is implied. Result overflow
+is a typed failure, not silent truncation. No GDS algorithm or new orchestrator
+is needed for this exact dependency task. Native and owner tests are present;
+physical acceptance and authoritative full-site corpus remain open.

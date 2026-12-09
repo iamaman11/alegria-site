@@ -9,8 +9,9 @@ use projection_contracts::graph::{
     GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1,
     GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
     GraphPageRankNodeV1, GraphPageRankQueryV1, GraphPageRankResultV1, GraphRelationV1,
-    GraphRevisionV1, GraphSimilarityPairV1, GraphSimilarityQueryV1, GraphSimilarityResultV1,
-    GraphSnapshotV1, GRAPH_ANALYTICS_MEMORY_BYTES, GRAPH_ARTIFACT_BYTES,
+    GraphRevisionImpactQueryV1, GraphRevisionImpactResultV1, GraphRevisionV1,
+    GraphSimilarityPairV1, GraphSimilarityQueryV1, GraphSimilarityResultV1, GraphSnapshotV1,
+    GRAPH_ANALYTICS_MEMORY_BYTES, GRAPH_ARTIFACT_BYTES,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -598,6 +599,25 @@ pub async fn neighborhood(
         snapshot_hash: String::new(),
     }
     .seal(tenant)?)
+}
+
+/// Exact incoming dependency closure, with the original snapshot as evidence.
+pub async fn impact(
+    graph: &Graph,
+    request: &GraphRevisionImpactQueryV1,
+    tenant: &str,
+) -> Result<GraphRevisionImpactResultV1> {
+    request.validate(tenant)?;
+    let snapshot = neighborhood(graph, &request.neighborhood(), tenant).await?;
+    ensure!(
+        snapshot.projection == request.projection,
+        GraphFailureV1::ProjectionIncomplete
+    );
+    Ok(GraphRevisionImpactResultV1::from_snapshot(
+        snapshot,
+        request.selection.clone(),
+        tenant,
+    )?)
 }
 
 /// Compute native GDS PageRank; never writes scores or changes durable truth.

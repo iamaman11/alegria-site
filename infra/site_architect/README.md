@@ -1042,3 +1042,13 @@ not an exhaustive matrix or semantic document similarity. The graph login needs
 EXECUTE on `pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea)`;
 its History login must not have it. Installed topic policy must permit the
 `neo4j.graph.similarity.analyze` effect. No new queue or caller approval.
+
+`graph.impact.analyze@1` uses the same revision port and an explicit changed
+business identity plus hop/node/edge bounds. It follows all incoming dependency
+kinds, returns confirmed and possible shortest paths separately, and includes
+the exact evidence snapshot whose edge ordinals explain every path. A bounded
+result is never asserted complete when the dependency closure crosses a boundary.
+This describes the exact revision and corpus, not current site-wide impact.
+The graph login requires EXECUTE on
+`pipeline.authorize_graph_impact_v1(uuid,text,bytea,text,bytea,bytea)` and the
+installed topic policy must permit `neo4j.graph.impact.analyze`. No new user grant.

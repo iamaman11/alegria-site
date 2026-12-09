@@ -184,6 +184,9 @@ NATIVE_OWNER_V7_JSON_BOUNDARIES = frozenset({
     # consume bounded typed artifacts and independently attest History.
     # No JSON interpretation in graph_neo4j or projection_contracts is added.
     "app/rust/services/temporal_graph_owner/src/main.rs",
+    # Exact SQL receipt readback adapter: deserialize stored canonical
+    # GraphSnapshotV1 and validate its identity before returning it.
+    "app/rust/crates/postgres_store/src/knowledge_graph.rs",
     # Qdrant contract adapter validates typed bytes received exclusively from
     # the Temporal Child Produced binding; no arbitrary domain JSON entrypoint.
     "app/rust/crates/qdrant_contracts/src/qdrant_produced_vector_v1.rs",
