@@ -331,10 +331,30 @@ pub struct GraphSnapshotV1 {
     pub snapshot_hash: String,
 }
 
+/// Budget for one transported graph artifact, not for the stored site.
+pub const GRAPH_ARTIFACT_BYTES: usize = DAG_MAX_RESULT_BYTES / 4;
+
+fn wire_len<T: Serialize>(value: &T) -> Result<usize, GraphFailureV1> {
+    let bytes = serde_json::to_vec(value).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+    Ok(bytes.len())
+}
+
+impl GraphNodeV1 {
+    pub fn wire_len(&self) -> Result<usize, GraphFailureV1> {
+        wire_len(self)
+    }
+}
+
+impl GraphEdgeV1 {
+    pub fn wire_len(&self) -> Result<usize, GraphFailureV1> {
+        wire_len(self)
+    }
+}
+
 fn hash<T: Serialize>(value: &T) -> Result<String, GraphFailureV1> {
     let bytes = serde_json::to_vec(value).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
     // Bound a transported artifact, not the physical graph or algorithm.
-    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+    if bytes.len() > GRAPH_ARTIFACT_BYTES {
         return Err(GraphFailureV1::ResultTooLarge);
     }
     Ok(owner_content_hash(&bytes))

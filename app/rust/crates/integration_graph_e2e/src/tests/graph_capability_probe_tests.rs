@@ -203,7 +203,9 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     }
     .seal("tenant")
     .unwrap();
-    assert!(site_graph::read_revision(graph, &full.projection, "tenant").await.is_err());
+    assert!(site_graph::read_revision(graph, &full.projection, "tenant")
+        .await
+        .is_err());
     site_graph::materialize(graph, &full, "tenant").await.unwrap();
     site_graph::materialize(graph, &full, "tenant").await.unwrap();
     assert_eq!(
@@ -229,11 +231,18 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
             max_edges: 10,
         },
     };
-    let actual = site_graph::neighborhood(graph, &request, "tenant").await.unwrap();
-    assert_eq!(actual, select_neighborhood(&full, &request, "tenant").unwrap());
+    let actual = site_graph::neighborhood(graph, &request, "tenant")
+        .await
+        .unwrap();
+    assert_eq!(
+        actual,
+        select_neighborhood(&full, &request, "tenant").unwrap()
+    );
     assert_eq!(actual.nodes.len(), 2);
     assert_eq!(actual.edges.len(), 1);
-    assert!(site_graph::neighborhood(graph, &request, "foreign").await.is_err());
+    assert!(site_graph::neighborhood(graph, &request, "foreign")
+        .await
+        .is_err());
     let mut changed = full.clone();
     changed.nodes[0].origin.content_hash = "b".repeat(64);
     changed.projection.content_hash =
@@ -241,6 +250,50 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     let changed = changed.seal("tenant").unwrap();
     assert!(site_graph::materialize(graph, &changed, "tenant").await.is_err());
     let key = full.projection.physical_key().unwrap();
+    let foreign_key = foreign.projection.physical_key().unwrap();
+    graph
+        .run(
+            graph_neo4j::query(
+                "MATCH (a:SiteGraphNode {revision_key:$key,ordinal:0}), \
+                 (b:SiteGraphNode {revision_key:$foreign,ordinal:0}) \
+                 CREATE (a)-[:SITE_GRAPH_EDGE {uid:'invalid-cross-scope',revision_key:$foreign}]->(b)",
+            )
+            .param("key", key.clone())
+            .param("foreign", foreign_key),
+        )
+        .await
+        .unwrap();
+    assert!(site_graph::read_revision(graph, &full.projection, "tenant")
+        .await
+        .is_err());
+    assert!(site_graph::read_revision(graph, &foreign.projection, "tenant")
+        .await
+        .is_err());
+    graph
+        .run(graph_neo4j::query(
+            "MATCH ()-[e:SITE_GRAPH_EDGE {uid:'invalid-cross-scope'}]->() DELETE e",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        site_graph::read_revision(graph, &full.projection, "tenant").await.unwrap(),
+        full
+    );
+    graph
+        .run(
+            graph_neo4j::query(
+                "MATCH ()-[e:SITE_GRAPH_EDGE {revision_key:$key,ordinal:0}]->() DELETE e",
+            )
+            .param("key", key.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(site_graph::read_revision(graph, &full.projection, "tenant")
+        .await
+        .is_err());
+    // Tamper a separate complete revision so the missing-edge test
+    // cannot mask the independent content-hash failure.
+    let key = foreign.projection.physical_key().unwrap();
     graph
         .run(
             graph_neo4j::query(
@@ -252,12 +305,8 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    assert!(site_graph::neighborhood(graph, &request, "tenant").await.is_err());
-    assert_eq!(
-        site_graph::read_revision(graph, &foreign.projection, "tenant")
-            .await
-            .unwrap(),
-        foreign
-    );
-    eprintln!("CI_SITE_GRAPH_REVISION=PASS native_nodes native_edges exact_manifest immutable_reuse cross_site isolated_node tamper_denied neighborhood");
+    assert!(site_graph::read_revision(graph, &foreign.projection, "tenant")
+        .await
+        .is_err());
+    eprintln!("CI_SITE_GRAPH_REVISION=PASS native_nodes native_edges exact_manifest immutable_reuse cross_site isolated_node tamper_denied missing_edge cross_scope_edge neighborhood");
 }

@@ -7,7 +7,7 @@ use neo4rs::{query, Graph, Row};
 use projection_contracts::graph::{
     select_neighborhood, GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1,
     GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
-    GraphRelationV1, GraphRevisionV1, GraphSnapshotV1,
+    GraphRelationV1, GraphRevisionV1, GraphSnapshotV1, GRAPH_ARTIFACT_BYTES,
 };
 use std::collections::BTreeMap;
 
@@ -95,11 +95,7 @@ fn origin(row: &Row) -> Result<GraphOriginV1> {
 
 /// Atomically create a new physical revision. A repeated exact request
 /// only verifies existing bytes, while a changed same revision is refused.
-pub async fn materialize(
-    graph: &Graph,
-    full: &GraphSnapshotV1,
-    tenant: &str,
-) -> Result<()> {
+pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) -> Result<()> {
     full.validate(tenant)?;
     ensure!(
         full.coverage == GraphCoverageV1::WholeRevision,
@@ -221,6 +217,7 @@ pub async fn read_revision(
         )
         .await?;
     let mut nodes = Vec::new();
+    let mut wire_bytes = 0_usize;
     while let Some(row) = rows.next().await? {
         ensure!(
             ordinal(&row, "ordinal")? == nodes.len()
@@ -228,14 +225,24 @@ pub async fn read_revision(
                 && (nodes.len() as u64) < expected.node_count,
             GraphFailureV1::ProjectionIncomplete
         );
-        nodes.push(GraphNodeV1 {
+        let node = GraphNodeV1 {
             id: GraphNodeIdV1 {
                 kind: GraphNodeKindV1::from_wire(&row.get::<String>("kind")?)?,
                 key: row.get("key")?,
                 revision: row.get("revision")?,
             },
             origin: origin(&row)?,
-        });
+        };
+        ensure!(
+            node.id.valid() && node.origin.valid(),
+            GraphFailureV1::InvalidSnapshot
+        );
+        wire_bytes = wire_bytes.saturating_add(node.wire_len()?);
+        ensure!(
+            wire_bytes <= GRAPH_ARTIFACT_BYTES,
+            GraphFailureV1::ResultTooLarge
+        );
+        nodes.push(node);
     }
     ensure!(
         nodes.len() as u64 == expected.node_count,
@@ -249,6 +256,7 @@ pub async fn read_revision(
                  RETURN e.uid AS uid,e.ordinal AS ordinal,e.revision_key AS revision_key, \
                  a.uid AS from_uid,a.ordinal AS from_ordinal,a.revision_key AS from_revision, \
                  b.uid AS to_uid,b.ordinal AS to_ordinal,b.revision_key AS to_revision, \
+                 a:SiteGraphNode AS from_label,b:SiteGraphNode AS to_label, \
                  e.relation AS relation,e.evidence AS evidence,e.origin_owner AS owner, \
                  e.origin_key AS artifact,e.origin_revision AS origin_revision, \
                  e.origin_hash AS origin_hash ORDER BY ordinal",
@@ -267,11 +275,13 @@ pub async fn read_revision(
                 && row.get::<String>("revision_key")? == key
                 && row.get::<String>("from_revision")? == key
                 && row.get::<String>("to_revision")? == key
+                && row.get::<bool>("from_label")?
+                && row.get::<bool>("to_label")?
                 && row.get::<String>("from_uid")? == uid(&key, from)
                 && row.get::<String>("to_uid")? == uid(&key, to),
             GraphFailureV1::ProjectionIncomplete
         );
-        edges.push(GraphEdgeV1 {
+        let edge = GraphEdgeV1 {
             from: nodes
                 .get(from)
                 .context("missing physical edge source")?
@@ -285,7 +295,14 @@ pub async fn read_revision(
             relation: GraphRelationV1::from_wire(&row.get::<String>("relation")?)?,
             evidence: GraphEvidenceV1::from_wire(&row.get::<String>("evidence")?)?,
             origin: origin(&row)?,
-        });
+        };
+        ensure!(edge.origin.valid(), GraphFailureV1::InvalidSnapshot);
+        wire_bytes = wire_bytes.saturating_add(edge.wire_len()?);
+        ensure!(
+            wire_bytes <= GRAPH_ARTIFACT_BYTES,
+            GraphFailureV1::ResultTooLarge
+        );
+        edges.push(edge);
     }
     // Seal validates exact manifest counts, canonical order and body digest.
     // The input manifest must be independently authoritative.
