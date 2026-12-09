@@ -33,6 +33,11 @@ use crate::vector_embedding_contract::{
     ComputeEmbeddings, EmbeddingFailureV1, EmbeddingReferenceV1, EmbeddingRequestV1,
     EmbeddingSetV1, ReadEmbeddingResult,
 };
+use crate::vector_multimodal::{
+    ComputeMultimodal, MultimodalMatchesV1, MultimodalReferenceV1, MultimodalRequestV1,
+    MultimodalSearchInputV1, MultimodalSearchPolicyV1, MultimodalSetV1, ReadMultimodal,
+    SearchMultimodal,
+};
 use crate::vector_rerank::{RerankDocuments, RerankFailureV1, RerankRequestV1, RerankResultV1};
 use crate::vector_similarity::{
     AnalyzeSourceMatrix, SimilarityPolicyV1, SourceMatrixReportV1, SourceMatrixRequestV1,
@@ -229,6 +234,157 @@ pub fn embedding_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSch
         )?,
     }
     .seal(&contract)
+}
+
+/// Multimodal contracts use the same Rust-derived Schema V3 path. Export
+/// only after the actual native worker is installed with its SQL authority.
+fn multimodal_schema<O>() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+where
+    O: Operation,
+    O::Input: JsonSchema,
+    O::Output: JsonSchema,
+{
+    let contract = O::contract();
+    let input = PortId::from("input");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([(
+            input.clone(),
+            descriptor::<O::Input>(&contract.inputs[&input], false)?,
+        )]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<O::Output>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<EmbeddingFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.embedding_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn multimodal_compute_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+{
+    multimodal_schema::<ComputeMultimodal>()
+}
+
+pub fn multimodal_read_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    multimodal_schema::<ReadMultimodal>()
+}
+
+pub fn multimodal_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+{
+    let contract = SearchMultimodal::contract();
+    let query = PortId::from("query");
+    let policy = PortId::from("policy");
+    let output = PortId::from("output");
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                query.clone(),
+                descriptor::<MultimodalReferenceV1>(&contract.inputs[&query], false)?,
+            ),
+            (
+                policy.clone(),
+                descriptor::<MultimodalSearchPolicyV1>(&contract.inputs[&policy], false)?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            output.clone(),
+            descriptor::<MultimodalMatchesV1>(&contract.outputs[&output], true)?,
+        )]),
+        failure: descriptor::<EmbeddingFailureV1>(
+            &ArtifactSchema {
+                id: "knowledge.embedding_failure".into(),
+                revision: 1,
+            },
+            true,
+        )?,
+    }
+    .seal(&contract)
+}
+
+pub fn decode_multimodal_request(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<MultimodalRequestV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES / 2 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    let request: MultimodalRequestV1 =
+        decode_unique_input(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    request.request_digest(tenant)?;
+    Ok(request)
+}
+
+pub fn decode_multimodal_reference(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<MultimodalReferenceV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES / 2 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    let reference: MultimodalReferenceV1 =
+        decode_unique_input(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    reference.validate(tenant)?;
+    Ok(reference)
+}
+
+pub fn decode_multimodal_search_policy(
+    bytes: &[u8],
+) -> Result<MultimodalSearchPolicyV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES / 2 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    let policy: MultimodalSearchPolicyV1 =
+        decode_unique_input(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    policy.validate()?;
+    Ok(policy)
+}
+
+fn encode_multimodal_artifact<T: Serialize>(value: &T) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    let bytes = serde_json::to_vec(value).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
+pub fn encode_multimodal_reference(
+    value: &MultimodalReferenceV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    value.validate(tenant)?;
+    encode_multimodal_artifact(value)
+}
+
+pub fn encode_multimodal_set(
+    value: &MultimodalSetV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    value.validate(tenant)?;
+    encode_multimodal_artifact(value)
+}
+
+pub fn encode_multimodal_matches(
+    value: &MultimodalMatchesV1,
+    input: &MultimodalSearchInputV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    value.validate_for(input, tenant)?;
+    encode_multimodal_artifact(value)
 }
 
 pub fn decode_embedding_request(

@@ -3,7 +3,7 @@
 //! the physical bytes. No HTTP, filesystem, database or Start authority.
 use std::collections::BTreeSet;
 
-use operation_protocol::{Operation, OperationContract};
+use operation_protocol::{IdempotencyPolicy, Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -483,6 +483,160 @@ impl Operation for ComputeMultimodal {
     }
 }
 
+/// Explicit, independently readable coordinates. Ordinary search consumes a
+/// reference instead, so users never need to materialize vectors to search.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultimodalSetV1 {
+    pub reference: MultimodalReferenceV1,
+    pub vectors: Vec<Vec<f32>>,
+}
+
+impl MultimodalSetV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        self.reference.verify_vectors(&self.vectors, tenant)
+    }
+}
+
+/// Public search policy describes the desired materials, not Qdrant batches.
+/// The native owner resolves the confirmed document corpus in the same scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultimodalSearchPolicyV1 {
+    pub selection: MultimodalSelectionV1,
+    pub limit: u32,
+}
+
+impl MultimodalSearchPolicyV1 {
+    pub fn validate(&self) -> Result<(), Failure> {
+        if !(1..=32).contains(&self.limit) {
+            return Err(Failure::InvalidCorpus);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultimodalSearchInputV1 {
+    pub query: MultimodalReferenceV1,
+    pub policy: MultimodalSearchPolicyV1,
+}
+
+impl MultimodalSearchInputV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        self.query.validate(tenant)?;
+        self.policy.validate()?;
+        if self.query.profile.mode != EmbeddingModeV1::Query || self.query.items.len() != 1 {
+            return Err(Failure::InvalidProfile);
+        }
+        Ok(())
+    }
+}
+
+/// A completed scan reports coverage. The owner must not return success on a
+/// partial scan, unavailable document receipt or unchecked Qdrant result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultimodalMatchesV1 {
+    pub query: MultimodalReferenceV1,
+    pub policy: MultimodalSearchPolicyV1,
+    pub checked_documents: u64,
+    pub checked_items: u64,
+    pub matching_items: u64,
+    pub hits: Vec<MultimodalHitV1>,
+}
+
+impl MultimodalMatchesV1 {
+    pub fn validate_for(
+        &self,
+        input: &MultimodalSearchInputV1,
+        tenant: &str,
+    ) -> Result<(), Failure> {
+        input.validate(tenant)?;
+        if self.query != input.query
+            || self.policy != input.policy
+            || self.checked_documents > self.checked_items
+            || self.checked_items
+                > self
+                    .checked_documents
+                    .saturating_mul(MAX_EMBEDDING_ITEMS as u64)
+            || self.matching_items > self.checked_items
+            || self.hits.len() as u64 != self.matching_items.min(u64::from(self.policy.limit))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut seen = BTreeSet::new();
+        for hit in &self.hits {
+            if !digest_valid(&hit.origin)
+                || hit.origin == self.query.origin
+                || !digest_valid(&hit.result_sha256)
+                || hit.ordinal >= MAX_EMBEDDING_ITEMS
+                || !hit.dot_score.is_finite()
+                || !self.policy.selection.includes(&hit.identity)
+                || !seen.insert((&hit.origin, hit.ordinal))
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+        }
+        if self.hits.windows(2).any(|pair| {
+            pair[0]
+                .dot_score
+                .total_cmp(&pair[1].dot_score)
+                .reverse()
+                .then_with(|| pair[0].origin.cmp(&pair[1].origin))
+                .then_with(|| pair[0].ordinal.cmp(&pair[1].ordinal))
+                .is_gt()
+        }) {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct ReadMultimodal;
+
+impl Operation for ReadMultimodal {
+    type Input = MultimodalReferenceV1;
+    type Output = MultimodalSetV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.multimodal.read",
+            "knowledge_vector",
+            &[("input", "knowledge.multimodal_reference")],
+            ("output", "knowledge.multimodal_set"),
+            Some("qdrant.knowledge.multimodal.read"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
+pub struct SearchMultimodal;
+
+impl Operation for SearchMultimodal {
+    type Input = MultimodalSearchInputV1;
+    type Output = MultimodalMatchesV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.multimodal.search",
+            "knowledge_vector",
+            &[
+                ("query", "knowledge.multimodal_reference"),
+                ("policy", "knowledge.multimodal_search_policy"),
+            ],
+            ("output", "knowledge.multimodal_matches"),
+            Some("qdrant.knowledge.multimodal.search"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +735,57 @@ mod tests {
         let repeated = request.items[0].content[1].clone();
         request.items[0].content.push(repeated);
         assert_eq!(request.identities("tenant"), Err(Failure::BudgetExceeded));
+    }
+
+    #[test]
+    fn search_contract_uses_reference_and_subject_policy() {
+        let compute = ComputeMultimodal::contract();
+        let read = ReadMultimodal::contract();
+        let search = SearchMultimodal::contract();
+        let output = operation_protocol::PortId::from("output");
+        assert_eq!(
+            compute.outputs[&output],
+            read.inputs[&operation_protocol::PortId::from("input")]
+        );
+        assert_eq!(
+            compute.outputs[&output],
+            search.inputs[&operation_protocol::PortId::from("query")]
+        );
+        let mut request = request();
+        request.profile.mode = EmbeddingModeV1::Query;
+        let mut vector = vec![0.0; 1024];
+        vector[0] = 1.0;
+        let reference = MultimodalReferenceV1::from_result(
+            &request,
+            &"b".repeat(64),
+            &[vector],
+            MultimodalUsageV1 {
+                text_tokens: 4,
+                image_pixels: 560,
+                video_pixels: 0,
+                total_tokens: 5,
+            },
+            "tenant",
+        )
+        .unwrap();
+        let input = MultimodalSearchInputV1 {
+            query: reference.clone(),
+            policy: MultimodalSearchPolicyV1 {
+                selection: MultimodalSelectionV1::Image,
+                limit: 3,
+            },
+        };
+        let mut matches = MultimodalMatchesV1 {
+            query: reference,
+            policy: input.policy.clone(),
+            checked_documents: 0,
+            checked_items: 0,
+            matching_items: 0,
+            hits: Vec::new(),
+        };
+        matches.validate_for(&input, "tenant").unwrap();
+        matches.matching_items = 1;
+        assert!(matches.validate_for(&input, "tenant").is_err());
     }
 
     #[test]
