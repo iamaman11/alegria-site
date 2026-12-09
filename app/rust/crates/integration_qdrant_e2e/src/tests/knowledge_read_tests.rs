@@ -662,8 +662,10 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(foreign.active_points,0);
     assert!(foreign.sections.iter().all(|s|s.active_points==0 && s.inactive_points==0));
     eprintln!("CI_SOURCE_INDEX_OBSERVATION=PASS missing inactive active foreign_scope");
+    use truth_domain::vector_sources::SourceTextSelectionV1;
     let mut lexical=truth_domain::vector_sources::SourceTextSearchV1 {
-        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
+        scope:scope.clone(),profile:request.profile,selection:SourceTextSelectionV1::Lexical {text:"oak".into(),limit:10,exclude:vec![]},
+        freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,inspect:vec![],
     };
     let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
     assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);
@@ -673,10 +675,26 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(lexical_found.hits[0].identity.source.as_ref(),Some(&source));
     assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"foreign").await.is_err());
     lexical.inspect=inspect.policy.inspect.clone();
-    lexical.text="absentterm".into();
+    lexical.selection=SourceTextSelectionV1::Lexical {text:"absentterm".into(),limit:10,exclude:vec![]};
     let empty=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
     assert!(empty.hits.is_empty());
     assert_eq!(empty.index_observation.unwrap().sections,after.sections);
+    lexical.selection=SourceTextSelectionV1::InspectIndex;
+    let report=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
+    assert_eq!(report.score_kind,SourceVectorScoreKindV1::IndexInspection);
+    assert_eq!(report.limit,0);
+    assert!(report.hits.is_empty());
+    assert_eq!(report.index_observation.unwrap().sections,after.sections);
+    let mut absent=lexical.clone();absent.profile.dimension=EmbeddingDimensionV1::D2048;
+    let absent_collection=source_vector_collection(absent.profile);
+    assert!(!client.collection_exists(&absent_collection).await.unwrap());
+    let absent_result=knowledge_vector_core::source_retrieval::search_source_text(&client,&absent,"tenant").await.unwrap();
+    let observation=absent_result.index_observation.unwrap();
+    assert!(!observation.collection_present);
+    assert_eq!(observation.active_points,0);
+    assert!(observation.sections.iter().all(|s|s.active_points==0 && s.inactive_points==0));
+    assert!(!client.collection_exists(&absent_collection).await.unwrap());
+    eprintln!("CI_SOURCE_INDEX_INSPECT_ONLY=PASS no_query no_collection_creation absent_collection");
     lexical.profile.mode=EmbeddingModeV1::Query;
     assert!(lexical.validate("tenant").is_err());
     let mut hybrid=search.clone();
@@ -728,8 +746,8 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(second.hits.len(),1);
     assert!(!next.policy.exclude.contains(&second.hits[0].identity.key));
     let lexical_next=truth_domain::vector_sources::SourceTextSearchV1 {
-        scope:scope.clone(),profile:request.profile,text:"table".into(),limit:10,
-        freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:next.policy.exclude.clone(),inspect:vec![],
+        scope:scope.clone(),profile:request.profile,selection:SourceTextSelectionV1::Lexical {text:"table".into(),limit:10,exclude:next.policy.exclude.clone()},
+        freshness:SourceSearchFreshnessV1::CurrentLatest,inspect:vec![],
     };
     let second=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical_next,"tenant").await.unwrap();
     assert_eq!(second.hits.len(),1);

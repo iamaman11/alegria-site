@@ -1523,7 +1523,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
 
         // A lexical search is independently admitted without an embedding
         // reference, provider credential, paid ledger row or request grant.
-        use truth_domain::vector_sources::{SearchSourceText,SourceTextSearchV1};
+        use truth_domain::vector_sources::{SearchSourceText,SourceTextSearchV1,SourceTextSelectionV1};
         let lexical_contract=SearchSourceText::contract();
         let entry=exported["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&lexical_contract).unwrap()).unwrap();
@@ -1533,7 +1533,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             scope:schema_scope.clone(),profile:EmbeddingProfileV1 {
                 model:EmbeddingModelV1::Voyage4,dimension:EmbeddingDimensionV1::D256,
                 mode:EmbeddingModeV1::Document,
-            },text:"warranty".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
+            },selection:SourceTextSelectionV1::Lexical {text:"warranty".into(),limit:10,exclude:vec![]},
+            freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,inspect:vec![],
         };
         let input=serde_json::to_vec(&lexical).unwrap();
         let run=Uuid::new_v4();
@@ -1549,7 +1550,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
             .bind(run).bind(topic.context_key()).bind("ci-native-principal")
             .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
-        let mut changed=lexical.clone();changed.text="different".into();
+        let mut changed=lexical.clone();changed.selection=SourceTextSelectionV1::InspectIndex;
         assert!(authorize(serde_json::to_vec(&changed).unwrap()).execute(&vector_owner_pg).await.is_err());
         changed=lexical.clone();changed.scope.tenant_id="foreign".into();
         assert!(authorize(serde_json::to_vec(&changed).unwrap()).execute(&vector_owner_pg).await.is_err());
@@ -2372,7 +2373,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 active_points,inactive_points,
             }
         };
-        let inspection=SourceIndexObservationV1 {active_points:1,sections:vec![
+        let inspection=SourceIndexObservationV1 {collection_present:true,active_points:1,sections:vec![
             observation(exact.source.clone(),&exact.text,0,1),
             observation(other.source.clone(),&other.text,0,0),
             observation(current_review.hits[3].identity.source.clone().unwrap(),&exact.text,1,0),

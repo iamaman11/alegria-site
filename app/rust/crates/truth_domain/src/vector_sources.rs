@@ -63,6 +63,8 @@ pub struct SourceIndexSectionObservationV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceIndexObservationV1 {
+    /// False only when Qdrant explicitly confirms the collection is absent.
+    pub collection_present: bool,
     /// Physical points in the scoped profile, before query exclusions.
     /// Counts include independently addressed copies of a logical section.
     pub active_points: u64,
@@ -72,13 +74,19 @@ pub struct SourceIndexObservationV1 {
 
 impl SourceIndexObservationV1 {
     fn valid(&self) -> bool {
-        valid_index_inspection(
-            &self
-                .sections
-                .iter()
-                .map(|section| section.expected.clone())
-                .collect::<Vec<_>>(),
-        )
+        (self.collection_present
+            || (self.active_points == 0
+                && self
+                    .sections
+                    .iter()
+                    .all(|item| item.active_points == 0 && item.inactive_points == 0)))
+            && valid_index_inspection(
+                &self
+                    .sections
+                    .iter()
+                    .map(|section| section.expected.clone())
+                    .collect::<Vec<_>>(),
+            )
     }
 }
 
@@ -243,6 +251,7 @@ pub enum SourceVectorScoreKindV1 {
     ReciprocalRankFusion,
     LexicalBm25,
     Discovery,
+    IndexInspection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -301,23 +310,48 @@ impl SourceVectorSearchPolicyV1 {
     }
 }
 
-/// Lexical retrieval of an installed source projection. No query embedding,
-/// model inference, provider credential or paid-call budget is required.
-/// The document profile selects the existing corpus, not an inference model.
+/// Non-paid reads of a derived source projection. A pure inspection
+/// neither ranks text nor requires a query embedding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceTextSelectionV1 {
+    Lexical {
+        text: String,
+        limit: u16,
+        #[serde(default)]
+        exclude: Vec<String>,
+    },
+    InspectIndex,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceTextSearchV1 {
     pub scope: KnowledgeScopeV1,
     pub profile: EmbeddingProfileV1,
-    pub text: String,
-    pub limit: u16,
+    pub selection: SourceTextSelectionV1,
     pub freshness: SourceSearchFreshnessV1,
-    /// Logical hit keys to omit, including all their physical copies.
-    #[serde(default)]
-    pub exclude: Vec<String>,
-    /// Optional bounded inspection of exact expected saved sections.
     #[serde(default)]
     pub inspect: Vec<ExpectedSourceSectionV1>,
+}
+
+fn inspection_hash<'a>(
+    sections: impl IntoIterator<Item = &'a ExpectedSourceSectionV1>,
+) -> String {
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"source-index-inspection-v1");
+    for section in sections {
+        for part in [
+            &section.source.source_key,
+            &section.source.snapshot_ref,
+            &section.source.section_id,
+            &section.text_hash,
+        ] {
+            digest.update(&(part.len() as u64).to_le_bytes());
+            digest.update(part.as_bytes());
+        }
+    }
+    digest.finalize().to_hex().to_string()
 }
 
 impl SourceTextSearchV1 {
@@ -328,19 +362,30 @@ impl SourceTextSearchV1 {
         if self.profile.mode != EmbeddingModeV1::Document {
             return Err(EmbeddingFailureV1::InvalidProfile);
         }
-        if self.text.trim().is_empty()
-            || self.text.len() > 16 * 1024
-            || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
-            || !valid_source_exclusions(&self.exclude)
-            || !valid_index_inspection(&self.inspect)
-        {
+        if !valid_index_inspection(&self.inspect) {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
-        Ok(())
+        match &self.selection {
+            SourceTextSelectionV1::Lexical {
+                text,
+                limit,
+                exclude,
+            } if !text.trim().is_empty()
+                && text.len() <= 16 * 1024
+                && (1..=MAX_SOURCE_HITS).contains(limit)
+                && valid_source_exclusions(exclude) => Ok(()),
+            SourceTextSelectionV1::InspectIndex => Ok(()),
+            _ => Err(EmbeddingFailureV1::InvalidCorpus),
+        }
     }
 
     pub fn query_hash(&self) -> String {
-        blake3::hash(self.text.as_bytes()).to_hex().to_string()
+        match &self.selection {
+            SourceTextSelectionV1::Lexical { text, .. } => {
+                blake3::hash(text.as_bytes()).to_hex().to_string()
+            }
+            SourceTextSelectionV1::InspectIndex => inspection_hash(&self.inspect),
+        }
     }
 }
 
@@ -607,7 +652,8 @@ impl SourceSearchCandidatesV1 {
         };
         if !self.scope.valid_for(tenant)
             || self.profile.mode != EmbeddingModeV1::Document
-            || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+            || (self.score_kind != SourceVectorScoreKindV1::IndexInspection
+                && !(1..=MAX_SOURCE_HITS).contains(&self.limit))
             || self.hits.len() > usize::from(self.limit)
             || !valid_source_exclusions(&self.exclude)
             || self
@@ -617,6 +663,14 @@ impl SourceSearchCandidatesV1 {
             || !digest(&self.query_hash)
             || match (&self.query, self.score_kind) {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
+                (None, SourceVectorScoreKindV1::IndexInspection) => {
+                    self.limit != 0
+                        || !self.exclude.is_empty()
+                        || self.index_observation.as_ref().is_none_or(|index| {
+                            inspection_hash(index.sections.iter().map(|item| &item.expected))
+                                != self.query_hash
+                        })
+                }
                 (Some(query), SourceVectorScoreKindV1::Discovery) => {
                     query.source.is_some() || !query.valid_for_profile(query_profile)
                 }
@@ -721,6 +775,7 @@ pub struct ReviewedIndexSectionV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewedSourceIndexV1 {
+    pub collection_present: bool,
     /// Earlier physical count, not a transactionally consistent corpus size.
     pub active_points: u64,
     pub sections: Vec<ReviewedIndexSectionV1>,
@@ -754,10 +809,14 @@ pub enum SourceSearchContinuationV1 {
     Retry { exclude: Vec<String> },
     NoNewCandidates,
     ExclusionBudgetReached,
+    NotApplicable,
 }
 
 impl SourceSearchCandidatesV1 {
     fn continuation(&self) -> SourceSearchContinuationV1 {
+        if self.score_kind == SourceVectorScoreKindV1::IndexInspection {
+            return SourceSearchContinuationV1::NotApplicable;
+        }
         if self.hits.is_empty() {
             return SourceSearchContinuationV1::NoNewCandidates;
         }
@@ -979,6 +1038,7 @@ impl SourceSearchCandidatesV1 {
                 });
             }
             Some(ReviewedSourceIndexV1 {
+                collection_present: index.collection_present,
                 active_points: index.active_points,
                 sections,
             })

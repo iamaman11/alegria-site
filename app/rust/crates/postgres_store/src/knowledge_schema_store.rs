@@ -34,8 +34,8 @@ use truth_domain::research_questions::{
 };
 use truth_domain::source_catalog::{
     ExpectedSourceSectionV1, SourceCatalogReadResultV1, SourceCatalogReadV1,
-    SourceCatalogSelectionV1,
-    SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1, SourceSnapshotSummaryV1,
+    SourceCatalogSelectionV1, SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1,
+    SourceSnapshotSummaryV1,
 };
 use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,

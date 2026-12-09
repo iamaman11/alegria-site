@@ -62,8 +62,12 @@ BEGIN
        OR coalesce(v_req#>>'{profile,model}','') NOT IN
            ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4','voyage-code-4')
        OR coalesce(v_req#>>'{profile,dimension}','') NOT IN ('256','512','1024','2048')
-       OR coalesce(octet_length(v_req->>'text'),0) NOT BETWEEN 1 AND 16384
-       OR coalesce(v_req->>'limit','') !~ '^([1-9]|[12][0-9]|3[012])$'
+       OR coalesce(v_req#>>'{selection,kind}','') NOT IN ('lexical','inspect_index')
+       OR (v_req#>>'{selection,kind}'='lexical' AND
+           (coalesce(octet_length(v_req#>>'{selection,text}'),0) NOT BETWEEN 1 AND 16384
+            OR coalesce(v_req#>>'{selection,limit}','') !~ '^([1-9]|[12][0-9]|3[012])$'))
+       OR (v_req#>>'{selection,kind}'='inspect_index' AND
+           v_req->'selection' IS DISTINCT FROM '{"kind":"inspect_index"}'::jsonb)
     THEN RAISE EXCEPTION 'Source text search profile denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,

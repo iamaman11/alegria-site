@@ -13,7 +13,7 @@ use truth_domain::vector_sources::{
     exact_source_read, source_point_id, ExpectedSourceSectionV1, SourceDiscoveryV1,
     SourceIndexObservationV1, SourceIndexSectionObservationV1, SourceSearchCandidatesV1,
     SourceTextSearchV1, SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
-    SourceVectorSearchModeV1, SourceVectorSearchV1,
+    SourceTextSelectionV1, SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, Filter, Qdrant};
@@ -88,6 +88,7 @@ fn parse_hit(
             && match score_kind {
                 SourceVectorScoreKindV1::DenseDot => (-1.0001..=1.0001).contains(&score),
                 SourceVectorScoreKindV1::Discovery => score.is_finite(),
+                SourceVectorScoreKindV1::IndexInspection => false,
                 SourceVectorScoreKindV1::ReciprocalRankFusion
                 | SourceVectorScoreKindV1::LexicalBm25 => {
                     score.is_finite() && score >= 0.0
@@ -165,6 +166,7 @@ fn parse_hit(
         score: match score_kind {
             SourceVectorScoreKindV1::DenseDot => score.clamp(-1.0, 1.0),
             SourceVectorScoreKindV1::Discovery => score,
+            SourceVectorScoreKindV1::IndexInspection => unreachable!("inspection has no hits"),
             SourceVectorScoreKindV1::ReciprocalRankFusion
             | SourceVectorScoreKindV1::LexicalBm25 => score,
         },
@@ -219,6 +221,7 @@ async fn observe_index(
         });
     }
     Ok(Some(SourceIndexObservationV1 {
+        collection_present: true,
         active_points,
         sections,
     }))
@@ -334,6 +337,63 @@ pub async fn search_source_text(
     use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};
     request.validate(tenant)?;
     let collection = truth_domain::vector_sources::source_vector_collection(request.profile);
+    if request.selection == SourceTextSelectionV1::InspectIndex {
+        let index_observation = if client.collection_exists(&collection).await? {
+            vector_qdrant::verify_dense_collection(
+                client,
+                &collection,
+                request.profile.dimension.size() as u64,
+                vector_qdrant::Distance::Dot,
+            )
+            .await?;
+            observe_index(
+                client,
+                &collection,
+                &request.scope,
+                request.profile,
+                &request.inspect,
+                true,
+            )
+            .await?
+        } else {
+            Some(SourceIndexObservationV1 {
+                collection_present: false,
+                active_points: 0,
+                sections: request
+                    .inspect
+                    .iter()
+                    .cloned()
+                    .map(|expected| SourceIndexSectionObservationV1 {
+                        expected,
+                        active_points: 0,
+                        inactive_points: 0,
+                    })
+                    .collect(),
+            })
+        };
+        let result = SourceSearchCandidatesV1 {
+            scope: request.scope.clone(),
+            profile: request.profile,
+            query: None,
+            query_hash: request.query_hash(),
+            score_kind: SourceVectorScoreKindV1::IndexInspection,
+            freshness: request.freshness,
+            limit: 0,
+            exclude: Vec::new(),
+            index_observation,
+            hits: Vec::new(),
+        };
+        result.validate(tenant)?;
+        return Ok(result);
+    }
+    let SourceTextSelectionV1::Lexical {
+        text,
+        limit,
+        exclude,
+    } = &request.selection
+    else {
+        unreachable!("validated text selection");
+    };
     vector_qdrant::verify_dense_collection(
         client,
         &collection,
@@ -347,14 +407,12 @@ pub async fn search_source_text(
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
-    exclude_hits(&mut filter, &request.exclude);
+    exclude_hits(&mut filter, exclude);
     let points = search_source_text_grouped(
         client,
         &collection,
-        SourceTextQuery::Lexical {
-            text: request.text.clone(),
-        },
-        u64::from(request.limit),
+        SourceTextQuery::Lexical { text: text.clone() },
+        u64::from(*limit),
         filter,
     )
     .await?;
@@ -362,7 +420,7 @@ pub async fn search_source_text(
         &request.scope,
         request.profile,
         SourceVectorScoreKindV1::LexicalBm25,
-        request.limit,
+        *limit,
         points,
     )?;
     let result = SourceSearchCandidatesV1 {
@@ -372,8 +430,8 @@ pub async fn search_source_text(
         query_hash: request.query_hash(),
         score_kind: SourceVectorScoreKindV1::LexicalBm25,
         freshness: request.freshness,
-        limit: request.limit,
-        exclude: request.exclude.clone(),
+        limit: *limit,
+        exclude: exclude.clone(),
         index_observation: observe_index(
             client,
             &collection,

@@ -152,6 +152,13 @@ pages (up to 16 per request) as the input for index inspection. The catalog
 is still the only authority; concurrent changes to the set of snapshots
 mean a multi-request walk is not one global snapshot.
 
+The existing non-paid source text read supports an explicit `inspect_index`
+selection instead of lexical search. No query text, query embedding, ranking,
+or continuation of ranked hits is required. A confirmed missing collection is
+reported explicitly with zero observed points; transport errors remain errors,
+and inspection never creates a collection. Use the same typed review to assess
+catalog eligibility for the selected sections.
+
 The provider-free peer-analysis core compares cosine similarity within one
 validated embedding profile, returns exact item identities and qualifying
 pairs, and groups by deterministic complete-link membership. It includes
