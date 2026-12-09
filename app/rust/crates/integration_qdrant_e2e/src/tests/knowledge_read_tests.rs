@@ -983,6 +983,31 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     search.documents.push(query_ref);
     assert!(mm::search_confirmed(&client, &search, "tenant").await.is_err());
     eprintln!("CI_MULTIMODAL_SEARCH=PASS text_to_image selected_receipt modality_filter query_exclusion");
+    use truth_domain::vector_multimodal::{MultimodalSearchInputV1,MultimodalSearchPolicyV1};
+    let input=MultimodalSearchInputV1 {
+        query:search.query.clone(),
+        policy:MultimodalSearchPolicyV1 {selection:MultimodalSelectionV1::Image,limit:1},
+    };
+    let mut corpus=vec![media_ref.clone(),excluded_ref.clone()];
+    corpus.sort_by(|a,b|a.origin.cmp(&b.origin));
+    let expected_key=corpus[0].items[0].key.clone();
+    let mut scan=mm::MultimodalCorpusSearch::start(&client,input.clone(),"tenant").await.unwrap();
+    for document in &corpus {
+        scan.push_batch(&client,vec![document.clone()],"tenant").await.unwrap();
+    }
+    let report=scan.finish("tenant").unwrap();
+    assert_eq!((report.checked_documents,report.checked_items,report.matching_items),(2,2,2));
+    assert_eq!(report.hits.len(),1);
+    assert_eq!(report.hits[0].identity.key,expected_key);
+    let mut scan=mm::MultimodalCorpusSearch::start(&client,input.clone(),"tenant").await.unwrap();
+    scan.push_batch(&client,vec![corpus[0].clone()],"tenant").await.unwrap();
+    assert!(scan.push_batch(&client,vec![corpus[0].clone()],"tenant").await.is_err());
+    assert!(scan.finish("tenant").is_err());
+    let empty=mm::MultimodalCorpusSearch::start(&client,input,"tenant").await.unwrap().finish("tenant").unwrap();
+    assert_eq!(empty.checked_documents,0);
+    assert!(empty.hits.is_empty());
+    eprintln!("CI_MULTIMODAL_CORPUS=PASS bounded_batches global_ties coverage duplicate_denied empty");
+
     let mut different = media_request.clone();
     different.items[0].content.reverse();
     assert!(mm::read_result(&client, &different, &media_ref, "tenant").await.is_err());

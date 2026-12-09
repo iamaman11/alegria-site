@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use anyhow::{ensure, Context, Result};
 use truth_domain::vector_embedding_contract::EmbeddingModeV1;
 use truth_domain::vector_multimodal::{
-    MultimodalHitV1, MultimodalReferenceV1, MultimodalRequestV1, MultimodalSearchV1,
+    MultimodalHitV1, MultimodalMatchesV1, MultimodalReferenceV1, MultimodalRequestV1,
+    MultimodalSearchInputV1, MultimodalSearchV1,
 };
 use vector_qdrant::{Condition, DenseEmbeddingPoint, Distance, Filter, Qdrant};
 
@@ -137,6 +138,15 @@ pub async fn search_confirmed(
         .await?
         .pop()
         .context("missing multimodal query vector")?;
+    search_batch(client, search, &query, tenant).await
+}
+
+async fn search_batch(
+    client: &Qdrant,
+    search: &MultimodalSearchV1,
+    query: &[f32],
+    tenant: &str,
+) -> Result<Vec<MultimodalHitV1>> {
     let mut candidates = BTreeMap::new();
     for document in &search.documents {
         let vectors = read_reference(client, document, tenant).await?;
@@ -179,10 +189,19 @@ pub async fn search_confirmed(
     filter
         .must
         .push(Condition::has_id(candidates.keys().cloned()));
-    let limit = (search.limit as usize).min(candidates.len());
-    let points =
-        vector_qdrant::search_dense(client, COLLECTION, query, limit as u64, Some(filter)).await?;
-    ensure!(points.len() == limit, "incomplete multimodal search");
+    // Request every candidate within the bounded batch. A top-k only
+    // request could omit equal-scoring points at the boundary, making
+    // stable global tie-breaking depend on the batch arrangement.
+    let count = candidates.len();
+    let points = vector_qdrant::search_dense(
+        client,
+        COLLECTION,
+        query.to_vec(),
+        count as u64,
+        Some(filter),
+    )
+    .await?;
+    ensure!(points.len() == count, "incomplete multimodal search");
     let mut hits = Vec::with_capacity(points.len());
     for point in points {
         let id = candidates
@@ -200,11 +219,127 @@ pub async fn search_confirmed(
         hit.dot_score = point.score;
         hits.push(hit);
     }
+    sort_hits(&mut hits);
+    hits.truncate(search.limit as usize);
+    Ok(hits)
+}
+
+fn sort_hits(hits: &mut [MultimodalHitV1]) {
     hits.sort_by(|a, b| {
         b.dot_score
             .total_cmp(&a.dot_score)
             .then_with(|| a.origin.cmp(&b.origin))
             .then_with(|| a.ordinal.cmp(&b.ordinal))
     });
-    Ok(hits)
+}
+
+/// Owner streams the confirmed SQL snapshot in ordered bounded batches.
+/// The accumulator keeps only the best hits, not all corpus vectors. A
+/// failed batch poisons the scan so it cannot produce a partial success.
+pub struct MultimodalCorpusSearch {
+    input: MultimodalSearchInputV1,
+    query: Vec<f32>,
+    last_origin: Option<String>,
+    result: MultimodalMatchesV1,
+    failed: bool,
+}
+
+impl MultimodalCorpusSearch {
+    pub async fn start(
+        client: &Qdrant,
+        input: MultimodalSearchInputV1,
+        tenant: &str,
+    ) -> Result<Self> {
+        input.validate(tenant)?;
+        let query = read_reference(client, &input.query, tenant)
+            .await?
+            .pop()
+            .context("missing multimodal query vector")?;
+        Ok(Self {
+            result: MultimodalMatchesV1 {
+                query: input.query.clone(),
+                policy: input.policy.clone(),
+                checked_documents: 0,
+                checked_items: 0,
+                matching_items: 0,
+                hits: Vec::new(),
+            },
+            input,
+            query,
+            last_origin: None,
+            failed: false,
+        })
+    }
+
+    pub async fn push_batch(
+        &mut self,
+        client: &Qdrant,
+        documents: Vec<MultimodalReferenceV1>,
+        tenant: &str,
+    ) -> Result<()> {
+        ensure!(!self.failed, "multimodal corpus scan already failed");
+        self.failed = true;
+        ensure!(!documents.is_empty(), "empty multimodal corpus batch");
+        let mut previous = self.last_origin.as_deref();
+        for document in &documents {
+            ensure!(
+                previous.is_none_or(|origin| origin < document.origin.as_str()),
+                "multimodal corpus order or duplicate receipt"
+            );
+            previous = Some(&document.origin);
+        }
+        let search = MultimodalSearchV1 {
+            query: self.input.query.clone(),
+            documents,
+            selection: self.input.policy.selection,
+            limit: self.input.policy.limit,
+        };
+        search.validate(tenant)?;
+        let hits = search_batch(client, &search, &self.query, tenant).await?;
+        let count = search.documents.len() as u64;
+        let items: u64 = search
+            .documents
+            .iter()
+            .map(|document| document.items.len() as u64)
+            .sum();
+        let matching = search
+            .documents
+            .iter()
+            .flat_map(|document| &document.items)
+            .filter(|item| search.selection.includes(item))
+            .count() as u64;
+        ensure!(
+            hits.len() as u64 == matching.min(u64::from(search.limit)),
+            "incomplete multimodal batch result"
+        );
+        self.result.checked_documents = self
+            .result
+            .checked_documents
+            .checked_add(count)
+            .context("multimodal document count overflow")?;
+        self.result.checked_items = self
+            .result
+            .checked_items
+            .checked_add(items)
+            .context("multimodal item count overflow")?;
+        self.result.matching_items = self
+            .result
+            .matching_items
+            .checked_add(matching)
+            .context("multimodal matching count overflow")?;
+        self.result.hits.extend(hits);
+        sort_hits(&mut self.result.hits);
+        self.result.hits.truncate(search.limit as usize);
+        self.last_origin = search.documents.last().map(|document| document.origin.clone());
+        self.failed = false;
+        Ok(())
+    }
+
+    /// The caller invokes finish only after exhausting the authorized SQL
+    /// stream successfully. No implicit success on a provider/SQL failure.
+    pub fn finish(self, tenant: &str) -> Result<MultimodalMatchesV1> {
+        ensure!(!self.failed, "multimodal corpus scan incomplete");
+        self.result.validate_for(&self.input, tenant)?;
+        Ok(self.result)
+    }
 }
