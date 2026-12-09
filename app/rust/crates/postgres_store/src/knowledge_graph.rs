@@ -900,9 +900,10 @@ struct SiteTopic {
 /// claim/template planning identities are namespaced, not guessed to be equal.
 fn merge_site_topic(site: &mut HistoryGraph, topic: HistoryGraph) -> Result<(), Failure> {
     let mut ids = BTreeMap::new();
+    let prefix = format!("{}|", topic.context);
     for mut node in topic.nodes.into_values() {
         let old = node.id.clone();
-        let scoped = node.origin.artifact_key.starts_with(&format!("{}|", topic.context));
+        let scoped = node.origin.artifact_key.starts_with(&prefix);
         if scoped
             && !matches!(
                 node.id.kind,
@@ -1574,6 +1575,103 @@ mod inventory_tests {
         }));
         source.published.as_mut().unwrap().media_files[0].content_hash = "invalid".into();
         assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err());
+    }
+
+    #[test]
+    fn site_graph_preserves_cross_topic_links_and_shared_resources() {
+        let scope = SiteGraphScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+        };
+        let build = |target_delivery: &str| {
+            let mut source = page("source");
+            let mut target = page("target");
+            let mut published = publication(
+                &source,
+                vec![PublishedTarget {
+                    page_node_key: "target".into(),
+                    revision_id: "target-r1".into(),
+                }],
+            );
+            published.inline_style_hashes.push("a".repeat(64));
+            source.published = Some(published);
+            source.planned_targets.push("target".into());
+            target.parent_key = Some("source".into());
+            let mut published = publication(&target, Vec::new());
+            published.inline_style_hashes.push("a".repeat(64));
+            published.delivery_key = target_delivery.into();
+            target.published = Some(published);
+            let topics = [("visa", source), ("documents", target)]
+                .into_iter()
+                .map(|(key, page)| {
+                    let topic = KnowledgeScopeV1 {
+                        tenant_id: scope.tenant_id.clone(),
+                        site_key: scope.site_key.clone(),
+                        topic_key: key.into(),
+                    };
+                    let mut builder = HistoryGraph::new(format!("topic|travel|{key}"));
+                    builder
+                        .add_node(
+                            GraphNodeKindV1::Knowledge,
+                            "same-local-claim".into(),
+                            "1".into(),
+                            "verified_knowledge",
+                            digest(&key).unwrap(),
+                        )
+                        .unwrap();
+                    (
+                        key.into(),
+                        SiteTopic {
+                            scope: topic,
+                            builder,
+                            pages: vec![page],
+                        },
+                    )
+                })
+                .collect();
+            assemble_site_graph(&scope, topics)
+        };
+        let graph = build(&"a".repeat(64)).unwrap();
+        assert_eq!(graph, build(&"a".repeat(64)).unwrap());
+        assert_eq!(graph.projection.corpus, GraphCorpusV1::SiteRevision);
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.id.kind == GraphNodeKindV1::Knowledge)
+                .count(),
+            2
+        );
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.id.kind == GraphNodeKindV1::Design)
+                .count(),
+            1
+        );
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to.kind == GraphNodeKindV1::Design)
+                .count(),
+            2
+        );
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from.key == "source"
+                && edge.to.key == "target"
+                && edge.relation == GraphRelationV1::LinksTo
+                && edge.evidence == GraphEvidenceV1::Confirmed
+                && edge.from.revision == "source-r1"
+                && edge.to.revision == "target-r1"
+        }));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from.key == "target"
+                && edge.to.key == "source"
+                && edge.relation == GraphRelationV1::RelatedTo
+        }));
+        assert!(build(&"f".repeat(64)).is_err());
     }
 
     #[test]

@@ -221,17 +221,7 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T, Failure>
 }
 
 fn validate_revision(revision: &GraphRevisionV1, tenant: &str) -> Result<(), Failure> {
-    revision.validate(tenant)?;
-    if !matches!(
-        revision.corpus,
-        GraphCorpusV1::TopicKnowledgeHistory { .. }
-            | GraphCorpusV1::TopicPageInventory { .. }
-            | GraphCorpusV1::TopicGraph { .. }
-            | GraphCorpusV1::SiteRevision
-    ) {
-        return Err(Failure::AdmissionDenied);
-    }
-    Ok(())
+    revision.validate(tenant)
 }
 
 fn decode_snapshot(bytes: &[u8], tenant: &str) -> Result<GraphSnapshotV1, Failure> {
