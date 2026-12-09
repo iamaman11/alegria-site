@@ -335,9 +335,7 @@ pub struct SourceTextSearchV1 {
     pub inspect: Vec<ExpectedSourceSectionV1>,
 }
 
-fn inspection_hash<'a>(
-    sections: impl IntoIterator<Item = &'a ExpectedSourceSectionV1>,
-) -> String {
+fn inspection_hash<'a>(sections: impl IntoIterator<Item = &'a ExpectedSourceSectionV1>) -> String {
     let mut digest = blake3::Hasher::new();
     digest.update(b"source-index-inspection-v1");
     for section in sections {
@@ -365,18 +363,23 @@ impl SourceTextSearchV1 {
         if !valid_index_inspection(&self.inspect) {
             return Err(EmbeddingFailureV1::InvalidCorpus);
         }
-        match &self.selection {
+        let valid = match &self.selection {
             SourceTextSelectionV1::Lexical {
                 text,
                 limit,
                 exclude,
-            } if !text.trim().is_empty()
-                && text.len() <= 16 * 1024
-                && (1..=MAX_SOURCE_HITS).contains(limit)
-                && valid_source_exclusions(exclude) => Ok(()),
-            SourceTextSelectionV1::InspectIndex => Ok(()),
-            _ => Err(EmbeddingFailureV1::InvalidCorpus),
+            } => {
+                !text.trim().is_empty()
+                    && text.len() <= 16 * 1024
+                    && (1..=MAX_SOURCE_HITS).contains(limit)
+                    && valid_source_exclusions(exclude)
+            }
+            SourceTextSelectionV1::InspectIndex => true,
+        };
+        if !valid {
+            return Err(EmbeddingFailureV1::InvalidCorpus);
         }
+        Ok(())
     }
 
     pub fn query_hash(&self) -> String {

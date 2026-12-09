@@ -12,8 +12,8 @@ use truth_domain::vector_embedding_contract::{
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, ExpectedSourceSectionV1, SourceDiscoveryV1,
     SourceIndexObservationV1, SourceIndexSectionObservationV1, SourceSearchCandidatesV1,
-    SourceTextSearchV1, SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
-    SourceTextSelectionV1, SourceVectorSearchModeV1, SourceVectorSearchV1,
+    SourceTextSearchV1, SourceTextSelectionV1, SourceVectorHitV1, SourceVectorIndexReceiptV1,
+    SourceVectorScoreKindV1, SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
 use vector_qdrant::{Condition, Filter, Qdrant};
@@ -166,7 +166,7 @@ fn parse_hit(
         score: match score_kind {
             SourceVectorScoreKindV1::DenseDot => score.clamp(-1.0, 1.0),
             SourceVectorScoreKindV1::Discovery => score,
-            SourceVectorScoreKindV1::IndexInspection => unreachable!("inspection has no hits"),
+            SourceVectorScoreKindV1::IndexInspection => anyhow::bail!("inspection has no hits"),
             SourceVectorScoreKindV1::ReciprocalRankFusion
             | SourceVectorScoreKindV1::LexicalBm25 => score,
         },
@@ -392,7 +392,7 @@ pub async fn search_source_text(
         exclude,
     } = &request.selection
     else {
-        unreachable!("validated text selection");
+        anyhow::bail!("invalid text selection");
     };
     vector_qdrant::verify_dense_collection(
         client,
