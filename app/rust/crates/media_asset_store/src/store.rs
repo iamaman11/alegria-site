@@ -116,16 +116,14 @@ fn source_reader<'a>(
     source.validate()?;
     match &source.content {
         MediaContentV1::Inline { bytes } => Ok(Box::new(Cursor::new(bytes.as_slice()))),
-        MediaContentV1::Staged => {
-            Ok(Box::new(open_scoped_file(
-                root,
-                "media-inbox-v1",
-                tenant,
-                context,
-                &format!("{}.source", source.content_hash),
-                source.byte_length,
-            )?))
-        }
+        MediaContentV1::Staged => Ok(Box::new(open_scoped_file(
+            root,
+            "media-inbox-v1",
+            tenant,
+            context,
+            &format!("{}.source", source.content_hash),
+            source.byte_length,
+        )?)),
     }
 }
 
