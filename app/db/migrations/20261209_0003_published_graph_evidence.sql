@@ -101,9 +101,78 @@ CREATE TRIGGER publishing_finalization_pins_links_v1
     BEFORE INSERT ON pipeline.publishing_finalizations_v1
     FOR EACH ROW EXECUTE FUNCTION pipeline.pin_published_links_v1();
 
--- Exact saved editorial references, not an assertion that a support
--- reference resolves to a verified knowledge or source revision. Both the
--- editorial and published readers use the same immutable revision payload.
+-- A native provider receipt identifies the exact generated draft and the
+-- independently observed evidence used at admission. Match the immutable
+-- CMS revision and each supported claim, not just its reference string.
+-- Historical observation is evidence of use, not current admissibility.
+CREATE FUNCTION pipeline.cms_graph_confirmed_knowledge_v1(r site.cms_page_revisions)
+RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+WITH page_scope AS (
+    SELECT s.context_key,o.tenant_id
+    FROM site.page_nodes n JOIN site.site_scopes s USING(scope_signature)
+    JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+    WHERE n.page_node_key=(r).page_node_key AND s.subject_kind='topic'
+), issued AS (
+    SELECT a.grant_id,attempt.dispatch_key,receipt.result_sha256,
+        a.evidence_observation,
+        convert_from(a.source_bytes,'UTF8')::jsonb AS request,
+        convert_from(receipt.result_bytes,'UTF8')::jsonb AS result
+    FROM page_scope scope
+    JOIN pipeline.editorial_generation_admissions_v1 a ON a.tenant_id=scope.tenant_id
+        AND a.evidence_observation->>'context_key'=scope.context_key
+        AND a.evidence_observation->>'tenant_id'=scope.tenant_id
+        AND a.evidence_observation->>'page_node_key'=(r).page_node_key
+    JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=a.run_id
+        AND b.tenant_id=scope.tenant_id AND b.context_key=scope.context_key
+    JOIN pipeline.editorial_generation_attempts_v1 attempt ON attempt.grant_id=a.grant_id
+    JOIN pipeline.editorial_generation_receipts_v1 receipt ON receipt.grant_id=a.grant_id
+    WHERE a.evidence_observation IS NOT NULL
+), matching AS (
+    SELECT i.*
+    FROM issued i
+    WHERE i.result->>'page_node_key'=(r).page_node_key
+      AND i.result->>'draft_key'=(r).page_draft_key
+      AND i.result->>'title'=(r).title
+      AND i.result->>'meta_description'=(r).meta_description
+      AND i.result#>>'{draft,body_markdown}'=(r).body_payload->>'markdown'
+      AND i.result#>>'{draft,truth_snapshot_ref}'=(r).traceability_manifest->>'truth_snapshot_ref'
+      AND i.request->>'truth_snapshot_ref'=i.result#>>'{draft,truth_snapshot_ref}'
+      AND i.request#>>'{assembly,brief,page_node_key}'=(r).page_node_key
+), proofs AS (
+    SELECT DISTINCT observed.value#>>'{support,support_ref}' AS support_ref,
+        m.grant_id::text AS grant_id,m.dispatch_key,m.result_sha256,
+        observed.value->>'provenance_hash' AS provenance_hash
+    FROM matching m
+    CROSS JOIN LATERAL jsonb_array_elements(m.evidence_observation->'support') observed(value)
+    WHERE observed.value#>>'{support,support_ref}' ~ '^verified-knowledge-v1:[0-9a-f]{64}$'
+      AND observed.value->>'provenance_hash' ~ '^[0-9a-f]{64}$'
+      AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(m.request#>'{assembly,candidate_support}') requested(value)
+          WHERE requested.value=observed.value->'support')
+      AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(m.result#>'{draft,verified_support}') actual(value)
+          WHERE actual.value=observed.value->'support')
+      AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(m.result#>'{draft,claims}') generated(value)
+          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(
+              NULLIF((r).body_payload->'claim_ledger','null'::jsonb),'[]'::jsonb)) saved(value)
+          WHERE generated.value->>'validation_verdict'='supported'
+            AND generated.value->>'traceability_label' IN ('verified_fact','verified_summary')
+            AND generated.value->'support_refs'=jsonb_build_array(observed.value#>>'{support,support_ref}')
+            AND saved.value->'support_refs'=generated.value->'support_refs'
+            AND saved.value->>'validation_verdict'=generated.value->>'validation_verdict'
+            AND saved.value->>'traceability_label'=generated.value->>'traceability_label'
+            AND saved.value->>'source_section_key'=generated.value->>'source_section_key'
+            AND saved.value->>'claim_kind'=generated.value->>'claim_kind'
+            AND saved.value->>'fragment_text'=generated.value->>'fragment_text')
+)
+SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.support_ref COLLATE "C",p.grant_id COLLATE "C"),'[]'::jsonb)
+FROM proofs p;
+$$;
+REVOKE ALL ON FUNCTION pipeline.cms_graph_confirmed_knowledge_v1(site.cms_page_revisions) FROM PUBLIC;
+
+-- Both the editorial and published readers use the same revision payload.
+-- Unresolved or unadmitted references remain separate from confirmed use.
 CREATE FUNCTION pipeline.cms_graph_revision_v1(r site.cms_page_revisions)
 RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
 SELECT jsonb_build_object(
@@ -111,6 +180,7 @@ SELECT jsonb_build_object(
     'freshness_class',(r).freshness_class,
     'body_sha256',encode(public.digest(convert_to((r).body_payload::text,'UTF8'),'sha256'),'hex'),
     'truth_snapshot_ref',NULLIF((r).traceability_manifest->>'truth_snapshot_ref',''),
+    'confirmed_knowledge',pipeline.cms_graph_confirmed_knowledge_v1(r),
     'section_template_bindings',COALESCE(
         NULLIF((r).traceability_manifest#>'{traceability_manifest,section_template_bindings}','null'::jsonb),
         '[]'::jsonb),

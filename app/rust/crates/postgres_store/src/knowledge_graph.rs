@@ -262,6 +262,7 @@ struct InventoryRevision {
     truth_snapshot_ref: Option<String>,
     support_refs: Vec<String>,
     support_evidence: Vec<InventorySupportEvidence>,
+    confirmed_knowledge: Vec<InventoryKnowledgeProof>,
     section_template_bindings: Vec<InventoryTemplateBinding>,
 }
 
@@ -270,6 +271,16 @@ struct InventoryRevision {
 struct InventorySupportEvidence {
     support_ref: String,
     content_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryKnowledgeProof {
+    support_ref: String,
+    grant_id: String,
+    dispatch_key: String,
+    result_sha256: String,
+    provenance_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,7 +450,10 @@ impl HistoryGraph {
             self.relate(page, &template, GraphRelationV1::UsesTemplate)?;
         }
         let Some(snapshot_ref) = &revision.truth_snapshot_ref else {
-            return if revision.support_refs.is_empty() && revision.support_evidence.is_empty() {
+            return if revision.support_refs.is_empty()
+                && revision.support_evidence.is_empty()
+                && revision.confirmed_knowledge.is_empty()
+            {
                 Ok(())
             } else {
                 Err(Failure::ReceiptInvalid)
@@ -469,6 +483,33 @@ impl HistoryGraph {
                     .is_some()
             {
                 return Err(Failure::ReceiptInvalid);
+            }
+        }
+        for proof in &revision.confirmed_knowledge {
+            if !revision.support_refs.contains(&proof.support_ref)
+                || proof.grant_id.is_empty()
+                || !is_sha256(&proof.dispatch_key)
+                || !is_sha256(&proof.result_sha256)
+                || !is_sha256(&proof.provenance_hash)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            // The page-only inventory has no restored knowledge ledger.
+            // In the combined corpus the independently observed exact
+            // reference resolves to the original confirmed revision.
+            if let Some(target) = self.editorial_references.get(&proof.support_ref).cloned() {
+                self.relate_origin(
+                    page,
+                    &target,
+                    GraphRelationV1::DependsOn,
+                    GraphEvidenceV1::Confirmed,
+                    GraphOriginV1 {
+                        owner: "editorial_provider".into(),
+                        artifact_key: format!("editorial-generation|{}", proof.grant_id),
+                        revision: proof.dispatch_key.clone(),
+                        content_hash: proof.result_sha256.clone(),
+                    },
+                )?;
             }
         }
         for support_ref in &revision.support_refs {
@@ -1462,6 +1503,7 @@ mod inventory_tests {
                 truth_snapshot_ref: None,
                 support_refs: Vec::new(),
                 support_evidence: Vec::new(),
+                confirmed_knowledge: Vec::new(),
                 section_template_bindings: Vec::new(),
             }),
             published: None,
@@ -1559,6 +1601,7 @@ mod inventory_tests {
                 truth_snapshot_ref: None,
                 support_refs: Vec::new(),
                 support_evidence: Vec::new(),
+                confirmed_knowledge: Vec::new(),
                 section_template_bindings: Vec::new(),
             });
             page.cms_status = Some("draft".into());
@@ -1592,6 +1635,73 @@ mod inventory_tests {
         assert!(
             inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err()
         );
+    }
+
+    #[test]
+    fn independently_observed_support_confirms_only_the_exact_page_revision() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut builder = HistoryGraph::new("topic|travel|visa".into());
+        let target = builder
+            .add_node(
+                GraphNodeKindV1::Knowledge,
+                "claim".into(),
+                "1".into(),
+                "verified_knowledge",
+                "a".repeat(64),
+            )
+            .unwrap();
+        let support_ref = EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&"b".repeat(64));
+        builder
+            .editorial_references
+            .insert(support_ref.clone(), target.clone());
+        let mut proven = page("proven");
+        let mut candidate = page("candidate");
+        for page in [&mut proven, &mut candidate] {
+            let revision = page.current_revision.as_mut().unwrap();
+            revision.truth_snapshot_ref = Some("shared-snapshot".into());
+            revision.support_refs = vec![support_ref.clone()];
+        }
+        proven
+            .current_revision
+            .as_mut()
+            .unwrap()
+            .confirmed_knowledge
+            .push(InventoryKnowledgeProof {
+                support_ref,
+                grant_id: "generation-grant".into(),
+                dispatch_key: "c".repeat(64),
+                result_sha256: "d".repeat(64),
+                provenance_hash: "e".repeat(64),
+            });
+        let graph = finish_topic_graph(builder, &scope, vec![proven, candidate]).unwrap();
+        let impact = projection_contracts::graph::analyze_impact(
+            &graph,
+            &projection_contracts::graph::GraphImpactQueryV1 { changed: target },
+            "tenant",
+        )
+        .unwrap();
+        assert!(impact
+            .confirmed_in_snapshot
+            .iter()
+            .any(|path| path.affected.key == "proven"));
+        assert!(!impact
+            .confirmed_in_snapshot
+            .iter()
+            .any(|path| path.affected.key == "candidate"));
+        assert!(impact
+            .possible_in_snapshot
+            .iter()
+            .any(|path| path.affected.key == "candidate"));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from.key == "proven"
+                && edge.evidence == GraphEvidenceV1::Confirmed
+                && edge.origin.owner == "editorial_provider"
+                && edge.origin.content_hash == "d".repeat(64)
+        }));
     }
 
     #[test]

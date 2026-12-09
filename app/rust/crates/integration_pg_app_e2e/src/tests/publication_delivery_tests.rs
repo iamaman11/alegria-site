@@ -1009,6 +1009,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
             .bind(&revision_id).fetch_one(pool).await.unwrap();
         assert_eq!(graph_revision["truth_snapshot_ref"],truth_ref);
         assert_eq!(graph_revision["support_refs"],json!([]));
+        assert_eq!(graph_revision["confirmed_knowledge"],json!([]));
         assert_eq!(graph_revision["section_template_bindings"],json!([]));
         let same: Value = sqlx::query_scalar(
             "SELECT manifest_json->'published_release_links_v1' FROM site.publish_artifacts WHERE artifact_key=$1")
