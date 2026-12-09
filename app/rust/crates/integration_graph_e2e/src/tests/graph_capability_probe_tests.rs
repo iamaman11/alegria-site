@@ -258,6 +258,36 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     assert_eq!(no_links.scored_nodes, 3);
     eprintln!("CI_SITE_GRAPH_PAGERANK=PASS exact_revision isolated_nodes edge_filter memory_estimate top_k foreign_scope");
 
+    for algorithm in [
+        GraphCommunityAlgorithmV1::Wcc,
+        GraphCommunityAlgorithmV1::Louvain,
+        GraphCommunityAlgorithmV1::Leiden { random_seed: 19 },
+    ] {
+        let community_request = GraphCommunityQueryV1 {
+            projection: full.projection.clone(),
+            selection: GraphCommunitySelectionV1 {
+                algorithm,
+                relations: BTreeSet::from([GraphRelationV1::Cites]),
+                include_candidates: false,
+            },
+        };
+        let communities = site_graph::communities(graph, &community_request, "tenant")
+            .await
+            .unwrap();
+        assert_eq!(communities.selected_edges, 1);
+        assert_eq!(communities.groups.len(), 2);
+        assert!(communities.groups.iter().any(|group| {
+            group.len() == 2 && group.contains(&page.id) && group.contains(&source.id)
+        }));
+        assert!(site_graph::communities(graph, &community_request, "foreign")
+            .await
+            .is_err());
+        let mut forged = communities;
+        forged.groups.pop();
+        assert!(forged.validate("tenant").is_err());
+    }
+    eprintln!("CI_SITE_GRAPH_COMMUNITIES=PASS wcc louvain leiden exact_partition isolated_node foreign_scope incomplete_denied");
+
     let request = GraphNeighborhoodQueryV1 {
         projection: full.projection.clone(),
         selection: GraphNeighborhoodSelectionV1 {

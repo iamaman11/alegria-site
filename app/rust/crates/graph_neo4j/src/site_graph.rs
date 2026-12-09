@@ -5,14 +5,14 @@
 use anyhow::{ensure, Context, Result};
 use neo4rs::{query, Graph, Row};
 use projection_contracts::graph::{
-    GraphBodyDigestV1, GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1,
-    GraphFailureV1, GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1,
-    GraphOriginV1, GraphPageRankNodeV1, GraphPageRankQueryV1, GraphPageRankResultV1,
-    GraphRelationV1, GraphRevisionV1, GraphSnapshotV1, GRAPH_ANALYTICS_MEMORY_BYTES,
-    GRAPH_ARTIFACT_BYTES,
+    GraphBodyDigestV1, GraphCommunityAlgorithmV1, GraphCommunityQueryV1, GraphCommunityResultV1,
+    GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1,
+    GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
+    GraphPageRankNodeV1, GraphPageRankQueryV1, GraphPageRankResultV1, GraphRelationV1,
+    GraphRevisionV1, GraphSnapshotV1, GRAPH_ANALYTICS_MEMORY_BYTES, GRAPH_ARTIFACT_BYTES,
 };
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub use projection_contracts::graph as contracts;
 
@@ -606,27 +606,35 @@ pub async fn page_rank(
     request: &GraphPageRankQueryV1,
     tenant: &str,
 ) -> Result<GraphPageRankResultV1> {
+    request.validate(tenant)?;
+    let name = analytics_name()?;
+    with_analytics_projection(graph, &name, page_rank_inner(graph, request, tenant, &name)).await
+}
+
+fn analytics_name() -> Result<String> {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    request.validate(tenant)?;
-    let name = format!(
-        "alegria-pr-{}-{}-{}",
+    Ok(format!(
+        "alegria-gds-{}-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    );
-    let result = tokio::time::timeout(
-        Duration::from_secs(60),
-        page_rank_inner(graph, request, tenant, &name),
-    )
-    .await
-    .map_err(|_| anyhow::Error::new(GraphFailureV1::ProjectionUnavailable))
-    .and_then(|result| result);
+    ))
+}
 
-    // GDS graphs are session-independent; always attempt exact-name cleanup.
-    // A failed cleanup is visible, never reported as a successful operation.
+async fn with_analytics_projection<T>(
+    graph: &Graph,
+    name: &str,
+    operation: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    use std::time::Duration;
+
+    let result = tokio::time::timeout(Duration::from_secs(60), operation)
+        .await
+        .map_err(|_| anyhow::Error::new(GraphFailureV1::ProjectionUnavailable))
+        .and_then(|result| result);
     let cleanup = tokio::time::timeout(
         Duration::from_secs(15),
         graph.run(query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name)),
@@ -639,14 +647,15 @@ pub async fn page_rank(
     result
 }
 
-async fn page_rank_inner(
+async fn project_analytics(
     graph: &Graph,
-    request: &GraphPageRankQueryV1,
+    expected: &GraphRevisionV1,
     tenant: &str,
+    relations: &BTreeSet<GraphRelationV1>,
+    include_candidates: bool,
     name: &str,
-) -> Result<GraphPageRankResultV1> {
-    let expected = &request.projection;
-    let selection = &request.selection;
+    undirected: bool,
+) -> Result<(BTreeMap<usize, GraphNodeIdV1>, u64)> {
     let mut identities = BTreeMap::new();
     let mut selected_edges = 0_u64;
     scan_revision(
@@ -658,11 +667,92 @@ async fn page_rank_inner(
             Ok(())
         },
         |edge| {
-            if selection.includes(&edge.edge) {
+            if relations.contains(&edge.edge.relation)
+                && (include_candidates || edge.edge.evidence == GraphEvidenceV1::Confirmed)
+            {
                 selected_edges += 1;
             }
             Ok(())
         },
+    )
+    .await?;
+    if identities.is_empty() {
+        return Ok((identities, selected_edges));
+    }
+    let key = expected.physical_key()?;
+    let relations: Vec<_> = relations.iter().map(|r| r.as_str().to_string()).collect();
+    let orientation: Vec<String> = if undirected {
+        vec!["*".into()]
+    } else {
+        Vec::new()
+    };
+    let mut rows = graph
+        .execute(
+            query(
+                "CYPHER 25 MATCH (n:SiteGraphNode {revision_key:$key}) \\
+                 OPTIONAL MATCH (n)-[e:SITE_GRAPH_EDGE {revision_key:$key}]->\\
+                 (m:SiteGraphNode {revision_key:$key}) \\
+                 WHERE e.relation IN $relations AND ($candidates OR e.evidence='confirmed') \\
+                 WITH gds.graph.project($name,n,m,{}, {undirectedRelationshipTypes:$orientation}) AS g \\
+                 RETURN g.nodeCount AS nodes,g.relationshipCount AS edges",
+            )
+            .param("key", key)
+            .param("relations", relations)
+            .param("candidates", include_candidates)
+            .param("orientation", orientation)
+            .param("name", name),
+        )
+        .await?;
+    let counts = rows
+        .next()
+        .await?
+        .context(GraphFailureV1::ProjectionIncomplete)?;
+    let expected_edges = if undirected {
+        selected_edges * 2
+    } else {
+        selected_edges
+    };
+    ensure!(
+        counts.get::<i64>("nodes")? == i64::try_from(expected.node_count)?
+            && counts.get::<i64>("edges")? == i64::try_from(expected_edges)?
+            && rows.next().await?.is_none(),
+        GraphFailureV1::ProjectionIncomplete
+    );
+    Ok((identities, selected_edges))
+}
+
+fn analytics_node(
+    row: &Row,
+    key: &str,
+    identities: &mut BTreeMap<usize, GraphNodeIdV1>,
+) -> Result<GraphNodeIdV1> {
+    let index = ordinal(row, "ordinal")?;
+    ensure!(
+        row.get::<String>("revision")? == key && row.get::<String>("uid")? == uid(key, index),
+        GraphFailureV1::ProjectionIncomplete
+    );
+    Ok(identities
+        .remove(&index)
+        .context(GraphFailureV1::ProjectionIncomplete)?)
+}
+
+
+async fn page_rank_inner(
+    graph: &Graph,
+    request: &GraphPageRankQueryV1,
+    tenant: &str,
+    name: &str,
+) -> Result<GraphPageRankResultV1> {
+    let expected = &request.projection;
+    let selection = &request.selection;
+    let (mut identities, selected_edges) = project_analytics(
+        graph,
+        expected,
+        tenant,
+        &selection.relations,
+        selection.include_candidates,
+        name,
+        false,
     )
     .await?;
     let mut result = GraphPageRankResultV1 {
@@ -680,38 +770,6 @@ async fn page_rank_inner(
     }
 
     let key = expected.physical_key()?;
-    let relations: Vec<_> = selection
-        .relations
-        .iter()
-        .map(|r| r.as_str().to_string())
-        .collect();
-    let mut rows = graph
-        .execute(
-            query(
-                "CYPHER 25 MATCH (n:SiteGraphNode {revision_key:$key}) \\
-                 OPTIONAL MATCH (n)-[e:SITE_GRAPH_EDGE {revision_key:$key}]->\\
-                 (m:SiteGraphNode {revision_key:$key}) \\
-                 WHERE e.relation IN $relations AND ($candidates OR e.evidence='confirmed') \\
-                 WITH gds.graph.project($name,n,m) AS g \\
-                 RETURN g.nodeCount AS nodes,g.relationshipCount AS edges",
-            )
-            .param("key", key.clone())
-            .param("relations", relations)
-            .param("candidates", selection.include_candidates)
-            .param("name", name),
-        )
-        .await?;
-    let counts = rows
-        .next()
-        .await?
-        .context(GraphFailureV1::ProjectionIncomplete)?;
-    ensure!(
-        counts.get::<i64>("nodes")? == i64::try_from(expected.node_count)?
-            && counts.get::<i64>("edges")? == i64::try_from(selected_edges)?
-            && rows.next().await?.is_none(),
-        GraphFailureV1::ProjectionIncomplete
-    );
-
     let damping = f64::from(selection.damping_millis) / 1000.0;
     let iterations = i64::from(selection.max_iterations);
     let mut rows = graph
@@ -756,18 +814,12 @@ async fn page_rank_inner(
         )
         .await?;
     while let Some(row) = rows.next().await? {
-        let index = ordinal(&row, "ordinal")?;
         let score: f64 = row.get("score")?;
         ensure!(
-            row.get::<String>("revision")? == key
-                && row.get::<String>("uid")? == uid(&key, index)
-                && score.is_finite()
-                && score >= 0.0,
+            score.is_finite() && score >= 0.0,
             GraphFailureV1::ProjectionIncomplete
         );
-        let node = identities
-            .remove(&index)
-            .context(GraphFailureV1::ProjectionIncomplete)?;
+        let node = analytics_node(&row, &key, &mut identities)?;
         result.top.push(GraphPageRankNodeV1 { node, score });
     }
     ensure!(identities.is_empty(), GraphFailureV1::ProjectionIncomplete);
@@ -778,6 +830,110 @@ async fn page_rank_inner(
     });
     result.top.truncate(usize::from(selection.top_k));
     // Recheck the native revision after the read-only algorithm as well.
+    scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await?;
+    result.validate(tenant)?;
+    Ok(result)
+}
+
+/// WCC, Louvain and Leiden are actual native GDS procedures. All use
+/// the same immutable revision projection and canonical business IDs.
+pub async fn communities(
+    graph: &Graph,
+    request: &GraphCommunityQueryV1,
+    tenant: &str,
+) -> Result<GraphCommunityResultV1> {
+    request.validate(tenant)?;
+    let name = analytics_name()?;
+    with_analytics_projection(graph, &name, communities_inner(graph, request, tenant, &name))
+        .await
+}
+
+async fn communities_inner(
+    graph: &Graph,
+    request: &GraphCommunityQueryV1,
+    tenant: &str,
+    name: &str,
+) -> Result<GraphCommunityResultV1> {
+    let expected = &request.projection;
+    let selection = &request.selection;
+    let (mut identities, selected_edges) = project_analytics(
+        graph,
+        expected,
+        tenant,
+        &selection.relations,
+        selection.include_candidates,
+        name,
+        true,
+    )
+    .await?;
+    let mut result = GraphCommunityResultV1 {
+        projection: expected.clone(),
+        selection: selection.clone(),
+        gds_version: super::capability::GDS_VERSION.into(),
+        selected_edges,
+        estimated_algorithm_bytes_max: 0,
+        groups: Vec::new(),
+    };
+    if identities.is_empty() {
+        result.validate(tenant)?;
+        return Ok(result);
+    }
+    // Only closed enum variants select procedures or configuration syntax.
+    let (procedure, column, config, seed) = match selection.algorithm {
+        GraphCommunityAlgorithmV1::Wcc => ("gds.wcc.stream", "componentId", "{concurrency:1}", 0),
+        GraphCommunityAlgorithmV1::Louvain => {
+            ("gds.louvain.stream", "communityId", "{concurrency:1}", 0)
+        }
+        GraphCommunityAlgorithmV1::Leiden { random_seed } => (
+            "gds.leiden.stream",
+            "communityId",
+            "{concurrency:1,randomSeed:$seed}",
+            i64::from(random_seed),
+        ),
+    };
+    let estimate_cypher = format!(
+        "CYPHER 25 CALL {procedure}.estimate($name,{config}) \\
+         YIELD nodeCount,relationshipCount,bytesMax RETURN nodeCount,relationshipCount,bytesMax"
+    );
+    let mut rows = graph
+        .execute(query(&estimate_cypher).param("name", name).param("seed", seed))
+        .await?;
+    let estimate = rows
+        .next()
+        .await?
+        .context(GraphFailureV1::ProjectionUnavailable)?;
+    ensure!(
+        estimate.get::<i64>("nodeCount")? == i64::try_from(expected.node_count)?
+            && estimate.get::<i64>("relationshipCount")? == i64::try_from(selected_edges * 2)?
+            && rows.next().await?.is_none(),
+        GraphFailureV1::ProjectionIncomplete
+    );
+    result.estimated_algorithm_bytes_max = u64::try_from(estimate.get::<i64>("bytesMax")?)?;
+    ensure!(
+        result.estimated_algorithm_bytes_max <= GRAPH_ANALYTICS_MEMORY_BYTES,
+        GraphFailureV1::ResultTooLarge
+    );
+    let cypher = format!(
+        "CYPHER 25 CALL {procedure}($name,{config}) \\
+         YIELD nodeId,{column} WITH gds.util.asNode(nodeId) AS n,{column} AS group_id \\
+         RETURN n.revision_key AS revision,n.ordinal AS ordinal,n.uid AS uid,group_id"
+    );
+    let key = expected.physical_key()?;
+    let mut rows = graph
+        .execute(query(&cypher).param("name", name).param("seed", seed))
+        .await?;
+    let mut groups = BTreeMap::<i64, Vec<GraphNodeIdV1>>::new();
+    while let Some(row) = rows.next().await? {
+        let group: i64 = row.get("group_id")?;
+        let node = analytics_node(&row, &key, &mut identities)?;
+        groups.entry(group).or_default().push(node);
+    }
+    ensure!(identities.is_empty(), GraphFailureV1::ProjectionIncomplete);
+    result.groups = groups.into_values().collect();
+    for group in &mut result.groups {
+        group.sort();
+    }
+    result.groups.sort();
     scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await?;
     result.validate(tenant)?;
     Ok(result)

@@ -174,3 +174,17 @@ owner declares graph.pagerank.analyze with separate revision and selection
 ports and a typed PageRank result. Its exact policy admission reuses the
 private selected-revision helper with G02; the operation-specific SQL wrappers
 bind the permitted effect and selection schema. Physical acceptance remains open.
+
+## 11. Native community analysis (G04)
+
+One typed operation selects WCC (connectivity), Louvain (modularity), or
+Leiden (modularity with an explicit caller seed). All use native Cypher 25
+GDS streams and memory estimates, an undirected projection of selected
+revision edges, and single-threaded algorithm execution. Relationship counts
+are checked against twice the selected directed edge count; isolated nodes
+are included. All provider node IDs are checked against the exact business
+revision; groups are canonically ordered by members, with no persisted native
+community IDs and no silent truncation. Community detection is structural
+advice, not an authoritative factual or editorial conclusion. The current
+complete partition remains bounded by the existing artifact budget; scalable
+partition delivery and crash/orphan cleanup still require acceptance.

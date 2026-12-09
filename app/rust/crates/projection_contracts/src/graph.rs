@@ -1121,6 +1121,93 @@ impl GraphPageRankResultV1 {
     }
 }
 
+/// G04: structural partition of a selected undirected revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphCommunityAlgorithmV1 {
+    Wcc,
+    Louvain,
+    Leiden { random_seed: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCommunitySelectionV1 {
+    pub algorithm: GraphCommunityAlgorithmV1,
+    pub relations: BTreeSet<GraphRelationV1>,
+    pub include_candidates: bool,
+}
+
+impl GraphCommunitySelectionV1 {
+    pub fn validate(&self) -> Result<(), GraphFailureV1> {
+        if self.relations.is_empty() {
+            return Err(GraphFailureV1::InvalidQuery);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCommunityQueryV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphCommunitySelectionV1,
+}
+
+impl GraphCommunityQueryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        self.projection.validate(tenant)?;
+        self.selection.validate()?;
+        if self.projection.node_count > GRAPH_ANALYTICS_MAX_NODES
+            || self.projection.edge_count > GRAPH_ANALYTICS_MAX_EDGES
+        {
+            return Err(GraphFailureV1::ResultTooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// The complete partition, ordered by canonical business identities.
+/// Native GDS numeric community IDs are deliberately not exposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCommunityResultV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphCommunitySelectionV1,
+    pub gds_version: String,
+    pub selected_edges: u64,
+    pub estimated_algorithm_bytes_max: u64,
+    pub groups: Vec<Vec<GraphNodeIdV1>>,
+}
+
+impl GraphCommunityResultV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        GraphCommunityQueryV1 {
+            projection: self.projection.clone(),
+            selection: self.selection.clone(),
+        }
+        .validate(tenant)?;
+        let mut unique = BTreeSet::new();
+        if self.gds_version.is_empty()
+            || self.selected_edges > self.projection.edge_count
+            || self.estimated_algorithm_bytes_max > GRAPH_ANALYTICS_MEMORY_BYTES
+            || self.groups.windows(2).any(|p| p[0] >= p[1])
+            || self.groups.iter().any(|group| {
+                group.is_empty()
+                    || group.windows(2).any(|p| p[0] >= p[1])
+                    || group.iter().any(|node| !node.valid() || !unique.insert(node))
+            })
+            || unique.len() as u64 != self.projection.node_count
+        {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        if wire_len(self)? > GRAPH_ARTIFACT_BYTES {
+            return Err(GraphFailureV1::ResultTooLarge);
+        }
+        Ok(())
+    }
+}
+
 /// Native graph operations, with provider-independent, exact typed ports.
 /// These declarations are not yet installed owner routes.
 pub struct MaterializeGraphProjection;
@@ -1200,6 +1287,40 @@ impl Operation for AnalyzeGraphPageRank {
                 "selection".into(),
                 operation_protocol::ArtifactSchema {
                     id: "graph.pagerank_selection".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
+    }
+}
+
+pub struct AnalyzeGraphCommunities;
+
+impl Operation for AnalyzeGraphCommunities {
+    type Input = GraphCommunityQueryV1;
+    type Output = GraphCommunityResultV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = graph_effect_contract(
+            "graph.communities.analyze",
+            "graph.revision",
+            "graph.community_result",
+            "neo4j.graph.communities.analyze",
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                "projection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.revision".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                "selection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.community_selection".into(),
                     revision: 1,
                 },
             ),

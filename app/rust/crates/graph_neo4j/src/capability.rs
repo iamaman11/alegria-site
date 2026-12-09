@@ -8,10 +8,15 @@ pub const NEO4J_VERSION: &str = "2026.10.2";
 pub const GDS_VERSION: &str = "2026.10.2";
 const REQUIRED_PROCEDURES: &[&str] = &[
     "gds.graph.drop",
+    "gds.leiden.stream",
+    "gds.leiden.stream.estimate",
+    "gds.louvain.stream",
+    "gds.louvain.stream.estimate",
     "gds.nodeSimilarity.stream",
     "gds.pageRank.stream",
     "gds.pageRank.stream.estimate",
     "gds.wcc.stream",
+    "gds.wcc.stream.estimate",
 ];
 
 const REQUIRED_FUNCTIONS: &[&str] = &["gds.graph.project", "gds.util.asNode", "gds.version"];

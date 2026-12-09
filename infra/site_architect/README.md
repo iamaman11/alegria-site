@@ -1023,3 +1023,14 @@ in addition to the two existing graph admission functions. The private
 selected-revision helper is not granted to runtime roles. The same installed
 policy checks the exact `neo4j.graph.pagerank.analyze` effect; no per-call
 approval is introduced. Physical execution and catalog acceptance remain open.
+
+`graph.communities.analyze@1` uses the same graph revision and selected-revision
+admission. It accepts a typed choice of WCC, Louvain, or Leiden (explicit seed),
+relation types and evidence selection, and returns a complete canonical partition,
+including isolated nodes. No raw Cypher or GDS internal ID is a caller parameter.
+The graph login requires EXECUTE on
+`pipeline.authorize_graph_communities_v1(uuid,text,bytea,text,bytea,bytea)`;
+its History login must not have that authority. Installed topic policy must include
+`neo4j.graph.communities.analyze`. Both G03 and G04 use the same verified temporary
+projection lifecycle. No result is represented as complete if the typed transport
+budget is exceeded. Physical acceptance and production sizing remain open.
