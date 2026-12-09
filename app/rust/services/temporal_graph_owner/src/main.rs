@@ -15,8 +15,10 @@ use operation_protocol::{
 };
 use projection_contracts::graph::{
     AnalyzeGraphCommunities, AnalyzeGraphImpact, AnalyzeGraphPageRank, AnalyzeGraphSimilarity,
-    GraphCommunityQueryV1, GraphCommunityResultV1, GraphCommunitySelectionV1, GraphCorpusV1,
-    GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphNeighborhoodQueryV1,
+    DiscoverGraphLinkCandidates, GraphCommunityQueryV1, GraphCommunityResultV1,
+    GraphCommunitySelectionV1, GraphCorpusV1,
+    GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphLinkCandidateQueryV1,
+    GraphLinkCandidateResultV1, GraphLinkCandidateSelectionV1, GraphNeighborhoodQueryV1,
     GraphNeighborhoodSelectionV1, GraphPageRankQueryV1, GraphPageRankResultV1,
     GraphPageRankSelectionV1, GraphRevisionImpactResultV1, GraphRevisionV1, GraphSimilarityQueryV1,
     GraphSimilarityResultV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
@@ -48,9 +50,10 @@ const COMMUNITIES_SQL: &str =
 const SIMILARITY_SQL: &str =
     "pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea)";
 const IMPACT_SQL: &str = "pipeline.authorize_graph_impact_v1(uuid,text,bytea,text,bytea,bytea)";
+const LINKS_SQL: &str = "pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)";
 const HISTORY_SQL: &str = "pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)";
 
-fn contracts() -> [OperationContract; 6] {
+fn contracts() -> [OperationContract; 7] {
     [
         MaterializeGraphProjection::contract(),
         ReadGraphNeighborhood::contract(),
@@ -58,6 +61,7 @@ fn contracts() -> [OperationContract; 6] {
         AnalyzeGraphCommunities::contract(),
         AnalyzeGraphSimilarity::contract(),
         AnalyzeGraphImpact::contract(),
+        DiscoverGraphLinkCandidates::contract(),
     ]
 }
 
@@ -151,6 +155,11 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
                 (
                     descriptor::<GraphSimilaritySelectionV1>(&contract.inputs[&selection], true)?,
                     descriptor::<GraphSimilarityResultV1>(&contract.outputs[&output], false)?,
+                )
+            } else if contract.reference == DiscoverGraphLinkCandidates::contract().reference {
+                (
+                    descriptor::<GraphLinkCandidateSelectionV1>(&contract.inputs[&selection], true)?,
+                    descriptor::<GraphLinkCandidateResultV1>(&contract.outputs[&output], false)?,
                 )
             } else {
                 (
@@ -288,6 +297,16 @@ fn validate_request(
                 let snapshot: GraphSnapshotV1 = decode(&input.payload, GRAPH_ARTIFACT_BYTES)?;
                 validate_revision(&snapshot.projection, tenant)?;
                 GraphRevisionImpactResultV1::from_snapshot(snapshot, selection, tenant)?;
+            }
+        } else if contract.reference == DiscoverGraphLinkCandidates::contract().reference {
+            let selection = decode::<GraphLinkCandidateSelectionV1>(&selection.payload, 8192)?;
+            selection.validate()?;
+            if let Some(input) = request.external_inputs.get(&PortId::from("projection")) {
+                GraphLinkCandidateQueryV1 {
+                    projection: decode(&input.payload, 8192)?,
+                    selection,
+                }
+                .validate(tenant)?;
             }
         } else {
             decode::<GraphNeighborhoodSelectionV1>(&selection.payload, 8192)?.validate()?;
@@ -566,6 +585,31 @@ impl GraphActivities {
                     }
                 }
                 serde_json::to_vec(&result)
+            } else if contract.reference == DiscoverGraphLinkCandidates::contract().reference {
+                let request = GraphLinkCandidateQueryV1 {
+                    projection,
+                    selection: decode(&selection.artifact.payload, 8192).map_err(terminal)?,
+                };
+                request.validate(tenant).map_err(terminal)?;
+                sqlx::query("SELECT pipeline.authorize_graph_links_v1($1,$2,$3,$4,$5,$6)")
+                    .bind(run)
+                    .bind(&invocation.parent.run_id)
+                    .bind(proof.parent_start_bytes())
+                    .bind(checked.instance.as_str())
+                    .bind(&bound.artifact.payload)
+                    .bind(&selection.artifact.payload)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(sql_error)?;
+                let result = site_graph::link_candidates(
+                    &self.graph,
+                    &request.projection,
+                    &request.selection,
+                    tenant,
+                )
+                .await
+                .map_err(provider_error)?;
+                serde_json::to_vec(&result)
             } else {
                 let request = GraphNeighborhoodQueryV1 {
                     projection,
@@ -701,6 +745,7 @@ async fn run_worker() -> Result<()> {
             COMMUNITIES_SQL,
             SIMILARITY_SQL,
             IMPACT_SQL,
+            LINKS_SQL,
         ],
     )
     .await?;
@@ -717,7 +762,8 @@ async fn run_worker() -> Result<()> {
          AND NOT has_function_privilege(current_user,$4,'EXECUTE')
          AND NOT has_function_privilege(current_user,$5,'EXECUTE')
          AND NOT has_function_privilege(current_user,$6,'EXECUTE')
-         AND NOT has_function_privilege(current_user,$7,'EXECUTE')",
+         AND NOT has_function_privilege(current_user,$7,'EXECUTE')
+         AND NOT has_function_privilege(current_user,$8,'EXECUTE')",
     )
     .bind(HISTORY_SQL)
     .bind(MATERIALIZE_SQL)
@@ -726,6 +772,7 @@ async fn run_worker() -> Result<()> {
     .bind(COMMUNITIES_SQL)
     .bind(SIMILARITY_SQL)
     .bind(IMPACT_SQL)
+    .bind(LINKS_SQL)
     .fetch_one(&history_writer)
     .await?;
     ensure!(can_record, "separate installed History principal required");
@@ -1125,6 +1172,52 @@ mod tests {
     }
 
     #[test]
+    fn links_preflight_accepts_saved_or_produced_inventory() {
+        use projection_contracts::graph::{GraphNodeIdV1, GraphNodeKindV1};
+        let contract = DiscoverGraphLinkCandidates::contract();
+        let mut projection = snapshot().projection;
+        projection.corpus = GraphCorpusV1::TopicPageInventory {
+            topic_key: "topic".into(),
+        };
+        let selection = GraphLinkCandidateSelectionV1 {
+            source: GraphNodeIdV1 {
+                kind: GraphNodeKindV1::PageRevision,
+                key: "source-page".into(),
+                revision: "r1".into(),
+            },
+            eligible_targets: [GraphNodeIdV1 {
+                kind: GraphNodeKindV1::PageRevision,
+                key: "target-page".into(),
+                revision: "r1".into(),
+            }]
+            .into(),
+            max_candidates: 5,
+        };
+        let bytes = serde_json::to_vec(&selection).unwrap();
+        let saved = request(
+            &contract,
+            vec![
+                ("projection", serde_json::to_vec(&projection).unwrap()),
+                ("selection", bytes.clone()),
+            ],
+        );
+        assert!(validate_request(&saved).unwrap().accepted);
+        let produced = request(&contract, vec![("selection", bytes)]);
+        assert!(validate_request(&produced).unwrap().accepted);
+        projection.corpus = GraphCorpusV1::TopicKnowledgeHistory {
+            topic_key: "topic".into(),
+        };
+        let rejected = request(
+            &contract,
+            vec![
+                ("projection", serde_json::to_vec(&projection).unwrap()),
+                ("selection", serde_json::to_vec(&selection).unwrap()),
+            ],
+        );
+        assert!(validate_request(&rejected).is_err());
+    }
+
+    #[test]
     fn graph_owner_contracts_pin_exact_shared_ports() {
         for contract in contracts() {
             schema(&contract).unwrap().validate(&contract).unwrap();
@@ -1158,7 +1251,7 @@ mod tests {
         );
         let document: serde_json::Value =
             serde_json::from_str(&catalog_document(&"a".repeat(40)).unwrap()).unwrap();
-        assert_eq!(document["entries"].as_array().unwrap().len(), 6);
+        assert_eq!(document["entries"].as_array().unwrap().len(), 7);
         assert!(catalog_document("dev").is_err());
     }
 }

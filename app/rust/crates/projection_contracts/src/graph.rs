@@ -982,9 +982,35 @@ mod tests {
         let full = full.seal("tenant").unwrap();
         let result = discover_link_candidates(&full, &selection, "tenant").unwrap();
         assert_eq!(result.matching_targets, 1);
+        assert!(!result.link_absence_verified);
         assert_eq!(result.candidates[0].target, expected_target);
         assert_eq!(result.candidates[0].shared_neighbors, vec![expected_topic]);
         assert!(discover_link_candidates(&full, &selection, "foreign").is_err());
+
+        let mut inventory = full.clone();
+        inventory.projection.corpus = GraphCorpusV1::TopicPageInventory {
+            topic_key: "visa".into(),
+        };
+        let page_source = node(GraphNodeKindV1::Page, &selection.source.key);
+        let page_target = node(GraphNodeKindV1::Page, &result.candidates[0].target.key);
+        inventory.edges.push(edge(
+            &page_source,
+            &page_target,
+            GraphRelationV1::LinksTo,
+            GraphEvidenceV1::Candidate,
+        ));
+        inventory.nodes.extend([page_source, page_target]);
+        inventory.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        inventory.edges.sort();
+        inventory.projection.node_count = inventory.nodes.len() as u64;
+        inventory.projection.edge_count = inventory.edges.len() as u64;
+        inventory.projection.content_hash =
+            GraphSnapshotV1::body_hash(&inventory.nodes, &inventory.edges).unwrap();
+        let inventory = inventory.seal("tenant").unwrap();
+        let candidates = discover_link_candidates(&inventory, &selection, "tenant").unwrap();
+        assert!(candidates.candidates.is_empty());
+        assert!(!candidates.link_absence_verified);
+
         let request = GraphNeighborhoodQueryV1 {
             projection: full.projection.clone(),
             selection: GraphNeighborhoodSelectionV1 {
@@ -1591,6 +1617,27 @@ impl GraphLinkCandidateSelectionV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GraphLinkCandidateQueryV1 {
+    pub projection: GraphRevisionV1,
+    pub selection: GraphLinkCandidateSelectionV1,
+}
+
+impl GraphLinkCandidateQueryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
+        self.projection.validate(tenant)?;
+        self.selection.validate()?;
+        if !matches!(
+            self.projection.corpus,
+            GraphCorpusV1::SiteRevision | GraphCorpusV1::TopicPageInventory { .. }
+        ) {
+            return Err(GraphFailureV1::InvalidQuery);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GraphLinkCandidateV1 {
     pub target: GraphNodeIdV1,
     pub shared_neighbors: Vec<GraphNodeIdV1>,
@@ -1603,21 +1650,27 @@ pub struct GraphLinkCandidateResultV1 {
     pub snapshot_hash: String,
     pub selection: GraphLinkCandidateSelectionV1,
     pub matching_targets: u16,
+    /// False until there is complete corroborated public-link coverage.
+    /// A complete graph artifact is not necessarily a complete website crawl.
+    pub link_absence_verified: bool,
     pub candidates: Vec<GraphLinkCandidateV1>,
 }
 
-/// A complete revision is required to establish absence of an existing
-/// link. Recommendations are never persisted as confirmed LinksTo edges.
+/// Read the complete selected graph revision to exclude observed links.
+/// Unobserved public links remain unknown. Recommendations never mutate
+/// the graph or become confirmed LinksTo edges.
 pub fn discover_link_candidates(
     snapshot: &GraphSnapshotV1,
     selection: &GraphLinkCandidateSelectionV1,
     tenant: &str,
 ) -> Result<GraphLinkCandidateResultV1, GraphFailureV1> {
     snapshot.validate(tenant)?;
-    selection.validate()?;
-    if snapshot.projection.corpus != GraphCorpusV1::SiteRevision
-        || snapshot.coverage != GraphCoverageV1::WholeRevision
-    {
+    GraphLinkCandidateQueryV1 {
+        projection: snapshot.projection.clone(),
+        selection: selection.clone(),
+    }
+    .validate(tenant)?;
+    if snapshot.coverage != GraphCoverageV1::WholeRevision {
         return Err(GraphFailureV1::ProjectionIncomplete);
     }
     let ids: BTreeSet<_> = snapshot.nodes.iter().map(|node| &node.id).collect();
@@ -1632,8 +1685,20 @@ pub fn discover_link_candidates(
     let mut existing = BTreeSet::new();
     let mut neighbors = BTreeMap::<&GraphNodeIdV1, BTreeSet<&GraphNodeIdV1>>::new();
     for edge in &snapshot.edges {
-        if edge.relation == GraphRelationV1::LinksTo && edge.from == selection.source {
-            existing.insert(&edge.to);
+        // Include both actual revision-level links and page-level planned
+        // links; never propose a duplicate just because the revisions differ.
+        if edge.relation == GraphRelationV1::LinksTo
+            && matches!(
+                edge.from.kind,
+                GraphNodeKindV1::Page | GraphNodeKindV1::PageRevision
+            )
+            && matches!(
+                edge.to.kind,
+                GraphNodeKindV1::Page | GraphNodeKindV1::PageRevision
+            )
+            && edge.from.key == selection.source.key
+        {
+            existing.insert(edge.to.key.as_str());
         }
         if edge.evidence == GraphEvidenceV1::Confirmed
             && matches!(
@@ -1657,7 +1722,7 @@ pub fn discover_link_candidates(
     let mut candidates = Vec::new();
     if let Some(source) = neighbors.get(&selection.source) {
         for target in &selection.eligible_targets {
-            if existing.contains(target) {
+            if existing.contains(target.key.as_str()) {
                 continue;
             }
             if let Some(other) = neighbors.get(target) {
@@ -1687,6 +1752,7 @@ pub fn discover_link_candidates(
         snapshot_hash: snapshot.snapshot_hash.clone(),
         selection: selection.clone(),
         matching_targets,
+        link_absence_verified: false,
         candidates,
     };
     if wire_len(&result)? > GRAPH_ARTIFACT_BYTES {
@@ -1876,6 +1942,40 @@ impl Operation for AnalyzeGraphImpact {
                 "selection".into(),
                 operation_protocol::ArtifactSchema {
                     id: "graph.impact_selection".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
+    }
+}
+
+pub struct DiscoverGraphLinkCandidates;
+
+impl Operation for DiscoverGraphLinkCandidates {
+    type Input = GraphLinkCandidateQueryV1;
+    type Output = GraphLinkCandidateResultV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = graph_effect_contract(
+            "graph.links.discover",
+            "graph.revision",
+            "graph.link_candidate_result",
+            "neo4j.graph.links.discover",
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                "projection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.revision".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                "selection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.link_candidate_selection".into(),
                     revision: 1,
                 },
             ),

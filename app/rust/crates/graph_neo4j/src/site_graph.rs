@@ -614,11 +614,11 @@ pub async fn link_candidates(
     selection: &contracts::GraphLinkCandidateSelectionV1,
     tenant: &str,
 ) -> Result<contracts::GraphLinkCandidateResultV1> {
-    selection.validate()?;
-    ensure!(
-        revision.corpus == contracts::GraphCorpusV1::SiteRevision,
-        GraphFailureV1::InvalidQuery
-    );
+    contracts::GraphLinkCandidateQueryV1 {
+        projection: revision.clone(),
+        selection: selection.clone(),
+    }
+    .validate(tenant)?;
     let snapshot = read_revision(graph, revision, tenant).await?;
     Ok(contracts::discover_link_candidates(
         &snapshot, selection, tenant,

@@ -1083,3 +1083,13 @@ A saved External snapshot is independently compared with the immutable
 physical neighborhood before returning the same evidence and completeness.
 This supersedes the earlier revision-based convenience contract, not the
 native traversal helper. No extra operation or owner is introduced.
+
+G07 is now `graph.links.discover@1`, using the native graph owner and
+existing selected-revision admission, with a saved or produced revision and
+explicit eligible page revisions. TopicPageInventory is supported without
+claiming full-site coverage. It returns shared confirmed neighbors and
+excludes observed actual and planned links by page identity; the result
+explicitly states `link_absence_verified: false`. Editorial approval and
+planning persistence remain with L03, not the graph owner. Install only
+`pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)` for the
+graph principal and `neo4j.graph.links.discover` in the relevant policy.

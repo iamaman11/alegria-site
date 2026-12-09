@@ -305,6 +305,32 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     Box::pin(site_graph::materialize(graph, &similarity_graph, "tenant"))
         .await
         .unwrap();
+    let links = GraphLinkCandidateSelectionV1 {
+        source: page.id.clone(),
+        eligible_targets: BTreeSet::from([second.id.clone()]),
+        max_candidates: 5,
+    };
+    let recommendations = Box::pin(site_graph::link_candidates(
+        graph,
+        &similarity_graph.projection,
+        &links,
+        "tenant",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(recommendations.matching_targets, 1);
+    assert_eq!(recommendations.candidates[0].target, second.id);
+    assert_eq!(recommendations.candidates[0].shared_neighbors, vec![source.id.clone()]);
+    assert!(!recommendations.link_absence_verified);
+    assert!(Box::pin(site_graph::link_candidates(
+        graph,
+        &similarity_graph.projection,
+        &links,
+        "foreign",
+    ))
+    .await
+    .is_err());
+    eprintln!("CI_SITE_GRAPH_LINKS=PASS shared_confirmed_evidence scoped_candidate no_absence_claim");
     for metric in [
         GraphSimilarityMetricV1::Jaccard,
         GraphSimilarityMetricV1::Overlap,

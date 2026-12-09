@@ -286,3 +286,14 @@ separate candidates. TopicPageInventory is still not a complete site
 publication corpus; absence of a confirmed edge is not proof of no link.
 Native Publishing admission still uses visa contexts; generic topic
 publishing and full-site assembly require their own physical acceptance.
+
+### G07 independent structural recommendations
+
+The same native owner now exposes graph.links.discover@1. A complete
+selected inventory artifact is required, not an arbitrary partial
+neighborhood; it need not represent the entire website. Observed confirmed
+and planned links are excluded by logical page key across revisions. The
+result remains a structural recommendation, not a proof of absent links;
+link_absence_verified is false. No edit, approval, embedding, or new
+storage is performed. Full-site coverage and physical owner acceptance
+remain open.

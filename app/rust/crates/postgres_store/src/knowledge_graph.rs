@@ -395,7 +395,10 @@ impl HistoryGraph {
 }
 
 fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn inventory_snapshot(
@@ -501,7 +504,10 @@ fn inventory_snapshot(
             if published.page_key != page.key
                 || published.revision_id != source.revision
                 || page.cms_status.as_deref() != Some("published")
-                || page.current_revision.as_ref().map(|r| r.revision_status.as_str())
+                || page
+                    .current_revision
+                    .as_ref()
+                    .map(|r| r.revision_status.as_str())
                     != Some("published")
                 || !is_sha256(&published.candidate_hash)
                 || !is_sha256(&published.delivery_key)
@@ -784,7 +790,9 @@ mod inventory_tests {
             edge.relation == GraphRelationV1::LinksTo && edge.evidence == GraphEvidenceV1::Candidate
         }));
         source.published.as_mut().unwrap().targets[0].revision_id = "stale".into();
-        assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err());
+        assert!(
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err()
+        );
     }
 
     #[test]
