@@ -685,10 +685,22 @@ async fn with_analytics_projection<T>(
         graph.run(query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name)),
     )
     .await;
-    ensure!(
-        matches!(cleanup, Ok(Ok(()))),
-        GraphFailureV1::ProjectionUnavailable
-    );
+    finish_analytics_projection(result, matches!(cleanup, Ok(Ok(()))), name)
+}
+
+/// Never turn a failed analysis into a different failure just because
+/// releasing its temporary projection also failed. A successful analysis
+/// still requires confirmed cleanup before returning its result.
+fn finish_analytics_projection<T>(
+    result: Result<T>,
+    cleanup_confirmed: bool,
+    name: &str,
+) -> Result<T> {
+    if !cleanup_confirmed {
+        // The name is generated locally by analytics_name, not from site data.
+        eprintln!("GRAPH_GDS_CLEANUP_UNCONFIRMED name={name}");
+        return result.and_then(|_| Err(GraphFailureV1::ProjectionUnavailable.into()));
+    }
     result
 }
 
@@ -1130,6 +1142,31 @@ async fn similarity_inner(
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn analytics_cleanup_preserves_primary_failure_and_requires_confirmation() {
+        for cleanup_confirmed in [true, false] {
+            let error = finish_analytics_projection::<()>(
+                Err(GraphFailureV1::ResultTooLarge.into()),
+                cleanup_confirmed,
+                "alegria-gds-test",
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<GraphFailureV1>(),
+                Some(&GraphFailureV1::ResultTooLarge)
+            );
+        }
+        assert_eq!(
+            finish_analytics_projection(Ok(7), true, "alegria-gds-test").unwrap(),
+            7
+        );
+        let error = finish_analytics_projection(Ok(7), false, "alegria-gds-test").unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<GraphFailureV1>(),
+            Some(&GraphFailureV1::ProjectionUnavailable)
+        );
+    }
 
     #[test]
     fn budget_is_send_sync_and_never_exceeds_transport_limit() {
