@@ -12,7 +12,8 @@ pub const DIMENSION: usize = 1024;
 const MAX_INPUTS: usize = 16;
 const MAX_PARTS: usize = 128;
 // Provider media limit: conservative decimal 20 MB, before base64 encoding.
-const MAX_MEDIA_BYTES: usize = 20_000_000;
+pub const MAX_MEDIA_BYTES: usize = 20_000_000;
+pub const MAX_IMAGE_PIXELS: u64 = 16_000_000;
 // Bound one transport allocation; this is not silent input truncation.
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_TOTAL_TOKENS: u64 = 320_000;

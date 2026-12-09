@@ -311,12 +311,12 @@ fn storage_key(tenant: &str, context: &str, inspection: &MediaInspectionV1) -> S
     )
 }
 
-pub(super) fn verify_manifest(
+fn manifest_reader(
     root: &Path,
     tenant: &str,
     context: &str,
     manifest: &MediaManifestV1,
-) -> Result<(), Failure> {
+) -> Result<(File, MediaSourceV1), Failure> {
     let source = MediaSourceV1 {
         content_hash: manifest.inspection.content_hash.clone(),
         byte_length: manifest.inspection.byte_length,
@@ -332,11 +332,52 @@ pub(super) fn verify_manifest(
         source.content_hash,
         manifest.inspection.format.extension()
     ));
-    let actual = inspect_reader(open_private_file(&path, source.byte_length)?, &source)?;
+    Ok((open_private_file(&path, source.byte_length)?, source))
+}
+
+pub(super) fn verify_manifest(
+    root: &Path,
+    tenant: &str,
+    context: &str,
+    manifest: &MediaManifestV1,
+) -> Result<(), Failure> {
+    let (reader, source) = manifest_reader(root, tenant, context, manifest)?;
+    let actual = inspect_reader(reader, &source)?;
     if actual != manifest.inspection {
         return Err(Failure::ReadbackMismatch);
     }
     Ok(())
+}
+
+/// Read and verify the exact bytes that the consumer will use, rather
+/// than verifying a file and then reopening it for a provider request.
+/// The root and authenticated scope are owner configuration, not input.
+pub(super) fn read_manifest_bytes(
+    root: &Path,
+    tenant: &str,
+    context: &str,
+    manifest: &MediaManifestV1,
+    max_bytes: usize,
+) -> Result<Vec<u8>, Failure> {
+    let length = usize::try_from(manifest.inspection.byte_length)
+        .map_err(|_| Failure::InputTooLarge)?;
+    if length > max_bytes {
+        return Err(Failure::InputTooLarge);
+    }
+    let (reader, source) = manifest_reader(root, tenant, context, manifest)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| Failure::InputTooLarge)?;
+    reader
+        .take(source.byte_length + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    let actual = inspect_reader(Cursor::new(&bytes), &source)?;
+    if actual != manifest.inspection {
+        return Err(Failure::ReadbackMismatch);
+    }
+    Ok(bytes)
 }
 
 pub(super) fn materialize(
@@ -430,11 +471,52 @@ mod tests {
         assert_eq!(manifest.inspection, inspected);
         assert_eq!(fs::read(root.join(&manifest.storage_key)).unwrap(), PNG);
         assert_eq!(
+            read_manifest_bytes(&root, "tenant", "context", &manifest, PNG.len()).unwrap(),
+            PNG
+        );
+        assert_eq!(
+            read_manifest_bytes(&root, "tenant", "context", &manifest, PNG.len() - 1),
+            Err(Failure::InputTooLarge)
+        );
+        assert!(read_manifest_bytes(&root, "foreign", "context", &manifest, PNG.len()).is_err());
+        let mut forged = manifest.clone();
+        forged.inspection.dimensions.as_mut().unwrap().width = 2;
+        assert!(read_manifest_bytes(&root, "tenant", "context", &forged, PNG.len()).is_err());
+        let mut forged = manifest.clone();
+        forged.storage_key = "../outside".into();
+        assert!(read_manifest_bytes(&root, "tenant", "context", &forged, PNG.len()).is_err());
+        // A real materialized PNG is the provider's exact input, not a
+        // new fetch, re-encoding of pixels or a caller-declared MIME.
+        let prepared = super::super::voyage_api_adapter::prepare_materialized_media(
+            &root, "tenant", "context", &manifest,
+        )
+        .unwrap();
+        let voyage_api::multimodal::MultimodalPart::ImageBase64 { image_base64 } =
+            prepared.as_part()
+        else {
+            panic!("expected image");
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        assert_eq!(
+            STANDARD
+                .decode(image_base64.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap(),
+            PNG
+        );
+        assert_eq!(
             materialize(&root, "tenant", "context", &source).unwrap(),
             manifest
         );
         assert!(verify_manifest(&root, "tenant", "foreign", &manifest).is_err());
         let target = root.join(&manifest.storage_key);
+        let mut changed = PNG.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&target, changed).unwrap();
+        assert!(read_manifest_bytes(&root, "tenant", "context", &manifest, PNG.len()).is_err());
+        assert!(super::super::voyage_api_adapter::prepare_materialized_media(
+            &root, "tenant", "context", &manifest,
+        )
+        .is_err());
         fs::write(&target, b"tampered").unwrap();
         assert!(materialize(&root, "tenant", "context", &source).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"tampered");

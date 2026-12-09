@@ -254,9 +254,19 @@ the published rates are USD 0.12 per million text tokens and USD 0.60 per
 billion visual pixels, with provider image resizing/billing rules.
 Actual rates and resource ceilings must be installed by the trusted
 owner. The new transport and tariff alone grant no execution authority:
-immutable media resolution and digest, paid admission/usage receipt,
-model-specific storage and cross-modal retrieval remain to be integrated
-and accepted. No live paid request was made.
+the existing private media adapter now prepares an exact materialized
+asset for the provider from the authenticated tenant/context and canonical
+manifest. It reads once with a byte ceiling, verifies the content digest
+and inspection on the same bytes, and then encodes those exact bytes.
+Raster headers must stay within the provider's 16 million pixel limit;
+PNG/JPEG/WebP/GIF are supported. MP4 requires an allowed major brand and
+video handler; generic BMFF or audio-only data is not treated as video.
+This is container/header validation, not decoded frame verification or
+licensing. It uses the existing storage and existing provider wire adapter,
+without a new download or public path. Independent paid admission/usage
+receipt, vector owner wiring, model-specific storage and cross-modal
+retrieval remain to be integrated and accepted. No live paid request
+was made.
 
 ### 3.3 Parameter policy
 

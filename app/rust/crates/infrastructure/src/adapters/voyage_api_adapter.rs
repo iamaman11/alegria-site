@@ -1,2 +1,178 @@
 //! Shared Voyage provider contract lives in its own narrowly compiled crate.
 pub use voyage_api::*;
+
+
+/// Build a provider part from a private, already materialized asset.
+/// This is a local read/encoding adapter, not authorization to send,
+/// a license decision, media decoding, or a new storage implementation.
+#[cfg(unix)]
+pub struct PreparedMaterializedMedia {
+    data_url: String,
+    video: bool,
+}
+
+#[cfg(unix)]
+impl PreparedMaterializedMedia {
+    pub fn as_part(&self) -> voyage_api::multimodal::MultimodalPart<'_> {
+        use voyage_api::multimodal::MultimodalPart;
+        if self.video {
+            MultimodalPart::VideoBase64 {
+                video_base64: &self.data_url,
+            }
+        } else {
+            MultimodalPart::ImageBase64 {
+                image_base64: &self.data_url,
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub fn prepare_materialized_media(
+    root: &std::path::Path,
+    tenant: &str,
+    context: &str,
+    manifest: &seo_steps::publishing_operations::media_asset::MediaManifestV1,
+) -> Result<PreparedMaterializedMedia, seo_steps::publishing_operations::PublishingFailureV1> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use seo_steps::publishing_operations::media_asset::{MediaFormatV1, MediaInspectionLevelV1};
+    use seo_steps::publishing_operations::PublishingFailureV1 as Failure;
+    use voyage_api::multimodal::{MAX_IMAGE_PIXELS, MAX_MEDIA_BYTES};
+
+    let mime = match manifest.inspection.format {
+        MediaFormatV1::Png => "image/png",
+        MediaFormatV1::Jpeg => "image/jpeg",
+        MediaFormatV1::Webp => "image/webp",
+        MediaFormatV1::Gif => "image/gif",
+        MediaFormatV1::IsoBaseMedia => "video/mp4",
+        _ => return Err(Failure::InvalidInput),
+    };
+    let video = manifest.inspection.format == MediaFormatV1::IsoBaseMedia;
+    if !video {
+        if manifest.inspection.level != MediaInspectionLevelV1::RasterHeader {
+            return Err(Failure::InvalidInput);
+        }
+        let dimensions = manifest.inspection.dimensions.ok_or(Failure::InvalidInput)?;
+        let pixels = u64::from(dimensions.width) * u64::from(dimensions.height);
+        if pixels == 0 || pixels > MAX_IMAGE_PIXELS {
+            return Err(Failure::InputTooLarge);
+        }
+    }
+    let bytes = super::media_asset_adapter::read_manifest_bytes(
+        root,
+        tenant,
+        context,
+        manifest,
+        MAX_MEDIA_BYTES,
+    )?;
+    if video && !mp4_video_container(&bytes) {
+        return Err(Failure::InvalidInput);
+    }
+    Ok(PreparedMaterializedMedia {
+        data_url: format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
+        video,
+    })
+}
+
+// ISO BMFF is also used by audio-only files, HEIF and other non-MP4
+// formats. Require an MP4-compatible major brand and a video handler.
+// This validates container structure, not decoded frames or codec support.
+#[cfg(unix)]
+fn mp4_video_container(bytes: &[u8]) -> bool {
+    fn boxes(mut bytes: &[u8], mut visit: impl FnMut(&[u8; 4], &[u8]) -> bool) -> bool {
+        while !bytes.is_empty() {
+            if bytes.len() < 8 {
+                return false;
+            }
+            let size32 = u32::from_be_bytes(bytes[..4].try_into().expect("checked header"));
+            let kind = bytes[4..8].try_into().expect("checked type");
+            let (size, header) = match size32 {
+                0 => (bytes.len(), 8),
+                1 if bytes.len() >= 16 => {
+                    let wide = u64::from_be_bytes(bytes[8..16].try_into().expect("checked size"));
+                    let Ok(size) = usize::try_from(wide) else {
+                        return false;
+                    };
+                    (size, 16)
+                }
+                1 => return false,
+                size => (size as usize, 8),
+            };
+            if size < header || size > bytes.len() || !visit(kind, &bytes[header..size]) {
+                return false;
+            }
+            bytes = &bytes[size..];
+        }
+        true
+    }
+
+    let mut mp4 = false;
+    let mut video = false;
+    boxes(bytes, |kind, payload| match kind {
+        b"ftyp" => {
+            if mp4 || payload.len() < 8 || payload.len() % 4 != 0 {
+                return false;
+            }
+            mp4 = matches!(
+                &payload[..4],
+                b"isom" | b"iso2" | b"iso3" | b"iso4" | b"iso5" | b"iso6" | b"iso7" | b"iso8"
+                    | b"iso9" | b"mp41" | b"mp42" | b"avc1" | b"dash" | b"M4V "
+            );
+            mp4
+        }
+        b"moov" => boxes(payload, |kind, payload| {
+            kind != b"trak"
+                || boxes(payload, |kind, payload| {
+                    kind != b"mdia"
+                        || boxes(payload, |kind, payload| {
+                            if kind == b"hdlr" {
+                                if payload.len() < 12 {
+                                    return false;
+                                }
+                                video |= &payload[8..12] == b"vide";
+                            }
+                            true
+                        })
+                })
+        }),
+        _ => true,
+    }) && mp4
+        && video
+}
+
+#[cfg(all(unix, test))]
+mod tests {
+    use super::*;
+
+    fn atom(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        bytes.extend(kind);
+        bytes.extend(payload);
+        bytes
+    }
+
+    fn bmff(brand: &[u8; 4], handler: &[u8; 4]) -> Vec<u8> {
+        let mut ftyp = brand.to_vec();
+        ftyp.extend([0; 4]);
+        let mut hdlr = vec![0; 8];
+        hdlr.extend(handler);
+        let mut bytes = atom(b"ftyp", &ftyp);
+        bytes.extend(atom(
+            b"moov",
+            &atom(b"trak", &atom(b"mdia", &atom(b"hdlr", &hdlr))),
+        ));
+        bytes
+    }
+
+    #[test]
+    fn distinguishes_video_container_from_generic_bmff() {
+        let bytes = bmff(b"mp42", b"vide");
+        assert!(mp4_video_container(&bytes));
+        assert!(!mp4_video_container(&bmff(b"mp42", b"soun")));
+        assert!(!mp4_video_container(&bmff(b"heic", b"vide")));
+        assert!(!mp4_video_container(&bytes[..bytes.len() - 1]));
+        let mut broken = bytes;
+        broken[0..4].copy_from_slice(&7_u32.to_be_bytes());
+        assert!(!mp4_video_container(&broken));
+    }
+}
