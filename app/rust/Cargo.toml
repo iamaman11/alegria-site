@@ -29,6 +29,7 @@ members = [
   "crates/qdrant_effects_core",
   "crates/voyage_api",
   "crates/knowledge_vector_core",
+  "crates/media_asset_contracts",
   "crates/media_asset_store",
   "crates/runtime_models",
   "crates/operation_protocol",

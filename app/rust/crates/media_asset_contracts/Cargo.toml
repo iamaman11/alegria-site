@@ -1,0 +1,9 @@
+[package]
+name = "media_asset_contracts"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+operation_protocol = { path = "../operation_protocol" }
+schemars = { version = "1.2.3" }
+serde = { workspace = true }

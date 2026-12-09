@@ -2,7 +2,7 @@
 //! No request can choose a local path, remote URL or credential.
 use std::path::Path;
 
-use media_asset_store::PublishingFailureV1 as Failure;
+use media_asset_store::MediaFailureV1 as Failure;
 use truth_domain::vector_multimodal::{MultimodalContentV1, MultimodalRequestV1};
 use voyage_api::{multimodal::MultimodalInput, VoyageInputType};
 
@@ -42,7 +42,7 @@ pub fn prepare_materialized_media(
     tenant: &str,
     context: &str,
     manifest: &media_asset_store::MediaManifestV1,
-) -> Result<PreparedMaterializedMedia, media_asset_store::PublishingFailureV1> {
+) -> Result<PreparedMaterializedMedia, media_asset_store::MediaFailureV1> {
     let bytes = media_asset_store::read_manifest_bytes(
         root,
         tenant,
@@ -57,9 +57,9 @@ pub fn prepare_materialized_media(
 fn encode_verified_media(
     bytes: Vec<u8>,
     inspection: &media_asset_store::MediaInspectionV1,
-) -> Result<PreparedMaterializedMedia, media_asset_store::PublishingFailureV1> {
+) -> Result<PreparedMaterializedMedia, media_asset_store::MediaFailureV1> {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use media_asset_store::PublishingFailureV1 as Failure;
+    use media_asset_store::MediaFailureV1 as Failure;
     use media_asset_store::{MediaFormatV1, MediaInspectionLevelV1};
     use voyage_api::multimodal::MAX_IMAGE_PIXELS;
 
@@ -348,7 +348,7 @@ mod tests {
     use super::*;
 
     use media_asset_store::{materialize, MediaContentV1, MediaSourceV1};
-    use operation_protocol::owner_content_hash;
+    use media_asset_store::media_content_hash as owner_content_hash;
     use std::fs::{self, DirBuilder};
     use std::os::unix::fs::DirBuilderExt;
 

@@ -14,5 +14,4 @@ voyage_api = { path = "../voyage_api" }
 base64 = "0.22.1"
 
 [target.'cfg(unix)'.dev-dependencies]
-operation_protocol = { path = "../operation_protocol" }
 uuid = { workspace = true }

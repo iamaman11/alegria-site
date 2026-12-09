@@ -331,7 +331,9 @@ with read-only access for the vector process. Text-only requests need
 no media root. Missing or unsupported physical media is a known no-send
 failure before the committed permit; exact reuse needs neither media
 nor an API credential. The shared store retains its existing Unix
-permission checks. Native Windows media I/O and live owner acceptance
+permission checks. Shared media DTOs live in the provider-free
+`media_asset_contracts` crate; the store cannot depend on editorial or vector
+owners. Native Windows media I/O and live owner acceptance
 are not asserted by this implementation.
 
 The existing History evidence login must remain distinct from that vector

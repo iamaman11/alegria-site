@@ -1209,6 +1209,7 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "editorial_domain",
+ "media_asset_contracts",
  "operation_protocol",
  "primitives",
  "schemars 1.2.3",
@@ -2735,7 +2736,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "media_asset_store",
- "operation_protocol",
  "truth_domain",
  "uuid",
  "vector_qdrant",
@@ -2907,11 +2907,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "media_asset_contracts"
+version = "0.1.0"
+dependencies = [
+ "operation_protocol",
+ "schemars 1.2.3",
+ "serde",
+]
+
+[[package]]
 name = "media_asset_store"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "editorial_core",
+ "media_asset_contracts",
  "operation_protocol",
  "uuid",
 ]

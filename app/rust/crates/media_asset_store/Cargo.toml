@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
-editorial_core = { path = "../editorial_core" }
+media_asset_contracts = { path = "../media_asset_contracts" }
 
 [target.'cfg(unix)'.dependencies]
 operation_protocol = { path = "../operation_protocol" }
