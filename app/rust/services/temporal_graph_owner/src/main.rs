@@ -16,13 +16,13 @@ use operation_protocol::{
 use projection_contracts::graph::{
     AnalyzeGraphCommunities, AnalyzeGraphImpact, AnalyzeGraphPageRank, AnalyzeGraphSimilarity,
     DiscoverGraphLinkCandidates, GraphCommunityQueryV1, GraphCommunityResultV1,
-    GraphCommunitySelectionV1, GraphCorpusV1,
-    GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphLinkCandidateQueryV1,
-    GraphLinkCandidateResultV1, GraphLinkCandidateSelectionV1, GraphNeighborhoodQueryV1,
-    GraphNeighborhoodSelectionV1, GraphPageRankQueryV1, GraphPageRankResultV1,
-    GraphPageRankSelectionV1, GraphRevisionImpactResultV1, GraphRevisionV1, GraphSimilarityQueryV1,
-    GraphSimilarityResultV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
-    MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
+    GraphCommunitySelectionV1, GraphCorpusV1, GraphCoverageV1, GraphFailureV1 as Failure,
+    GraphImpactSelectionV1, GraphLinkCandidateQueryV1, GraphLinkCandidateResultV1,
+    GraphLinkCandidateSelectionV1, GraphNeighborhoodQueryV1, GraphNeighborhoodSelectionV1,
+    GraphPageRankQueryV1, GraphPageRankResultV1, GraphPageRankSelectionV1,
+    GraphRevisionImpactResultV1, GraphRevisionV1, GraphSimilarityQueryV1, GraphSimilarityResultV1,
+    GraphSimilaritySelectionV1, GraphSnapshotV1, MaterializeGraphProjection, ReadGraphNeighborhood,
+    GRAPH_ARTIFACT_BYTES,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
@@ -140,33 +140,34 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
     } else {
         let projection = PortId::from("projection");
         let selection = PortId::from("selection");
-        let (selection_descriptor, result_descriptor) =
-            if contract.reference == AnalyzeGraphPageRank::contract().reference {
-                (
-                    descriptor::<GraphPageRankSelectionV1>(&contract.inputs[&selection], true)?,
-                    descriptor::<GraphPageRankResultV1>(&contract.outputs[&output], false)?,
-                )
-            } else if contract.reference == AnalyzeGraphCommunities::contract().reference {
-                (
-                    descriptor::<GraphCommunitySelectionV1>(&contract.inputs[&selection], true)?,
-                    descriptor::<GraphCommunityResultV1>(&contract.outputs[&output], false)?,
-                )
-            } else if contract.reference == AnalyzeGraphSimilarity::contract().reference {
-                (
-                    descriptor::<GraphSimilaritySelectionV1>(&contract.inputs[&selection], true)?,
-                    descriptor::<GraphSimilarityResultV1>(&contract.outputs[&output], false)?,
-                )
-            } else if contract.reference == DiscoverGraphLinkCandidates::contract().reference {
-                (
-                    descriptor::<GraphLinkCandidateSelectionV1>(&contract.inputs[&selection], true)?,
-                    descriptor::<GraphLinkCandidateResultV1>(&contract.outputs[&output], false)?,
-                )
-            } else {
-                (
-                    descriptor::<GraphNeighborhoodSelectionV1>(&contract.inputs[&selection], true)?,
-                    descriptor::<GraphSnapshotV1>(&contract.outputs[&output], false)?,
-                )
-            };
+        let (selection_descriptor, result_descriptor) = if contract.reference
+            == AnalyzeGraphPageRank::contract().reference
+        {
+            (
+                descriptor::<GraphPageRankSelectionV1>(&contract.inputs[&selection], true)?,
+                descriptor::<GraphPageRankResultV1>(&contract.outputs[&output], false)?,
+            )
+        } else if contract.reference == AnalyzeGraphCommunities::contract().reference {
+            (
+                descriptor::<GraphCommunitySelectionV1>(&contract.inputs[&selection], true)?,
+                descriptor::<GraphCommunityResultV1>(&contract.outputs[&output], false)?,
+            )
+        } else if contract.reference == AnalyzeGraphSimilarity::contract().reference {
+            (
+                descriptor::<GraphSimilaritySelectionV1>(&contract.inputs[&selection], true)?,
+                descriptor::<GraphSimilarityResultV1>(&contract.outputs[&output], false)?,
+            )
+        } else if contract.reference == DiscoverGraphLinkCandidates::contract().reference {
+            (
+                descriptor::<GraphLinkCandidateSelectionV1>(&contract.inputs[&selection], true)?,
+                descriptor::<GraphLinkCandidateResultV1>(&contract.outputs[&output], false)?,
+            )
+        } else {
+            (
+                descriptor::<GraphNeighborhoodSelectionV1>(&contract.inputs[&selection], true)?,
+                descriptor::<GraphSnapshotV1>(&contract.outputs[&output], false)?,
+            )
+        };
         (
             BTreeMap::from([
                 (
