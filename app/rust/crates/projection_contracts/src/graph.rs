@@ -914,8 +914,8 @@ mod tests {
             selection: selection.clone(),
         };
         let snapshot = select_neighborhood(&full, &request.neighborhood(), "tenant").unwrap();
-        let result = GraphRevisionImpactResultV1::from_snapshot(snapshot, selection, "tenant")
-            .unwrap();
+        let result =
+            GraphRevisionImpactResultV1::from_snapshot(snapshot, selection, "tenant").unwrap();
         assert!(result.complete_for_dependencies);
         assert_eq!(result.analysis.confirmed_in_snapshot.len(), 3);
         assert_eq!(result.analysis.possible_in_snapshot.len(), 1);
@@ -930,6 +930,69 @@ mod tests {
             GraphRevisionImpactResultV1::from_snapshot(snapshot, bounded.selection, "tenant")
                 .unwrap();
         assert!(!result.complete_for_dependencies);
+    }
+
+    #[test]
+    fn link_candidates_require_complete_site_and_confirmed_shared_evidence() {
+        let (mut full, _) = fixture();
+        let source = node(GraphNodeKindV1::PageRevision, "link-source");
+        let target = node(GraphNodeKindV1::PageRevision, "link-target");
+        let linked = node(GraphNodeKindV1::PageRevision, "already-linked");
+        let uncertain = node(GraphNodeKindV1::PageRevision, "candidate-only");
+        let topic = node(GraphNodeKindV1::Topic, "shared-topic");
+        for page in [&source, &target, &linked] {
+            full.edges.push(edge(
+                page,
+                &topic,
+                GraphRelationV1::About,
+                GraphEvidenceV1::Confirmed,
+            ));
+        }
+        full.edges.push(edge(
+            &uncertain,
+            &topic,
+            GraphRelationV1::About,
+            GraphEvidenceV1::Candidate,
+        ));
+        full.edges.push(edge(
+            &source,
+            &linked,
+            GraphRelationV1::LinksTo,
+            GraphEvidenceV1::Confirmed,
+        ));
+        let selection = GraphLinkCandidateSelectionV1 {
+            source: source.id.clone(),
+            eligible_targets: [target.id.clone(), linked.id.clone(), uncertain.id.clone()].into(),
+            max_candidates: 10,
+        };
+        let expected_target = target.id.clone();
+        let expected_topic = topic.id.clone();
+        full.nodes.extend([source, target, linked, uncertain, topic]);
+        full.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        full.edges.sort();
+        full.projection.node_count = full.nodes.len() as u64;
+        full.projection.edge_count = full.edges.len() as u64;
+        full.projection.content_hash =
+            GraphSnapshotV1::body_hash(&full.nodes, &full.edges).unwrap();
+        let full = full.seal("tenant").unwrap();
+        let result = discover_link_candidates(&full, &selection, "tenant").unwrap();
+        assert_eq!(result.matching_targets, 1);
+        assert_eq!(result.candidates[0].target, expected_target);
+        assert_eq!(result.candidates[0].shared_neighbors, vec![expected_topic]);
+        assert!(discover_link_candidates(&full, &selection, "foreign").is_err());
+        let request = GraphNeighborhoodQueryV1 {
+            projection: full.projection.clone(),
+            selection: GraphNeighborhoodSelectionV1 {
+                root: selection.source.clone(),
+                direction: GraphDirectionV1::Outgoing,
+                relations: [GraphRelationV1::About].into(),
+                max_hops: 1,
+                max_nodes: 10,
+                max_edges: 10,
+            },
+        };
+        let partial = select_neighborhood(&full, &request, "tenant").unwrap();
+        assert!(discover_link_candidates(&partial, &selection, "tenant").is_err());
     }
 
     #[test]
@@ -1477,6 +1540,140 @@ impl GraphRevisionImpactResultV1 {
         }
         Ok(())
     }
+}
+
+/// Structural evidence for existing pages, not an editorial link plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLinkCandidateSelectionV1 {
+    pub source: GraphNodeIdV1,
+    /// Explicit eligible page revisions selected by the caller/CMS.
+    pub eligible_targets: BTreeSet<GraphNodeIdV1>,
+    pub max_candidates: u16,
+}
+
+impl GraphLinkCandidateSelectionV1 {
+    pub fn validate(&self) -> Result<(), GraphFailureV1> {
+        if self.source.kind != GraphNodeKindV1::PageRevision
+            || !self.source.valid()
+            || self.eligible_targets.is_empty()
+            || self.eligible_targets.len() > 256
+            || !(1..=100).contains(&self.max_candidates)
+            || self.eligible_targets.iter().any(|target| {
+                target.kind != GraphNodeKindV1::PageRevision
+                    || !target.valid()
+                    || target.key == self.source.key
+            })
+        {
+            return Err(GraphFailureV1::InvalidQuery);
+        }
+        let keys: BTreeSet<_> = self.eligible_targets.iter().map(|n| &n.key).collect();
+        if keys.len() != self.eligible_targets.len() {
+            return Err(GraphFailureV1::InvalidQuery);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLinkCandidateV1 {
+    pub target: GraphNodeIdV1,
+    pub shared_neighbors: Vec<GraphNodeIdV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLinkCandidateResultV1 {
+    pub projection: GraphRevisionV1,
+    pub snapshot_hash: String,
+    pub selection: GraphLinkCandidateSelectionV1,
+    pub matching_targets: u16,
+    pub candidates: Vec<GraphLinkCandidateV1>,
+}
+
+/// A complete revision is required to establish absence of an existing
+/// link. Recommendations are never persisted as confirmed LinksTo edges.
+pub fn discover_link_candidates(
+    snapshot: &GraphSnapshotV1,
+    selection: &GraphLinkCandidateSelectionV1,
+    tenant: &str,
+) -> Result<GraphLinkCandidateResultV1, GraphFailureV1> {
+    snapshot.validate(tenant)?;
+    selection.validate()?;
+    if snapshot.projection.corpus != GraphCorpusV1::SiteRevision
+        || snapshot.coverage != GraphCoverageV1::WholeRevision
+    {
+        return Err(GraphFailureV1::ProjectionIncomplete);
+    }
+    let ids: BTreeSet<_> = snapshot.nodes.iter().map(|node| &node.id).collect();
+    if !ids.contains(&selection.source)
+        || selection.eligible_targets.iter().any(|id| !ids.contains(id))
+    {
+        return Err(GraphFailureV1::InvalidQuery);
+    }
+    let mut existing = BTreeSet::new();
+    let mut neighbors = BTreeMap::<&GraphNodeIdV1, BTreeSet<&GraphNodeIdV1>>::new();
+    for edge in &snapshot.edges {
+        if edge.relation == GraphRelationV1::LinksTo && edge.from == selection.source {
+            existing.insert(&edge.to);
+        }
+        if edge.evidence == GraphEvidenceV1::Confirmed
+            && matches!(
+                edge.relation,
+                GraphRelationV1::About | GraphRelationV1::Cites | GraphRelationV1::DependsOn
+            )
+            && matches!(
+                edge.to.kind,
+                GraphNodeKindV1::Topic
+                    | GraphNodeKindV1::Concept
+                    | GraphNodeKindV1::Entity
+                    | GraphNodeKindV1::Knowledge
+                    | GraphNodeKindV1::SourceRevision
+                    | GraphNodeKindV1::QueryGroup
+            )
+            && (edge.from == selection.source || selection.eligible_targets.contains(&edge.from))
+        {
+            neighbors.entry(&edge.from).or_default().insert(&edge.to);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(source) = neighbors.get(&selection.source) {
+        for target in &selection.eligible_targets {
+            if existing.contains(target) {
+                continue;
+            }
+            if let Some(other) = neighbors.get(target) {
+                let shared_neighbors: Vec<_> =
+                    source.intersection(other).map(|id| (**id).clone()).collect();
+                if !shared_neighbors.is_empty() {
+                    candidates.push(GraphLinkCandidateV1 {
+                        target: target.clone(),
+                        shared_neighbors,
+                    });
+                }
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        b.shared_neighbors
+            .len()
+            .cmp(&a.shared_neighbors.len())
+            .then_with(|| a.target.cmp(&b.target))
+    });
+    let matching_targets = candidates.len() as u16;
+    candidates.truncate(usize::from(selection.max_candidates));
+    let result = GraphLinkCandidateResultV1 {
+        projection: snapshot.projection.clone(),
+        snapshot_hash: snapshot.snapshot_hash.clone(),
+        selection: selection.clone(),
+        matching_targets,
+        candidates,
+    };
+    if wire_len(&result)? > GRAPH_ARTIFACT_BYTES {
+        return Err(GraphFailureV1::ResultTooLarge);
+    }
+    Ok(result)
 }
 
 /// Native graph operations, with provider-independent, exact typed ports.

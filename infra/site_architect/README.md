@@ -1052,3 +1052,12 @@ This describes the exact revision and corpus, not current site-wide impact.
 The graph login requires EXECUTE on
 `pipeline.authorize_graph_impact_v1(uuid,text,bytea,text,bytea,bytea)` and the
 installed topic policy must permit `neo4j.graph.impact.analyze`. No new user grant.
+
+G07 structural evidence is implemented at the graph contract/adapter layer,
+not yet declared in the installed operation catalog. Reuse the existing
+planning.links.recommend operation for editorial plans; do not treat graph
+evidence as a confirmed link or publishable recommendation. Before exposing
+G07, provide a receipted authoritative SiteRevision with actual links and
+exact eligible page revision identities. Separately prove G02-produced
+snapshot consumption in G06, rather than only its revision-based
+convenience route.

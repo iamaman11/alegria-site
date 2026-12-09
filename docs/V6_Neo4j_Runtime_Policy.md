@@ -215,3 +215,21 @@ no authoritative freshness or cross-corpus inference is implied. Result overflow
 is a typed failure, not silent truncation. No GDS algorithm or new orchestrator
 is needed for this exact dependency task. Native and owner tests are present;
 physical acceptance and authoritative full-site corpus remain open.
+
+## 14. Structural internal-link evidence (G07)
+
+Existing planning.links.recommend remains the editorial planning operation.
+The graph adapter prepares a distinct kind of evidence: for explicitly
+selected eligible page revisions, find missing outgoing links supported by
+shared confirmed topics, entities, concepts, knowledge, source revisions or
+query groups. Existing LinksTo edges and candidate-only evidence are not
+suggested as new links. Return exact shared business identities, canonical
+ordering and the total matching target count before the requested bound.
+Require a complete SiteRevision snapshot; partial neighborhoods and topic
+knowledge history cannot establish absence of a link. The adapter does not
+write links or infer current CMS eligibility. It is intentionally not an
+installed operation until an authoritative site-revision producer proves
+page identities and actual links. Full-snapshot transport limits are not
+site size limits. The existing G06 contract must also support a separately
+produced G02 snapshot as required by issue #150; the current convenience
+revision-based route is not that acceptance proof.

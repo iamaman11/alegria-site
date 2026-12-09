@@ -606,6 +606,23 @@ pub async fn neighborhood(
     .seal(tenant)?)
 }
 
+/// Read structural link evidence only from a complete, verified site revision.
+/// Caller-side source authority and current CMS eligibility remain mandatory.
+pub async fn link_candidates(
+    graph: &Graph,
+    revision: &GraphRevisionV1,
+    selection: &contracts::GraphLinkCandidateSelectionV1,
+    tenant: &str,
+) -> Result<contracts::GraphLinkCandidateResultV1> {
+    selection.validate()?;
+    ensure!(
+        revision.corpus == contracts::GraphCorpusV1::SiteRevision,
+        GraphFailureV1::InvalidQuery
+    );
+    let snapshot = read_revision(graph, revision, tenant).await?;
+    Ok(contracts::discover_link_candidates(&snapshot, selection, tenant)?)
+}
+
 /// Exact incoming dependency closure, with the original snapshot as evidence.
 pub async fn impact(
     graph: &Graph,
