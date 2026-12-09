@@ -303,6 +303,10 @@ present legacy candidate-search functions:
 
 - `pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)`
 - `pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)`
+- `pipeline.begin_knowledge_multimodal_v1(uuid,text,text,text,text,bytea,bytea,bytea,jsonb,boolean)` (draft owner integration)
+- `pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint)` (draft owner integration)
+
+Multimodal uses the same run budget and paid-dispatch ledger, with separate installed text-token and image/video-pixel ceilings and rates. A confirmed original manifest carries actual provider counters, while an exact reuse has zero new usage/cost. No new tariff or production grant is installed automatically.
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)`
 - `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)`
 - `pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)`

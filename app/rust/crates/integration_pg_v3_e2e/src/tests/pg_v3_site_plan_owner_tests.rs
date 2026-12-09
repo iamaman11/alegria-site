@@ -557,6 +557,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean),
              pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint),
+             pipeline.begin_knowledge_multimodal_v1(uuid,text,text,text,text,bytea,bytea,bytea,jsonb,boolean),
+             pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint),
              pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb),
              pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea),
              pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb),
@@ -623,7 +625,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for owned_context in [context,topic.context_key()] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -1530,6 +1532,118 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(3,1,1,107));
         eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
+
+        // Real SQL policy/ledger fixture only; no native multimodal route or
+        // paid provider call claimed until the worker is registered.
+        use truth_domain::vector_multimodal::{
+            ComputeMultimodal,MultimodalContentV1,MultimodalItemV1,MultimodalMediaFormatV1,
+            MultimodalMediaRefV1,MultimodalModelV1,MultimodalProfileV1,MultimodalRequestV1,
+            MultimodalReferenceV1,MultimodalUsageV1,
+        };
+        let mm_contract=ComputeMultimodal::contract();
+        let mut mm_route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        mm_route.operation=mm_contract.reference.clone();
+        mm_route.contract_hash=mm_contract.fingerprint().unwrap();
+        vector_routes.register(mm_contract.clone(),mm_route).unwrap();
+        sqlx::query("INSERT INTO pipeline.site_architect_voyage_tariffs_v1
+            (model,token_limit,rate_micros_per_million,max_text_tokens,max_image_pixels,
+             max_video_pixels,pixel_rate)
+            VALUES('voyage-multimodal-3.5',100,1000000,40,20000,30000,1000000)")
+            .execute(&pg.pool).await.unwrap();
+        let mm_request=MultimodalRequestV1 {
+            scope:schema_scope.clone(),
+            profile:MultimodalProfileV1 {
+                model:MultimodalModelV1::VoyageMultimodal35,
+                dimension:EmbeddingDimensionV1::D1024,mode:EmbeddingModeV1::Document,
+            },
+            items:vec![MultimodalItemV1 {key:"oak-photo".into(),content:vec![
+                MultimodalContentV1::Text {text:"Oak".into()},
+                MultimodalContentV1::Media {asset:MultimodalMediaRefV1 {
+                    content_hash:"a".repeat(64),byte_length:128,format:MultimodalMediaFormatV1::Png,
+                }},
+            ]}],
+        };
+        let mut mm_unknown=mm_request.clone();
+        mm_unknown.items[0].content[0]=MultimodalContentV1::Text {text:"Walnut".into()};
+        let mut mm_renamed=mm_unknown.clone();
+        mm_renamed.items[0].key="renamed-photo".into();
+        let mut first_manifest=None;
+        for (case,request,can_send,expected) in [
+            ("no_transport",&mm_request,false,"transport_unavailable"),
+            ("first",&mm_request,true,"started"),
+            ("reuse",&mm_request,false,"reused"),
+            ("unknown",&mm_unknown,true,"started"),
+            ("unknown_renamed",&mm_renamed,true,"prior_unconfirmed"),
+        ] {
+            let input=serde_json::to_vec(request).unwrap();
+            let identities=serde_json::to_value(request.identities(tenant).unwrap()).unwrap();
+            let run=Uuid::new_v4();
+            let parent_run=Uuid::new_v4().to_string();
+            let child_run=Uuid::new_v4().to_string();
+            let dispatch=blake3::hash(run.as_bytes()).to_hex().to_string();
+            let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+                &run.to_string(),&mm_contract.reference,&input).unwrap();
+            let instance=plan.plan.nodes[0].instance.as_str();
+            let parent=serde_json::to_vec(&plan).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run).bind(topic.context_key()).bind("ci-native-principal")
+                .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
+            let begin=|ids:serde_json::Value| sqlx::query_as::<_,(String,Option<Uuid>,Option<serde_json::Value>,
+                Option<String>,Option<i64>,Option<i64>,i64,i64,i64,i64,i64,i64,i64,Option<String>)>(
+                "SELECT * FROM pipeline.begin_knowledge_multimodal_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+                .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                .bind(&parent).bind(&input).bind(&input).bind(ids).bind(can_send);
+            assert!(begin(serde_json::json!([])).fetch_one(&vector_owner_pg).await.is_err());
+            let row=begin(identities.clone()).fetch_one(&vector_owner_pg).await.unwrap();
+            assert_eq!(row.0,expected,"multimodal {case}");
+            match case {
+                "first"=>{
+                    assert_eq!(row.6,90);
+                    let nonce=row.1.unwrap();
+                    assert_eq!(begin(identities.clone()).fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                    let mut vector=vec![0.0;1024];vector[0]=1.0;
+                    let manifest=MultimodalReferenceV1::from_result(request,&dispatch,&[vector],
+                        MultimodalUsageV1 {text_tokens:4,image_pixels:560,video_pixels:0,total_tokens:5},tenant).unwrap();
+                    let value=serde_json::to_value(&manifest).unwrap();
+                    let confirm=|value:serde_json::Value,cost:i64| sqlx::query_scalar::<_,String>(
+                        "SELECT pipeline.confirm_knowledge_multimodal_v1($1,$2,$3,$4,$5,$6)")
+                        .bind(run).bind(instance).bind(nonce).bind(&dispatch).bind(value).bind(cost);
+                    assert!(confirm(value.clone(),6).fetch_one(&vector_owner_pg).await.is_err());
+                    let mut forged=value.clone();
+                    forged["items"][0]["parts"][1]["asset"]["content_hash"]=serde_json::json!("b".repeat(64));
+                    assert!(confirm(forged,5).fetch_one(&vector_owner_pg).await.is_err());
+                    let mut over=value.clone();
+                    over["usage"]["image_pixels"]=serde_json::json!(20001);
+                    assert!(confirm(over,25).fetch_one(&vector_owner_pg).await.is_err());
+                    assert_eq!(confirm(value.clone(),5).fetch_one(&vector_owner_pg).await.unwrap(),manifest.result_sha256);
+                    assert_eq!(confirm(value.clone(),5).fetch_one(&vector_owner_pg).await.unwrap(),manifest.result_sha256);
+                    let replay=begin(identities).fetch_one(&vector_owner_pg).await.unwrap();
+                    assert_eq!(replay.0,"confirmed");
+                    assert_eq!(replay.2.as_ref(),Some(&value));
+                    assert_eq!(replay.4,Some(5));
+                    first_manifest=Some(value);
+                }
+                "reuse"=>{
+                    assert!(row.1.is_none());
+                    assert_eq!(row.2.as_ref(),first_manifest.as_ref());
+                    assert_eq!((row.4,row.5,row.6),(Some(0),Some(0),0));
+                }
+                "unknown"=>{
+                    assert!(row.1.is_some());
+                    assert_eq!(begin(identities).fetch_one(&vector_owner_pg).await.unwrap().0,"uncertain");
+                }
+                _=>assert!(row.1.is_none() && row.2.is_none()),
+            }
+        }
+        let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT count(*),
+            count(*) FILTER(WHERE reused_from_dispatch_key IS NOT NULL),
+            count(*) FILTER(WHERE confirmed_at IS NULL),
+            coalesce(sum(coalesce(actual_cost,reserved_cost)),0)::bigint
+            FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE operation_id='knowledge.multimodal.compute'")
+            .fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(3,1,1,95));
+        eprintln!("CI_VOYAGE_MULTIMODAL_SQL=PASS mixed_tariff exact_manifest zero_cost_reuse unknown_overlap no_provider");
+
 
         // A lexical search is independently admitted without an embedding
         // reference, provider credential, paid ledger row or request grant.

@@ -11,11 +11,23 @@ ALTER TABLE pipeline.site_architect_execution_policies_v1
 -- Installation-owned provider tariff, never a caller command parameter.
 CREATE TABLE pipeline.site_architect_voyage_tariffs_v1 (
     model TEXT PRIMARY KEY CHECK(model IN
-        ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4','voyage-code-4','rerank-3','rerank-3-lite')),
+        ('voyage-4-large','voyage-4','voyage-4-lite','voyage-context-4','voyage-code-4','rerank-3','rerank-3-lite','voyage-multimodal-3.5')),
     token_limit BIGINT NOT NULL CHECK(token_limit BETWEEN 1 AND 10000000),
     rate_micros_per_million BIGINT NOT NULL
         CHECK(rate_micros_per_million BETWEEN 1 AND 1000000000),
-    enabled BOOLEAN NOT NULL DEFAULT TRUE
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    max_text_tokens BIGINT,
+    max_image_pixels BIGINT,
+    max_video_pixels BIGINT,
+    pixel_rate BIGINT,
+    CHECK(CASE WHEN model='voyage-multimodal-3.5' THEN
+        token_limit<=320000 AND max_text_tokens IS NOT NULL AND max_text_tokens BETWEEN 0 AND token_limit
+        AND max_image_pixels IS NOT NULL AND max_image_pixels BETWEEN 0 AND 10000000000
+        AND max_video_pixels IS NOT NULL AND max_video_pixels BETWEEN 0 AND 10000000000
+        AND pixel_rate IS NOT NULL AND pixel_rate BETWEEN 1 AND 1000000000
+        AND (max_text_tokens>0 OR max_image_pixels>0 OR max_video_pixels>0)
+    ELSE max_text_tokens IS NULL AND max_image_pixels IS NULL
+        AND max_video_pixels IS NULL AND pixel_rate IS NULL END)
 );
 REVOKE ALL ON pipeline.site_architect_voyage_tariffs_v1 FROM PUBLIC;
 
@@ -33,12 +45,17 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     input_sha TEXT NOT NULL CHECK(input_sha ~ '^[0-9a-f]{64}$'),
     input_units TEXT[] NOT NULL CHECK(cardinality(input_units) BETWEEN 1 AND 16),
     paid_units TEXT[] NOT NULL CHECK(cardinality(paid_units)<=16 AND paid_units <@ input_units),
-    operation_id TEXT NOT NULL CHECK(operation_id IN ('knowledge.embeddings.compute','knowledge.rerank')),
+    operation_id TEXT NOT NULL CHECK(operation_id IN ('knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute')),
     source_prepared BOOLEAN NOT NULL,
     model TEXT NOT NULL REFERENCES pipeline.site_architect_voyage_tariffs_v1(model),
     token_limit BIGINT NOT NULL CHECK(token_limit>0),
     rate_micros_per_million BIGINT NOT NULL CHECK(rate_micros_per_million>0),
     reserved_cost BIGINT NOT NULL CHECK(reserved_cost>=0),
+    max_text_tokens BIGINT,
+    max_image_pixels BIGINT,
+    max_video_pixels BIGINT,
+    pixel_rate BIGINT,
+    multimodal_identity_sha TEXT CHECK(multimodal_identity_sha ~ '^[0-9a-f]{64}$'),
     reused_from_dispatch_key TEXT REFERENCES pipeline.knowledge_vector_paid_dispatches_v2(dispatch_key),
     nonce UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     started_by NAME NOT NULL DEFAULT session_user,
@@ -52,13 +69,24 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
     PRIMARY KEY(run_id,instance),
     CHECK((reference_manifest IS NOT NULL) =
         (confirmed_at IS NOT NULL AND reused_from_dispatch_key IS NULL
-          AND operation_id='knowledge.embeddings.compute')),
+          AND operation_id IN ('knowledge.embeddings.compute','knowledge.multimodal.compute'))),
     CHECK((ranking_bytes IS NOT NULL) =
         (confirmed_at IS NOT NULL AND reused_from_dispatch_key IS NULL
           AND operation_id='knowledge.rerank')),
     CHECK((operation_id='knowledge.rerank') = (model IN ('rerank-3','rerank-3-lite'))),
+    CHECK((operation_id='knowledge.multimodal.compute')=(model='voyage-multimodal-3.5')),
+    CHECK(CASE WHEN operation_id='knowledge.multimodal.compute' THEN
+        token_limit<=320000 AND max_text_tokens IS NOT NULL AND max_text_tokens BETWEEN 0 AND token_limit
+        AND max_image_pixels IS NOT NULL AND max_image_pixels>=0
+        AND max_video_pixels IS NOT NULL AND max_video_pixels>=0
+        AND pixel_rate IS NOT NULL AND pixel_rate>0 AND multimodal_identity_sha IS NOT NULL
+    ELSE max_text_tokens IS NULL AND max_image_pixels IS NULL
+        AND max_video_pixels IS NULL AND pixel_rate IS NULL AND multimodal_identity_sha IS NULL END),
     CHECK((reused_from_dispatch_key IS NULL AND cardinality(paid_units)>0
-           AND reserved_cost=ceil(token_limit::numeric*rate_micros_per_million/1000000))
+           AND reserved_cost=CASE WHEN operation_id='knowledge.multimodal.compute' THEN
+               ceil((max_text_tokens::numeric*rate_micros_per_million*1000
+                   +(max_image_pixels::numeric+max_video_pixels)*pixel_rate)/1000000000)
+               ELSE ceil(token_limit::numeric*rate_micros_per_million/1000000) END)
        OR (cardinality(paid_units)=0 AND reserved_cost=0
            AND (reused_from_dispatch_key IS NULL OR
                 (reused_from_dispatch_key<>dispatch_key AND result_sha IS NOT NULL AND actual_cost=0)))),
@@ -67,7 +95,15 @@ CREATE TABLE pipeline.knowledge_vector_paid_dispatches_v2 (
            AND confirmed_at IS NULL)
        OR (result_sha IS NOT NULL AND used_tokens BETWEEN 0 AND token_limit
            AND ((cardinality(paid_units)>0 AND used_tokens>0
-                 AND actual_cost=ceil(used_tokens::numeric*rate_micros_per_million/1000000)
+                 AND (CASE WHEN operation_id='knowledge.multimodal.compute' THEN
+                     (reference_manifest#>>'{usage,total_tokens}')::bigint=used_tokens
+                     AND (reference_manifest#>>'{usage,text_tokens}')::bigint BETWEEN 0 AND least(used_tokens,max_text_tokens)
+                     AND (reference_manifest#>>'{usage,image_pixels}')::bigint BETWEEN 0 AND max_image_pixels
+                     AND (reference_manifest#>>'{usage,video_pixels}')::bigint BETWEEN 0 AND max_video_pixels
+                     AND actual_cost=ceil(((reference_manifest#>>'{usage,text_tokens}')::numeric*rate_micros_per_million*1000
+                        +((reference_manifest#>>'{usage,image_pixels}')::numeric
+                        +(reference_manifest#>>'{usage,video_pixels}')::numeric)*pixel_rate)/1000000000)
+                     ELSE actual_cost=ceil(used_tokens::numeric*rate_micros_per_million/1000000) END) IS TRUE
                  AND actual_cost BETWEEN 1 AND reserved_cost)
                 OR (cardinality(paid_units)=0 AND used_tokens=0 AND actual_cost=0))
            AND confirmed_at IS NOT NULL
@@ -484,6 +520,7 @@ BEGIN
            JOIN pipeline.knowledge_vector_paid_dispatches_v2 origin
              ON origin.dispatch_key=coalesce(a.reused_from_dispatch_key,a.dispatch_key)
            WHERE origin.reference_manifest=v_ref AND a.tenant_id=v_tenant AND a.context_key=p_context
+             AND a.operation_id='knowledge.embeddings.compute'
              AND a.model=v_ref#>>'{profile,model}'
              AND coalesce(a.reused_from_dispatch_key,a.dispatch_key)=v_ref->>'origin'
              AND a.input_sha=v_ref->>'request_sha256'
@@ -691,5 +728,249 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.begin_knowledge_rerank_v1(UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_rerank_v1(UUID,TEXT,UUID,TEXT,BYTEA,BIGINT,BIGINT) FROM PUBLIC;
+
+
+-- Same paid-dispatch ledger and per-run budget as text embeddings/rerank.
+-- The trusted worker provides canonical typed bytes and derived identities;
+-- exact admitted input remains bound independently to the parent History.
+CREATE FUNCTION pipeline.begin_knowledge_multimodal_v1(
+    p_run UUID,p_instance TEXT,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,
+    p_parent BYTEA,p_input BYTEA,p_canonical BYTEA,p_identities JSONB,p_can_send BOOLEAN)
+RETURNS TABLE(state TEXT,send_permit UUID,result_manifest JSONB,result_hash TEXT,
+    tokens BIGINT,cost BIGINT,reservation BIGINT,token_ceiling BIGINT,token_rate BIGINT,
+    text_ceiling BIGINT,image_ceiling BIGINT,video_ceiling BIGINT,pixel_rate BIGINT,
+    reused_from TEXT)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE b pipeline.operation_dag_business_runs_v1%ROWTYPE;
+    a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
+    t pipeline.site_architect_voyage_tariffs_v1%ROWTYPE;
+    v_input JSONB;v_sha TEXT;v_input_sha TEXT;v_identity_sha TEXT;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_budget BIGINT;v_reserved BIGINT;v_total NUMERIC;v_nonce UUID;
+    v_units TEXT[];v_unit TEXT;v_context TEXT;
+BEGIN
+    IF NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR v_tenant IS NULL OR current_setting('transaction_isolation')<>'read committed'
+       OR p_run IS NULL OR p_can_send IS NULL
+       OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(p_parent_run),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(p_child_run),0) NOT BETWEEN 1 AND 128
+       OR coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
+       OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
+       OR coalesce(octet_length(p_input),0) NOT BETWEEN 1 AND 524288
+       OR coalesce(octet_length(p_canonical),0) NOT BETWEEN 1 AND 524288
+       OR coalesce(octet_length(p_identities::text),0) NOT BETWEEN 1 AND 524288
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','SELECT,INSERT,UPDATE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','DELETE,TRUNCATE')
+    THEN RAISE EXCEPTION 'Multimodal owner identity denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
+    SELECT * INTO STRICT b FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=p_run;
+    v_sha:=encode(public.digest(p_parent,'sha256'),'hex');
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_input_sha:=encode(public.digest(p_canonical,'sha256'),'hex');
+    v_identity_sha:=encode(public.digest(convert_to(jsonb_build_array(
+        v_input->'scope',v_input->'profile',p_identities)::text,'UTF8'),'sha256'),'hex');
+    v_context:='topic|'||(v_input#>>'{scope,site_key}')||'|'||(v_input#>>'{scope,topic_key}');
+    IF b.tenant_id IS DISTINCT FROM v_tenant OR b.policy_start_sha256 IS DISTINCT FROM v_sha
+       OR b.issued_by=session_user OR v_context IS DISTINCT FROM b.context_key
+       OR v_input#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR v_input IS DISTINCT FROM convert_from(p_canonical,'UTF8')::jsonb
+       OR v_input#>>'{profile,model}' IS DISTINCT FROM 'voyage-multimodal-3.5'
+       OR v_input#>>'{profile,dimension}' IS DISTINCT FROM '1024'
+       OR coalesce(v_input#>>'{profile,mode}','') NOT IN ('query','document','peer')
+       OR jsonb_typeof(v_input->'items') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(p_identities) IS DISTINCT FROM 'array'
+    THEN RAISE EXCEPTION 'Multimodal authorized scope denied' USING ERRCODE='AV001'; END IF;
+    IF jsonb_array_length(v_input->'items') NOT BETWEEN 1 AND 16
+       OR jsonb_array_length(p_identities)<>jsonb_array_length(v_input->'items')
+       OR EXISTS (
+           SELECT 1 FROM jsonb_array_elements(v_input->'items') WITH ORDINALITY AS i(value,n)
+           JOIN jsonb_array_elements(p_identities) WITH ORDINALITY AS j(value,n) USING(n)
+           WHERE j.value->>'key' IS DISTINCT FROM i.value->>'key'
+              OR coalesce(octet_length(i.value->>'key'),0) NOT BETWEEN 1 AND 128
+              OR (j.value-ARRAY['key','parts']::text[])<>'{}'::jsonb
+              OR jsonb_typeof(i.value->'content') IS DISTINCT FROM 'array'
+              OR jsonb_typeof(j.value->'parts') IS DISTINCT FROM 'array'
+              OR jsonb_array_length(i.value->'content') NOT BETWEEN 1 AND 128
+              OR jsonb_array_length(i.value->'content')<>jsonb_array_length(j.value->'parts')
+              OR EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(i.value->'content') WITH ORDINALITY AS p(value,n)
+                  JOIN jsonb_array_elements(j.value->'parts') WITH ORDINALITY AS q(value,n) USING(n)
+                  WHERE NOT coalesce(CASE p.value->>'kind'
+                      WHEN 'media' THEN q.value=p.value
+                      WHEN 'text' THEN q.value->>'kind'='text'
+                          AND (q.value-ARRAY['kind','text_hash']::text[])='{}'::jsonb
+                          AND coalesce(q.value->>'text_hash','') ~ '^[0-9a-f]{64}$'
+                      ELSE FALSE END,FALSE)))
+    THEN RAISE EXCEPTION 'Multimodal content identities denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,b.context_key,
+        'knowledge.multimodal.compute','knowledge_vector','knowledge.multimodal.compute',
+        'knowledge.multimodal_request');
+    -- Lock actual ordered provider content, not labels or batch composition.
+    SELECT array_agg(DISTINCT h ORDER BY h) INTO v_units FROM (
+        SELECT encode(public.digest(convert_to(jsonb_build_array(
+            'knowledge.multimodal.unit.v1',v_input->'profile',i->'content')::text,'UTF8'),'sha256'),'hex') h
+        FROM jsonb_array_elements(v_input->'items') i) units;
+    FOREACH v_unit IN ARRAY v_units LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            'voyage-multimodal-unit|'||jsonb_build_array(v_tenant,b.context_key,v_unit)::text,0));
+    END LOOP;
+    SELECT * INTO a FROM pipeline.knowledge_vector_paid_dispatches_v2
+        WHERE run_id=p_run AND instance=p_instance;
+    IF FOUND THEN
+        IF a.operation_id<>'knowledge.multimodal.compute' OR a.started_by<>session_user
+           OR a.parent_run<>p_parent_run OR a.child_run<>p_child_run
+           OR a.dispatch_key<>p_dispatch OR a.parent_sha<>v_sha OR a.input_sha<>v_input_sha
+           OR a.multimodal_identity_sha IS DISTINCT FROM v_identity_sha
+        THEN RAISE EXCEPTION 'Multimodal attempt identity conflict' USING ERRCODE='AV001'; END IF;
+        RETURN QUERY SELECT CASE WHEN a.result_sha IS NULL THEN 'uncertain'::text
+                WHEN a.reused_from_dispatch_key IS NOT NULL THEN 'reused'::text ELSE 'confirmed'::text END,
+            NULL::uuid,(SELECT x.reference_manifest FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+                WHERE x.dispatch_key=coalesce(a.reused_from_dispatch_key,a.dispatch_key)),
+            a.result_sha,a.used_tokens,a.actual_cost,a.reserved_cost,a.token_limit,
+            a.rate_micros_per_million,a.max_text_tokens,a.max_image_pixels,a.max_video_pixels,
+            a.pixel_rate,a.reused_from_dispatch_key;
+        RETURN;
+    END IF;
+    SELECT * INTO t FROM pipeline.site_architect_voyage_tariffs_v1
+        WHERE model='voyage-multimodal-3.5' AND enabled FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Multimodal installed tariff missing' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO a FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+        WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key
+          AND x.operation_id='knowledge.multimodal.compute' AND x.reused_from_dispatch_key IS NULL
+          AND x.input_sha=v_input_sha AND x.multimodal_identity_sha=v_identity_sha
+          AND x.confirmed_at IS NOT NULL
+        ORDER BY x.confirmed_at,x.dispatch_key LIMIT 1;
+    IF FOUND THEN
+        INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
+            run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
+            input_sha,input_units,paid_units,operation_id,source_prepared,model,
+            token_limit,rate_micros_per_million,reserved_cost,max_text_tokens,max_image_pixels,
+            max_video_pixels,pixel_rate,multimodal_identity_sha,reused_from_dispatch_key,
+            result_sha,used_tokens,actual_cost,confirmed_at)
+        VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
+            v_input_sha,v_units,ARRAY[]::text[],'knowledge.multimodal.compute',FALSE,a.model,
+            a.token_limit,a.rate_micros_per_million,0,a.max_text_tokens,a.max_image_pixels,
+            a.max_video_pixels,a.pixel_rate,v_identity_sha,a.dispatch_key,
+            a.result_sha,0,0,clock_timestamp());
+        RETURN QUERY SELECT 'reused'::text,NULL::uuid,a.reference_manifest,a.result_sha,
+            0::bigint,0::bigint,0::bigint,a.token_limit,a.rate_micros_per_million,
+            a.max_text_tokens,a.max_image_pixels,a.max_video_pixels,a.pixel_rate,a.dispatch_key;
+        RETURN;
+    END IF;
+    IF EXISTS(SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 x
+        WHERE x.tenant_id=v_tenant AND x.context_key=b.context_key
+          AND x.operation_id='knowledge.multimodal.compute'
+          AND x.paid_units && v_units AND x.confirmed_at IS NULL)
+    THEN RETURN QUERY SELECT 'prior_unconfirmed'::text,NULL::uuid,NULL::jsonb,NULL::text,
+        NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,
+        t.max_text_tokens,t.max_image_pixels,t.max_video_pixels,t.pixel_rate,NULL::text;
+        RETURN; END IF;
+    IF NOT p_can_send THEN
+        RETURN QUERY SELECT 'transport_unavailable'::text,NULL::uuid,NULL::jsonb,NULL::text,
+            NULL::bigint,NULL::bigint,0::bigint,t.token_limit,t.rate_micros_per_million,
+            t.max_text_tokens,t.max_image_pixels,t.max_video_pixels,t.pixel_rate,NULL::text;
+        RETURN;
+    END IF;
+    SELECT max_voyage_run_cost_micros INTO STRICT v_budget
+        FROM pipeline.site_architect_execution_policies_v1
+        WHERE start_role=b.issued_by AND context_key=b.context_key AND tenant_id=v_tenant
+          AND revision=b.policy_revision AND enabled FOR SHARE;
+    v_reserved:=ceil((t.max_text_tokens::numeric*t.rate_micros_per_million*1000
+        +(t.max_image_pixels::numeric+t.max_video_pixels)*t.pixel_rate)/1000000000)::bigint;
+    SELECT coalesce(sum(coalesce(actual_cost,reserved_cost)),0) INTO v_total
+        FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=p_run;
+    IF v_reserved<=0 OR v_total+v_reserved>v_budget
+    THEN RAISE EXCEPTION 'Voyage run monetary budget exceeded' USING ERRCODE='AV001'; END IF;
+    INSERT INTO pipeline.knowledge_vector_paid_dispatches_v2(
+        run_id,instance,tenant_id,context_key,parent_run,child_run,dispatch_key,parent_sha,
+        input_sha,input_units,paid_units,operation_id,source_prepared,model,
+        token_limit,rate_micros_per_million,reserved_cost,max_text_tokens,max_image_pixels,
+        max_video_pixels,pixel_rate,multimodal_identity_sha)
+    VALUES(p_run,p_instance,v_tenant,b.context_key,p_parent_run,p_child_run,p_dispatch,v_sha,
+        v_input_sha,v_units,v_units,'knowledge.multimodal.compute',FALSE,t.model,
+        t.token_limit,t.rate_micros_per_million,v_reserved,t.max_text_tokens,t.max_image_pixels,
+        t.max_video_pixels,t.pixel_rate,v_identity_sha)
+    RETURNING nonce INTO v_nonce;
+    RETURN QUERY SELECT 'started'::text,v_nonce,NULL::jsonb,NULL::text,
+        NULL::bigint,NULL::bigint,v_reserved,t.token_limit,t.rate_micros_per_million,
+        t.max_text_tokens,t.max_image_pixels,t.max_video_pixels,t.pixel_rate,NULL::text;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.begin_knowledge_multimodal_v1(
+    UUID,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA,BYTEA,JSONB,BOOLEAN) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.confirm_knowledge_multimodal_v1(
+    p_run UUID,p_instance TEXT,p_nonce UUID,p_dispatch TEXT,p_manifest JSONB,p_cost BIGINT)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE a pipeline.knowledge_vector_paid_dispatches_v2%ROWTYPE;
+    v_text BIGINT;v_images BIGINT;v_video BIGINT;v_tokens BIGINT;
+    v_sha TEXT;v_unit TEXT;v_items JSONB;
+BEGIN
+    IF NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR current_setting('transaction_isolation')<>'read committed'
+       OR p_nonce IS NULL OR p_dispatch IS NULL OR p_cost IS NULL
+       OR coalesce(octet_length(p_manifest::text),0) NOT BETWEEN 1 AND 524288
+       OR has_any_column_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','SELECT,INSERT,UPDATE')
+       OR has_table_privilege(session_user,'pipeline.knowledge_vector_paid_dispatches_v2','DELETE,TRUNCATE')
+    THEN RAISE EXCEPTION 'Multimodal receipt identity denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
+    SELECT * INTO STRICT a FROM pipeline.knowledge_vector_paid_dispatches_v2
+        WHERE run_id=p_run AND instance=p_instance;
+    IF a.operation_id<>'knowledge.multimodal.compute' OR a.reused_from_dispatch_key IS NOT NULL
+       OR a.started_by<>session_user OR a.tenant_id IS DISTINCT FROM pipeline.current_session_tenant_v1()
+       OR a.nonce<>p_nonce OR a.dispatch_key<>p_dispatch
+    THEN RAISE EXCEPTION 'Multimodal send permit denied' USING ERRCODE='AV001'; END IF;
+    FOREACH v_unit IN ARRAY a.paid_units LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            'voyage-multimodal-unit|'||jsonb_build_array(a.tenant_id,a.context_key,v_unit)::text,0));
+    END LOOP;
+    v_sha:=p_manifest->>'result_sha256';v_items:=p_manifest->'items';
+    IF jsonb_typeof(p_manifest) IS DISTINCT FROM 'object'
+       OR (p_manifest-ARRAY['scope','profile','origin','request_sha256','result_sha256','items','usage']::text[])<>'{}'::jsonb
+       OR p_manifest->>'origin' IS DISTINCT FROM a.dispatch_key
+       OR p_manifest->>'request_sha256' IS DISTINCT FROM a.input_sha
+       OR coalesce(v_sha,'') !~ '^[0-9a-f]{64}$'
+       OR encode(public.digest(convert_to(jsonb_build_array(
+          p_manifest->'scope',p_manifest->'profile',v_items)::text,'UTF8'),'sha256'),'hex')
+          IS DISTINCT FROM a.multimodal_identity_sha
+       OR jsonb_typeof(p_manifest->'usage') IS DISTINCT FROM 'object'
+       OR ((p_manifest->'usage')-ARRAY['text_tokens','image_pixels','video_pixels','total_tokens']::text[])<>'{}'::jsonb
+       OR EXISTS(SELECT 1 FROM unnest(ARRAY['text_tokens','image_pixels','video_pixels','total_tokens']) k
+           WHERE jsonb_typeof(p_manifest->'usage'->k) IS DISTINCT FROM 'number'
+              OR coalesce(p_manifest->'usage'->>k,'') !~ '^[0-9]{1,12}$')
+    THEN RAISE EXCEPTION 'Multimodal result identity denied' USING ERRCODE='AV001'; END IF;
+    v_text:=(p_manifest#>>'{usage,text_tokens}')::bigint;
+    v_images:=(p_manifest#>>'{usage,image_pixels}')::bigint;
+    v_video:=(p_manifest#>>'{usage,video_pixels}')::bigint;
+    v_tokens:=(p_manifest#>>'{usage,total_tokens}')::bigint;
+    IF v_tokens NOT BETWEEN 1 AND a.token_limit
+       OR v_text NOT BETWEEN 0 AND least(v_tokens,a.max_text_tokens)
+       OR v_images NOT BETWEEN 0 AND a.max_image_pixels OR v_video NOT BETWEEN 0 AND a.max_video_pixels
+       OR (v_text>0) IS DISTINCT FROM (EXISTS(SELECT 1 FROM jsonb_array_elements(v_items) i,
+           jsonb_array_elements(i->'parts') p WHERE p->>'kind'='text'))
+       OR (v_images>0) IS DISTINCT FROM (EXISTS(SELECT 1 FROM jsonb_array_elements(v_items) i,
+           jsonb_array_elements(i->'parts') p WHERE p->>'kind'='media' AND p#>>'{asset,format}'<>'mp4'))
+       OR (v_video>0) IS DISTINCT FROM (EXISTS(SELECT 1 FROM jsonb_array_elements(v_items) i,
+           jsonb_array_elements(i->'parts') p WHERE p->>'kind'='media' AND p#>>'{asset,format}'='mp4'))
+       OR p_cost<>ceil((v_text::numeric*a.rate_micros_per_million*1000
+           +(v_images::numeric+v_video)*a.pixel_rate)/1000000000)
+       OR p_cost NOT BETWEEN 1 AND a.reserved_cost
+    THEN RAISE EXCEPTION 'Multimodal usage denied' USING ERRCODE='AV001'; END IF;
+    IF a.result_sha IS NOT NULL THEN
+        IF a.result_sha<>v_sha OR a.reference_manifest IS DISTINCT FROM p_manifest
+           OR a.used_tokens<>v_tokens OR a.actual_cost<>p_cost
+        THEN RAISE EXCEPTION 'Multimodal immutable receipt conflict' USING ERRCODE='AV001'; END IF;
+        RETURN v_sha;
+    END IF;
+    UPDATE pipeline.knowledge_vector_paid_dispatches_v2
+        SET result_sha=v_sha,reference_manifest=p_manifest,used_tokens=v_tokens,actual_cost=p_cost,
+            confirmed_at=clock_timestamp()
+        WHERE run_id=p_run AND instance=p_instance;
+    RETURN v_sha;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_multimodal_v1(UUID,TEXT,UUID,TEXT,JSONB,BIGINT) FROM PUBLIC;
 
 COMMIT;

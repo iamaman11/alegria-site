@@ -3,6 +3,7 @@
 //! the physical bytes. No HTTP, filesystem, database or Start authority.
 use std::collections::BTreeSet;
 
+use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -461,6 +462,25 @@ pub struct MultimodalHitV1 {
     pub ordinal: usize,
     pub identity: MultimodalIdentityV1,
     pub dot_score: f32,
+}
+
+/// Paid operation uses the existing vector owner and paid ledger.
+pub struct ComputeMultimodal;
+
+impl Operation for ComputeMultimodal {
+    type Input = MultimodalRequestV1;
+    type Output = MultimodalReferenceV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "knowledge.multimodal.compute",
+            "knowledge_vector",
+            &[("input", "knowledge.multimodal_request")],
+            ("output", "knowledge.multimodal_reference"),
+            Some("knowledge.multimodal.compute"),
+        )
+    }
 }
 
 #[cfg(test)]
