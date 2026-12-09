@@ -180,8 +180,11 @@ impl SourceMatrixRequestV1 {
             for (identity, address) in reference.items.iter().zip(&reference.points) {
                 if document {
                     let source = identity.source.as_ref().ok_or(Failure::InvalidCorpus)?;
-                    if !sections.insert((&source.source_key, &source.snapshot_ref, &source.section_id))
-                        || !addresses.insert((&address.origin, address.ordinal))
+                    if !sections.insert((
+                        &source.source_key,
+                        &source.snapshot_ref,
+                        &source.section_id,
+                    )) || !addresses.insert((&address.origin, address.ordinal))
                     {
                         return Err(Failure::InvalidCorpus);
                     }
@@ -460,8 +463,8 @@ mod tests {
         let second_items = first.items.split_off(2);
         let mut second = first.clone();
         second.items = second_items;
-        let a = EmbeddingReferenceV1::from_result(b"first", &first, &"a".repeat(64), "tenant")
-            .unwrap();
+        let a =
+            EmbeddingReferenceV1::from_result(b"first", &first, &"a".repeat(64), "tenant").unwrap();
         let b = EmbeddingReferenceV1::from_result(b"second", &second, &"b".repeat(64), "tenant")
             .unwrap();
         let request = SourceMatrixRequestV1 {
