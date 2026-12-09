@@ -190,7 +190,7 @@ BEGIN
     v_req:=convert_from(p_input,'UTF8')::jsonb;
     v_doc:=convert_from(p_snapshot,'UTF8')::jsonb;v_projection:=v_doc->'projection';
     v_revision:=v_projection->>'revision';
-    IF v_projection->'scope' IS DISTINCT FROM (v_req->'scope'-'topic_key')
+    IF v_projection->'scope' IS DISTINCT FROM ((v_req->'scope')-'topic_key'::text)
        OR v_projection->'corpus' IS DISTINCT FROM jsonb_build_object(
            'kind',v_kind,'topic_key',v_req#>>'{scope,topic_key}')
        OR v_projection#>>'{source,owner}' IS DISTINCT FROM 'postgres_store'
