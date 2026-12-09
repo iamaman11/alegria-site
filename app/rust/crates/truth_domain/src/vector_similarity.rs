@@ -154,9 +154,17 @@ impl SourceMatrixRequestV1 {
     /// section keys; peer mode retains caller-assigned distinct item keys.
     /// Peer items can share a confirmed physical vector after exact reuse.
     pub fn identities(&self, tenant: &str) -> Result<Vec<EmbeddingIdentityV1>, EmbeddingFailureV1> {
+        self.identities_bounded(tenant, MAX_SOURCE_MATRIX_ITEMS)
+    }
+
+    fn identities_bounded(
+        &self,
+        tenant: &str,
+        max_items: usize,
+    ) -> Result<Vec<EmbeddingIdentityV1>, EmbeddingFailureV1> {
         use EmbeddingFailureV1 as Failure;
         let first = self.references.first().ok_or(Failure::InvalidCorpus)?;
-        if self.references.len() > MAX_SOURCE_MATRIX_ITEMS || self.policy.threshold_bps > 10_000 {
+        if self.references.len() > max_items || self.policy.threshold_bps > 10_000 {
             return Err(Failure::InvalidCorpus);
         }
         let document = match first.profile.mode {
@@ -199,12 +207,12 @@ impl SourceMatrixRequestV1 {
                     return Err(Failure::InvalidCorpus);
                 }
                 identities.push(identity);
-                if identities.len() > MAX_SOURCE_MATRIX_ITEMS {
+                if identities.len() > max_items {
                     return Err(Failure::InvalidCorpus);
                 }
             }
         }
-        if !(2..=MAX_SOURCE_MATRIX_ITEMS).contains(&identities.len()) {
+        if !(2..=max_items).contains(&identities.len()) {
             return Err(Failure::InvalidCorpus);
         }
         Ok(identities)
@@ -273,17 +281,280 @@ pub struct SourceMatrixReportV1 {
     pub groups: Vec<Vec<String>>,
 }
 
-/// Read one exact, immutable, previously computed analysis revision.
+/// Explicit resource bound for one exact quadratic assembly, not the
+/// size of a site's semantic corpus. Native requests still contain <=32 items.
+pub const MAX_CORPUS_MATRIX_ITEMS: usize = 256;
+pub const MAX_CORPUS_MATRIX_REPORTS: usize = 496;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixCorpusV1 {
+    pub references: Vec<EmbeddingReferenceV1>,
+    pub policy: SimilarityPolicyV1,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MatrixCorpusCoverageV1 {
+    pub plan_hash: String,
+    pub selected_members: usize,
+    pub required_pairs: usize,
+    pub covered_pairs: usize,
+    pub required_matrices: usize,
+    pub confirmed_matrices: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MatrixCorpusProgressV1 {
+    Pending {
+        coverage: MatrixCorpusCoverageV1,
+        next_request: Box<SourceMatrixRequestV1>,
+    },
+    Complete {
+        coverage: MatrixCorpusCoverageV1,
+        analysis_revision: String,
+        scope: crate::knowledge_model::KnowledgeScopeV1,
+        profile: EmbeddingProfileV1,
+        policy: SimilarityPolicyV1,
+        algorithm: MatrixGroupingAlgorithmV1,
+        matrix_revisions: Vec<String>,
+        groups: Vec<Vec<String>>,
+    },
+}
+
+struct CorpusMatrixPlan {
+    keys: Vec<String>,
+    requests: Vec<SourceMatrixRequestV1>,
+    hash: String,
+}
+
+fn matrix_request_hash(request: &SourceMatrixRequestV1) -> Result<String, EmbeddingFailureV1> {
+    let bytes = serde_json::to_vec(request).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
+impl MatrixCorpusV1 {
+    fn plan(&self, tenant: &str) -> Result<CorpusMatrixPlan, EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        let selection = SourceMatrixRequestV1 {
+            references: self.references.clone(),
+            policy: self.policy,
+        };
+        let mut keys: Vec<_> = selection
+            .identities_bounded(tenant, MAX_CORPUS_MATRIX_ITEMS)?
+            .into_iter()
+            .map(|item| item.key)
+            .collect();
+        keys.sort();
+        let bytes = serde_json::to_vec(&("matrix-corpus-plan-v1", self))
+            .map_err(|_| Failure::InvalidCorpus)?;
+        if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES / 2 {
+            return Err(Failure::BudgetExceeded);
+        }
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        if keys.len() <= MAX_SOURCE_MATRIX_ITEMS {
+            return Ok(CorpusMatrixPlan {
+                keys,
+                requests: vec![selection],
+                hash,
+            });
+        }
+        // Never split or fabricate a confirmed embedding manifest. Pack
+        // whole receipts into half-matrix blocks, then compare every pair.
+        let mut blocks: Vec<Vec<EmbeddingReferenceV1>> = Vec::new();
+        let mut used = 0;
+        for reference in &self.references {
+            if blocks.is_empty() || used + reference.items.len() > MAX_SOURCE_MATRIX_ITEMS / 2 {
+                blocks.push(Vec::new());
+                used = 0;
+            }
+            blocks
+                .last_mut()
+                .ok_or(Failure::InvalidCorpus)?
+                .push(reference.clone());
+            used += reference.items.len();
+        }
+        let mut requests = Vec::new();
+        for (i, left) in blocks.iter().enumerate() {
+            for right in blocks.iter().skip(i + 1) {
+                let request = SourceMatrixRequestV1 {
+                    references: left.iter().chain(right).cloned().collect(),
+                    policy: self.policy,
+                };
+                request.validate(tenant)?;
+                requests.push(request);
+            }
+        }
+        if requests.is_empty() || requests.len() > MAX_CORPUS_MATRIX_REPORTS {
+            return Err(Failure::BudgetExceeded);
+        }
+        Ok(CorpusMatrixPlan {
+            keys,
+            requests,
+            hash,
+        })
+    }
+
+    pub fn matrix_count(&self, tenant: &str) -> Result<usize, EmbeddingFailureV1> {
+        Ok(self.plan(tenant)?.requests.len())
+    }
+
+    /// The caller loads exact, independently authenticated saved reports.
+    /// No missing pair is interpreted as zero, and no partial grouping is
+    /// promoted to a complete corpus result.
+    pub fn assemble<'a>(
+        &self,
+        tenant: &str,
+        reports: impl IntoIterator<Item = &'a SourceMatrixReportV1>,
+    ) -> Result<MatrixCorpusProgressV1, EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        let plan = self.plan(tenant)?;
+        let n = plan.keys.len();
+        let expected = plan
+            .requests
+            .iter()
+            .enumerate()
+            .map(|(i, request)| Ok((matrix_request_hash(request)?, i)))
+            .collect::<Result<BTreeMap<_, _>, Failure>>()?;
+        if expected.len() != plan.requests.len() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let positions: BTreeMap<_, _> = plan
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| (key.as_str(), i))
+            .collect();
+        let mut matrix = vec![vec![None; n]; n];
+        for (i, row) in matrix.iter_mut().enumerate() {
+            row[i] = Some(1.0);
+        }
+        let mut revisions = vec![None; plan.requests.len()];
+        let mut covered_pairs = 0;
+        for report in reports {
+            let &index = expected
+                .get(&report.input_hash)
+                .ok_or(Failure::ReceiptInvalid)?;
+            report.validate_for(&plan.requests[index], tenant)?;
+            if revisions[index]
+                .replace(report.analysis_revision.clone())
+                .is_some()
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            for pair in &report.pairs {
+                let &i = positions
+                    .get(pair.left.as_str())
+                    .ok_or(Failure::ReceiptInvalid)?;
+                let &j = positions
+                    .get(pair.right.as_str())
+                    .ok_or(Failure::ReceiptInvalid)?;
+                if i == j {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                match matrix[i][j] {
+                    Some(score) if score != pair.cosine => {
+                        return Err(Failure::ReceiptInvalid);
+                    }
+                    Some(_) => {}
+                    None => {
+                        matrix[i][j] = Some(pair.cosine);
+                        matrix[j][i] = Some(pair.cosine);
+                        covered_pairs += 1;
+                    }
+                }
+            }
+        }
+        let coverage = MatrixCorpusCoverageV1 {
+            plan_hash: plan.hash,
+            selected_members: n,
+            required_pairs: n * (n - 1) / 2,
+            covered_pairs,
+            required_matrices: revisions.len(),
+            confirmed_matrices: revisions.iter().filter(|value| value.is_some()).count(),
+        };
+        if let Some(index) = revisions.iter().position(Option::is_none) {
+            return Ok(MatrixCorpusProgressV1::Pending {
+                coverage,
+                next_request: Box::new(plan.requests[index].clone()),
+            });
+        }
+        if covered_pairs != coverage.required_pairs {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let scores = matrix
+            .into_iter()
+            .map(|row| row.into_iter().collect::<Option<Vec<_>>>())
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Failure::ReceiptInvalid)?;
+        let matrix_revisions = revisions
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Failure::ReceiptInvalid)?;
+        let groups = complete_link_groups(
+            &scores,
+            f64::from(self.policy.threshold_bps) / 10_000.0,
+            &plan.keys,
+        );
+        let bytes = serde_json::to_vec(&(
+            "matrix-corpus-assembly-v1",
+            &coverage.plan_hash,
+            &matrix_revisions,
+            &groups,
+        ))
+        .map_err(|_| Failure::ReceiptInvalid)?;
+        Ok(MatrixCorpusProgressV1::Complete {
+            coverage,
+            analysis_revision: blake3::hash(&bytes).to_hex().to_string(),
+            scope: self.references[0].scope.clone(),
+            profile: self.references[0].profile,
+            policy: self.policy,
+            algorithm: MatrixGroupingAlgorithmV1::CompleteLinkStableKeyV1,
+            matrix_revisions,
+            groups,
+        })
+    }
+}
+
+/// Read or assemble exact immutable analysis revisions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceMatrixReadV1 {
     pub scope: crate::knowledge_model::KnowledgeScopeV1,
-    pub analysis_revision: String,
-    /// Optional exact earlier revision to compare, never a mutable alias.
-    pub previous_revision: Option<String>,
+    pub selection: SourceMatrixSelectionV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceMatrixSelectionV1 {
+    Exact {
+        analysis_revision: String,
+    },
+    Compare {
+        analysis_revision: String,
+        previous_revision: String,
+    },
+    Assemble {
+        corpus: MatrixCorpusV1,
+        revisions: Vec<String>,
+    },
 }
 
 impl SourceMatrixReadV1 {
+    pub fn revisions(&self) -> Vec<&str> {
+        match &self.selection {
+            SourceMatrixSelectionV1::Exact { analysis_revision } => vec![analysis_revision],
+            SourceMatrixSelectionV1::Compare {
+                analysis_revision,
+                previous_revision,
+            } => vec![previous_revision, analysis_revision],
+            SourceMatrixSelectionV1::Assemble { revisions, .. } => {
+                revisions.iter().map(String::as_str).collect()
+            }
+        }
+    }
+
     pub fn validate(
         &self,
         tenant: &str,
@@ -298,13 +569,20 @@ impl SourceMatrixReadV1 {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         };
-        if !valid(&self.analysis_revision)
-            || self
-                .previous_revision
-                .as_ref()
-                .is_some_and(|previous| !valid(previous) || previous == &self.analysis_revision)
+        let revisions = self.revisions();
+        if revisions.len() > MAX_CORPUS_MATRIX_REPORTS
+            || revisions.iter().any(|revision| !valid(revision))
+            || revisions.iter().collect::<BTreeSet<_>>().len() != revisions.len()
         {
             return Err(Failure::InvalidInput);
+        }
+        if let SourceMatrixSelectionV1::Assemble { corpus, .. } = &self.selection {
+            if corpus.references.first().map(|reference| &reference.scope) != Some(&self.scope)
+                || revisions.len()
+                    > corpus.matrix_count(tenant).map_err(|_| Failure::InvalidInput)?
+            {
+                return Err(Failure::InvalidInput);
+            }
         }
         Ok(())
     }
@@ -324,6 +602,12 @@ pub enum SourceMatrixReadResultV1 {
     },
     Compared {
         comparison: Box<MatrixRevisionComparisonV1>,
+    },
+    AssemblyNotFound {
+        missing_revisions: Vec<String>,
+    },
+    Assembled {
+        progress: Box<MatrixCorpusProgressV1>,
     },
 }
 
@@ -611,7 +895,6 @@ impl SourceMatrixRequestV1 {
             }
         }
         let first = &self.references[0];
-        let bytes = serde_json::to_vec(self).map_err(|_| Failure::InvalidCorpus)?;
         let keys: Vec<_> = identities.iter().map(|item| item.key.clone()).collect();
         let mut lineage = Vec::with_capacity(n);
         for reference in &self.references {
@@ -639,7 +922,7 @@ impl SourceMatrixRequestV1 {
             scope: first.scope.clone(),
             profile: first.profile,
             policy: self.policy,
-            input_hash: blake3::hash(&bytes).to_hex().to_string(),
+            input_hash: matrix_request_hash(self)?,
             analysis_revision: String::new(),
             algorithm: MatrixGroupingAlgorithmV1::CompleteLinkStableKeyV1,
             identities,
@@ -940,6 +1223,85 @@ mod tests {
         let mut foreign = after.clone();
         foreign.scope.topic_key = "foreign".into();
         assert!(compare_matrix_revisions(&before, &foreign).is_err());
+    }
+
+    #[test]
+    fn corpus_assembly_requires_all_cross_block_pairs_and_exact_receipts() {
+        let mut references = Vec::new();
+        for batch in 0..3 {
+            let mut embeddings = set();
+            embeddings.items = (0..16)
+                .map(|i| {
+                    let key = format!("query-{batch}-{i:02}");
+                    if i % 2 == 0 {
+                        item(&key, 1.0, 0.0)
+                    } else {
+                        item(&key, 0.0, 1.0)
+                    }
+                })
+                .collect();
+            let origin = format!("{:064x}", batch + 1);
+            references.push(
+                EmbeddingReferenceV1::from_result(b"fixture", &embeddings, &origin, "tenant")
+                    .unwrap(),
+            );
+        }
+        let corpus = MatrixCorpusV1 {
+            references,
+            policy: SimilarityPolicyV1 {
+                threshold_bps: 9000,
+            },
+        };
+        let mut reports = Vec::new();
+        assert_eq!(corpus.matrix_count("tenant").unwrap(), 3);
+        for expected_count in [0, 496, 872] {
+            let MatrixCorpusProgressV1::Pending {
+                coverage,
+                next_request,
+            } = corpus.assemble("tenant", &reports).unwrap()
+            else {
+                panic!("incomplete corpus");
+            };
+            assert_eq!(coverage.required_pairs, 1128);
+            assert_eq!(coverage.covered_pairs, expected_count);
+            let identities = next_request.identities("tenant").unwrap();
+            let scores: Vec<Vec<f64>> = identities
+                .iter()
+                .map(|a| {
+                    identities
+                        .iter()
+                        .map(|b| {
+                            let parity = |key: &str| key.as_bytes().last().unwrap() % 2;
+                            if parity(&a.key) == parity(&b.key) {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            reports.push(next_request.report(&scores, "tenant").unwrap());
+        }
+        let complete = corpus.assemble("tenant", &reports).unwrap();
+        let MatrixCorpusProgressV1::Complete {
+            coverage, groups, ..
+        } = &complete
+        else {
+            panic!("complete corpus");
+        };
+        assert_eq!(coverage.covered_pairs, 1128);
+        assert_eq!(coverage.confirmed_matrices, 3);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].len(), 24);
+        assert_eq!(groups[1].len(), 24);
+        reports.reverse();
+        assert_eq!(complete, corpus.assemble("tenant", &reports).unwrap());
+        reports.push(reports[0].clone());
+        assert!(corpus.assemble("tenant", &reports).is_err());
+        reports.pop();
+        reports[0].pairs.pop();
+        assert!(corpus.assemble("tenant", &reports).is_err());
     }
 
     #[test]
