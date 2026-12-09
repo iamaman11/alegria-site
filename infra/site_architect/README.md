@@ -318,6 +318,14 @@ Multimodal uses the same run budget and paid-dispatch ledger, with separate inst
 - `pipeline.record_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)`
 - `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea)`
 - `pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_multimodal_read_v1(uuid,text,bytea,text,bytea)`
+- `pipeline.authorize_multimodal_search_v1(uuid,text,bytea,text,bytea,bytea)`
+
+Multimodal read/search use the same vector worker and task queue. Search
+accepts a confirmed query reference plus a modality and result count;
+the owner reads the confirmed document snapshot in bounded batches.
+No new provider request is made by either operation. The paid compute
+route still requires native media access and worker integration.
 
 The existing History evidence login must remain distinct from that vector
 effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the
