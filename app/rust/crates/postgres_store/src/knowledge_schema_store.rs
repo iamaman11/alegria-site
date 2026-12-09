@@ -546,7 +546,9 @@ fn resolve_corpus_page(
     tenant: &str,
 ) -> Result<SourceCatalogReadResultV1, Failure> {
     let within = match after {
-        Some(SourceCorpusCursorV1::WithinSnapshot { snapshot, offset }) => Some((snapshot, *offset)),
+        Some(SourceCorpusCursorV1::WithinSnapshot { snapshot, offset }) => {
+            Some((snapshot, *offset))
+        }
         _ => None,
     };
     if state.rows.is_empty() {
@@ -555,7 +557,10 @@ fn resolve_corpus_page(
         }
         if state.material.is_some()
             || state.observations.is_some()
-            || state.page_materials.as_ref().is_none_or(|items| !items.is_empty())
+            || state
+                .page_materials
+                .as_ref()
+                .is_none_or(|items| !items.is_empty())
         {
             return Err(Failure::ReceiptInvalid);
         }
