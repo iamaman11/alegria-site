@@ -4,7 +4,7 @@ use knowledge_vector_core::source_retrieval::{search_source_text, search_source_
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
     decode_embedding_reference, decode_source_search_policy, decode_source_text_search,
-    encode_source_search_matches, encode_source_text_matches,
+    encode_source_search_matches,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_sources::{
@@ -92,7 +92,7 @@ impl VectorActivities {
         let matches = search_source_text(&qdrant, &request, tenant)
             .await
             .map_err(|_| terminal("knowledge.source_text.retrieval_failed"))?;
-        let bytes = encode_source_text_matches(&matches)
+        let bytes = encode_source_search_matches(&matches)
             .map_err(|_| terminal("knowledge.source_text.result_invalid"))?;
         let receipt = format!(
             "knowledge.source_text.search:{}:{}:{}",

@@ -617,7 +617,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     persist_embedding_result(&client,&query_request,&query,&query_origin,"tenant").await.unwrap();
     let search=SourceVectorSearchV1 {
         query:read_embedding_reference(&client,&query_reference,"tenant").await.unwrap(),
-        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic},
+        policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest},
     };
     let collection=source_vector_collection(request.profile);
     assert!(search_source_vectors(&client,&collection,&search,"tenant").await.unwrap().hits.is_empty());
@@ -634,7 +634,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.hits[0].score,1.0);
     assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
     let mut lexical=truth_domain::vector_sources::SourceTextSearchV1 {
-        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,
+        scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,
     };
     let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
     assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);

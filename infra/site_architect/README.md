@@ -122,6 +122,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
@@ -959,3 +960,7 @@ explicit live acceptance must check native parent/Acquisition Child Temporal
 Histories, the durable PostgreSQL receipt, one-use replay refusal, and
 unknown-outcome behavior. Readiness from transport health, image import,
 offline fixture export or SQL role existence alone is always **NO-GO**.
+
+### Search candidate freshness
+
+Dense, BM25 and hybrid searches return the same typed `knowledge.source_search_candidates` artifact. `evidence.sources.review_search` independently reads exact sections and the latest two distinct snapshot observations on the PostgreSQL owner at one statement time. Current/latest requires a unique newest observed snapshot with current policy; historical mode explicitly permits superseded/stale/unassessed material, never withdrawn/future/missing or changed text. Excluded hits remain diagnostic, not evidence. The review does not certify vector scores, complete index coverage or refill excluded candidates. A search followed by review is a normal typed Temporal DAG, not a new workflow or direct Qdrant-to-PG call.

@@ -11,6 +11,7 @@ use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
 use crate::operations::FactSourceV1;
 use crate::source_catalog::{
     SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1, SourceFreshnessV1,
+    SourceObservationV1,
 };
 use crate::vector_embedding_contract::{
     EmbeddingCorpusV1, EmbeddingDocumentV1, EmbeddingModelV1, EmbeddingProfileV1, EmbeddingTextV1,
@@ -190,6 +191,7 @@ pub enum SourceVectorScoreKindV1 {
 pub struct SourceVectorSearchPolicyV1 {
     pub limit: u16,
     pub mode: SourceVectorSearchModeV1,
+    pub freshness: SourceSearchFreshnessV1,
 }
 
 impl SourceVectorSearchPolicyV1 {
@@ -238,6 +240,7 @@ pub struct SourceTextSearchV1 {
     pub profile: EmbeddingProfileV1,
     pub text: String,
     pub limit: u16,
+    pub freshness: SourceSearchFreshnessV1,
 }
 
 impl SourceTextSearchV1 {
@@ -262,21 +265,11 @@ impl SourceTextSearchV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SourceTextMatchesV1 {
-    pub scope: KnowledgeScopeV1,
-    pub profile: EmbeddingProfileV1,
-    pub query_hash: String,
-    pub score_kind: SourceVectorScoreKindV1,
-    pub hits: Vec<SourceVectorHitV1>,
-}
-
 pub struct SearchSourceText;
 
 impl Operation for SearchSourceText {
     type Input = SourceTextSearchV1;
-    type Output = SourceTextMatchesV1;
+    type Output = SourceSearchCandidatesV1;
     type Failure = EmbeddingFailureV1;
 
     fn contract() -> OperationContract {
@@ -284,7 +277,7 @@ impl Operation for SearchSourceText {
             "knowledge.source_text.search",
             "knowledge_vector",
             &[("input", "knowledge.source_text_search")],
-            ("output", "knowledge.source_text_matches"),
+            ("output", "knowledge.source_search_candidates"),
             Some("qdrant.knowledge.source_text.search"),
         );
         contract.idempotency = IdempotencyPolicy::Idempotent;
@@ -296,7 +289,7 @@ pub struct SearchSourceVectors;
 
 impl Operation for SearchSourceVectors {
     type Input = SourceVectorSearchReferenceV1;
-    type Output = SourceVectorMatchesV1;
+    type Output = SourceSearchCandidatesV1;
     type Failure = EmbeddingFailureV1;
 
     fn contract() -> OperationContract {
@@ -307,7 +300,7 @@ impl Operation for SearchSourceVectors {
                 ("query", "knowledge.embedding_reference"),
                 ("policy", "knowledge.source_vector_search_policy"),
             ],
-            ("output", "knowledge.source_vector_matches"),
+            ("output", "knowledge.source_search_candidates"),
             Some("qdrant.knowledge.source_vectors.search"),
         );
         contract.idempotency = IdempotencyPolicy::Idempotent;
@@ -362,12 +355,255 @@ pub struct SourceVectorHitV1 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SourceVectorMatchesV1 {
-    pub query: EmbeddingIdentityV1,
-    pub profile: crate::vector_embedding_contract::EmbeddingProfileV1,
+pub struct SourceSearchCandidatesV1 {
+    /// Query embedding identity for semantic/hybrid; absent for lexical.
+    pub query: Option<EmbeddingIdentityV1>,
+    pub query_hash: String,
+    /// The indexed document profile, regardless of query representation.
+    pub profile: EmbeddingProfileV1,
     pub scope: KnowledgeScopeV1,
     pub score_kind: SourceVectorScoreKindV1,
+    pub freshness: SourceSearchFreshnessV1,
+    pub limit: u16,
+    /// Ranked candidates, not authoritative evidence or a complete corpus.
     pub hits: Vec<SourceVectorHitV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceSearchFreshnessV1 {
+    CurrentLatest,
+    IncludeHistorical,
+}
+
+impl SourceSearchCandidatesV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        let digest = |hash: &str| {
+            hash.len() == 64
+                && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !self.scope.valid_for(tenant)
+            || self.profile.mode != EmbeddingModeV1::Document
+            || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+            || self.hits.len() > usize::from(self.limit)
+            || !digest(&self.query_hash)
+            || match (&self.query, self.score_kind) {
+                (None, SourceVectorScoreKindV1::LexicalBm25) => false,
+                (Some(query), SourceVectorScoreKindV1::DenseDot | SourceVectorScoreKindV1::ReciprocalRankFusion) => {
+                    query.text_hash != self.query_hash || query.source.is_some()
+                }
+                _ => true,
+            }
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let mut keys = BTreeSet::new();
+        for hit in &self.hits {
+            let source = hit.identity.source.as_ref().ok_or(Failure::InvalidInput)?;
+            if !source.reference_valid()
+                || !digest(&hit.identity.text_hash)
+                || hit.read != exact_source_read(&self.scope, source.clone())
+                || source_point_id(&self.scope, self.profile, &hit.identity)
+                    .map_err(|_| Failure::InvalidInput)? != hit.identity.key
+                || !keys.insert(&hit.identity.key)
+                || !hit.score.is_finite()
+                || match self.score_kind {
+                    SourceVectorScoreKindV1::DenseDot => !(-1.0..=1.0).contains(&hit.score),
+                    _ => hit.score < 0.0,
+                }
+            {
+                return Err(Failure::InvalidInput);
+            }
+        }
+        if self.hits.windows(2).any(|pair| {
+            pair[0].score < pair[1].score
+                || (pair[0].score == pair[1].score && pair[0].identity.key > pair[1].identity.key)
+        }) {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceSearchExclusionV1 {
+    SnapshotMissing,
+    SectionMissing,
+    TextChanged,
+    Withdrawn,
+    FutureObservation,
+    Superseded,
+    AmbiguousLatest,
+    Stale,
+    PolicyUnknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSearchAssessmentV1 {
+    pub hit: SourceVectorHitV1,
+    pub exclusion: Option<SourceSearchExclusionV1>,
+    pub freshness: Option<SourceFreshnessV1>,
+    pub latest_observed_at_utc_seconds: Option<u64>,
+    pub snapshot_observed_at_utc_seconds: Option<u64>,
+    pub policy_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedSourceSearchV1 {
+    pub scope: KnowledgeScopeV1,
+    pub profile: EmbeddingProfileV1,
+    pub query_hash: String,
+    pub score_kind: SourceVectorScoreKindV1,
+    pub selection: SourceSearchFreshnessV1,
+    pub assessed_at_utc_seconds: u64,
+    pub candidate_limit: u16,
+    pub candidate_count: usize,
+    pub accepted_count: usize,
+    /// Original candidate ordering retained. Excluded entries are diagnostic
+    /// locators, not evidence. Review never claims index coverage or refill.
+    pub assessments: Vec<SourceSearchAssessmentV1>,
+}
+
+impl SourceSearchCandidatesV1 {
+    /// The existing catalog owner supplies exact reads and the two newest
+    /// observations at a common database statement time. Two distinct
+    /// snapshots observed at the same newest time are ambiguous, not ordered
+    /// by an arbitrary hash.
+    pub fn review(
+        &self,
+        reads: Vec<(SourceCatalogReadResultV1, Vec<SourceObservationV1>)>,
+        assessed_at: u64,
+        tenant: &str,
+    ) -> Result<ReviewedSourceSearchV1, KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        use SourceSearchExclusionV1 as Exclusion;
+        self.validate(tenant)?;
+        if assessed_at == 0 || reads.len() != self.hits.len() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut assessments = Vec::with_capacity(reads.len());
+        for (hit, (read, newest)) in self.hits.iter().zip(reads) {
+            let reference = hit.identity.source.as_ref().ok_or(Failure::InvalidInput)?;
+            let mut item = SourceSearchAssessmentV1 {
+                hit: hit.clone(),
+                exclusion: None,
+                freshness: None,
+                latest_observed_at_utc_seconds: None,
+                snapshot_observed_at_utc_seconds: None,
+                policy_revision: None,
+            };
+            let (source, text_hash) = match read {
+                SourceCatalogReadResultV1::SnapshotNotFound => {
+                    item.exclusion = Some(Exclusion::SnapshotMissing);
+                    assessments.push(item);
+                    continue;
+                }
+                SourceCatalogReadResultV1::SectionNotFound { source } => (source, None),
+                SourceCatalogReadResultV1::Found { source, section, section_content_hash, .. } => {
+                    if section.scope != self.scope || &section.source != reference
+                        || blake3::hash(section.text.as_bytes()).to_hex().as_str() != section_content_hash
+                    {
+                        return Err(Failure::ReceiptInvalid);
+                    }
+                    (source, Some(section_content_hash))
+                }
+                _ => return Err(Failure::ReceiptInvalid),
+            };
+            if source.reference.source_key != reference.source_key
+                || source.reference.snapshot_ref != reference.snapshot_ref
+                || source.assessment.assessed_at_utc_seconds != assessed_at
+                || newest.is_empty() || newest.len() > 2
+                || newest.iter().any(|entry| {
+                    !entry.reference.valid()
+                        || entry.reference.source_key != reference.source_key
+                        || entry.observed_at_utc_seconds == 0
+                        || entry.recorded_at_utc_seconds == 0
+                })
+                || newest.windows(2).any(|pair| {
+                    pair[0].observed_at_utc_seconds < pair[1].observed_at_utc_seconds
+                        || (pair[0].observed_at_utc_seconds == pair[1].observed_at_utc_seconds
+                            && pair[0].reference.snapshot_ref <= pair[1].reference.snapshot_ref)
+                })
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let latest = &newest[0];
+            let observed = source.latest_observed_at_utc_seconds;
+            if latest.observed_at_utc_seconds < observed {
+                return Err(Failure::ReceiptInvalid);
+            }
+            item.freshness = Some(source.assessment.freshness);
+            item.latest_observed_at_utc_seconds = Some(latest.observed_at_utc_seconds);
+            item.snapshot_observed_at_utc_seconds = Some(observed);
+            item.policy_revision = source.assessment.policy.as_ref().map(|p| p.policy.revision);
+            item.exclusion = if source.assessment.freshness == SourceFreshnessV1::Withdrawn {
+                Some(Exclusion::Withdrawn)
+            } else if observed > assessed_at || source.assessment.freshness == SourceFreshnessV1::ObservationInFuture {
+                Some(Exclusion::FutureObservation)
+            } else if text_hash.is_none() {
+                Some(Exclusion::SectionMissing)
+            } else if text_hash.as_ref() != Some(&hit.identity.text_hash) {
+                Some(Exclusion::TextChanged)
+            } else if self.freshness == SourceSearchFreshnessV1::IncludeHistorical {
+                None
+            } else if latest.observed_at_utc_seconds > assessed_at {
+                Some(Exclusion::FutureObservation)
+            } else if observed < latest.observed_at_utc_seconds {
+                Some(Exclusion::Superseded)
+            } else if newest.get(1).is_some_and(|other| {
+                other.observed_at_utc_seconds == latest.observed_at_utc_seconds
+                    && other.reference.snapshot_ref != latest.reference.snapshot_ref
+            }) {
+                Some(Exclusion::AmbiguousLatest)
+            } else if latest.reference.snapshot_ref != reference.snapshot_ref {
+                return Err(Failure::ReceiptInvalid);
+            } else {
+                match source.assessment.freshness {
+                    SourceFreshnessV1::Current { .. } => None,
+                    SourceFreshnessV1::Stale { .. } => Some(Exclusion::Stale),
+                    SourceFreshnessV1::PolicyUnknown => Some(Exclusion::PolicyUnknown),
+                    _ => return Err(Failure::ReceiptInvalid),
+                }
+            };
+            assessments.push(item);
+        }
+        Ok(ReviewedSourceSearchV1 {
+            scope: self.scope.clone(),
+            profile: self.profile,
+            query_hash: self.query_hash.clone(),
+            score_kind: self.score_kind,
+            selection: self.freshness,
+            assessed_at_utc_seconds: assessed_at,
+            candidate_limit: self.limit,
+            candidate_count: assessments.len(),
+            accepted_count: assessments.iter().filter(|item| item.exclusion.is_none()).count(),
+            assessments,
+        })
+    }
+}
+
+/// Review any semantic, hybrid or lexical candidate set on the existing
+/// PostgreSQL reader, independently or as a typed Temporal composition.
+pub struct ReviewSourceSearch;
+
+impl Operation for ReviewSourceSearch {
+    type Input = SourceSearchCandidatesV1;
+    type Output = ReviewedSourceSearchV1;
+    type Failure = KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "evidence.sources.review_search",
+            "postgres_store",
+            &[("input", "knowledge.source_search_candidates")],
+            ("output", "evidence.reviewed_source_search"),
+            Some("postgres.evidence.sources.review_search"),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

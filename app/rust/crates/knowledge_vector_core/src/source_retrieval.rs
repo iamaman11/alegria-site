@@ -10,8 +10,8 @@ use truth_domain::vector_embedding_contract::{
     EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, SourceTextMatchesV1, SourceTextSearchV1, SourceVectorHitV1,
-    SourceVectorIndexReceiptV1, SourceVectorMatchesV1, SourceVectorScoreKindV1,
+    exact_source_read, source_point_id, SourceTextSearchV1, SourceVectorHitV1,
+    SourceVectorIndexReceiptV1, SourceSearchCandidatesV1, SourceVectorScoreKindV1,
     SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
@@ -176,7 +176,7 @@ pub async fn search_source_vectors(
     collection: &str,
     query: &SourceVectorSearchV1,
     tenant: &str,
-) -> Result<SourceVectorMatchesV1> {
+) -> Result<SourceSearchCandidatesV1> {
     query.validate(tenant)?;
     vector_qdrant::verify_dense_collection(
         client,
@@ -233,11 +233,14 @@ pub async fn search_source_vectors(
         query.policy.limit,
         points,
     )?;
-    Ok(SourceVectorMatchesV1 {
-        query: query.query.items[0].identity.clone(),
-        profile: query.query.profile,
+    Ok(SourceSearchCandidatesV1 {
+        query: Some(query.query.items[0].identity.clone()),
+        query_hash: query.query.items[0].identity.text_hash.clone(),
+        profile: EmbeddingProfileV1 { mode: EmbeddingModeV1::Document, ..query.query.profile },
         scope: query.query.scope.clone(),
         score_kind: query.policy.score_kind(),
+        freshness: query.policy.freshness,
+        limit: query.policy.limit,
         hits,
     })
 }
@@ -248,7 +251,7 @@ pub async fn search_source_text(
     client: &Qdrant,
     request: &SourceTextSearchV1,
     tenant: &str,
-) -> Result<SourceTextMatchesV1> {
+) -> Result<SourceSearchCandidatesV1> {
     use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};
     request.validate(tenant)?;
     let collection = truth_domain::vector_sources::source_vector_collection(request.profile);
@@ -282,11 +285,14 @@ pub async fn search_source_text(
         request.limit,
         points,
     )?;
-    Ok(SourceTextMatchesV1 {
+    Ok(SourceSearchCandidatesV1 {
         scope: request.scope.clone(),
         profile: request.profile,
+        query: None,
         query_hash: request.query_hash(),
         score_kind: SourceVectorScoreKindV1::LexicalBm25,
+        freshness: request.freshness,
+        limit: request.limit,
         hits,
     })
 }
