@@ -164,7 +164,7 @@ pub fn extract_published_release_links(
     proof: &ReleaseVerificationV1,
 ) -> Result<editorial_core::publishing_contracts::PublishedReleaseLinksV1, PublishingFailureV1> {
     use editorial_core::publishing_contracts::{
-        PublishedLinkTargetV1, PublishedPageLinksV1, PublishedReleaseLinksV1,
+        PublishedLinkTargetV1, PublishedMediaFileV1, PublishedPageLinksV1, PublishedReleaseLinksV1,
     };
     use PublishingFailureV1 as F;
     validate_release_verification(input)?;
@@ -211,6 +211,10 @@ pub fn extract_published_release_links(
     }
     let selector = Selector::parse("body a[href], body area[href]").expect("static selector");
     let base_selector = Selector::parse("base[href]").expect("static selector");
+    let style_selector = Selector::parse("style").expect("static selector");
+    let media_selector =
+        Selector::parse("img[src], audio[src], video[src], source[src], video[poster]")
+            .expect("static selector");
     let mut pages = Vec::new();
     let mut links = 0_usize;
     for page in &candidate.pages {
@@ -259,7 +263,57 @@ pub fn extract_published_release_links(
                 }
             }
         }
-        links = links.saturating_add(targets.len());
+        let inline_style_hashes: BTreeSet<_> = doc
+            .select(&style_selector)
+            .map(|style| publishing_content_hash(style.text().collect::<String>().as_bytes()))
+            .collect();
+        let mut media_files = BTreeMap::new();
+        for element in doc.select(&media_selector) {
+            for attr in ["src", "poster"] {
+                let Some(reference) = element.value().attr(attr) else {
+                    continue;
+                };
+                let Ok(resource) = resolution_base.join(reference) else {
+                    continue;
+                };
+                if resource.origin() != base.origin()
+                    || !resource.username().is_empty()
+                    || resource.password().is_some()
+                    || resource.query().is_some()
+                {
+                    continue;
+                }
+                let path = resource.path().trim_start_matches('/');
+                let Some(media) = files.get(path) else {
+                    continue;
+                };
+                if path.ends_with(".html")
+                    || matches!(path, "sitemap.xml" | "robots.txt" | "alegria-static-manifest.json")
+                {
+                    continue;
+                }
+                let Some(observation) = observations.get(path) else {
+                    continue;
+                };
+                if observation.http_status != 200
+                    || observation.content_hash != media.content_hash
+                    || observation.byte_len != media.content.len() as u64
+                {
+                    return Err(F::ContentMismatch);
+                }
+                media_files.insert(
+                    path,
+                    PublishedMediaFileV1 {
+                        relative_path: path.into(),
+                        content_hash: media.content_hash.clone(),
+                    },
+                );
+            }
+        }
+        links = links
+            .saturating_add(targets.len())
+            .saturating_add(inline_style_hashes.len())
+            .saturating_add(media_files.len());
         if links > MAX_KEYS {
             return Err(F::InputTooLarge);
         }
@@ -269,6 +323,8 @@ pub fn extract_published_release_links(
             canonical_url_path: page.canonical_url_path.clone(),
             html_sha256: file.content_hash.clone(),
             targets: targets.into_iter().collect(),
+            inline_style_hashes: inline_style_hashes.into_iter().collect(),
+            media_files: media_files.into_values().collect(),
         });
     }
     pages.sort_by(|a, b| a.page_node_key.cmp(&b.page_node_key));
@@ -398,7 +454,10 @@ mod tests {
     }
 
     fn verified_link_fixture() -> (ReleaseVerifyInputV1, ReleaseVerificationV1) {
-        let html = r#"<html><body>
+        let html = r#"<html><head><style>body{color:red}</style></head><body>
+            <img src="/assets/photo.svg">
+            <img src="https://other.test/photo.svg">
+            <img src="/assets/unobserved.svg">
             <a href="/target/">Target</a>
             <a href="https://example.test/target#section">Duplicate</a>
             <a href="../target?from=guide">Relative</a>
@@ -410,6 +469,10 @@ mod tests {
             <span href="/unlinked">Not a link</span>
             </body></html>"#;
         let mut artifact = artifact(html);
+        artifact.candidate.files.push(RenderedReleaseFileV1::from_text(
+            "assets/photo.svg".into(),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
+        ));
         for name in ["target", "unlinked"] {
             let path = format!("{name}/index.html");
             artifact
@@ -482,6 +545,20 @@ mod tests {
             proof.observations[0].content_hash
         );
         assert!(result.pages[1..].iter().all(|page| page.targets.is_empty()));
+        assert_eq!(
+            result.pages[0].inline_style_hashes,
+            [publishing_content_hash(b"body{color:red}")]
+        );
+        assert_eq!(result.pages[0].media_files.len(), 1);
+        assert_eq!(result.pages[0].media_files[0].relative_path, "assets/photo.svg");
+        let mut forged_media = proof.clone();
+        let media = forged_media
+            .observations
+            .iter_mut()
+            .find(|observation| observation.relative_path == "assets/photo.svg")
+            .unwrap();
+        media.content_hash = "0".repeat(64);
+        assert!(extract_published_release_links(&input, &forged_media).is_err());
         let mut missing = proof.clone();
         missing.observations.pop();
         assert!(extract_published_release_links(&input, &missing).is_err());

@@ -128,6 +128,13 @@ struct PublishedTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PublishedMediaFile {
+    relative_path: String,
+    content_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PublishedPage {
     page_key: String,
     revision_id: String,
@@ -137,6 +144,8 @@ struct PublishedPage {
     candidate_hash: String,
     html_sha256: String,
     targets: Vec<PublishedTarget>,
+    inline_style_hashes: Vec<String>,
+    media_files: Vec<PublishedMediaFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,7 +258,8 @@ impl HistoryGraph {
             if binding.template_version == 0 || !is_sha256(&binding.content_hash) {
                 return Err(Failure::ReceiptInvalid);
             }
-            let template_revision = format!("{}:{}", binding.template_version, binding.content_hash);
+            let template_revision =
+                format!("{}:{}", binding.template_version, binding.content_hash);
             let template = self.insert_node(GraphNodeV1 {
                 id: GraphNodeIdV1 {
                     kind: GraphNodeKindV1::Template,
@@ -621,6 +631,56 @@ fn inventory_snapshot(
                 revision: published.verification_key.clone(),
                 content_hash: published.html_sha256.clone(),
             };
+            for hash in &published.inline_style_hashes {
+                if !is_sha256(hash) {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                let style = builder.insert_node(GraphNodeV1 {
+                    id: GraphNodeIdV1 {
+                        kind: GraphNodeKindV1::Design,
+                        key: "inline-css".into(),
+                        revision: hash.clone(),
+                    },
+                    origin: GraphOriginV1 {
+                        owner: "publication_runtime".into(),
+                        artifact_key: "inline-css".into(),
+                        revision: hash.clone(),
+                        content_hash: hash.clone(),
+                    },
+                })?;
+                builder.relate_origin(
+                    source,
+                    &style,
+                    GraphRelationV1::DependsOn,
+                    GraphEvidenceV1::Confirmed,
+                    origin.clone(),
+                )?;
+            }
+            for media in &published.media_files {
+                if !is_sha256(&media.content_hash) {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                let file = builder.insert_node(GraphNodeV1 {
+                    id: GraphNodeIdV1 {
+                        kind: GraphNodeKindV1::Media,
+                        key: media.relative_path.clone(),
+                        revision: media.content_hash.clone(),
+                    },
+                    origin: GraphOriginV1 {
+                        owner: "publication_runtime".into(),
+                        artifact_key: media.relative_path.clone(),
+                        revision: media.content_hash.clone(),
+                        content_hash: media.content_hash.clone(),
+                    },
+                })?;
+                builder.relate_origin(
+                    source,
+                    &file,
+                    GraphRelationV1::UsesMedia,
+                    GraphEvidenceV1::Confirmed,
+                    origin.clone(),
+                )?;
+            }
             for target in &published.targets {
                 let (target_id, target_publication) = published_revisions
                     .get(&target.page_node_key)
@@ -864,6 +924,8 @@ mod inventory_tests {
             candidate_hash: "c".repeat(64),
             html_sha256: "d".repeat(64),
             targets,
+            inline_style_hashes: Vec::new(),
+            media_files: Vec::new(),
         }
     }
 
@@ -1051,8 +1113,7 @@ mod inventory_tests {
         revision.revision_id = "source-r2".into();
         revision.section_template_bindings[0].template_version = 2;
         revision.section_template_bindings[0].content_hash = "b".repeat(64);
-        let graph =
-            inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).unwrap();
+        let graph = inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).unwrap();
         let edges: Vec<_> = graph
             .edges
             .iter()
@@ -1068,6 +1129,42 @@ mod inventory_tests {
         assert!(edges.iter().any(|edge| {
             edge.from.revision == "source-r2" && edge.to.revision == format!("2:{}", "b".repeat(64))
         }));
+    }
+
+    #[test]
+    fn inventory_projects_only_public_style_and_media_evidence() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut source = page("source");
+        let mut published = publication(&source, Vec::new());
+        published.inline_style_hashes.push("a".repeat(64));
+        published.media_files.push(PublishedMediaFile {
+            relative_path: "assets/photo.svg".into(),
+            content_hash: "b".repeat(64),
+        });
+        source.published = Some(published);
+        let graph =
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![source.clone()]).unwrap();
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from.revision == "source-r1"
+                && edge.to.kind == GraphNodeKindV1::Design
+                && edge.to.revision == "a".repeat(64)
+                && edge.evidence == GraphEvidenceV1::Confirmed
+        }));
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from.revision == "source-r1"
+                && edge.to.kind == GraphNodeKindV1::Media
+                && edge.to.revision == "b".repeat(64)
+                && edge.relation == GraphRelationV1::UsesMedia
+                && edge.evidence == GraphEvidenceV1::Confirmed
+        }));
+        source.published.as_mut().unwrap().media_files[0].content_hash = "invalid".into();
+        assert!(
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err()
+        );
     }
 
     #[test]

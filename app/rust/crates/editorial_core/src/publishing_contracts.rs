@@ -177,12 +177,23 @@ pub struct PublishedLinkTargetV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PublishedMediaFileV1 {
+    pub relative_path: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PublishedPageLinksV1 {
     pub page_node_key: String,
     pub revision_id: String,
     pub canonical_url_path: String,
     pub html_sha256: String,
     pub targets: Vec<PublishedLinkTargetV1>,
+    /// Exact inline CSS text extracted from corroborated public HTML.
+    pub inline_style_hashes: Vec<String>,
+    /// Referenced release files with independently corroborated bytes.
+    pub media_files: Vec<PublishedMediaFileV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

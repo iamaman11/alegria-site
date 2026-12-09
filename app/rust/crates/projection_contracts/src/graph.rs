@@ -103,6 +103,7 @@ pub enum GraphNodeKindV1 {
     Page,
     PageRevision,
     Template,
+    Design,
     Media,
     Locale,
 }
@@ -137,6 +138,7 @@ impl GraphNodeKindV1 {
             Self::Page => "page",
             Self::PageRevision => "page_revision",
             Self::Template => "template",
+            Self::Design => "design",
             Self::Media => "media",
             Self::Locale => "locale",
         }
@@ -162,6 +164,7 @@ impl GraphNodeKindV1 {
             "page" => Ok(Self::Page),
             "page_revision" => Ok(Self::PageRevision),
             "template" => Ok(Self::Template),
+            "design" => Ok(Self::Design),
             "media" => Ok(Self::Media),
             "locale" => Ok(Self::Locale),
             _ => Err(GraphFailureV1::InvalidSnapshot),

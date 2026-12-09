@@ -47,6 +47,8 @@ BEGIN
            OR coalesce(v_page->>'canonical_url_path','') NOT LIKE '/%'
            OR v_page->>'canonical_url_path' LIKE '//%'
            OR jsonb_typeof(v_page->'targets') IS DISTINCT FROM 'array'
+           OR jsonb_typeof(v_page->'inline_style_hashes') IS DISTINCT FROM 'array'
+           OR jsonb_typeof(v_page->'media_files') IS DISTINCT FROM 'array'
            OR (SELECT count(*) FROM jsonb_array_elements(v_proof->'observations') o
                  WHERE o->>'relative_path'=v_path
                    AND o->>'http_status'='200'
@@ -60,6 +62,22 @@ BEGIN
                    AND trim(trailing '/' FROM p.canonical_url_path)
                        =trim(trailing '/' FROM v_page->>'canonical_url_path'))
         THEN RAISE EXCEPTION 'Publication link page not corroborated' USING ERRCODE='AV001'; END IF;
+        IF EXISTS(SELECT 1 FROM jsonb_array_elements_text(v_page->'inline_style_hashes') h
+                  WHERE h IS NULL OR h COLLATE "C" !~ '^[0-9a-f]{64}$')
+           OR (SELECT count(DISTINCT h) FROM jsonb_array_elements_text(v_page->'inline_style_hashes') h)
+                <>jsonb_array_length(v_page->'inline_style_hashes')
+           OR EXISTS(SELECT 1 FROM jsonb_array_elements(v_page->'media_files') m
+                WHERE coalesce(m->>'relative_path','')=''
+                   OR m->>'relative_path' LIKE '%.html'
+                   OR m->>'relative_path' IN ('sitemap.xml','robots.txt','alegria-static-manifest.json')
+                   OR coalesce(m->>'content_hash','') COLLATE "C" !~ '^[0-9a-f]{64}$'
+                   OR (SELECT count(*) FROM jsonb_array_elements(v_proof->'observations') o
+                       WHERE o->>'relative_path'=m->>'relative_path'
+                         AND o->>'http_status'='200'
+                         AND o->>'content_hash'=m->>'content_hash')<>1)
+           OR (SELECT count(DISTINCT m->>'relative_path') FROM jsonb_array_elements(v_page->'media_files') m)
+                <>jsonb_array_length(v_page->'media_files')
+        THEN RAISE EXCEPTION 'Publication resource evidence not corroborated' USING ERRCODE='AV001'; END IF;
         IF EXISTS(SELECT 1 FROM jsonb_array_elements(v_page->'targets') t
                 WHERE t->>'page_node_key' IS NULL OR t->>'revision_id' IS NULL
                    OR t->>'page_node_key'=v_page->>'page_node_key'
@@ -147,6 +165,8 @@ SELECT jsonb_build_object(
     'revision',m.revision,
     'delivery_key',m.evidence->>'delivery_key','verification_key',m.evidence->>'verification_key',
     'candidate_hash',m.evidence->>'candidate_hash','html_sha256',m.page->>'html_sha256',
+    'inline_style_hashes',m.page->'inline_style_hashes',
+    'media_files',m.page->'media_files',
     'targets',COALESCE((
         SELECT jsonb_agg(t.target ORDER BY t.target->>'page_node_key' COLLATE "C")
         FROM jsonb_array_elements(m.page->'targets') AS t(target)
