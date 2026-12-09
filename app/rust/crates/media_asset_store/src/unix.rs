@@ -6,8 +6,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::{
-    MediaContentV1, MediaDimensionsV1, MediaFormatV1, MediaInspectionLevelV1, MediaInspectionV1,
-    MediaManifestV1, MediaSourceV1, MediaFailureV1 as Failure,
+    MediaContentV1, MediaDimensionsV1, MediaFailureV1 as Failure, MediaFormatV1,
+    MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1, MediaSourceV1,
 };
 use operation_protocol::owner_content_hash;
 

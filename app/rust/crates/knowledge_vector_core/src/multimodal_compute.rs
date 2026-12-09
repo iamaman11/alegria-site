@@ -347,8 +347,8 @@ fn mp4_video_container(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    use media_asset_store::{materialize, MediaContentV1, MediaSourceV1};
     use media_asset_store::media_content_hash as owner_content_hash;
+    use media_asset_store::{materialize, MediaContentV1, MediaSourceV1};
     use std::fs::{self, DirBuilder};
     use std::os::unix::fs::DirBuilderExt;
 

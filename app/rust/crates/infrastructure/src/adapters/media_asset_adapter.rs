@@ -28,7 +28,5 @@ pub(super) fn verify_manifest(
     context: &str,
     manifest: &MediaManifestV1,
 ) -> Result<(), Failure> {
-    Ok(media_asset_store::verify_manifest(
-        root, tenant, context, manifest,
-    )?)
+    Ok(media_asset_store::verify_manifest(root, tenant, context, manifest)?)
 }

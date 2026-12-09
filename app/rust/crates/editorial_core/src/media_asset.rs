@@ -43,4 +43,3 @@ impl Operation for MaterializeMediaAsset {
         )
     }
 }
-
