@@ -1593,7 +1593,12 @@ mod inventory_tests {
             .nodes
             .iter()
             .any(|node| node.id.kind == GraphNodeKindV1::Knowledge));
-        first.current_revision.as_mut().unwrap().support_refs.clear();
+        first
+            .current_revision
+            .as_mut()
+            .unwrap()
+            .support_refs
+            .clear();
         assert!(
             inventory_snapshot("topic|travel|visa".into(), &scope, vec![first, second]).is_err()
         );

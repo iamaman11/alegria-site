@@ -1504,14 +1504,17 @@ fn verified_record(
             (VerifiedKnowledgeUseV1::Historical, None)
         }
     };
-    Ok(VerifiedKnowledgeRecordV1 {
+    let mut record = VerifiedKnowledgeRecordV1 {
         receipt,
         evidence,
         latest_revision: state.latest_revision,
         superseded_by_revision: state.superseded_by_revision,
         use_state,
         current_assessment,
-    })
+        editorial_reference: None,
+    };
+    record.editorial_reference = record.current_editorial_reference()?;
+    Ok(record)
 }
 
 pub async fn search_verified_knowledge(

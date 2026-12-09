@@ -4148,6 +4148,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     };
                     assert_eq!((record.receipt.commit.revision,record.latest_revision,record.use_state),(revision,latest,status));
                     assert_eq!(record.superseded_by_revision,(revision<latest).then_some(revision+1));
+                    assert_eq!(record.editorial_reference,record.current_editorial_reference().unwrap());
+                    if status==VerifiedKnowledgeUseV1::CurrentEligible {
+                        let reference=record.editorial_reference.as_ref().unwrap();
+                        let hash=operation_protocol::owner_content_hash(&serde_json::to_vec(&record.receipt).unwrap());
+                        assert_eq!(reference.support_ref,format!("verified-knowledge-v1:{hash}"));
+                        assert_eq!(reference.receipt_hash,hash);
+                        assert_eq!(reference.scope,record.receipt.commit.scope);
+                        assert_eq!(reference.claim_key,record.receipt.commit.claim_key);
+                        assert_eq!(reference.revision,revision);
+                        let claim=&record.evidence.as_ref().unwrap().candidate.claim;
+                        assert_eq!(reference.source,claim.evidence.source);
+                        assert_eq!(reference.section_content_hash,claim.evidence.section_content_hash);
+                        let mut held=record.clone();
+                        held.use_state=VerifiedKnowledgeUseV1::CurrentHeld;
+                        assert!(held.current_editorial_reference().unwrap().is_none());
+                        let mut stale=record.clone();
+                        stale.latest_revision+=1;
+                        assert!(stale.current_editorial_reference().is_err());
+                    } else {
+                        assert!(record.editorial_reference.is_none());
+                    }
                     if status==VerifiedKnowledgeUseV1::Revoked {
                         assert!(record.evidence.is_none());
                     } else {
