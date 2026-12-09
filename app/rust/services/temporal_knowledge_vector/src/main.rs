@@ -527,8 +527,10 @@ impl VectorActivities {
             self.execute_embedding(&ctx, &invocation).await
         } else if rerank::is_rerank(&invocation.checked_dispatch.operation) {
             self.execute_rerank(&ctx, &invocation).await
-        } else if source_search::is_text_search(&invocation.checked_dispatch.operation) {
-            self.execute_text_search(&ctx, &invocation).await
+        } else if source_search::is_text_search(&invocation.checked_dispatch.operation)
+            || source_search::is_discovery(&invocation.checked_dispatch.operation)
+        {
+            self.execute_standalone_search(&ctx, &invocation).await
         } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
             self.execute_source_search(&ctx, &invocation).await
         } else if source_index::is_source_index(&invocation.checked_dispatch.operation)
@@ -570,6 +572,13 @@ impl AlegriaOwnerValidateV1Workflow {
                     ))
                 },
             )
+        } else if source_search::is_discovery(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_discovery(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_discovery.invalid: {error}")),
+                    ))
+                })
         } else if source_search::is_text_search(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_text_search(&request)
                 .map_err(|error| {
@@ -735,6 +744,19 @@ async fn run_worker() -> Result<()> {
         &text_search.reference,
         &truth_domain::operation_owner_schema_json::source_text_search_owner_schema()?,
     )?;
+    let discovery = source_search::discovery_contract();
+    ensure!(
+        bundle.routes.catalog().contract(&discovery.reference) == Some(&discovery)
+            && bundle.routes.trusted_snapshot_for([&discovery.reference])?
+                == vec![route_for(&build, discovery.clone())?]
+            && bundle.native_start_mode(&discovery.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source discovery route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &discovery.reference,
+        &truth_domain::operation_owner_schema_json::source_discovery_owner_schema()?,
+    )?;
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
     // refusal, never a paid claim. No caller/plan/catalog contains secrets.
@@ -839,6 +861,7 @@ async fn main() -> Result<()> {
                     )?,
                     &route_for(&build, rerank::contract())?,
                     &route_for(&build, source_search::text_contract())?,
+                    &route_for(&build, source_search::discovery_contract())?,
                 )?
             );
             return Ok(());

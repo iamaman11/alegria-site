@@ -184,6 +184,7 @@ pub enum SourceVectorScoreKindV1 {
     DenseDot,
     ReciprocalRankFusion,
     LexicalBm25,
+    Discovery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -279,6 +280,128 @@ impl Operation for SearchSourceText {
             &[("input", "knowledge.source_text_search")],
             ("output", "knowledge.source_search_candidates"),
             Some("qdrant.knowledge.source_text.search"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
+/// Select an item from a confirmed embedding result by its logical key.
+/// Multiple pairs may share a positive or negative example.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryExampleV1 {
+    pub reference_index: u16,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryPairV1 {
+    pub positive: DiscoveryExampleV1,
+    pub negative: DiscoveryExampleV1,
+}
+
+pub const MAX_DISCOVERY_PAIRS: usize = 8;
+
+/// Discovery searches towards the target while preferring the positive
+/// side of each example pair. The examples must be from the same document
+/// space and scope, and are read from confirmed receipts, not user vectors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDiscoveryV1 {
+    pub target: EmbeddingReferenceV1,
+    pub examples: Vec<EmbeddingReferenceV1>,
+    pub pairs: Vec<DiscoveryPairV1>,
+    pub limit: u16,
+    pub freshness: SourceSearchFreshnessV1,
+}
+
+impl SourceDiscoveryV1 {
+    pub fn example_identity(
+        &self,
+        example: &DiscoveryExampleV1,
+    ) -> Result<&EmbeddingIdentityV1, EmbeddingFailureV1> {
+        self.examples
+            .get(usize::from(example.reference_index))
+            .and_then(|reference| reference.items.iter().find(|item| item.key == example.key))
+            .ok_or(EmbeddingFailureV1::InvalidCorpus)
+    }
+
+    pub fn validate(&self, tenant: &str) -> Result<(), EmbeddingFailureV1> {
+        use EmbeddingFailureV1 as Failure;
+        self.target.validate(tenant)?;
+        if self.target.profile.mode != EmbeddingModeV1::Query
+            || self.target.items.len() != 1
+            || self.target.items[0].source.is_some()
+            || self.examples.is_empty()
+            || self.examples.len() > MAX_DISCOVERY_PAIRS * 2
+            || self.pairs.is_empty()
+            || self.pairs.len() > MAX_DISCOVERY_PAIRS
+            || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
+        {
+            return Err(Failure::InvalidCorpus);
+        }
+        let mut origins = BTreeSet::new();
+        for reference in &self.examples {
+            reference.validate_source(tenant)?;
+            if reference.scope != self.target.scope
+                || reference.profile.model != self.target.profile.model
+                || reference.profile.dimension != self.target.profile.dimension
+                || !origins.insert(&reference.origin)
+            {
+                return Err(Failure::InvalidProfile);
+            }
+        }
+        let mut used = BTreeSet::new();
+        let mut pairs = BTreeSet::new();
+        let mut positives = BTreeSet::new();
+        let mut negatives = BTreeSet::new();
+        let profile = EmbeddingProfileV1 {
+            mode: EmbeddingModeV1::Document,
+            ..self.target.profile
+        };
+        for pair in &self.pairs {
+            let positive = self.example_identity(&pair.positive)?;
+            let negative = self.example_identity(&pair.negative)?;
+            let positive = source_point_id(&self.target.scope, profile, positive)?;
+            let negative = source_point_id(&self.target.scope, profile, negative)?;
+            if positive == negative || !pairs.insert((positive.clone(), negative.clone())) {
+                return Err(Failure::InvalidCorpus);
+            }
+            positives.insert(positive);
+            negatives.insert(negative);
+            used.insert(pair.positive.reference_index);
+            used.insert(pair.negative.reference_index);
+        }
+        if used.len() != self.examples.len() || !positives.is_disjoint(&negatives) {
+            return Err(Failure::InvalidCorpus);
+        }
+        Ok(())
+    }
+
+    /// The complete discovery request identity includes the examples, not
+    /// merely the target text. It is not a content or relevance assessment.
+    pub fn query_hash(&self) -> Result<String, EmbeddingFailureV1> {
+        let bytes = serde_json::to_vec(self).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+        Ok(blake3::hash(&bytes).to_hex().to_string())
+    }
+}
+
+pub struct DiscoverSourceVectors;
+
+impl Operation for DiscoverSourceVectors {
+    type Input = SourceDiscoveryV1;
+    type Output = SourceSearchCandidatesV1;
+    type Failure = EmbeddingFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.source_vectors.discover",
+            "knowledge_vector",
+            &[("input", "knowledge.source_discovery")],
+            ("output", "knowledge.source_search_candidates"),
+            Some("qdrant.knowledge.source_vectors.discover"),
         );
         contract.idempotency = IdempotencyPolicy::Idempotent;
         contract
@@ -392,6 +515,9 @@ impl SourceSearchCandidatesV1 {
             || !digest(&self.query_hash)
             || match (&self.query, self.score_kind) {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
+                (Some(query), SourceVectorScoreKindV1::Discovery) => {
+                    query.source.is_some() || !digest(&query.text_hash)
+                }
                 (
                     Some(query),
                     SourceVectorScoreKindV1::DenseDot
@@ -415,6 +541,7 @@ impl SourceSearchCandidatesV1 {
                 || !hit.score.is_finite()
                 || match self.score_kind {
                     SourceVectorScoreKindV1::DenseDot => !(-1.0..=1.0).contains(&hit.score),
+                    SourceVectorScoreKindV1::Discovery => false,
                     _ => hit.score < 0.0,
                 }
             {

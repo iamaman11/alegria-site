@@ -223,6 +223,62 @@ pub async fn search_source_text_grouped(
         .collect()
 }
 
+/// Qdrant 1.20 universal Query API. Discovery uses a target and paired
+/// context, not average-vector recommendation or a local scoring formula.
+pub async fn discover_source_grouped(
+    client: &Qdrant,
+    collection: &str,
+    target: Vec<f32>,
+    pairs: Vec<(Vec<f32>, Vec<f32>)>,
+    limit: u64,
+    filter: Filter,
+) -> Result<Vec<ScoredPoint>> {
+    use qdrant_client::qdrant::{ContextInputBuilder, DiscoverInputBuilder};
+    super::validate_dense_vector(&target)?;
+    ensure!(
+        (1..=MAX_HITS).contains(&limit) && (1..=8).contains(&pairs.len()),
+        "invalid discovery bounds"
+    );
+    let mut context = ContextInputBuilder::default();
+    for (positive, negative) in pairs {
+        super::validate_dense_vector(&positive)?;
+        super::validate_dense_vector(&negative)?;
+        ensure!(
+            positive.len() == target.len()
+                && negative.len() == target.len()
+                && positive != negative,
+            "invalid discovery context pair"
+        );
+        context = context.add_pair(positive, negative);
+    }
+    let result = client
+        .query_groups(
+            QueryPointGroupsBuilder::new(collection, "item_key")
+                .query(Query::new_discover(DiscoverInputBuilder::new(target, context)))
+                .limit(limit)
+                .group_size(1u64)
+                .filter(filter)
+                .with_payload(true),
+        )
+        .await?
+        .result
+        .context("missing Qdrant discovery group result")?;
+    ensure!(
+        result.groups.len() <= limit as usize,
+        "Qdrant discovery group limit exceeded"
+    );
+    result
+        .groups
+        .into_iter()
+        .map(|group| {
+            ensure!(group.hits.len() == 1, "invalid discovery group size");
+            let hit = group.hits.into_iter().next().context("missing discovery hit")?;
+            ensure!(hit.score.is_finite(), "invalid native discovery score");
+            Ok(hit)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

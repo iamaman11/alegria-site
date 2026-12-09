@@ -725,6 +725,20 @@ async fn knowledge_a13_native_bm25_and_rrf_grouped_scope() {
     },10,filter.clone()).await.unwrap();
     assert_eq!(fused.len(),3);
     assert_eq!(keys(fused),std::collections::BTreeSet::from(["both".to_string(),"lexical".to_string(),"semantic".to_string()]));
+    // Even when the target is closest to lexical, the positive context
+    // outranks the negative region. Native scores can be negative.
+    let discovery=vector_qdrant::source_text_search::discover_source_grouped(
+        &client,collection,vec![0.0,1.0],vec![(vec![1.0,0.0],vec![0.0,1.0])],10,filter.clone()
+    ).await.unwrap();
+    assert_eq!(discovery.len(),3);
+    let ranked=discovery.iter().map(|p|vector_qdrant::scored_point_payload_map(p)["item_key"].clone()).collect::<Vec<_>>();
+    assert_eq!(ranked.last().map(String::as_str),Some("lexical"));
+    assert!(discovery[0].score>discovery[2].score);
+    assert_eq!(keys(discovery),std::collections::BTreeSet::from(["both".to_string(),"lexical".to_string(),"semantic".to_string()]));
+    assert!(vector_qdrant::source_text_search::discover_source_grouped(
+        &client,collection,vec![1.0,0.0],vec![(vec![1.0,0.0],vec![1.0,0.0])],10,filter.clone()
+    ).await.is_err());
+    eprintln!("CI_QDRANT_NATIVE_DISCOVERY=PASS positive_negative target grouped scoped");
     let no_match=search_source_text_grouped(&client,collection,SourceTextQuery::Lexical {text:"unmatched-term-xyz".into()},10,filter).await.unwrap();
     assert!(no_match.is_empty());
     eprintln!("CI_QDRANT_NATIVE_BM25_RRF=PASS lexical dense hybrid grouping tenant_filter indexed_filter");

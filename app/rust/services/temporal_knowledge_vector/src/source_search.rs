@@ -1,14 +1,18 @@
 //! Source-vector search uses previously computed vectors, never Voyage AI.
 use super::*;
-use knowledge_vector_core::source_retrieval::{search_source_text, search_source_vectors};
+use knowledge_vector_core::source_retrieval::{
+    discover_source_vectors, search_source_text, search_source_vectors,
+};
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
-    decode_embedding_reference, decode_source_search_policy, decode_source_text_search,
+    decode_embedding_reference, decode_source_discovery, decode_source_search_policy,
+    decode_source_text_search,
     encode_source_search_matches,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_sources::{
-    source_vector_collection, SearchSourceText, SearchSourceVectors, SourceVectorSearchV1,
+    source_vector_collection, DiscoverSourceVectors, SearchSourceText, SearchSourceVectors,
+    SourceVectorSearchV1,
 };
 
 pub(super) fn contract() -> OperationContract {
@@ -27,13 +31,21 @@ pub(super) fn is_text_search(operation: &OperationRef) -> bool {
     operation == &text_contract().reference
 }
 
+pub(super) fn discovery_contract() -> OperationContract {
+    DiscoverSourceVectors::contract()
+}
+
+pub(super) fn is_discovery(operation: &OperationRef) -> bool {
+    operation == &discovery_contract().reference
+}
+
 impl VectorActivities {
-    pub(super) async fn execute_text_search(
+    pub(super) async fn execute_standalone_search(
         &self,
         ctx: &ActivityContext,
         invocation: &OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        let denied = || terminal("knowledge.source_text.invalid_request");
+        let denied = || terminal("knowledge.source_search.invalid_request");
         let info = ctx.info();
         if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
             || info.task_queue != QUEUE
@@ -48,7 +60,8 @@ impl VectorActivities {
             .verify_integrity(&self.routes)
             .map_err(|_| denied())?;
         let checked = &invocation.checked_dispatch;
-        let installed = text_contract();
+        let discovery = is_discovery(&checked.operation);
+        let installed = if discovery { discovery_contract() } else { text_contract() };
         let port = PortId::from("input");
         let output = PortId::from("output");
         let bound = invocation.bound_inputs.get(&port).ok_or_else(denied)?;
@@ -71,12 +84,18 @@ impl VectorActivities {
             &[],
         )
         .await
-        .map_err(|_| terminal("knowledge.source_text.history_unverified"))?;
+        .map_err(|_| terminal("knowledge.source_search.history_unverified"))?;
         let tenant = &checked.scope.tenant_id;
         let bytes = &bound.artifact.payload;
-        let request = decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
-        sqlx::query("SELECT pipeline.authorize_source_text_search_v1($1,$2,$3,$4,$5)")
+        let statement = if discovery {
+            decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
+            "SELECT pipeline.authorize_source_discovery_v1($1,$2,$3,$4,$5)"
+        } else {
+            decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
+            "SELECT pipeline.authorize_source_text_search_v1($1,$2,$3,$4,$5)"
+        };
+        sqlx::query(statement)
             .bind(run)
             .bind(&invocation.parent.run_id)
             .bind(proof.parent_start_bytes())
@@ -84,20 +103,28 @@ impl VectorActivities {
             .bind(checked.instance.as_str())
             .execute(&self.pool)
             .await
-            .map_err(|_| terminal("knowledge.source_text.policy_denied"))?;
+            .map_err(|_| terminal("knowledge.source_search.policy_denied"))?;
         let qdrant =
             knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
                 .await
-                .map_err(|_| terminal("knowledge.source_text.transport_unavailable"))?;
-        let matches = search_source_text(&qdrant, &request, tenant)
-            .await
-            .map_err(|_| terminal("knowledge.source_text.retrieval_failed"))?;
+                .map_err(|_| terminal("knowledge.source_search.transport_unavailable"))?;
+        let matches = if discovery {
+            let request = decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
+            discover_source_vectors(&qdrant, &request, tenant).await
+        } else {
+            let request = decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
+            search_source_text(&qdrant, &request, tenant).await
+        }
+        .map_err(|_| terminal("knowledge.source_search.retrieval_failed"))?;
+        matches.validate(tenant).map_err(|_| denied())?;
+        let collection = source_vector_collection(matches.profile);
         let bytes = encode_source_search_matches(&matches)
-            .map_err(|_| terminal("knowledge.source_text.result_invalid"))?;
+            .map_err(|_| terminal("knowledge.source_search.result_invalid"))?;
         let receipt = format!(
-            "knowledge.source_text.search:{}:{}:{}",
+            "{}:{}:{}:{}",
+            installed.reference.id,
             checked.execution_key,
-            source_vector_collection(request.profile),
+            collection,
             owner_content_hash(&bytes)
         );
         let result = OwnerResultV1 {
@@ -114,7 +141,7 @@ impl VectorActivities {
             receipt_bytes: receipt.into_bytes(),
         };
         enforce_json_budget(&result, DAG_MAX_RESULT_BYTES, "source text result")
-            .map_err(|_| terminal("knowledge.source_text.result_too_large"))?;
+            .map_err(|_| terminal("knowledge.source_search.result_too_large"))?;
         result
             .verify_integrity(checked, &self.routes)
             .map_err(|_| denied())?;

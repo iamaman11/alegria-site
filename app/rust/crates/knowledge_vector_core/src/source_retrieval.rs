@@ -10,7 +10,8 @@ use truth_domain::vector_embedding_contract::{
     EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, SourceSearchCandidatesV1, SourceTextSearchV1,
+    exact_source_read, source_point_id, SourceDiscoveryV1, SourceSearchCandidatesV1,
+    SourceTextSearchV1,
     SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
     SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
@@ -86,6 +87,7 @@ fn parse_hit(
             .all(|(key, value)| payload.get(key) == Some(value))
             && match score_kind {
                 SourceVectorScoreKindV1::DenseDot => (-1.0001..=1.0001).contains(&score),
+                SourceVectorScoreKindV1::Discovery => score.is_finite(),
                 SourceVectorScoreKindV1::ReciprocalRankFusion
                 | SourceVectorScoreKindV1::LexicalBm25 => {
                     score.is_finite() && score >= 0.0
@@ -162,6 +164,7 @@ fn parse_hit(
         },
         score: match score_kind {
             SourceVectorScoreKindV1::DenseDot => score.clamp(-1.0, 1.0),
+            SourceVectorScoreKindV1::Discovery => score,
             SourceVectorScoreKindV1::ReciprocalRankFusion
             | SourceVectorScoreKindV1::LexicalBm25 => score,
         },
@@ -298,6 +301,75 @@ pub async fn search_source_text(
         limit: request.limit,
         hits,
     })
+}
+
+/// Resolve only confirmed example references. Exclude all example identities
+/// from results, including alternate physical copies of the same source.
+pub async fn discover_source_vectors(
+    client: &Qdrant,
+    request: &SourceDiscoveryV1,
+    tenant: &str,
+) -> Result<SourceSearchCandidatesV1> {
+    use truth_domain::vector_embedding_contract::EmbeddingSetV1;
+    use truth_domain::vector_sources::DiscoveryExampleV1;
+    request.validate(tenant)?;
+    let target = read_embedding_reference(client, &request.target, tenant).await?;
+    let profile = EmbeddingProfileV1 {
+        mode: EmbeddingModeV1::Document,
+        ..request.target.profile
+    };
+    let collection = truth_domain::vector_sources::source_vector_collection(profile);
+    let mut examples: Vec<EmbeddingSetV1> = Vec::with_capacity(request.examples.len());
+    for reference in &request.examples {
+        examples.push(read_embedding_reference(client, reference, tenant).await?);
+    }
+    let vector = |example: &DiscoveryExampleV1| -> Result<Vec<f32>> {
+        let set = &examples[usize::from(example.reference_index)];
+        let item = set.items.iter().find(|item| item.identity.key == example.key)
+            .context("confirmed discovery example missing")?;
+        Ok(item.vector.clone())
+    };
+    let mut pairs = Vec::with_capacity(request.pairs.len());
+    let mut excluded = BTreeSet::new();
+    for pair in &request.pairs {
+        pairs.push((vector(&pair.positive)?, vector(&pair.negative)?));
+        for example in [&pair.positive, &pair.negative] {
+            excluded.insert(source_point_id(
+                &request.target.scope, profile, request.example_identity(example)?,
+            )?);
+        }
+    }
+    let mut filter = Filter::must(
+        partition(&request.target.scope, profile)
+            .into_iter()
+            .map(|(key, value)| Condition::matches(key, value))
+            .collect::<Vec<_>>(),
+    );
+    filter.must_not.extend(excluded.iter().cloned().map(|key| Condition::matches("item_key", key)));
+    let points = vector_qdrant::source_text_search::discover_source_grouped(
+        client, &collection, target.items[0].vector.clone(), pairs,
+        u64::from(request.limit), filter,
+    ).await?;
+    let hits = collect_source_hits(
+        &request.target.scope, profile, SourceVectorScoreKindV1::Discovery,
+        request.limit, points,
+    )?;
+    ensure!(
+        hits.iter().all(|hit| !excluded.contains(&hit.identity.key)),
+        "discovery returned excluded example"
+    );
+    let result = SourceSearchCandidatesV1 {
+        scope: request.target.scope.clone(),
+        profile,
+        query: Some(request.target.items[0].clone()),
+        query_hash: request.query_hash()?,
+        score_kind: SourceVectorScoreKindV1::Discovery,
+        freshness: request.freshness,
+        limit: request.limit,
+        hits,
+    };
+    result.validate(tenant)?;
+    Ok(result)
 }
 
 fn collect_source_hits(
