@@ -529,7 +529,8 @@ impl VectorActivities {
         } else if multimodal::is_read(&invocation.checked_dispatch.operation)
             || multimodal::is_search(&invocation.checked_dispatch.operation)
         {
-            self.execute_multimodal_read_or_search(&ctx, &invocation).await
+            self.execute_multimodal_read_or_search(&ctx, &invocation)
+                .await
         } else if rerank::is_rerank(&invocation.checked_dispatch.operation) {
             self.execute_rerank(&ctx, &invocation).await
         } else if source_search::is_text_search(&invocation.checked_dispatch.operation)

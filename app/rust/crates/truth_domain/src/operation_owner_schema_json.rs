@@ -359,7 +359,9 @@ pub fn validate_multimodal_read_or_search(
     request: &operation_protocol::OwnerValidationRequestV1,
 ) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
     use EmbeddingFailureV1 as Failure;
-    request.validate_shape().map_err(|_| Failure::InvalidCorpus)?;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
     let search = request.operation == SearchMultimodal::contract().reference;
     let contract = if search {
         SearchMultimodal::contract()

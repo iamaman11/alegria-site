@@ -70,7 +70,10 @@ impl VectorActivities {
         }
         let policy_port = PortId::from("policy");
         let policy_bytes = if search {
-            let policy = invocation.bound_inputs.get(&policy_port).ok_or_else(denied)?;
+            let policy = invocation
+                .bound_inputs
+                .get(&policy_port)
+                .ok_or_else(denied)?;
             if !matches!(&policy.source, ArtifactBinding::External { .. }) {
                 return Err(denied());
             }
