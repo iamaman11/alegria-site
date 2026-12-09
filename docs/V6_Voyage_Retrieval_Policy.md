@@ -110,6 +110,18 @@ ordered document identity across its chunks. Do not mix document revisions or
 query incompatible vector spaces. A source hit is a candidate, not verified
 truth. Reuse the saved source catalog for exact material and dates.
 
+For a bounded search, the source review returns a typed continuation with
+logical hit keys already examined, including rejected stale hits. Repeat
+the same search with these exclusions to request additional candidates
+without recomputing the query embedding. Dense, BM25, hybrid and Discovery
+apply exclusions inside their existing scoped Qdrant filters. An empty
+candidate set or exhausted exclusion budget is explicit, never a proof
+of complete current-index coverage. The per-request exclusion bound is
+128 keys, not a corpus limit. Re-running a filtered query may change RRF
+ranks; the continuation does not freeze a corpus snapshot or establish
+cross-request score comparability. Authoritative freshness is re-assessed
+for each returned set.
+
 The provider-free peer-analysis core compares cosine similarity within one
 validated embedding profile, returns exact item identities and qualifying
 pairs, and groups by deterministic complete-link membership. It includes
