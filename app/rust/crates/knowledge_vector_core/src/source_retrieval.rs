@@ -10,8 +10,8 @@ use truth_domain::vector_embedding_contract::{
     EmbeddingProfileV1, EmbeddingReferenceV1,
 };
 use truth_domain::vector_sources::{
-    exact_source_read, source_point_id, SourceTextSearchV1, SourceVectorHitV1,
-    SourceVectorIndexReceiptV1, SourceSearchCandidatesV1, SourceVectorScoreKindV1,
+    exact_source_read, source_point_id, SourceSearchCandidatesV1, SourceTextSearchV1,
+    SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
     SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
@@ -236,7 +236,10 @@ pub async fn search_source_vectors(
     Ok(SourceSearchCandidatesV1 {
         query: Some(query.query.items[0].identity.clone()),
         query_hash: query.query.items[0].identity.text_hash.clone(),
-        profile: EmbeddingProfileV1 { mode: EmbeddingModeV1::Document, ..query.query.profile },
+        profile: EmbeddingProfileV1 {
+            mode: EmbeddingModeV1::Document,
+            ..query.query.profile
+        },
         scope: query.query.scope.clone(),
         score_kind: query.policy.score_kind(),
         freshness: query.policy.freshness,

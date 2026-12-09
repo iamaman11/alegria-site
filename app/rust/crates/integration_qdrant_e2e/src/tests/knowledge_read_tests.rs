@@ -633,11 +633,13 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(found.hits[0].identity.source.as_ref(),Some(&source));
     assert_eq!(found.hits[0].score,1.0);
     assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
+    found.validate("tenant").unwrap();
     let mut lexical=truth_domain::vector_sources::SourceTextSearchV1 {
         scope:scope.clone(),profile:request.profile,text:"oak".into(),limit:10,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,
     };
     let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,"tenant").await.unwrap();
     assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);
+    lexical_found.validate("tenant").unwrap();
     assert_eq!(lexical_found.query_hash,lexical.query_hash());
     assert_eq!(lexical_found.hits.len(),1);
     assert_eq!(lexical_found.hits[0].identity.source.as_ref(),Some(&source));
@@ -650,6 +652,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
     let hybrid_found=search_source_vectors(&client,&collection,&hybrid,"tenant").await.unwrap();
     assert_eq!(hybrid_found.score_kind,SourceVectorScoreKindV1::ReciprocalRankFusion);
+    hybrid_found.validate("tenant").unwrap();
     assert_eq!(hybrid_found.hits.len(),1);
     assert_eq!(hybrid_found.hits[0].identity.source.as_ref(),Some(&source));
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"different query".into(),prefetch:20};

@@ -46,7 +46,9 @@ use truth_domain::source_policy::{
 };
 use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
 use truth_domain::vector_rerank::{PrepareSourceRerankV1, RerankRequestV1};
-use truth_domain::vector_sources::{PrepareSourceEmbeddingsV1, ReviewedSourceSearchV1, SourceSearchCandidatesV1};
+use truth_domain::vector_sources::{
+    PrepareSourceEmbeddingsV1, ReviewedSourceSearchV1, SourceSearchCandidatesV1,
+};
 use truth_domain::verified_knowledge_read::{
     validity_contains, CurrentKnowledgeAssessmentV1, VerifiedKnowledgeEvidenceV1,
     VerifiedKnowledgeReadResultV1, VerifiedKnowledgeReadV1, VerifiedKnowledgeRecordV1,
@@ -599,13 +601,21 @@ pub async fn review_source_search(
     if state.items.len() != request.hits.len() {
         return Err(Failure::ReceiptInvalid);
     }
-    let reads = request.hits.iter().zip(state.items).map(|(hit,row)| {
-        if row.catalog.assessed_at_utc_seconds != state.assessed_at_utc_seconds {
-            return Err(Failure::ReceiptInvalid);
-        }
-        Ok((resolve_catalog_read(&hit.read,row.catalog,run.tenant_id)?,row.newest))
-    }).collect::<Result<Vec<_>,Failure>>()?;
-    request.review(reads,state.assessed_at_utc_seconds,run.tenant_id)
+    let reads = request
+        .hits
+        .iter()
+        .zip(state.items)
+        .map(|(hit, row)| {
+            if row.catalog.assessed_at_utc_seconds != state.assessed_at_utc_seconds {
+                return Err(Failure::ReceiptInvalid);
+            }
+            Ok((
+                resolve_catalog_read(&hit.read, row.catalog, run.tenant_id)?,
+                row.newest,
+            ))
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    request.review(reads, state.assessed_at_utc_seconds, run.tenant_id)
 }
 
 pub async fn prepare_source_rerank(

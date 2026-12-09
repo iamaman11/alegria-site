@@ -2283,14 +2283,47 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             sections:vec![cursor.fragment("0".into()),second.section(0).unwrap().source],
             freshness:RerankSourceFreshnessV1::IncludeHistorical,
         };
+        use truth_domain::vector_sources::{SourceSearchCandidatesV1,SourceSearchFreshnessV1,
+            SourceVectorHitV1,SourceVectorScoreKindV1,ReviewedSourceSearchV1,SourceSearchExclusionV1,
+            exact_source_read,source_point_id};
+        use truth_domain::vector_embedding_contract::EmbeddingIdentityV1;
+        let hit=|source:truth_domain::operations::FactSourceV1,text:&str,score:f32| {
+            let mut identity=EmbeddingIdentityV1 {key:String::new(),
+                source:Some(source.clone()),text_hash:blake3::hash(text.as_bytes()).to_hex().to_string(),
+                context:None};
+            identity.key=source_point_id(&material.scope,preparation.profile,&identity).unwrap();
+            SourceVectorHitV1 {identity,score,read:exact_source_read(&material.scope,source)}
+        };
+        let exact=material.section(0).unwrap();
+        let other=second.section(0).unwrap();
+        let mut missing=exact.source.clone();missing.snapshot_ref="missing-snapshot".into();
+        let mut missing_section=exact.source.clone();missing_section.section_id="999".into();
+        let current_review=SourceSearchCandidatesV1 {
+            query:None,query_hash:blake3::hash(b"warranty").to_hex().to_string(),
+            profile:preparation.profile,scope:material.scope.clone(),
+            score_kind:SourceVectorScoreKindV1::LexicalBm25,
+            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,
+            hits:vec![hit(exact.source.clone(),&exact.text,5.0),
+                hit(other.source.clone(),&other.text,4.0),
+                hit(exact.source.clone(),"tampered",3.0),
+                hit(missing,&exact.text,2.0),hit(missing_section,&exact.text,1.0)],
+        };
+        current_review.validate(tenant).unwrap();
+        let mut historical_review=current_review.clone();
+        historical_review.freshness=SourceSearchFreshnessV1::IncludeHistorical;
+        let mut empty_review=current_review.clone();empty_review.hits.clear();
         let mut current_only=rank_preparation.clone();current_only.freshness=RerankSourceFreshnessV1::CurrentOnly;
         let mut missing_rank=rank_preparation.clone();missing_rank.sections[0].section_id="999".into();
         for (case,contract,bytes) in [
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
-            ("reobserved",ImportAuthoredSource::contract(),serde_json::to_vec(&reobserved).unwrap()),
             ("second",ImportAuthoredSource::contract(),serde_json::to_vec(&second).unwrap()),
+            ("review_tie",ReviewSourceSearch::contract(),serde_json::to_vec(&current_review).unwrap()),
+            ("reobserved",ImportAuthoredSource::contract(),serde_json::to_vec(&reobserved).unwrap()),
+            ("review_current",ReviewSourceSearch::contract(),serde_json::to_vec(&current_review).unwrap()),
+            ("review_historical",ReviewSourceSearch::contract(),serde_json::to_vec(&historical_review).unwrap()),
+            ("review_empty",ReviewSourceSearch::contract(),serde_json::to_vec(&empty_review).unwrap()),
             ("history1",ReadSourceCatalog::contract(),serde_json::to_vec(&history(None)).unwrap()),
             ("history2",ReadSourceCatalog::contract(),serde_json::to_vec(&history(Some(history_cursor.clone()))).unwrap()),
             ("page1",ReadSourceCatalog::contract(),serde_json::to_vec(&list(None)).unwrap()),
@@ -2328,6 +2361,28 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
                 let expected=match case {"second"=>&second,"reobserved"=>&reobserved,_=>&material};
                 assert_eq!(result.source,expected.summary());
+            } else if contract.reference==ReviewSourceSearch::contract().reference {
+                let reviewed:ReviewedSourceSearchV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(reviewed.query_hash,current_review.query_hash);
+                assert!(reviewed.assessed_at_utc_seconds>124);
+                if case=="review_empty" {
+                    assert_eq!(reviewed.candidate_count,0);
+                    assert_eq!(reviewed.accepted_count,0);
+                    assert!(reviewed.assessments.is_empty());
+                } else {
+                    use SourceSearchExclusionV1 as E;
+                    assert_eq!(reviewed.candidate_count,5);
+                    let exclusions=reviewed.assessments.iter().map(|a|a.exclusion).collect::<Vec<_>>();
+                    let expected=match case {
+                        "review_tie"=>vec![Some(E::AmbiguousLatest),Some(E::AmbiguousLatest),Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
+                        "review_current"=>vec![Some(E::PolicyUnknown),Some(E::Superseded),Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
+                        "review_historical"=>vec![None,None,Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
+                        _=>panic!("unexpected review case"),
+                    };
+                    assert_eq!(exclusions,expected);
+                    assert_eq!(reviewed.accepted_count,if case=="review_historical" {2} else {0});
+                }
+                eprintln!("CI_SOURCE_SEARCH_REVIEW=PASS {case} exact_section newest_observation policy no_silent_refill");
             } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
                 let prepared:EmbeddingRequestV1=serde_json::from_slice(output).unwrap();
                 assert_eq!(prepared.scope,preparation.scope);
@@ -2573,6 +2628,24 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         };
         let mut current_rank=historical_rank.clone();
         current_rank.freshness=truth_domain::vector_rerank::RerankSourceFreshnessV1::CurrentOnly;
+        use truth_domain::vector_sources::{SourceSearchCandidatesV1,SourceSearchFreshnessV1,
+            SourceVectorHitV1,SourceVectorScoreKindV1,ReviewedSourceSearchV1,SourceSearchExclusionV1,
+            exact_source_read,source_point_id};
+        use truth_domain::vector_embedding_contract::{EmbeddingIdentityV1,EmbeddingProfileV1,
+            EmbeddingModeV1,EmbeddingModelV1,EmbeddingDimensionV1};
+        let profile=EmbeddingProfileV1 {model:EmbeddingModelV1::Voyage4,
+            dimension:EmbeddingDimensionV1::D256,mode:EmbeddingModeV1::Document};
+        let section=source_material.section(0).unwrap();
+        let mut identity=EmbeddingIdentityV1 {key:String::new(),text_hash:blake3::hash(section.text.as_bytes()).to_hex().to_string(),
+            source:Some(section.source.clone()),context:None};
+        identity.key=source_point_id(&schema_scope,profile,&identity).unwrap();
+        let current_review=SourceSearchCandidatesV1 {
+            scope:schema_scope.clone(),profile,query:None,query_hash:blake3::hash(b"warranty").to_hex().to_string(),
+            score_kind:SourceVectorScoreKindV1::LexicalBm25,
+            freshness:SourceSearchFreshnessV1::CurrentLatest,limit:10,
+            hits:vec![SourceVectorHitV1 {identity,score:1.0,read:exact_source_read(&schema_scope,section.source)}],
+        };
+        let mut historical_review=current_review.clone();historical_review.freshness=SourceSearchFreshnessV1::IncludeHistorical;
         let mut recorded_first=None;
         let mut recorded_second=None;
         for (case,contract,bytes) in [
@@ -2582,7 +2655,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("catalog_enabled",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
             ("rank_stale_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&current_rank).unwrap()),
             ("rank_stale_explicit",PrepareSourceRerank::contract(),serde_json::to_vec(&historical_rank).unwrap()),
+            ("review_stale",ReviewSourceSearch::contract(),serde_json::to_vec(&current_review).unwrap()),
+            ("review_stale_explicit",ReviewSourceSearch::contract(),serde_json::to_vec(&historical_review).unwrap()),
             ("withdraw",CommitSourcePolicy::contract(),serde_json::to_vec(&withdrawn).unwrap()),
+            ("review_withdrawn",ReviewSourceSearch::contract(),serde_json::to_vec(&historical_review).unwrap()),
             ("catalog_withdrawn",ReadSourceCatalog::contract(),serde_json::to_vec(&catalog).unwrap()),
             ("rank_withdrawn_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&historical_rank).unwrap()),
             ("conflict",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
@@ -2619,6 +2695,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(result.recorded.policy,withdrawn.policy);
                     recorded_second=Some(result.recorded);
                 }
+            } else if contract.reference==ReviewSourceSearch::contract().reference {
+                let reviewed:ReviewedSourceSearchV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(reviewed.candidate_count,1);
+                let expected=match case {
+                    "review_stale"=>Some(SourceSearchExclusionV1::Stale),
+                    "review_stale_explicit"=>None,
+                    "review_withdrawn"=>Some(SourceSearchExclusionV1::Withdrawn),
+                    _=>panic!("unexpected policy review"),
+                };
+                assert_eq!(reviewed.assessments[0].exclusion,expected);
+                assert_eq!(reviewed.accepted_count,usize::from(expected.is_none()));
+                assert_eq!(reviewed.assessments[0].policy_revision,Some(if case=="review_withdrawn" {2} else {1}));
+                eprintln!("CI_SOURCE_SEARCH_POLICY=PASS {case}");
             } else if contract.reference==PrepareSourceRerank::contract().reference {
                 let ranked_input:truth_domain::vector_rerank::RerankRequestV1=serde_json::from_slice(output).unwrap();
                 assert_eq!(case,"rank_stale_explicit");
