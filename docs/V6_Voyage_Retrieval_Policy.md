@@ -181,7 +181,15 @@ including cross-batch pairs, reads exact vector receipts and uses native
 Qdrant Search Matrix over distinct physical points. Reused vectors are
 expanded to their logical items without additional inference. Peer items
 do not need source-index activation or fabricated source references.
-These groups are advisory and bounded; durable demand-observation binding,
+These groups are advisory and bounded. The existing MCP demand-page reader
+can also prepare a peer batch from the exact verified archived rows:
+select the target site/topic, explicit general-text model and dimension,
+and a page of at most 16 observations. The tenant is inherited from the
+verified page. Stable item keys bind the run, archive, row offset and exact
+row; duplicate phrases in distinct observations retain their own keys.
+The returned request and member offsets are accompanied by the verified
+page, not an inference receipt or authority to Start. An empty page returns
+no request. Durable demand-observation binding at the execution owner,
 versioned business groups and coverage across larger corpus partitions
 still require implementation and acceptance.
 

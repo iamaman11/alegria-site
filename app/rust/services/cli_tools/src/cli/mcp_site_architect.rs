@@ -237,7 +237,22 @@ enum McpReadStatusOutput {
 #[serde(untagged)]
 enum McpDemandPageOutput {
     Verified(seo_application::site_architect::DemandRunPageV1),
+    Prepared(McpPreparedDemandPage),
     Problem(McpSafeProblem),
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct McpDemandReadInput {
+    canonical_run_id: uuid::Uuid,
+    demand_page: seo_application::site_architect::DemandPageRequestV1,
+    prepare_peer: Option<seo_application::site_architect::DemandPeerTargetV1>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct McpPreparedDemandPage {
+    verified_page: seo_application::site_architect::DemandRunPageV1,
+    preparation: seo_application::site_architect::PreparedDemandPeerBatchV1,
 }
 
 fn mcp_object_schema(fields: Value, required: &[&str]) -> Value {
@@ -457,8 +472,8 @@ fn mcp_site_architect_tools() -> Value {
         },
         {
             "name":"site_architect_read_demand", "title":"Read a verified keyword demand result page",
-            "description":"Read an already completed independent Demand run using the canonical business UUID, offset and limit (1–250). Checks server History and the immutable paid SQL receipt; no new query, payment or retry. Reduce the limit if the bounded reply cannot fit.",
-            "inputSchema":mcp_input_dto_schema::<seo_application::site_architect::DemandRunPageRequestV1>(),
+            "description":"Read a completed Demand run by canonical UUID, offset and limit (1–250). Checks History and the immutable paid receipt. Optional prepare_peer (limit 1–16) returns an exact peer embedding request and row identities for the selected site/topic; no inference, payment or Start. Empty page has no embedding request.",
+            "inputSchema":mcp_input_dto_schema::<McpDemandReadInput>(),
             "outputSchema":mcp_output_dto_schema::<McpDemandPageOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
@@ -895,10 +910,24 @@ fn mcp_site_architect_read_demand(args: Value) -> (Value, bool) {
     }) {
         return (mcp_bad_arguments("bounded Demand run locator required"), true);
     }
-    let request: DemandRunPageRequestV1 = match serde_json::from_value(args.clone()) {
-        Ok(request) => request,
+    let input: McpDemandReadInput = match serde_json::from_value(args.clone()) {
+        Ok(input) => input,
         Err(_) => return (mcp_bad_arguments("canonical UUID and typed demand_page required"), true),
     };
+    let request = DemandRunPageRequestV1 {
+        canonical_run_id: input.canonical_run_id,
+        demand_page: input.demand_page,
+    };
+    if input.prepare_peer.as_ref().is_some_and(|target| {
+        !target.valid_model()
+            || request.demand_page.limit as usize
+                > truth_domain::vector_embedding_contract::MAX_EMBEDDING_ITEMS
+    }) {
+        return (
+            mcp_bad_arguments("peer preparation requires a general-text model and page limit 1–16"),
+            true,
+        );
+    }
     if !request.valid()
         || args.get("canonical_run_id").and_then(Value::as_str)
             != Some(request.canonical_run_id.to_string().as_str())
@@ -908,6 +937,30 @@ fn mcp_site_architect_read_demand(args: Value) -> (Value, bool) {
     #[cfg(unix)]
     if let Some(response) = mcp_operator_socket_read(&request) {
         if let Some(result) = mcp_demand_read_result(&response, &request) {
+            if let Some(target) = input.prepare_peer.as_ref() {
+                let Ok(page) = serde_json::from_value(result) else {
+                    return (mcp_operator_read_unavailable(), true);
+                };
+                match seo_application::site_architect::prepare_demand_peer_batch(
+                    &page, &request, target,
+                ) {
+                    Ok(preparation) => {
+                        return (
+                            json!(McpPreparedDemandPage {
+                                verified_page: page,
+                                preparation,
+                            }),
+                            false,
+                        );
+                    }
+                    Err(_) => {
+                        return (
+                            mcp_bad_arguments("verified page cannot prepare the selected peer batch"),
+                            true,
+                        );
+                    }
+                }
+            }
             return (result, false);
         }
     }
@@ -2050,6 +2103,8 @@ mod site_architect_mcp_tests {
         for invalid in [
             json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":0}}),
             json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":251}}),
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":17},"prepare_peer":{"site_key":"catalog","topic_key":"furniture","model":"voyage-4","dimension":"1024"}}),
+            json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"prepare_peer":{"site_key":"catalog","topic_key":"furniture","model":"voyage-context-4","dimension":"1024"}}),
             json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"tenant_id":"other"}),
             json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"command_bytes":[1]}),
             json!({"canonical_run_id":id,"demand_page":{"offset":0,"limit":1},"socket_path":"/private/SENTINEL"}),
