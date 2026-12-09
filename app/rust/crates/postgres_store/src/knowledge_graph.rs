@@ -106,6 +106,8 @@ struct InventoryRevision {
     revision_status: String,
     freshness_class: String,
     body_sha256: String,
+    truth_snapshot_ref: Option<String>,
+    support_refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +210,11 @@ impl HistoryGraph {
                 content_hash,
             },
         };
+        self.insert_node(node)
+    }
+
+    fn insert_node(&mut self, node: GraphNodeV1) -> Result<GraphNodeIdV1, Failure> {
+        let id = node.id.clone();
         if !node.id.valid() || !node.origin.valid() {
             return Err(Failure::ReceiptInvalid);
         }
@@ -220,6 +227,56 @@ impl HistoryGraph {
             self.nodes.insert(id.clone(), node);
         }
         Ok(id)
+    }
+
+    /// A confirmed edge here proves only that this revision stores the
+    /// reference. The reference node never masquerades as Verified Knowledge.
+    fn attach_editorial_references(
+        &mut self,
+        page: &GraphNodeIdV1,
+        revision: &InventoryRevision,
+    ) -> Result<(), Failure> {
+        let Some(snapshot_ref) = &revision.truth_snapshot_ref else {
+            return if revision.support_refs.is_empty() {
+                Ok(())
+            } else {
+                Err(Failure::ReceiptInvalid)
+            };
+        };
+        let snapshot_identity = digest(&(&self.context, snapshot_ref))?;
+        let snapshot = self.insert_node(GraphNodeV1 {
+            id: GraphNodeIdV1 {
+                kind: GraphNodeKindV1::EditorialSnapshotReference,
+                key: snapshot_ref.clone(),
+                revision: snapshot_identity.clone(),
+            },
+            origin: GraphOriginV1 {
+                owner: "postgres_store".into(),
+                artifact_key: snapshot_ref.clone(),
+                revision: snapshot_identity.clone(),
+                content_hash: snapshot_identity.clone(),
+            },
+        })?;
+        self.relate(page, &snapshot, GraphRelationV1::DependsOn)?;
+        for support_ref in &revision.support_refs {
+            let reference_hash = digest(&(&self.context, snapshot_ref, support_ref))?;
+            let support = self.insert_node(GraphNodeV1 {
+                id: GraphNodeIdV1 {
+                    kind: GraphNodeKindV1::EditorialSupportReference,
+                    key: support_ref.clone(),
+                    revision: snapshot_identity.clone(),
+                },
+                origin: GraphOriginV1 {
+                    owner: "postgres_store".into(),
+                    artifact_key: snapshot_ref.clone(),
+                    revision: snapshot_identity.clone(),
+                    content_hash: reference_hash,
+                },
+            })?;
+            self.relate(page, &support, GraphRelationV1::DependsOn)?;
+            self.relate(&support, &snapshot, GraphRelationV1::DependsOn)?;
+        }
+        Ok(())
     }
 
     fn relate(
@@ -456,6 +513,7 @@ fn inventory_snapshot(
             )?;
             builder.relate(&revision_id, &id, GraphRelationV1::About)?;
             builder.relate(&revision_id, &topic, GraphRelationV1::About)?;
+            builder.attach_editorial_references(&revision_id, revision)?;
             revisions.insert(page.key.clone(), revision_id);
         }
         if let Some(published) = &page.published {
@@ -481,6 +539,7 @@ fn inventory_snapshot(
             )?;
             builder.relate(&revision_id, &id, GraphRelationV1::About)?;
             builder.relate(&revision_id, &topic, GraphRelationV1::About)?;
+            builder.attach_editorial_references(&revision_id, &published.revision)?;
             published_revisions.insert(page.key.clone(), (revision_id, published));
         }
         if let Some(key) = &page.cluster_key {
@@ -756,6 +815,8 @@ mod inventory_tests {
                 revision_status: "published".into(),
                 freshness_class: "fresh".into(),
                 body_sha256: "a".repeat(64),
+                truth_snapshot_ref: None,
+                support_refs: Vec::new(),
             }),
             published: None,
             planned_targets: Vec::new(),
@@ -847,6 +908,8 @@ mod inventory_tests {
                 revision_status: "draft".into(),
                 freshness_class: "fresh".into(),
                 body_sha256: "e".repeat(64),
+                truth_snapshot_ref: None,
+                support_refs: Vec::new(),
             });
             page.cms_status = Some("draft".into());
         }
@@ -878,6 +941,58 @@ mod inventory_tests {
         target.published.as_mut().unwrap().delivery_key = "f".repeat(64);
         assert!(
             inventory_snapshot("topic|travel|visa".into(), &scope, vec![source, target]).is_err()
+        );
+    }
+
+    #[test]
+    fn inventory_retains_exact_editorial_reference_dependencies_without_inventing_facts() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "travel".into(),
+            topic_key: "visa".into(),
+        };
+        let mut first = page("first");
+        let mut second = page("second");
+        for (page, snapshot) in [(&mut first, "snapshot-1"), (&mut second, "snapshot-2")] {
+            let revision = page.current_revision.as_mut().unwrap();
+            revision.truth_snapshot_ref = Some(snapshot.into());
+            revision.support_refs = vec!["support-1".into()];
+        }
+        let graph = inventory_snapshot(
+            "topic|travel|visa".into(),
+            &scope,
+            vec![first.clone(), second.clone()],
+        )
+        .unwrap();
+        let refs: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.id.kind == GraphNodeKindV1::EditorialSupportReference)
+            .collect();
+        assert_eq!(refs.len(), 2);
+        assert_ne!(refs[0].id.revision, refs[1].id.revision);
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| {
+                    edge.from.kind == GraphNodeKindV1::PageRevision
+                        && edge.to.kind == GraphNodeKindV1::EditorialSupportReference
+                        && edge.relation == GraphRelationV1::DependsOn
+                        && edge.evidence == GraphEvidenceV1::Confirmed
+                })
+                .count(),
+            2
+        );
+        assert!(!graph.nodes.iter().any(|node| {
+            matches!(
+                node.id.kind,
+                GraphNodeKindV1::Knowledge | GraphNodeKindV1::SourceFragment
+            )
+        }));
+        first.current_revision.as_mut().unwrap().truth_snapshot_ref = None;
+        assert!(
+            inventory_snapshot("topic|travel|visa".into(), &scope, vec![first, second]).is_err()
         );
     }
 

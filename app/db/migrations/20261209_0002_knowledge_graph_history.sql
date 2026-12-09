@@ -77,9 +77,7 @@ BEGIN
             'blueprint_key',NULLIF(p.blueprint_key,''),
             'cms_status',c.current_status,'current_revision_id',c.current_revision_id,
             'current_revision',CASE WHEN r.revision_id IS NULL THEN NULL ELSE
-                jsonb_build_object('revision_id',r.revision_id,'revision_status',r.revision_status,
-                    'freshness_class',r.freshness_class,'body_sha256',
-                    encode(public.digest(convert_to(r.body_payload::text,'UTF8'),'sha256'),'hex'))
+                pipeline.cms_graph_revision_v1(r)
                 END,
             'published',pub.evidence,
             'planned_targets',COALESCE((
