@@ -11,7 +11,8 @@ use operation_protocol::{
 };
 use postgres_store::{
     knowledge_graph::{
-        prepare_knowledge_graph, prepare_page_inventory, PrepareKnowledgeGraph, PreparePageInventory,
+        prepare_knowledge_graph, prepare_page_inventory, PrepareKnowledgeGraph,
+        PreparePageInventory,
     },
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,

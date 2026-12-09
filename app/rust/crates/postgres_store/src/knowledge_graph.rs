@@ -382,7 +382,10 @@ fn inventory_snapshot(
             || page.locale.is_empty()
             || page.lifecycle_state.is_empty()
             || page.current_revision_id.as_deref()
-                != page.current_revision.as_ref().map(|r| r.revision_id.as_str())
+                != page
+                    .current_revision
+                    .as_ref()
+                    .map(|r| r.revision_id.as_str())
         {
             return Err(Failure::ReceiptInvalid);
         }
@@ -686,12 +689,10 @@ mod inventory_tests {
             2
         );
         assert!(graph.edges.iter().any(|edge| {
-            edge.relation == GraphRelationV1::LinksTo
-                && edge.evidence == GraphEvidenceV1::Candidate
+            edge.relation == GraphRelationV1::LinksTo && edge.evidence == GraphEvidenceV1::Candidate
         }));
         assert!(!graph.edges.iter().any(|edge| {
-            edge.relation == GraphRelationV1::LinksTo
-                && edge.evidence == GraphEvidenceV1::Confirmed
+            edge.relation == GraphRelationV1::LinksTo && edge.evidence == GraphEvidenceV1::Confirmed
         }));
         assert_eq!(
             graph,
