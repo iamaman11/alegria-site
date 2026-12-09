@@ -205,6 +205,24 @@ pub struct EmbeddingIdentityV1 {
 }
 
 impl EmbeddingIdentityV1 {
+    /// Validate one identity without requiring a complete contextual document.
+    pub(crate) fn valid_for_profile(&self, profile: EmbeddingProfileV1) -> bool {
+        let contextual = profile.model == EmbeddingModelV1::VoyageContext4;
+        valid_key(&self.key)
+            && valid_digest(&self.text_hash)
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.reference_valid())
+            && contextual == self.context.is_some()
+            && self.context.as_ref().is_none_or(|context| {
+                valid_key(&context.document_key)
+                    && valid_digest(&context.document_hash)
+                    && context.chunk_order < MAX_EMBEDDING_ITEMS
+                    && (profile.mode != EmbeddingModeV1::Query || context.chunk_order == 0)
+            })
+    }
+
     fn new(item: &EmbeddingTextV1, context: Option<ContextIdentityV1>) -> Self {
         Self {
             key: item.key.clone(),
@@ -343,22 +361,11 @@ fn validate_identities(
         return Err(Failure::InvalidScope);
     }
     let mut keys = BTreeSet::new();
-    let contextual = profile.model == EmbeddingModelV1::VoyageContext4;
     if items.is_empty()
         || items.len() > MAX_EMBEDDING_ITEMS
-        || items.iter().any(|item| {
-            !valid_key(&item.key)
-                || !keys.insert(&item.key)
-                || !valid_digest(&item.text_hash)
-                || item
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| !source.reference_valid())
-                || contextual != item.context.is_some()
-                || item.context.as_ref().is_some_and(|context| {
-                    !valid_key(&context.document_key) || !valid_digest(&context.document_hash)
-                })
-        })
+        || items
+            .iter()
+            .any(|item| !item.valid_for_profile(profile) || !keys.insert(&item.key))
     {
         return Err(Failure::ReceiptInvalid);
     }

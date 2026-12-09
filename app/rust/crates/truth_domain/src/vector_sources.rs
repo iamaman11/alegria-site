@@ -213,6 +213,9 @@ impl SourceVectorSearchPolicyV1 {
 
     pub fn validate_query(&self, identity: &EmbeddingIdentityV1) -> Result<(), EmbeddingFailureV1> {
         self.validate()?;
+        if identity.source.is_some() {
+            return Err(EmbeddingFailureV1::InvalidCorpus);
+        }
         if let SourceVectorSearchModeV1::Hybrid { text, .. } = &self.mode {
             if blake3::hash(text.as_bytes()).to_hex().as_str() != identity.text_hash {
                 return Err(EmbeddingFailureV1::ReceiptInvalid);
@@ -508,6 +511,10 @@ impl SourceSearchCandidatesV1 {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         };
+        let query_profile = EmbeddingProfileV1 {
+            mode: EmbeddingModeV1::Query,
+            ..self.profile
+        };
         if !self.scope.valid_for(tenant)
             || self.profile.mode != EmbeddingModeV1::Document
             || !(1..=MAX_SOURCE_HITS).contains(&self.limit)
@@ -516,13 +523,17 @@ impl SourceSearchCandidatesV1 {
             || match (&self.query, self.score_kind) {
                 (None, SourceVectorScoreKindV1::LexicalBm25) => false,
                 (Some(query), SourceVectorScoreKindV1::Discovery) => {
-                    query.source.is_some() || !digest(&query.text_hash)
+                    query.source.is_some() || !query.valid_for_profile(query_profile)
                 }
                 (
                     Some(query),
                     SourceVectorScoreKindV1::DenseDot
                     | SourceVectorScoreKindV1::ReciprocalRankFusion,
-                ) => query.text_hash != self.query_hash || query.source.is_some(),
+                ) => {
+                    query.text_hash != self.query_hash
+                        || query.source.is_some()
+                        || !query.valid_for_profile(query_profile)
+                }
                 _ => true,
             }
         {
@@ -531,8 +542,7 @@ impl SourceSearchCandidatesV1 {
         let mut keys = BTreeSet::new();
         for hit in &self.hits {
             let source = hit.identity.source.as_ref().ok_or(Failure::InvalidInput)?;
-            if !source.reference_valid()
-                || !digest(&hit.identity.text_hash)
+            if !hit.identity.valid_for_profile(self.profile)
                 || hit.read != exact_source_read(&self.scope, source.clone())
                 || source_point_id(&self.scope, self.profile, &hit.identity)
                     .map_err(|_| Failure::InvalidInput)?
@@ -913,6 +923,79 @@ mod tests {
         assert!(input.prepare(Vec::new(), "tenant").is_err());
         input.documents[0].sections.push(reference);
         assert!(input.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn candidate_identity_requires_the_exact_contextual_profile() {
+        use crate::vector_embedding_contract::ContextIdentityV1;
+
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "catalog".into(),
+            topic_key: "tables".into(),
+        };
+        let profile = EmbeddingProfileV1 {
+            model: EmbeddingModelV1::VoyageContext4,
+            dimension: EmbeddingDimensionV1::D256,
+            mode: EmbeddingModeV1::Document,
+        };
+        let source = FactSourceV1 {
+            source_key: "authored:one".into(),
+            snapshot_ref: "revision-one".into(),
+            section_id: "section-one".into(),
+        };
+        let context = ContextIdentityV1 {
+            document_key: "document".into(),
+            document_hash: "a".repeat(64),
+            chunk_order: 1,
+        };
+        let mut identity = EmbeddingIdentityV1 {
+            key: "section".into(),
+            text_hash: "b".repeat(64),
+            source: Some(source.clone()),
+            context: Some(context.clone()),
+        };
+        identity.key = source_point_id(&scope, profile, &identity).unwrap();
+        let query = EmbeddingIdentityV1 {
+            key: "query".into(),
+            text_hash: "c".repeat(64),
+            source: None,
+            context: Some(ContextIdentityV1 {
+                chunk_order: 0,
+                ..context
+            }),
+        };
+        let candidates = SourceSearchCandidatesV1 {
+            query_hash: query.text_hash.clone(),
+            query: Some(query),
+            profile,
+            scope: scope.clone(),
+            score_kind: SourceVectorScoreKindV1::DenseDot,
+            freshness: SourceSearchFreshnessV1::CurrentLatest,
+            limit: 1,
+            hits: vec![SourceVectorHitV1 {
+                identity,
+                score: 0.5,
+                read: exact_source_read(&scope, source),
+            }],
+        };
+        assert!(candidates.validate("tenant").is_ok());
+        let mut bad = candidates.clone();
+        bad.query.as_mut().unwrap().context = None;
+        assert!(bad.validate("tenant").is_err());
+        let mut bad = candidates.clone();
+        bad.query.as_mut().unwrap().key.clear();
+        assert!(bad.validate("tenant").is_err());
+        let mut bad = candidates.clone();
+        let identity = &mut bad.hits[0].identity;
+        identity.context = None;
+        identity.key = source_point_id(&scope, profile, identity).unwrap();
+        assert!(bad.validate("tenant").is_err());
+        let mut bad = candidates;
+        let identity = &mut bad.hits[0].identity;
+        identity.context.as_mut().unwrap().chunk_order = MAX_EMBEDDING_ITEMS;
+        identity.key = source_point_id(&scope, profile, identity).unwrap();
+        assert!(bad.validate("tenant").is_err());
     }
 
     #[test]
