@@ -696,6 +696,43 @@ pub struct SourceSearchAssessmentV1 {
     pub policy_revision: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSectionAssessmentV1 {
+    pub exclusion: Option<SourceSearchExclusionV1>,
+    pub freshness: Option<SourceFreshnessV1>,
+    pub latest_observed_at_utc_seconds: Option<u64>,
+    pub snapshot_observed_at_utc_seconds: Option<u64>,
+    pub policy_revision: Option<u64>,
+    /// Exact saved section hash supplied by PostgreSQL, not the caller.
+    pub catalog_text_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceIndexSectionStateV1 {
+    NotEligible,
+    NoMatchingPoint,
+    AwaitingActivation,
+    ActiveMarkerObserved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedIndexSectionV1 {
+    pub observation: SourceIndexSectionObservationV1,
+    pub catalog: SourceSectionAssessmentV1,
+    pub state: SourceIndexSectionStateV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedSourceIndexV1 {
+    /// Earlier physical count, not a transactionally consistent corpus size.
+    pub active_points: u64,
+    pub sections: Vec<ReviewedIndexSectionV1>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewedSourceSearchV1 {
@@ -709,8 +746,8 @@ pub struct ReviewedSourceSearchV1 {
     pub candidate_count: usize,
     pub accepted_count: usize,
     pub continuation: SourceSearchContinuationV1,
-    /// Original non-authoritative Qdrant counts, not revalidated by PostgreSQL.
-    pub index_observation: Option<SourceIndexObservationV1>,
+    /// Exact catalog assessment paired with earlier Qdrant observations.
+    pub index_observation: Option<ReviewedSourceIndexV1>,
     /// Original candidate ordering retained. Excluded entries are diagnostic
     /// locators, not evidence. Review never claims index coverage or refill.
     pub assessments: Vec<SourceSearchAssessmentV1>,
@@ -817,10 +854,80 @@ pub(crate) fn assess_source_revision(
 }
 
 impl SourceSearchCandidatesV1 {
-    /// The existing catalog owner supplies exact reads and the two newest
-    /// observations at a common database statement time. Two distinct
-    /// snapshots observed at the same newest time are ambiguous, not ordered
-    /// by an arbitrary hash.
+    /// Reconcile both ranked hits and requested index observations with the
+    /// same authoritative catalog read and assessment time.
+    pub fn assessment_requests(&self) -> Vec<SourceCatalogReadV1> {
+        let mut requests: Vec<_> = self.hits.iter().map(|hit| hit.read.clone()).collect();
+        if let Some(index) = &self.index_observation {
+            requests.extend(index.sections.iter().map(|section| {
+                exact_source_read(&self.scope, section.expected.source.clone())
+            }));
+        }
+        requests
+    }
+
+    fn assess_section(
+        &self,
+        expected: &ExpectedSourceSectionV1,
+        read: SourceCatalogReadResultV1,
+        newest: &[SourceObservationV1],
+        assessed_at: u64,
+    ) -> Result<SourceSectionAssessmentV1, KnowledgeSchemaFailureV1> {
+        use KnowledgeSchemaFailureV1 as Failure;
+        use SourceSearchExclusionV1 as Exclusion;
+        let reference = &expected.source;
+        let (source, text_hash) = match read {
+            SourceCatalogReadResultV1::SnapshotNotFound => {
+                return Ok(SourceSectionAssessmentV1 {
+                    exclusion: Some(Exclusion::SnapshotMissing),
+                    freshness: None,
+                    latest_observed_at_utc_seconds: None,
+                    snapshot_observed_at_utc_seconds: None,
+                    policy_revision: None,
+                    catalog_text_hash: None,
+                });
+            }
+            SourceCatalogReadResultV1::SectionNotFound { source } => (source, None),
+            SourceCatalogReadResultV1::Found {
+                source,
+                section,
+                section_content_hash,
+                ..
+            } => {
+                if section.scope != self.scope
+                    || &section.source != reference
+                    || blake3::hash(section.text.as_bytes()).to_hex().as_str()
+                        != section_content_hash
+                {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                (source, Some(section_content_hash))
+            }
+            _ => return Err(Failure::ReceiptInvalid),
+        };
+        let content_exclusion = match text_hash.as_ref() {
+            None => Some(Exclusion::SectionMissing),
+            Some(hash) if hash != &expected.text_hash => Some(Exclusion::TextChanged),
+            _ => None,
+        };
+        let exclusion = assess_source_revision(
+            &source,
+            reference,
+            newest,
+            assessed_at,
+            self.freshness,
+            content_exclusion,
+        )?;
+        Ok(SourceSectionAssessmentV1 {
+            exclusion,
+            freshness: Some(source.assessment.freshness),
+            latest_observed_at_utc_seconds: Some(newest[0].observed_at_utc_seconds),
+            snapshot_observed_at_utc_seconds: Some(source.latest_observed_at_utc_seconds),
+            policy_revision: source.assessment.policy.as_ref().map(|p| p.policy.revision),
+            catalog_text_hash: text_hash,
+        })
+    }
+
     pub fn review(
         &self,
         reads: Vec<(SourceCatalogReadResultV1, Vec<SourceObservationV1>)>,
@@ -828,65 +935,60 @@ impl SourceSearchCandidatesV1 {
         tenant: &str,
     ) -> Result<ReviewedSourceSearchV1, KnowledgeSchemaFailureV1> {
         use KnowledgeSchemaFailureV1 as Failure;
-        use SourceSearchExclusionV1 as Exclusion;
         self.validate(tenant)?;
-        if assessed_at == 0 || reads.len() != self.hits.len() {
+        let inspected = self
+            .index_observation
+            .as_ref()
+            .map_or(0, |index| index.sections.len());
+        if assessed_at == 0 || reads.len() != self.hits.len() + inspected {
             return Err(Failure::ReceiptInvalid);
         }
-        let mut assessments = Vec::with_capacity(reads.len());
-        for (hit, (read, newest)) in self.hits.iter().zip(reads) {
-            let reference = hit.identity.source.as_ref().ok_or(Failure::InvalidInput)?;
-            let mut item = SourceSearchAssessmentV1 {
+        let mut reads = reads.into_iter();
+        let mut assessments = Vec::with_capacity(self.hits.len());
+        for hit in &self.hits {
+            let (read, newest) = reads.next().ok_or(Failure::ReceiptInvalid)?;
+            let expected = ExpectedSourceSectionV1 {
+                source: hit.identity.source.clone().ok_or(Failure::InvalidInput)?,
+                text_hash: hit.identity.text_hash.clone(),
+            };
+            let catalog = self.assess_section(&expected, read, &newest, assessed_at)?;
+            assessments.push(SourceSearchAssessmentV1 {
                 hit: hit.clone(),
-                exclusion: None,
-                freshness: None,
-                latest_observed_at_utc_seconds: None,
-                snapshot_observed_at_utc_seconds: None,
-                policy_revision: None,
-            };
-            let (source, text_hash) = match read {
-                SourceCatalogReadResultV1::SnapshotNotFound => {
-                    item.exclusion = Some(Exclusion::SnapshotMissing);
-                    assessments.push(item);
-                    continue;
-                }
-                SourceCatalogReadResultV1::SectionNotFound { source } => (source, None),
-                SourceCatalogReadResultV1::Found {
-                    source,
-                    section,
-                    section_content_hash,
-                    ..
-                } => {
-                    if section.scope != self.scope
-                        || &section.source != reference
-                        || blake3::hash(section.text.as_bytes()).to_hex().as_str()
-                            != section_content_hash
-                    {
-                        return Err(Failure::ReceiptInvalid);
-                    }
-                    (source, Some(section_content_hash))
-                }
-                _ => return Err(Failure::ReceiptInvalid),
-            };
-            let content_exclusion = match text_hash.as_ref() {
-                None => Some(Exclusion::SectionMissing),
-                Some(hash) if hash != &hit.identity.text_hash => Some(Exclusion::TextChanged),
-                _ => None,
-            };
-            item.exclusion = assess_source_revision(
-                &source,
-                reference,
-                &newest,
-                assessed_at,
-                self.freshness,
-                content_exclusion,
-            )?;
-            item.freshness = Some(source.assessment.freshness);
-            item.latest_observed_at_utc_seconds = Some(newest[0].observed_at_utc_seconds);
-            item.snapshot_observed_at_utc_seconds = Some(source.latest_observed_at_utc_seconds);
-            item.policy_revision = source.assessment.policy.as_ref().map(|p| p.policy.revision);
-            assessments.push(item);
+                exclusion: catalog.exclusion,
+                freshness: catalog.freshness,
+                latest_observed_at_utc_seconds: catalog.latest_observed_at_utc_seconds,
+                snapshot_observed_at_utc_seconds: catalog.snapshot_observed_at_utc_seconds,
+                policy_revision: catalog.policy_revision,
+            });
         }
+        let index_observation = if let Some(index) = &self.index_observation {
+            let mut sections = Vec::with_capacity(index.sections.len());
+            for observation in &index.sections {
+                let (read, newest) = reads.next().ok_or(Failure::ReceiptInvalid)?;
+                let catalog =
+                    self.assess_section(&observation.expected, read, &newest, assessed_at)?;
+                let state = if catalog.exclusion.is_some() {
+                    SourceIndexSectionStateV1::NotEligible
+                } else if observation.active_points > 0 {
+                    SourceIndexSectionStateV1::ActiveMarkerObserved
+                } else if observation.inactive_points > 0 {
+                    SourceIndexSectionStateV1::AwaitingActivation
+                } else {
+                    SourceIndexSectionStateV1::NoMatchingPoint
+                };
+                sections.push(ReviewedIndexSectionV1 {
+                    observation: observation.clone(),
+                    catalog,
+                    state,
+                });
+            }
+            Some(ReviewedSourceIndexV1 {
+                active_points: index.active_points,
+                sections,
+            })
+        } else {
+            None
+        };
         Ok(ReviewedSourceSearchV1 {
             scope: self.scope.clone(),
             profile: self.profile,
@@ -901,7 +1003,7 @@ impl SourceSearchCandidatesV1 {
                 .filter(|item| item.exclusion.is_none())
                 .count(),
             continuation: self.continuation(),
-            index_observation: self.index_observation.clone(),
+            index_observation,
             assessments,
         })
     }
@@ -1153,7 +1255,10 @@ mod tests {
             text_hash: candidates.hits[0].identity.text_hash.clone(),
         };
         assert!(valid_index_inspection(std::slice::from_ref(&expected)));
-        assert!(!valid_index_inspection(&[expected.clone(), expected.clone()]));
+        assert!(!valid_index_inspection(&[
+            expected.clone(),
+            expected.clone()
+        ]));
         let mut bad_hash = expected;
         bad_hash.text_hash = "invalid".into();
         assert!(!valid_index_inspection(&[bad_hash]));

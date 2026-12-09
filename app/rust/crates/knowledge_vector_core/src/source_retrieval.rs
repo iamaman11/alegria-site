@@ -208,8 +208,10 @@ async fn observe_index(
         let mut active = exact.clone();
         active.must.push(marker.clone());
         exact.must_not.push(marker.clone());
-        let active_points = vector_qdrant::count_filtered_points(client, collection, active).await?;
-        let inactive_points = vector_qdrant::count_filtered_points(client, collection, exact).await?;
+        let active_points =
+            vector_qdrant::count_filtered_points(client, collection, active).await?;
+        let inactive_points =
+            vector_qdrant::count_filtered_points(client, collection, exact).await?;
         sections.push(SourceIndexSectionObservationV1 {
             expected: item.clone(),
             active_points,

@@ -152,7 +152,7 @@ DECLARE v_ref JSONB;v_rows JSONB;
     v_assessed BIGINT:=floor(extract(epoch FROM statement_timestamp()))::bigint;
 BEGIN
     IF jsonb_typeof(v_references) IS DISTINCT FROM 'array'
-       OR jsonb_array_length(v_references)>32
+       OR jsonb_array_length(v_references)>48
     THEN RAISE EXCEPTION 'Source assessment section bound exceeded' USING ERRCODE='AV001'; END IF;
     FOR v_ref IN SELECT value FROM jsonb_array_elements(v_references) LOOP
         v_source:=v_ref->>'source_key';v_snapshot:=v_ref->>'snapshot_ref';
@@ -223,6 +223,9 @@ BEGIN
        OR coalesce(v_req->>'freshness','') NOT IN ('current_latest','include_historical')
        OR jsonb_typeof(v_req->'hits') IS DISTINCT FROM 'array'
        OR jsonb_array_length(v_req->'hits')>32
+       OR (v_req->'index_observation' IS NOT NULL AND v_req->'index_observation'<>'null'::jsonb
+           AND (jsonb_typeof(v_req#>'{index_observation,sections}') IS DISTINCT FROM 'array'
+               OR jsonb_array_length(v_req#>'{index_observation,sections}')>16))
     THEN RAISE EXCEPTION 'Source search review scope or bound denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
@@ -230,7 +233,10 @@ BEGIN
         'postgres.evidence.sources.review_search','knowledge.source_search_candidates');
     RETURN pipeline.assess_source_sections_v1(v_context,v_tenant,v_req->'scope',
         (SELECT coalesce(jsonb_agg(hit.value#>'{identity,source}' ORDER BY hit.ordinality),'[]'::jsonb)
-         FROM jsonb_array_elements(v_req->'hits') WITH ORDINALITY AS hit(value,ordinality)));
+         FROM jsonb_array_elements(v_req->'hits') WITH ORDINALITY AS hit(value,ordinality))
+        || (SELECT coalesce(jsonb_agg(section.value#>'{expected,source}' ORDER BY section.ordinality),'[]'::jsonb)
+         FROM jsonb_array_elements(coalesce(v_req#>'{index_observation,sections}','[]'::jsonb))
+              WITH ORDINALITY AS section(value,ordinality)));
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.review_source_search_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;

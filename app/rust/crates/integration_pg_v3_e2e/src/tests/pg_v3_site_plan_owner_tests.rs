@@ -2359,7 +2359,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         current_review.validate(tenant).unwrap();
         let mut historical_review=current_review.clone();
         historical_review.freshness=SourceSearchFreshnessV1::IncludeHistorical;
+        use truth_domain::vector_sources::{ExpectedSourceSectionV1,SourceIndexObservationV1,
+            SourceIndexSectionObservationV1,SourceIndexSectionStateV1};
+        let observation=|source:truth_domain::operations::FactSourceV1,text:&str,active_points,inactive_points| {
+            SourceIndexSectionObservationV1 {
+                expected:ExpectedSourceSectionV1 {source,text_hash:blake3::hash(text.as_bytes()).to_hex().to_string()},
+                active_points,inactive_points,
+            }
+        };
+        let inspection=SourceIndexObservationV1 {active_points:1,sections:vec![
+            observation(exact.source.clone(),&exact.text,0,1),
+            observation(other.source.clone(),&other.text,0,0),
+            observation(current_review.hits[3].identity.source.clone().unwrap(),&exact.text,1,0),
+            observation(current_review.hits[4].identity.source.clone().unwrap(),&exact.text,0,0),
+        ]};
+        historical_review.index_observation=Some(inspection.clone());
         let mut empty_review=current_review.clone();empty_review.hits.clear();
+        empty_review.index_observation=Some(inspection.clone());
+        let mut changed_hash=historical_review.clone();
+        changed_hash.index_observation.as_mut().unwrap().sections[0].expected.text_hash="a".repeat(64);
         let mut current_only=rank_preparation.clone();current_only.freshness=RerankSourceFreshnessV1::CurrentOnly;
         let mut missing_rank=rank_preparation.clone();missing_rank.sections[0].section_id="999".into();
         for (case,contract,bytes) in [
@@ -2372,6 +2390,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("review_current",ReviewSourceSearch::contract(),serde_json::to_vec(&current_review).unwrap()),
             ("review_historical",ReviewSourceSearch::contract(),serde_json::to_vec(&historical_review).unwrap()),
             ("review_empty",ReviewSourceSearch::contract(),serde_json::to_vec(&empty_review).unwrap()),
+            ("review_changed_hash",ReviewSourceSearch::contract(),serde_json::to_vec(&changed_hash).unwrap()),
             ("history1",ReadSourceCatalog::contract(),serde_json::to_vec(&history(None)).unwrap()),
             ("history2",ReadSourceCatalog::contract(),serde_json::to_vec(&history(Some(history_cursor.clone()))).unwrap()),
             ("page1",ReadSourceCatalog::contract(),serde_json::to_vec(&list(None)).unwrap()),
@@ -2413,6 +2432,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let reviewed:ReviewedSourceSearchV1=serde_json::from_slice(output).unwrap();
                 assert_eq!(reviewed.query_hash,current_review.query_hash);
                 assert!(reviewed.assessed_at_utc_seconds>124);
+                if matches!(case,"review_empty"|"review_historical"|"review_changed_hash") {
+                    let index=reviewed.index_observation.as_ref().unwrap();
+                    assert_eq!(index.active_points,1);
+                    assert_eq!(index.sections.len(),4);
+                    use SourceIndexSectionStateV1 as S;
+                    use SourceSearchExclusionV1 as E;
+                    let actual=index.sections.iter().map(|s|(s.state,s.catalog.exclusion)).collect::<Vec<_>>();
+                    let expected=match case {
+                        "review_empty"=>vec![(S::NotEligible,Some(E::PolicyUnknown)),(S::NotEligible,Some(E::Superseded)),(S::NotEligible,Some(E::SnapshotMissing)),(S::NotEligible,Some(E::SectionMissing))],
+                        "review_historical"=>vec![(S::AwaitingActivation,None),(S::NoMatchingPoint,None),(S::NotEligible,Some(E::SnapshotMissing)),(S::NotEligible,Some(E::SectionMissing))],
+                        "review_changed_hash"=>vec![(S::NotEligible,Some(E::TextChanged)),(S::NoMatchingPoint,None),(S::NotEligible,Some(E::SnapshotMissing)),(S::NotEligible,Some(E::SectionMissing))],
+                        _=>unreachable!(),
+                    };
+                    assert_eq!(actual,expected);
+                    assert_eq!(index.sections[0].catalog.catalog_text_hash.as_ref(),Some(&inspection.sections[0].expected.text_hash));
+                    assert_eq!(index.sections[2].observation.active_points,1);
+                    assert_eq!(index.sections[2].catalog.catalog_text_hash,None);
+                    eprintln!("CI_SOURCE_INDEX_CATALOG_REVIEW=PASS {case}");
+                } else {
+                    assert!(reviewed.index_observation.is_none());
+                }
                 if case=="review_empty" {
                     assert_eq!(reviewed.candidate_count,0);
                     assert_eq!(reviewed.accepted_count,0);
@@ -2425,11 +2465,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let expected=match case {
                         "review_tie"=>vec![Some(E::AmbiguousLatest),Some(E::AmbiguousLatest),Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
                         "review_current"=>vec![Some(E::PolicyUnknown),Some(E::Superseded),Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
-                        "review_historical"=>vec![None,None,Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
+                        "review_historical"|"review_changed_hash"=>vec![None,None,Some(E::TextChanged),Some(E::SnapshotMissing),Some(E::SectionMissing)],
                         _=>panic!("unexpected review case"),
                     };
                     assert_eq!(exclusions,expected);
-                    assert_eq!(reviewed.accepted_count,if case=="review_historical" {2} else {0});
+                    assert_eq!(reviewed.accepted_count,if matches!(case,"review_historical"|"review_changed_hash") {2} else {0});
                     let truth_domain::vector_sources::SourceSearchContinuationV1::Retry {exclude}=reviewed.continuation else {panic!("expected continuation")};
                     let mut expected=current_review.hits.iter().map(|h|h.identity.key.clone()).collect::<Vec<_>>();
                     expected.sort();assert_eq!(exclude,expected);

@@ -135,6 +135,15 @@ observe concurrent updates. Normal nonempty searches without inspection
 do not incur the additional count requests. The current per-batch
 inspection bound is the embedding batch limit, not a corpus limit.
 
+Review also reconciles each explicitly inspected section with the
+authoritative PostgreSQL catalog, at the same assessment time as ranked
+hits. It returns the original physical counts, actual saved section hash
+and catalog eligibility reason, plus a typed state: not eligible, no
+matching point, awaiting activation, or active marker observed. A marked
+point from an obsolete, missing, changed or otherwise ineligible source
+never counts as an eligible section. These are bounded observations, not
+a whole-corpus coverage proof or a transaction shared by both stores.
+
 The provider-free peer-analysis core compares cosine similarity within one
 validated embedding profile, returns exact item identities and qualifying
 pairs, and groups by deterministic complete-link membership. It includes

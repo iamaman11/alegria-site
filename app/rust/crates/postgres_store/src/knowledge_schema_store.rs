@@ -599,11 +599,7 @@ pub async fn review_source_search(
             .await
             .map_err(db_error)?;
     let assessed_at = state.assessed_at_utc_seconds;
-    let reads = resolve_source_assessments(
-        request.hits.iter().map(|hit| hit.read.clone()).collect(),
-        state,
-        run.tenant_id,
-    )?;
+    let reads = resolve_source_assessments(request.assessment_requests(), state, run.tenant_id)?;
     request.review(reads, assessed_at, run.tenant_id)
 }
 
