@@ -8,6 +8,8 @@ contracts = { path = "../contracts" }
 primitives = { path = "../primitives" }
 prost.workspace = true
 operation_protocol = { path = "../operation_protocol" }
+schemars = { version = "1.2.3" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

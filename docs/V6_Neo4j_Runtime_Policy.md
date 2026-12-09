@@ -71,3 +71,18 @@ components and node similarity; a foreign scope is excluded. It removes its
 disposable in-memory projection. This is a provider baseline, not a native
 subject operation or live Gate A proof. The public G02–G07 contracts,
 revision-bound projections and Temporal routes follow under #150/#94.
+
+## 6. Shared site graph contract
+
+The existing provider-free projection_contracts crate owns the graph
+scope, typed node/revision and edge identities, source locators, projection
+manifest and exact snapshot digest. No Neo4j internal IDs or arbitrary
+Cypher are admitted. Dependency edges point from the dependent object to
+the dependency. Confirmed and candidate evidence remain distinct.
+G02 accepts a revision-bound neighborhood request; G06 can evaluate a
+typed snapshot without a provider. It follows incoming dependencies,
+returns deterministic shortest evidence paths, terminates on cycles,
+and never represents a bounded snapshot as whole-site coverage.
+The structural digest alone is not evidence of authoritative origin or
+freshness. Native projection readback and independent admission remain
+to be implemented. Public operations are not registered by this slice.
