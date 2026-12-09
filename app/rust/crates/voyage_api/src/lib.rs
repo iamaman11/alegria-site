@@ -682,3 +682,107 @@ mod single_request_wire_tests {
         }
     }
 }
+
+#[derive(Deserialize)]
+struct MultimodalResponse {
+    data: Vec<IndexedEmbedding>,
+    model: String,
+    usage: multimodal::MultimodalUsage,
+}
+
+fn decode_multimodal_response(
+    bytes: &[u8],
+    count: usize,
+) -> Result<(String, Vec<Vec<f32>>, multimodal::MultimodalUsage)> {
+    let response: MultimodalResponse = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("Voyage invalid multimodal response"))?;
+    Ok((
+        response.model,
+        ordered_embeddings(response.data, count, multimodal::DIMENSION)?,
+        response.usage,
+    ))
+}
+
+#[cfg(test)]
+mod multimodal_wire_tests {
+    use super::multimodal::*;
+    use super::VoyageInputType;
+    use serde_json::json;
+
+    #[test]
+    fn exact_ordered_media_wire_without_truncation_or_remote_urls() {
+        let content = [
+            MultimodalPart::Text { text: "oak table" },
+            MultimodalPart::ImageBase64 {
+                image_base64: "data:image/png;base64,YQ==",
+            },
+            MultimodalPart::VideoBase64 {
+                video_base64: "data:video/mp4;base64,Yg==",
+            },
+        ];
+        let inputs = [MultimodalInput { content: &content }];
+        let body = prepare_body(MODEL, &inputs, Some(VoyageInputType::Document)).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "inputs":[{"content":[
+                    {"type":"text","text":"oak table"},
+                    {"type":"image_base64","image_base64":"data:image/png;base64,YQ=="},
+                    {"type":"video_base64","video_base64":"data:video/mp4;base64,Yg=="}
+                ]}],
+                "model":MODEL,
+                "input_type":"document",
+                "truncation":false
+            })
+        );
+        assert!(prepare_body("voyage-4", &inputs, None).is_err());
+        assert!(prepare_body(MODEL, &[], None).is_err());
+        for invalid in [
+            "https://example.com/image.png",
+            "data:image/svg+xml;base64,YQ==",
+            "data:image/png;base64,!!!!",
+            "data:image/png;base64,YQ=",
+        ] {
+            let content = [MultimodalPart::ImageBase64 {
+                image_base64: invalid,
+            }];
+            assert!(prepare_body(MODEL, &[MultimodalInput { content: &content }], None).is_err());
+        }
+    }
+
+    #[test]
+    fn preserves_provider_pixel_counters_and_checks_every_vector() {
+        let text = [MultimodalPart::Text { text: "table" }];
+        let image = [MultimodalPart::ImageBase64 {
+            image_base64: "data:image/jpeg;base64,YQ==",
+        }];
+        let video = [MultimodalPart::VideoBase64 {
+            video_base64: "data:video/mp4;base64,YQ==",
+        }];
+        let inputs = [
+            MultimodalInput { content: &text },
+            MultimodalInput { content: &image },
+            MultimodalInput { content: &video },
+        ];
+        let response = |indices: &[usize], dimension, pixels| {
+            serde_json::to_vec(&json!({
+                "model":MODEL,
+                "data":indices.iter().map(|&index| json!({
+                    "index":index,"embedding":vec![index as f32;dimension]
+                })).collect::<Vec<_>>(),
+                "usage":{"text_tokens":5,"image_pixels":560,
+                    "video_pixels":pixels,"total_tokens":8}
+            }))
+            .unwrap()
+        };
+        let report = decode_response(&response(&[2, 0, 1], DIMENSION, 2240), &inputs).unwrap();
+        assert_eq!(report.vectors[2], vec![2.0; DIMENSION]);
+        assert_eq!(report.usage.text_tokens, 5);
+        assert_eq!(report.usage.image_pixels, 560);
+        assert_eq!(report.usage.video_pixels, 2240);
+        assert!(decode_response(&response(&[0, 0, 2], DIMENSION, 2240), &inputs).is_err());
+        assert!(decode_response(&response(&[0, 1, 2], 256, 2240), &inputs).is_err());
+        assert!(decode_response(&response(&[0, 1, 2], DIMENSION, 0), &inputs).is_err());
+    }
+}

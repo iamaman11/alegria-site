@@ -87,45 +87,6 @@ impl MultimodalTariff {
     }
 }
 
-#[cfg(test)]
-mod multimodal_tariff_tests {
-    use super::*;
-    use voyage_api::multimodal::MultimodalUsage;
-
-    #[test]
-    fn charges_separate_text_and_visual_usage_and_rejects_excess() {
-        let tariff = MultimodalTariff {
-            model: voyage_api::multimodal::MODEL.into(),
-            max_total_tokens: 320_000,
-            max_text_tokens: 100_000,
-            max_image_pixels: 2_000_000,
-            max_video_pixels: 4_000_000,
-            usd_micros_per_million_text_tokens: 120_000,
-            usd_micros_per_billion_pixels: 600_000,
-        };
-        assert_eq!(tariff.maximum_cost().unwrap(), 15_600);
-        let usage = MultimodalUsage {
-            text_tokens: 1000,
-            image_pixels: 1_000_000,
-            video_pixels: 2_000_000,
-            total_tokens: 5000,
-        };
-        assert_eq!(tariff.verify_usage(usage).unwrap(), 1920);
-        assert!(tariff
-            .verify_usage(MultimodalUsage {
-                video_pixels: 4_000_001,
-                ..usage
-            })
-            .is_err());
-        assert!(tariff
-            .verify_usage(MultimodalUsage {
-                total_tokens: 320_001,
-                ..usage
-            })
-            .is_err());
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchBudget {
     pub embedding: ModelTariff,
@@ -377,5 +338,44 @@ mod tests {
         assert!(meter.record_embedding(101).is_err());
         assert!(meter.before_rerank().is_err());
         assert!(meter.finish().is_err());
+    }
+}
+
+#[cfg(test)]
+mod multimodal_tariff_tests {
+    use super::*;
+    use voyage_api::multimodal::MultimodalUsage;
+
+    #[test]
+    fn charges_separate_text_and_visual_usage_and_rejects_excess() {
+        let tariff = MultimodalTariff {
+            model: voyage_api::multimodal::MODEL.into(),
+            max_total_tokens: 320_000,
+            max_text_tokens: 100_000,
+            max_image_pixels: 2_000_000,
+            max_video_pixels: 4_000_000,
+            usd_micros_per_million_text_tokens: 120_000,
+            usd_micros_per_billion_pixels: 600_000,
+        };
+        assert_eq!(tariff.maximum_cost().unwrap(), 15_600);
+        let usage = MultimodalUsage {
+            text_tokens: 1000,
+            image_pixels: 1_000_000,
+            video_pixels: 2_000_000,
+            total_tokens: 5000,
+        };
+        assert_eq!(tariff.verify_usage(usage).unwrap(), 1920);
+        assert!(tariff
+            .verify_usage(MultimodalUsage {
+                video_pixels: 4_000_001,
+                ..usage
+            })
+            .is_err());
+        assert!(tariff
+            .verify_usage(MultimodalUsage {
+                total_tokens: 320_001,
+                ..usage
+            })
+            .is_err());
     }
 }
