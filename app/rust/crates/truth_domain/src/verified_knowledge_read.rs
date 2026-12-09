@@ -1,6 +1,6 @@
 //! Restore the original confirmation basis independently of current usability.
 
-use operation_protocol::{Operation, OperationContract};
+use operation_protocol::{owner_content_hash, Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ use crate::knowledge_model::{
     KnowledgeValueV1,
 };
 use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
-use crate::operations::FactApplicabilityV1;
+use crate::operations::{FactApplicabilityV1, FactSourceV1};
 use crate::source_policy::RecordedSourcePolicyV1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -97,6 +97,21 @@ pub fn validity_contains(validity: &ClaimValidityV1, date: CalendarDateV1) -> bo
         }
 }
 
+/// Exact identity of a currently eligible knowledge record for editorial
+/// selection. The reference is not an admission token or a grant; an
+/// effect owner must independently restore the authoritative record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorialKnowledgeReferenceV1 {
+    pub support_ref: String,
+    pub scope: KnowledgeScopeV1,
+    pub claim_key: String,
+    pub revision: u64,
+    pub receipt_hash: String,
+    pub source: FactSourceV1,
+    pub section_content_hash: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedKnowledgeRecordV1 {
@@ -108,6 +123,54 @@ pub struct VerifiedKnowledgeRecordV1 {
     /// Only Current requests on a confirmed record receive a fresh assessment.
     /// Historical means the saved revision, not retrospective eligibility.
     pub current_assessment: Option<CurrentKnowledgeAssessmentV1>,
+    /// Present only on an authoritative, currently eligible read.
+    pub editorial_reference: Option<EditorialKnowledgeReferenceV1>,
+}
+
+impl EditorialKnowledgeReferenceV1 {
+    /// A content locator, not evidence of publication admission.
+    pub fn support_ref_for_dispatch(dispatch_key: &str) -> String {
+        format!("verified-knowledge-v1:{dispatch_key}")
+    }
+}
+
+impl VerifiedKnowledgeRecordV1 {
+    pub fn current_editorial_reference(
+        &self,
+    ) -> Result<Option<EditorialKnowledgeReferenceV1>, Failure> {
+        if self.use_state != VerifiedKnowledgeUseV1::CurrentEligible {
+            return Ok(None);
+        }
+        let receipt = &self.receipt;
+        let commit = &receipt.commit;
+        let evidence = self.evidence.as_ref().ok_or(Failure::ReceiptInvalid)?;
+        let claim = &evidence.candidate.claim;
+        if self.latest_revision != commit.revision
+            || self.superseded_by_revision.is_some()
+            || !self
+                .current_assessment
+                .as_ref()
+                .is_some_and(CurrentKnowledgeAssessmentV1::usable)
+            || claim.scope != commit.scope
+            || claim.claim_key != commit.claim_key
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        receipt.validate_for(commit, &receipt.dispatch_key)?;
+        let receipt_hash =
+            owner_content_hash(&serde_json::to_vec(receipt).map_err(|_| Failure::WireInvalid)?);
+        Ok(Some(EditorialKnowledgeReferenceV1 {
+            support_ref: EditorialKnowledgeReferenceV1::support_ref_for_dispatch(
+                &receipt.dispatch_key,
+            ),
+            scope: commit.scope.clone(),
+            claim_key: commit.claim_key.clone(),
+            revision: commit.revision,
+            receipt_hash,
+            source: claim.evidence.source.clone(),
+            section_content_hash: claim.evidence.section_content_hash.clone(),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

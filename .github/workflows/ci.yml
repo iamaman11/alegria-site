@@ -566,7 +566,7 @@ jobs:
       - name: Compile independent effect owners and SQL issuers
         id: compile_effect_owners
         working-directory: app/rust
-        run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
+        run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
 
       - name: Diagnose exact Cargo lock drift after failed effect-owner build
         if: failure() && steps.compile_effect_owners.outcome == 'failure'
@@ -633,6 +633,18 @@ jobs:
         with:
           name: rust-e2e-knowledge-vector-${{ github.sha }}
           path: automation/reports/rust-ci-artifacts/knowledge_vector/
+          if-no-files-found: error
+
+      - name: Pack independent graph owner for native E2E
+        run: |
+          python3 automation/rust_ci_artifacts.py pack --kind graph_owner --source-sha "$GITHUB_SHA" \
+            --directory automation/reports/rust-ci-artifacts/graph_owner
+
+      - name: Publish independently compiled graph E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-e2e-graph-owner-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/graph_owner/
           if-no-files-found: error
 
       - name: Pack independent Web owner for native E2E
@@ -2405,6 +2417,15 @@ jobs:
             --directory "$RUNNER_TEMP/rust-ci-bundles/knowledge_vector"
       - uses: actions/download-artifact@v7
         with:
+          name: rust-e2e-graph-owner-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/graph_owner
+      - name: Authenticate exact independent graph executable
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind graph_owner --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/graph_owner"
+      - uses: actions/download-artifact@v7
+        with:
           name: rust-e2e-google-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/google_owner
       - name: Authenticate exact independent Google executable
@@ -4111,7 +4132,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver)
+          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver)
           for owner in "${owners[@]}"; do
             tag="alegria-site-architect-${owner}:${SOURCE_SHA}"
             # All targets share one Rust builder in this runner. Export its
@@ -4146,6 +4167,7 @@ jobs:
             dataforseo:temporal_dataforseo \
             web:temporal_web_fetch \
             knowledge-vector:temporal_knowledge_vector \
+            graph:temporal_graph_owner \
             editorial-provider:temporal_editorial_provider \
             google:gsc_sync \
             access-approver:one_step_access_approver; do
@@ -4223,7 +4245,7 @@ jobs:
 
           source = os.environ['SOURCE_SHA']
           root = Path(os.environ['ARTIFACT_DIR'])
-          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')
+          owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'graph', 'editorial-provider', 'google', 'access-approver')
           images = []
           for owner in owners:
               tag = f'alegria-site-architect-{owner}:{source}'
@@ -4238,7 +4260,7 @@ jobs:
           }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
           PY
           tags=()
-          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector editorial-provider google access-approver; do
+          for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver; do
             tags+=("alegria-site-architect-${owner}:${SOURCE_SHA}")
           done
           docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"

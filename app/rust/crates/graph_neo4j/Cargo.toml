@@ -7,3 +7,4 @@ edition = "2021"
 anyhow = { workspace = true }
 neo4rs = { workspace = true }
 tokio = { workspace = true }
+projection_contracts = { path = "../projection_contracts" }

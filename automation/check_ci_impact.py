@@ -1003,6 +1003,7 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
             "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
             "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
+            "INTEGRATION_GRAPH_OWNER_BIN": "temporal_graph_owner",
             "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
             "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
             "INTEGRATION_GOOGLE_OWNER_BIN": "gsc_sync",

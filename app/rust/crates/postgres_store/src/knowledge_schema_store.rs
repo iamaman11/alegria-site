@@ -1312,7 +1312,7 @@ pub async fn commit_verified_knowledge(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VerifiedReadState {
+pub(super) struct VerifiedReadState {
     receipt: VerifiedKnowledgeReceiptV1,
     latest_revision: u64,
     superseded_by_revision: Option<u64>,
@@ -1348,6 +1348,22 @@ pub async fn read_verified_knowledge(
     Ok(VerifiedKnowledgeReadResultV1::Found {
         record: verified_record(request, state, run.tenant_id)?,
     })
+}
+
+pub(super) fn verified_graph_record(
+    scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
+    state: VerifiedReadState,
+    tenant: &str,
+) -> Result<VerifiedKnowledgeRecordV1, Failure> {
+    let request = VerifiedKnowledgeReadV1 {
+        scope: scope.clone(),
+        claim_key: state.receipt.commit.claim_key.clone(),
+        selection: VerifiedKnowledgeSelectionV1::Exact {
+            revision: state.receipt.commit.revision,
+        },
+    };
+    request.validate(tenant)?;
+    verified_record(&request, state, tenant)
 }
 
 fn verified_record(
@@ -1488,14 +1504,17 @@ fn verified_record(
             (VerifiedKnowledgeUseV1::Historical, None)
         }
     };
-    Ok(VerifiedKnowledgeRecordV1 {
+    let mut record = VerifiedKnowledgeRecordV1 {
         receipt,
         evidence,
         latest_revision: state.latest_revision,
         superseded_by_revision: state.superseded_by_revision,
         use_state,
         current_assessment,
-    })
+        editorial_reference: None,
+    };
+    record.editorial_reference = record.current_editorial_reference()?;
+    Ok(record)
 }
 
 pub async fn search_verified_knowledge(
@@ -1788,7 +1807,7 @@ pub async fn read_source_matrix(
     }
 }
 
-fn db_error(error: sqlx::Error) -> Failure {
+pub(super) fn db_error(error: sqlx::Error) -> Failure {
     if let Some(db) = error.as_database_error() {
         // Do not log SQL, bound inputs, source material or credentials.
         // SQLSTATE distinguishes a server defect from a business refusal.

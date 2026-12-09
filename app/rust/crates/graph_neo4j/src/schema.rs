@@ -123,6 +123,27 @@ const PROJECTION_CONSTRAINTS: &[ProjectionConstraint] = &[
         property: "conflict_key",
         ddl: "CREATE CONSTRAINT alegria_conflicts_with_conflict_key_unique IF NOT EXISTS FOR ()-[r:CONFLICTS_WITH]-() REQUIRE r.conflict_key IS UNIQUE",
     },
+    ProjectionConstraint {
+        name: "alegria_site_graph_revision_key_unique",
+        entity: ConstraintEntity::Node,
+        label_or_type: "SiteGraphRevision",
+        property: "revision_key",
+        ddl: "CREATE CONSTRAINT alegria_site_graph_revision_key_unique IF NOT EXISTS FOR (n:SiteGraphRevision) REQUIRE n.revision_key IS UNIQUE",
+    },
+    ProjectionConstraint {
+        name: "alegria_site_graph_node_uid_unique",
+        entity: ConstraintEntity::Node,
+        label_or_type: "SiteGraphNode",
+        property: "uid",
+        ddl: "CREATE CONSTRAINT alegria_site_graph_node_uid_unique IF NOT EXISTS FOR (n:SiteGraphNode) REQUIRE n.uid IS UNIQUE",
+    },
+    ProjectionConstraint {
+        name: "alegria_site_graph_edge_uid_unique",
+        entity: ConstraintEntity::Relationship,
+        label_or_type: "SITE_GRAPH_EDGE",
+        property: "uid",
+        ddl: "CREATE CONSTRAINT alegria_site_graph_edge_uid_unique IF NOT EXISTS FOR ()-[r:SITE_GRAPH_EDGE]-() REQUIRE r.uid IS UNIQUE",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,7 +252,7 @@ mod tests {
 
     #[test]
     fn every_merge_identity_has_an_explicit_named_unique_constraint() {
-        assert_eq!(PROJECTION_CONSTRAINTS.len(), 13);
+        assert_eq!(PROJECTION_CONSTRAINTS.len(), 16);
         let names = PROJECTION_CONSTRAINTS
             .iter()
             .map(|spec| spec.name)

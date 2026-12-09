@@ -27,7 +27,7 @@ RUN cargo build --release --locked --no-default-features \
 RUN cargo build --release --locked --no-default-features \
     --manifest-path /app/app/rust/Cargo.toml \
     -p temporal_dataforseo -p temporal_web_fetch \
-    -p temporal_knowledge_vector -p temporal_editorial_provider -p gsc_sync --bins
+    -p temporal_knowledge_vector -p temporal_graph_owner -p temporal_editorial_provider -p gsc_sync --bins
 
 # Only the orchestrator image needs the policy-enabled command client.
 # A derived build stage leaves every default worker artifact unchanged.
@@ -97,6 +97,10 @@ ENTRYPOINT ["/usr/local/bin/temporal_web_fetch"]
 FROM runtime AS knowledge-vector
 COPY --from=builder /app/app/rust/target/release/temporal_knowledge_vector /usr/local/bin/temporal_knowledge_vector
 ENTRYPOINT ["/usr/local/bin/temporal_knowledge_vector"]
+
+FROM runtime AS graph
+COPY --from=builder /app/app/rust/target/release/temporal_graph_owner /usr/local/bin/temporal_graph_owner
+ENTRYPOINT ["/usr/local/bin/temporal_graph_owner"]
 
 FROM runtime AS editorial-provider
 COPY --from=builder /app/app/rust/target/release/temporal_editorial_provider /usr/local/bin/temporal_editorial_provider

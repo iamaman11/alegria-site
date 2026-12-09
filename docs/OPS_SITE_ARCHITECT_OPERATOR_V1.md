@@ -565,12 +565,12 @@ or staging mutation was performed in this source cut.
 
 ### Gate A — complete immutable native image inventory
 
-The accepted-main-only `site-architect-images` package now covers fourteen
+The accepted-main-only `site-architect-images` package now covers fifteen
 separate exact-source executable images: PG, Orchestrator, Acquisition,
 Semantic, request issuer, source issuer, SEO Steps, Truth, DataForSEO,
 Web, Knowledge Vector, Editorial provider, Google (`gsc_sync`) and the existing
 independent one-shot access approver (`one_step_access_approver`). Manifest revision 3 requires
-the entire ordered inventory, exact source SHA, fourteen distinct immutable
+the entire ordered inventory, exact source SHA, fifteen distinct immutable
 image IDs, archive digest and both GitHub attestations. The old six-image
 manifest is not a complete release and the new importer rejects it. Existing
 installed images/containers are not removed or modified by this source cut.

@@ -554,6 +554,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_ACQUISITION_PURE_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN=", output)
+        self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_GRAPH_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_PUBLISHING_OWNER_BIN=", output)
         self.assertIn("CI_SUITE_PREBUILT=pg_effect_v3 INTEGRATION_GOOGLE_OWNER_BIN=", output)
         self.assertNotIn("INTEGRATION_TEMPORAL_WORKER_BIN", output)
@@ -588,6 +589,11 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 vector = runtime / "temporal_knowledge_vector"
                 vector.write_bytes(b"exact knowledge vector runtime")
                 vector.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_graph_owner"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                graph = runtime / "temporal_graph_owner"
+                graph.write_bytes(b"exact graph owner runtime")
+                graph.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_web_fetch"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
                 web = runtime / "temporal_web_fetch"
@@ -610,6 +616,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 self.assertEqual(env["INTEGRATION_ACQUISITION_PURE_OWNER_BIN"], str(acquisition))
                 self.assertEqual(env["INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN"], str(editorial))
                 self.assertEqual(env["INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN"], str(vector))
+                self.assertEqual(env["INTEGRATION_GRAPH_OWNER_BIN"], str(graph))
                 self.assertEqual(env["INTEGRATION_WEB_OWNER_BIN"], str(web))
                 self.assertEqual(env["INTEGRATION_PUBLISHING_OWNER_BIN"], str(publishing))
                 self.assertEqual(env["INTEGRATION_GOOGLE_OWNER_BIN"], str(google))

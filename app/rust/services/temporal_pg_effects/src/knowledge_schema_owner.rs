@@ -10,6 +10,11 @@ use operation_protocol::{
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
+    knowledge_graph::{
+        compare_saved_graph_revisions, prepare_knowledge_graph, prepare_page_inventory,
+        prepare_site_graph, prepare_topic_graph, CompareGraphRevisions, PrepareKnowledgeGraph,
+        PreparePageInventory, PrepareSiteGraph, PrepareTopicGraph,
+    },
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
@@ -120,6 +125,16 @@ knowledge_operations! {
         "pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)";
     ReadMatrix: ReadSourceMatrix, Reader,
         "pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)";
+    PrepareKnowledgeGraph: PrepareKnowledgeGraph, Reader,
+        "pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)";
+    PreparePageInventory: PreparePageInventory, Reader,
+        "pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)";
+    PrepareTopicGraph: PrepareTopicGraph, Reader,
+        "pipeline.prepare_topic_graph_v1(uuid,text,bytea,bytea,text)";
+    PrepareSiteGraph: PrepareSiteGraph, Reader,
+        "pipeline.prepare_site_graph_v1(uuid,text,bytea,bytea,text)";
+    CompareGraphRevisions: CompareGraphRevisions, Reader,
+        "pipeline.read_graph_revision_pair_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
         "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
     ReadPolicy: ReadSourcePolicy, Reader,
@@ -167,11 +182,16 @@ fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> 
 }
 
 fn functions(access: Access) -> Vec<&'static str> {
-    REGISTRATIONS
+    let mut functions: Vec<_> = REGISTRATIONS
         .iter()
         .filter(|entry| entry.access == access)
         .map(|entry| entry.sql_function)
-        .collect()
+        .collect();
+    if access == Access::Reader {
+        functions
+            .push("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)");
+    }
+    functions
 }
 
 fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
@@ -455,6 +475,36 @@ impl KnowledgeSchemaOwner {
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)
             }
+            Request::PrepareKnowledgeGraph(input) => {
+                let output = prepare_knowledge_graph(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PreparePageInventory(input) => {
+                let output = prepare_page_inventory(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PrepareTopicGraph(input) => {
+                let output = prepare_topic_graph(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PrepareSiteGraph(input) => {
+                let output = prepare_site_graph(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CompareGraphRevisions(input) => {
+                let output = compare_saved_graph_revisions(pool, &input.0, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
             Request::ReadMatrix(input) => {
                 let output = read_source_matrix(pool, &input, run)
                     .await
@@ -632,8 +682,8 @@ mod tests {
         let writers = functions(Access::Writer);
         let readers = functions(Access::Reader);
         let unique: std::collections::BTreeSet<_> = writers.iter().chain(&readers).collect();
-        assert_eq!(unique.len(), REGISTRATIONS.len());
-        assert_eq!(writers.len() + readers.len(), REGISTRATIONS.len());
+        assert_eq!(unique.len(), REGISTRATIONS.len() + 1);
+        assert_eq!(writers.len() + readers.len(), REGISTRATIONS.len() + 1);
         let refs: std::collections::BTreeSet<_> =
             contracts().map(|contract| contract.reference).collect();
         assert_eq!(refs.len(), REGISTRATIONS.len());

@@ -52,3 +52,288 @@ Neo4j must not:
 - mutate publish authority verdicts on its own.
 
 Truth authority remains in deterministic truth-core steps.
+
+## 5. Stage 4 provider baseline (09.12.2026)
+
+The official release archives and compatibility matrix confirm Neo4j
+Database 2026.10.2 with GDS 2026.10.2 (2026.10 family).
+The adapter reads the actual database version, edition, explicit Cypher 25
+result, GDS function version and required procedure inventory. It refuses
+an unexpected version rather than attempting alternate procedure spellings.
+
+- [Database releases](https://neo4j.com/release-notes/database/)
+- [GDS releases](https://neo4j.com/release-notes/gds/)
+- [Compatibility](https://neo4j.com/docs/graph-data-science/current/installation/supported-neo4j-versions/)
+
+The existing isolated graph CI fixture exercises scoped projection including
+an isolated vertex, acyclic traversal on a cycle, PageRank, weakly connected
+components and node similarity; a foreign scope is excluded. It removes its
+disposable in-memory projection. This is a provider baseline, not a native
+subject operation or live Gate A proof. The public G02–G07 contracts,
+revision-bound projections and Temporal routes follow under #150/#94.
+
+## 6. Shared site graph contract
+
+The existing provider-free projection_contracts crate owns the graph
+scope, typed node/revision and edge identities, source locators, projection
+manifest and exact snapshot digest. No Neo4j internal IDs or arbitrary
+Cypher are admitted. Dependency edges point from the dependent object to
+the dependency. Confirmed and candidate evidence remain distinct.
+G02 accepts a revision-bound neighborhood request; G06 can evaluate a
+typed snapshot without a provider. It follows incoming dependencies,
+returns deterministic shortest evidence paths, terminates on cycles,
+and never represents a bounded snapshot as whole-site coverage.
+The structural digest alone is not evidence of authoritative origin or
+freshness. Native projection readback and independent admission remain
+to be implemented. Public operations are not registered by this slice.
+
+## 7. Physical revision representation
+
+SiteGraphRevision, SiteGraphNode and SITE_GRAPH_EDGE use exact unique
+identities installed by the existing schema installer. Nodes and edges
+are real native Neo4j objects, not a JSON document stored in the graph.
+The revision key binds tenant/site/revision, not the contents; a changed
+same revision is refused. Creation uses one transaction with bounded
+UNWIND batches. Readback checks native ordinals, endpoints, scope,
+counts and the complete canonical body hash. G02 now queries native scoped adjacency for the requested direction
+and relationship types. The application retains only the selected
+bounded result. It streams the complete revision's canonical digest and
+corroborates returned objects and the eligibility of omitted edges;
+the full transport envelope is no longer required for neighborhood
+reads. The complete integrity scan is still O(nodes + edges) and the
+native row ordering can require server-side sorting; this is not a
+claim of constant latency or Neo4j snapshot isolation. Published
+revisions must remain immutable through the installed writer.
+The existing complete-revision materializer is still transport-bound;
+the large graph fixture seeds physical rows directly. The authoritative
+PG manifest producer, large revision delivery, freshness/admission and
+independent Temporal route remain open.
+
+## 8. Authoritative knowledge-history graph source
+
+The PG owner prepares a typed graph snapshot directly from immutable
+verified-knowledge revisions and their exact original candidate, decision,
+source-policy and source-section evidence using the existing historical
+reader. No caller-supplied graph and no new authority table. The new
+graph.knowledge_history.prepare operation is independently routed by the
+existing PG knowledge reader, bound to the exact admitted topic. The
+corpus explicitly denotes TopicKnowledgeHistory; a complete revision is
+not the whole site. Confirmation and revocation nodes and history edges
+are distinct. Confirmed edge evidence means the persisted provenance
+relationship, not current factual eligibility. The immutable canonical
+digest addresses this projection. No live Neo4j or direct provider
+interaction occurs in PG. The snapshot is currently bounded by the
+existing transport budget; larger production revision delivery and the
+native Neo4j owner route/freshness proof remain open.
+
+## 9. Exact producer receipts and independent graph admission
+
+The existing PG reader records the bounded canonical snapshot once per
+admitted dispatch, in the same transaction that reads the authoritative
+ledger. An exact retry returns those immutable bytes rather than a newer
+revision. This is execution evidence, not a second knowledge registry.
+The graph owner receives a Boolean admission (no graph body from SQL).
+Independent G02 checks an exact projection against the producer receipt;
+G01 checks exact snapshot bytes, using either an independently admitted
+external input or an existing History-attested produced input from the
+same parent. The two graph authorization functions must be granted only
+to the independent graph owner, not the PG graph producer. No new
+production role or deployment is installed by this migration.
+
+The independent temporal_graph_owner now declares a single native queue
+and two installed-policy operations. Graph materialization consumes
+graph.snapshot and returns graph.revision. Neighborhood reading has
+separate graph.revision and graph.neighborhood_selection ports, allowing
+direct composition with the materializer or an independently supplied
+exact revision. Both independently attest Temporal History, authorize
+the exact PG receipt before graph I/O, and reject foreign topic data.
+The graph worker's function-only login cannot record source receipts or
+History proof; the existing separate History login records Produced
+inputs. No new History principal is required. Native worker compilation, physical cross-owner fixture and
+release packaging are still pending acceptance.
+
+## 10. Native PageRank adapter (G03)
+
+G03 calculates directed, unweighted structural centrality on one exact
+physical graph revision. Relations, candidate inclusion, top-K, damping
+and iteration ceiling are explicit typed inputs. All vertices (including
+isolated ones) are projected. Scope and canonical revision digest are
+checked before and after the algorithm; every score is matched to an
+exact business identity before deterministic top-K selection. Uses
+`gds.graph.project`, `gds.pageRank.stream.estimate`, and
+`gds.pageRank.stream` in Cypher 25. No durable scores or truth mutation.
+The algorithm memory estimate is capped at 64 MiB (not total server memory);
+10,000 nodes, 100,000 edges and 100 iterations are initial execution
+ceilings, not limits on the stored site. The client timeout is not a
+server-side cancellation guarantee. Temporary projections are dropped by
+exact name; crash/timeout orphan reconciliation and production memory/time
+measurements remain required before installed acceptance.
+Native provider tests exercise isolation, relationship filtering, ranking,
+result bounds, memory estimate and damaged revision rejection. The native
+owner declares graph.pagerank.analyze with separate revision and selection
+ports and a typed PageRank result. Its exact policy admission reuses the
+private selected-revision helper with G02; the operation-specific SQL wrappers
+bind the permitted effect and selection schema. Physical acceptance remains open.
+
+## 11. Native community analysis (G04)
+
+One typed operation selects WCC (connectivity), Louvain (modularity), or
+Leiden (modularity with an explicit caller seed). All use native Cypher 25
+GDS streams and memory estimates, an undirected projection of selected
+revision edges, and single-threaded algorithm execution. Relationship counts
+are checked against twice the selected directed edge count; isolated nodes
+are included. All provider node IDs are checked against the exact business
+revision; groups are canonically ordered by members, with no persisted native
+community IDs and no silent truncation. Community detection is structural
+advice, not an authoritative factual or editorial conclusion. The current
+complete partition remains bounded by the existing artifact budget; scalable
+partition delivery and crash/orphan cleanup still require acceptance.
+
+## 12. Native structural similarity (G05)
+
+G05 uses directed, unweighted GDS Node Similarity (Jaccard, Overlap or Cosine),
+with explicit edge types, candidate-evidence inclusion, minimum degree,
+positive cutoff and bounded native top-K/top-N. Results use canonical business
+IDs and identify their exact revision and selection. Both directions can occur;
+this is not an exhaustive matrix and native tie selection at the top-N boundary
+is not a deterministic completeness guarantee. The shared lifecycle verifies
+scope and canonical digest, checks the GDS memory estimate and releases the
+in-memory projection. No durable relationship or truth is written. Physical
+provider tests cover two pages sharing a neighbor, foreign scope and empty edge
+selection; native owner tests cover both binding modes. Installed acceptance,
+resource measurements and crash cleanup remain open.
+
+## 13. Native dependency impact (G06)
+
+G06 independently consumes the exact graph revision and a typed changed node
+with explicit traversal bounds. It reuses G02's native verified incoming
+neighborhood and the existing deterministic shortest-path algorithm. Confirmed
+and possible-in-snapshot paths remain distinct even on cycles. The complete
+result includes the evidence snapshot; edge ordinals are directly resolvable.
+The completeness flag applies only to dependency closure of that exact corpus;
+no authoritative freshness or cross-corpus inference is implied. Result overflow
+is a typed failure, not silent truncation. No GDS algorithm or new orchestrator
+is needed for this exact dependency task. Native and owner tests are present;
+physical acceptance and authoritative full-site corpus remain open.
+
+## 14. Structural internal-link evidence (G07)
+
+Existing planning.links.recommend remains the editorial planning operation.
+The graph adapter prepares a distinct kind of evidence: for explicitly
+selected eligible page revisions, find missing outgoing links supported by
+shared confirmed topics, entities, concepts, knowledge, source revisions or
+query groups. Existing LinksTo edges and candidate-only evidence are not
+suggested as new links. Return exact shared business identities, canonical
+ordering and the total matching target count before the requested bound.
+Require a complete SiteRevision snapshot; partial neighborhoods and topic
+knowledge history cannot establish absence of a link. The adapter does not
+write links or infer current CMS eligibility. It is intentionally not an
+installed operation until an authoritative site-revision producer proves
+page identities and actual links. Full-snapshot transport limits are not
+site size limits. The existing G06 contract must also support a separately
+produced G02 snapshot as required by issue #150; the current convenience
+revision-based route is not that acceptance proof.
+
+## 15. Authoritative owned-topic page inventory
+
+The new PG source reads canonical planning and CMS rows in one authorized
+topic, with the current CMS revision, body digest, query-group and blueprint
+identities, and candidate planning links. It emits a distinct immutable
+TopicPageInventory revision and reuses the existing exact producer receipt.
+No inferred confirmed LinksTo edge, fake content dependency or whole-site
+coverage is allowed. The graph materializer verifies the selected producer
+against the corpus and actual History. The topic inventory is not the final
+SiteRevision required for G07, and does not replace the authoritative CMS.
+
+### G06 exact composition contract
+
+The unreleased G06 operation now takes the bounded G02 snapshot directly,
+plus its matching dependency selection. A produced snapshot is verified
+against the G02 child History and exact admitted bytes. A separately
+supplied snapshot is corroborated by the same native bounded neighborhood
+and rejected if different. Analysis references the supplied snapshot's edge
+ordinals and does not traverse again on the attested produced path. The
+native revision-based helper remains for direct integration tests. No
+claim of current factual eligibility or full-site coverage follows.
+
+### Published links evidence
+
+Native publication finalization extracts internal links from the canonical
+HTML whose hashes and lengths match the exact HTTPS verification receipt.
+The existing immutable publication manifest metadata contains the typed
+`published_release_links_v1` evidence, with release/verification identity,
+all page revision identities, HTML hashes and deduplicated same-release
+targets. Resolve HTML hrefs against the document/base URL; do not infer links
+from planning recommendations. External URLs, self links and unknown routes
+are not page-to-page edges. The evidence describes links inside this release,
+not every URL reachable on the internet. A prior finalized release without
+the evidence must not be interpreted as an empty link set. The graph source
+still needs to select the currently authoritative finalized release and
+corroborate its complete evidence before exposing SiteRevision or G07.
+
+### Immutable publication links in the topic graph
+
+The native finalization now pins `published_links_v1` on its existing
+append-only finalization receipt. The trigger corroborates release identity,
+page coverage against HTTPS HTML observations, current CMS identities and
+exact target revisions. The private PG graph source reads only current
+unambiguous finalized releases, with tenant and owned-topic filtering.
+Unresolved replacements or rollback reservations, missing historical link
+evidence and ambiguous origins do not produce confirmed current links.
+Confirmed LinksTo edges use PageRevision endpoints and the exact publishing
+delivery, verification and HTML digest as provenance. Planned edges remain
+separate candidates. TopicPageInventory is still not a complete site
+publication corpus; absence of a confirmed edge is not proof of no link.
+Native Publishing admission still uses visa contexts; generic topic
+publishing and full-site assembly require their own physical acceptance.
+
+### G07 independent structural recommendations
+
+The same native owner now exposes graph.links.discover@1. A complete
+selected inventory artifact is required, not an arbitrary partial
+neighborhood; it need not represent the entire website. Observed confirmed
+and planned links are excluded by logical page key across revisions. The
+result remains a structural recommendation, not a proof of absent links;
+link_absence_verified is false. No edit, approval, embedding, or new
+storage is performed. Full-site coverage and physical owner acceptance
+remain open.
+
+### Verified GDS cleanup
+
+The adapter now checks the exact locally generated projection name through
+the native Cypher 25 `gds.graph.exists` function after dropping it. Both
+steps share the existing cleanup deadline. Successful analytics require
+confirmed absence; if analysis failed, its original typed failure is retained
+and unconfirmed cleanup is logged separately. The physical graph fixture
+keeps an unrelated projection alive and verifies no adapter-created
+temporary projections remain after the analytics tests. This is a
+normal/handled-failure lifecycle check, not proof of recovery after worker
+death or a late server-side projection creation. No blanket prefix-based
+deletion is allowed in a shared catalog. [Native graph existence check](https://neo4j.com/docs/graph-data-science/current/management-ops/graph-exists/).
+
+
+### User-facing graph work and transport boundary
+
+The primary MCP user chooses a business scope and a desired operation.
+Inspect installed contracts when needed. Use a single ordinary DAG with
+Produced port bindings to prepare an authoritative graph, materialize it
+and run one or several selected analyses; independent execution against a
+previously obtained exact revision remains available. Do not require the
+user to copy intermediate snapshots, choose batches, manage cursor state,
+or issue database commands. This is an example composition, not a fixed
+workflow. A fresh source read is required when the task needs the latest
+state; a saved revision deliberately describes historical state.
+
+Exact-head CI #1851 (9d58613) proved independent link discovery and native
+streaming of a 2,048-node graph, including detection of out-of-selection
+corruption. Existing GDS cleanup was also proved. The producer/materializer
+still have a 448 KiB graph artifact limit; the seeded provider fixture does
+not prove transport of a graph of that size from PostgreSQL. No user-facing
+operation or existing supported data path is removed by deleting the
+unconnected experimental revision-part module. Do not introduce a graph-only
+transport protocol, manual part operations, a second orchestrator, or increase
+the existing message budgets. If a concrete required corpus exceeds the
+budget, implement the automatic bounded delivery as a shared internal runtime
+capability under the existing Temporal authority and exact provenance, with
+end-to-end evidence. Until then return the existing typed size failure;
+never silently truncate or label a partial corpus as whole-site coverage.

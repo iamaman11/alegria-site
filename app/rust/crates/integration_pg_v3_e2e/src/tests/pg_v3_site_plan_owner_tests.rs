@@ -30,6 +30,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::source_catalog::ReadSourceCatalog;
     use truth_domain::vector_rerank::PrepareSourceRerank;
     use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
+    use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1,PreparePageInventory,PreparePageInventoryV1,PrepareTopicGraph,PrepareSiteGraph,PrepareSiteGraphV1,CompareGraphRevisions,CompareGraphRevisionsV1,GraphRevisionPairV1,GraphRevisionComparisonV1,
+        GraphSnapshotV1,GraphCorpusV1,GraphNodeKindV1,GraphRelationV1};
     use truth_domain::vector_sources::{PrepareSourceEmbeddings,ReviewSourceSearch};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
     use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
@@ -97,10 +99,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),24);
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),29);
     for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),
+        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -127,6 +129,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<ReviewSourceSearch>(failure).unwrap()
         } else if contract.reference==ReadSourceMatrix::contract().reference {
             owner_schema::<ReadSourceMatrix>(failure).unwrap()
+        } else if contract.reference==PrepareKnowledgeGraph::contract().reference {
+            owner_schema::<PrepareKnowledgeGraph>(failure).unwrap()
+        } else if contract.reference==PreparePageInventory::contract().reference {
+            owner_schema::<PreparePageInventory>(failure).unwrap()
+        } else if contract.reference==PrepareTopicGraph::contract().reference {
+            owner_schema::<PrepareTopicGraph>(failure).unwrap()
+        } else if contract.reference==PrepareSiteGraph::contract().reference {
+            owner_schema::<PrepareSiteGraph>(failure).unwrap()
+        } else if contract.reference==CompareGraphRevisions::contract().reference {
+            owner_schema::<CompareGraphRevisions>(failure).unwrap()
         } else if contract.reference==CommitSourcePolicy::contract().reference {
             owner_schema::<CommitSourcePolicy>(failure).unwrap()
         } else if contract.reference==ReadSourcePolicy::contract().reference {
@@ -172,6 +184,31 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     document["entries"].as_array_mut().unwrap()
         .extend(vector_document["entries"].as_array().unwrap().iter().cloned());
 
+    use projection_contracts::graph::{
+        MaterializeGraphProjection,ReadGraphNeighborhood,AnalyzeGraphImpact,
+        AnalyzeGraphPageRank,AnalyzeGraphCommunities,AnalyzeGraphSimilarity,DiscoverGraphLinkCandidates,
+    };
+    let graph_bin=PathBuf::from(env::var_os("INTEGRATION_GRAPH_OWNER_BIN").unwrap());
+    let graph_export=Command::new(&graph_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(graph_export.status.success(),"native graph catalog export failed");
+    let graph_document:serde_json::Value=serde_json::from_slice(&graph_export.stdout).unwrap();
+    let graph_entries=graph_document["entries"].as_array().unwrap();
+    let graph_contracts=[MaterializeGraphProjection::contract(),ReadGraphNeighborhood::contract(),
+        AnalyzeGraphImpact::contract(),AnalyzeGraphPageRank::contract(),AnalyzeGraphCommunities::contract(),
+        AnalyzeGraphSimilarity::contract(),DiscoverGraphLinkCandidates::contract()];
+    assert_eq!(graph_entries.len(),graph_contracts.len());
+    for contract in graph_contracts {
+        let entry=graph_entries.iter().find(|e|e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        assert_eq!(route.task_queue,"alegria-graph-owner-v1");
+        let schema:operation_protocol::PinnedOwnerOperationSchemaV3=
+            serde_json::from_value(entry["owner_schema"].clone()).unwrap();
+        schema.validate(&contract).unwrap();
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
     let pg = PostgresHarness::start().await.unwrap();
     for migration in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -198,6 +235,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
         include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql"),
         include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql"),
+        include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
+        include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
     ] {
@@ -221,8 +261,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_foreign="plan_schema_foreign";
     let policy_start="plan_policy_start";
     let vector_owner="plan_vector_owner";
+    let graph_owner="plan_graph_owner";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner] {
+        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner,graph_owner] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -341,6 +382,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for (key, owner) in [
         (topic.context_key(), tenant),
         (foreign_topic.context_key(), "foreign-tenant"),
+        ("site|furniture-shop", tenant),
+        ("topic|furniture-shop|materials", tenant),
     ] {
         sqlx::query(
             "INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id)
@@ -510,30 +553,33 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          VALUES('ci-foreign-nav-item','ci-legacy-shared-menu','ci-legacy-shared-group',
          'ci-foreign-nav-page',$1,'page','Foreign warranty','/foreign-shop/warranty/')",
     ).bind(&foreign_signature).execute(&pg.pool).await.unwrap();
-    for migration in [
-        include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql"),
-        include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
-        include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
-        include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
-        include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
-        include_str!("../../../../../db/migrations/20261208_0003_authored_entity_dictionary.sql"),
-        include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
-        include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0006_knowledge_candidate_revisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0007_candidate_expert_decisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0008_knowledge_admissibility.sql"),
-        include_str!("../../../../../db/migrations/20261208_0009_verified_knowledge.sql"),
-        include_str!("../../../../../db/migrations/20261208_0010_verified_knowledge_read.sql"),
-        include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql"),
-        include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql"),
-        include_str!("../../../../../db/migrations/20261208_0014_native_voyage_paid_dispatch.sql"),
-        include_str!("../../../../../db/migrations/20261208_0015_native_source_vector_search.sql"),
-        include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql"),
-        include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql"),
-        include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql"),
+    for (name,migration) in [
+        ("20261207_0007_navigation_scope_identity.sql",include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql")),
+        ("20261207_0008_navigation_scope_admission.sql",include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql")),
+        ("20261207_0009_authored_knowledge_schema.sql",include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
+        ("20261207_0010_knowledge_schema_start_admission.sql",include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql")),
+        ("20261208_0001_installed_execution_policy.sql",include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
+        ("20261208_0003_authored_entity_dictionary.sql",include_str!("../../../../../db/migrations/20261208_0003_authored_entity_dictionary.sql")),
+        ("20261208_0004_authored_source_snapshots.sql",include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql")),
+        ("20261208_0005_source_policy_revisions.sql",include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql")),
+        ("20261208_0006_knowledge_candidate_revisions.sql",include_str!("../../../../../db/migrations/20261208_0006_knowledge_candidate_revisions.sql")),
+        ("20261208_0007_candidate_expert_decisions.sql",include_str!("../../../../../db/migrations/20261208_0007_candidate_expert_decisions.sql")),
+        ("20261208_0008_knowledge_admissibility.sql",include_str!("../../../../../db/migrations/20261208_0008_knowledge_admissibility.sql")),
+        ("20261208_0009_verified_knowledge.sql",include_str!("../../../../../db/migrations/20261208_0009_verified_knowledge.sql")),
+        ("20261208_0010_verified_knowledge_read.sql",include_str!("../../../../../db/migrations/20261208_0010_verified_knowledge_read.sql")),
+        ("20261208_0011_research_questions.sql",include_str!("../../../../../db/migrations/20261208_0011_research_questions.sql")),
+        ("20261208_0012_source_fragment_decisions.sql",include_str!("../../../../../db/migrations/20261208_0012_source_fragment_decisions.sql")),
+        ("20261208_0013_produced_input_history.sql",include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
+        ("20261208_0014_native_voyage_paid_dispatch.sql",include_str!("../../../../../db/migrations/20261208_0014_native_voyage_paid_dispatch.sql")),
+        ("20261208_0015_native_source_vector_search.sql",include_str!("../../../../../db/migrations/20261208_0015_native_source_vector_search.sql")),
+        ("20261208_0016_prepare_source_embeddings.sql",include_str!("../../../../../db/migrations/20261208_0016_prepare_source_embeddings.sql")),
+        ("20261208_0017_native_source_vector_index.sql",include_str!("../../../../../db/migrations/20261208_0017_native_source_vector_index.sql")),
+        ("20261209_0001_source_matrix_receipts.sql",include_str!("../../../../../db/migrations/20261209_0001_source_matrix_receipts.sql")),
+        ("20261209_0002_knowledge_graph_history.sql",include_str!("../../../../../db/migrations/20261209_0002_knowledge_graph_history.sql")),
+        ("20261209_0003_published_graph_evidence.sql",include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql")),
     ] {
-        sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+        sqlx::raw_sql(migration).execute(&pg.pool).await
+            .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -560,7 +606,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text),
-             pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+             pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text),
+             pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text),
+             pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text),
+             pipeline.prepare_topic_graph_v1(uuid,text,bytea,bytea,text),
+             pipeline.prepare_site_graph_v1(uuid,text,bytea,bytea,text),
+             pipeline.read_graph_revision_pair_v1(uuid,text,bytea,bytea,text),
+             pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION
@@ -613,6 +665,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.prepare_topic_graph_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.prepare_site_graph_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_graph_revision_pair_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)",false),
     ] {
         for (pool,expected) in [(&schema_writer_pg,write),(&schema_reader_pg,!write)] {
             let actual:bool=sqlx::query_scalar("SELECT has_function_privilege(current_user,$1,'EXECUTE')")
@@ -637,10 +695,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }
     }
     eprintln!("CI_KNOWLEDGE_GROUPED_CAPABILITIES=PASS two_logins exact_functions no_direct_tables");
-    for owned_context in [context,topic.context_key()] {
+    for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -820,7 +878,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind("pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)")
             .fetch_one(pool).await.unwrap());
     }
-    let temporal=TemporalHarness::start().await.unwrap();
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=temporal_start");
+    let temporal=Box::pin(TemporalHarness::start()).await.unwrap();
+    eprintln!("CI_SITE_PLAN_PHASE_END=temporal_start");
     let mut parent_process=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
         .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
@@ -851,6 +911,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         routes.register(contract,route).unwrap();
     }
     let input_schema=contract.inputs[&"changes".into()].clone();
+    // Keep the large async acceptance phases out of the parent future.
+    // Preserve the default test thread stack; no RUST_MIN_STACK override.
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=site_plan_commit");
+    Box::pin(async {
     for case in 0..5 {
         // 0/1/2: visa success, stale, ungranted.
         // 3: topic success. 4: same topic bytes under the wrong visa context.
@@ -1087,6 +1151,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(leaked,0);
     eprintln!("CI_TEMPORAL_PG_SITE_PLAN_COMMIT=PASS");
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=site_plan_commit");
 
     // Independent read fixture: deliberately not the scope just built by
     // planning.commit. Existing persisted rows require no prior Workflow.
@@ -1139,7 +1205,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:"furniture-shop".into(),topic_key:"warranty".into()};
     // Real SQL ledger fixture. Only a synthetic result digest and usage are supplied;
     // no Voyage key, provider HTTP call or live acceptance is involved.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=vector_receipts");
+    Box::pin(async {
         use truth_domain::vector_embedding_contract::{
             ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
             EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
@@ -2175,7 +2242,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_SOURCE_MATRIX_ASSEMBLY_SQL=PASS exact_selection pending complete missing_revision independent_read");
 
 
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=vector_receipts");
     let schema_v1=KnowledgeSchemaV1 {
         scope:schema_scope.clone(),schema_key:"warranty".into(),revision:1,
         entity_types:vec!["table".into()],units:Vec::new(),applicability_dimensions:Vec::new(),
@@ -2192,6 +2260,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_commit=|schema:KnowledgeSchemaV1| serde_json::to_vec(&KnowledgeSchemaCommitRequestV1 {
         expected_revision:schema.revision-1,schema,
     }).unwrap();
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=scoped_reads_and_schema");
+    Box::pin(async {
     for (contract,bytes,case) in [
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
@@ -2440,9 +2510,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE context_key=$1)")
         .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
     assert_eq!(count,(2,2));
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=scoped_reads_and_schema");
     // One policy, repeated commit and identical read DTOs in one actual DAG.
     // Every child has its own identity and no one-use permission.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=schema_composition_and_mcp");
+    Box::pin(async {
         use operation_protocol::{
             compile_unadmitted_inline_recipe, InlinePureRecipe, InlinePureRecipeStep, InlinePureSource,
         };
@@ -2752,9 +2825,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
         eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=schema_composition_and_mcp");
     // Real native independent dictionary Starts under the installed policy.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=entity_dictionary");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::knowledge_model::EntityRefV1;
         let entity=|key:&str,label:&str| AuthoredEntityV1 {
@@ -2831,10 +2906,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,(2,2));
         eprintln!("CI_AUTHORED_ENTITY_DICTIONARY=PASS independent_commit_read ambiguous_alias revision_fence no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=entity_dictionary");
     // Authored-source independent starts: duplicate import retains one immutable
     // snapshot, distinct missing section/snapshot, conflict cannot replace bytes.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=authored_sources");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::authored_source::{
             AuthoredSourceImportV1,AuthoredSourceOriginV1,AuthoredSourceReceiptV1,
@@ -3357,9 +3434,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(1,0,0));
         eprintln!("CI_KNOWLEDGE_COMPOSITION=PASS one_parent three_native_children external_ordering independent_readback no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=authored_sources");
     // Versioned source policy does not mutate prior decisions or source content.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=source_policy");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::operations::{FactAuthorityClassV1,FactSourcePolicyV1};
         use truth_domain::source_policy::{
@@ -3560,10 +3639,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             eprintln!("CI_LONG_SOURCE_POLICY_INDEX=PASS exact_4096_bytes compact_index exact_lookup no_fabricated_capture");
         }
         eprintln!("CI_SOURCE_POLICY=PASS versioned_actor withdraw historical_read missing_source conflict no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=source_policy");
     // Generic candidate persistence against the stored schema, dictionary and
     // authored source. Exact quotation alone must not become verified Truth.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=verified_knowledge_and_graph");
+    Box::pin(async {
         use operation_protocol::compile_unadmitted_inline_step_v1;
         use truth_domain::authored_source::{
             AuthoredSourceImportV1,AuthoredSourceOriginV1,DeclaredMaterialPermissionV1,
@@ -3727,7 +3808,56 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let fragment_read=|version| serde_json::to_vec(&SourceFragmentDecisionReadV1 {
             scope:schema_scope.clone(),decision_key:fragment.decision_key.clone(),version,
         }).unwrap();
+        // DBA-only editorial fixture: the graph producer must read actual
+        // persisted CMS revisions, not a caller-authored graph or fake receipt.
+        for (page,path,kind) in [
+            ("ci-topic-root","/en-gb/furniture-shop/warranty/","hub_page"),
+            ("ci-topic-care","/en-gb/furniture-shop/warranty/care/","detail_page"),
+        ] {
+            let blueprint=format!("{page}-graph-blueprint");
+            let brief=format!("{page}-graph-brief");
+            let draft=format!("{page}-graph-draft");
+            let revision=format!("{page}-graph-revision");
+            sqlx::query("INSERT INTO site.page_blueprints (blueprint_key,page_type_key,dominant_intent)
+                VALUES ($1,$2,'informational')")
+                .bind(&blueprint).bind(kind).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.page_briefs (page_brief_key,page_node_key,blueprint_key,title)
+                VALUES ($1,$2,$3,'Graph editorial fixture')")
+                .bind(&brief).bind(page).bind(&blueprint).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.page_drafts (page_draft_key,page_node_key,page_brief_key,draft_revision,body_markdown,truth_snapshot_ref)
+                VALUES ($1,$2,$3,1,'Graph editorial fixture','ci-graph-fixture')")
+                .bind(&draft).bind(page).bind(&brief).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.cms_page_revisions (revision_id,page_node_key,page_draft_key,page_brief_key,title,h1,blueprint_key,revision_status)
+                VALUES ($1,$2,$3,$4,'Graph editorial fixture','Graph editorial fixture',$5,'approved')")
+                .bind(&revision).bind(page).bind(&draft).bind(&brief).bind(&blueprint)
+                .execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO site.cms_pages (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status)
+                VALUES ($1,$2,$3,'en-gb',$4,'informational',$5,$6,'approved')")
+                .bind(page).bind(&topic_signature).bind(path).bind(kind)
+                .bind(format!("{page}-graph-document")).bind(&revision)
+                .execute(&pg.pool).await.unwrap();
+        }
+        let inventory_bytes=serde_json::to_vec(&PreparePageInventoryV1 {scope:schema_scope.clone()}).unwrap();
+        let mut foreign_inventory=PreparePageInventoryV1 {scope:schema_scope.clone()};
+        foreign_inventory.scope.site_key="foreign-shop".into();
+        let mut inventory_first:Option<GraphSnapshotV1>=None;
+        let graph_query=PrepareKnowledgeGraphV1 {scope:schema_scope.clone()};
+        let graph_bytes=serde_json::to_vec(&graph_query).unwrap();
+        let mut foreign_graph=graph_query.clone();
+        foreign_graph.scope.topic_key="unowned-topic".into();
+        let mut graph_first:Option<GraphSnapshotV1>=None;
+        let mut graph_final:Option<GraphSnapshotV1>=None;
+        let mut topic_graph:Option<GraphSnapshotV1>=None;
+        let mut site_graph:Option<GraphSnapshotV1>=None;
+        let site_query=PrepareSiteGraphV1 {scope:projection_contracts::graph::SiteGraphScopeV1 {
+            tenant_id:tenant.into(),site_key:"furniture-shop".into(),
+        }};
+        let site_bytes=serde_json::to_vec(&site_query).unwrap();
         for (case,contract,bytes) in [
+            ("inventory_first",PreparePageInventory::contract(),inventory_bytes.clone()),
+            ("inventory_foreign",PreparePageInventory::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
+            ("graph_empty",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
+            ("graph_foreign",PrepareKnowledgeGraph::contract(),serde_json::to_vec(&foreign_graph).unwrap()),
             ("fragment_empty",ReadSourceFragmentDecision::contract(),fragment_read(KnowledgeSchemaVersionV1::Current)),
             ("question_empty",QueryResearchQuestions::contract(),question_query(ResearchQuestionViewV1::CurrentOpen,None,16)),
             ("question_open",CommitResearchQuestion::contract(),serde_json::to_vec(&question).unwrap()),
@@ -3767,6 +3897,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("admission_policy",CommitSourcePolicy::contract(),serde_json::to_vec(&policy).unwrap()),
             ("verified_wrong_policy",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_policy).unwrap()),
             ("verified_first",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&verified).unwrap()),
+            ("graph_first",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
             ("verified_current",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("search_current",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("search_wrong_subject",SearchVerifiedKnowledge::contract(),serde_json::to_vec(&wrong_subject).unwrap()),
@@ -3794,6 +3925,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("verified_held_current",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("search_held",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_revoke",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&revoke).unwrap()),
+            ("graph_revoked",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
+            ("graph_repeat",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
+            ("graph_delta",CompareGraphRevisions::contract(),Vec::new()),
+            ("graph_identical",CompareGraphRevisions::contract(),Vec::new()),
+            ("graph_forged_manifest",CompareGraphRevisions::contract(),Vec::new()),
+            ("inventory_repeat",PreparePageInventory::contract(),inventory_bytes.clone()),
+            ("topic_graph",PrepareTopicGraph::contract(),inventory_bytes.clone()),
+            ("topic_graph_repeat",PrepareTopicGraph::contract(),inventory_bytes.clone()),
+            ("topic_graph_foreign",PrepareTopicGraph::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
+            ("site_graph",PrepareSiteGraph::contract(),site_bytes.clone()),
+            ("site_graph_repeat",PrepareSiteGraph::contract(),site_bytes.clone()),
             ("verified_revoked",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("search_revoked",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_old_after_revoke",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:2})),
@@ -3804,7 +3946,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
         ] {
-            let bytes=if case=="verified_as_of" {
+            let bytes=if contract.reference==CompareGraphRevisions::contract().reference {
+                let observed=graph_final.as_ref().unwrap().projection.clone();
+                let mut baseline=if case=="graph_identical" {observed.clone()} else {graph_first.as_ref().unwrap().projection.clone()};
+                if case=="graph_forged_manifest" {baseline.content_hash="0".repeat(64);}
+                serde_json::to_vec(&CompareGraphRevisionsV1(GraphRevisionPairV1 {baseline,observed})).unwrap()
+            } else if case=="verified_as_of" {
                 let timestamp:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
                     .fetch_one(&pg.pool).await.unwrap();
                 verified_read(VerifiedKnowledgeSelectionV1::AsOf {utc_seconds:timestamp as u64})
@@ -3820,7 +3967,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 &contract.reference,&bytes).unwrap();
             let start=serde_json::to_vec(&run).unwrap();
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .bind(run_id).bind(if contract.reference==PrepareSiteGraph::contract().reference {"site|furniture-shop"} else {topic.context_key()}).bind("ci-native-principal").bind(&start)
                 .fetch_one(&policy_start_pg).await.unwrap());
             let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
             let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -3828,12 +3975,145 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
-            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" {
+            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
                 assert!(completed.is_err());
                 continue;
             }
-            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
-            if contract.reference==RecordSourceFragmentDecision::contract().reference {
+            let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("native knowledge/graph case {case} failed: {error:?}")).to_value(&PayloadConverter::serde_json());
+            if contract.reference==CompareGraphRevisions::contract().reference {
+                let delta:GraphRevisionComparisonV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(delta.revisions.observed,graph_final.as_ref().unwrap().projection);
+                assert_eq!(delta.identical,case=="graph_identical");
+                // The knowledge-only corpus cannot invent page dependencies.
+                assert!(delta.page_reviews.is_empty());
+                if delta.identical {
+                    assert!(delta.added_nodes.is_empty() && delta.removed_edges.is_empty());
+                } else {
+                    assert_eq!(delta.revisions.baseline,graph_first.as_ref().unwrap().projection);
+                    assert!(delta.added_nodes.iter().any(|n|n.id.kind==GraphNodeKindV1::KnowledgeRevocation));
+                    assert!(delta.added_edges.iter().any(|e|e.relation==GraphRelationV1::Revokes));
+                }
+                eprintln!("CI_GRAPH_REVISION_COMPARE=PASS case={case} native_temporal exact_receipts");
+            } else if contract.reference==PrepareSiteGraph::contract().reference {
+                let snapshot:GraphSnapshotV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                snapshot.validate(tenant).unwrap();
+                assert_eq!(snapshot.projection.corpus,GraphCorpusV1::SiteRevision);
+                assert_eq!(snapshot.projection.source.artifact_key,"site|furniture-shop");
+                let topic_keys=snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Topic)
+                    .map(|n|n.id.key.as_str()).collect::<BTreeSet<_>>();
+                assert_eq!(topic_keys,BTreeSet::from(["materials","warranty"]));
+                assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Page).count(),2);
+                assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Knowledge).count(),2);
+                assert!(!snapshot.nodes.iter().any(|n|n.id.key=="ci-foreign-nav-page"));
+                match case {
+                    "site_graph"=>site_graph=Some(snapshot),
+                    "site_graph_repeat"=>assert_eq!(site_graph.as_ref(),Some(&snapshot)),
+                    _=>panic!("unknown site graph case"),
+                }
+                eprintln!("CI_SITE_GRAPH=PASS case={case} native_temporal owned_topics exact_scope");
+            } else if contract.reference==PrepareTopicGraph::contract().reference {
+                let snapshot:GraphSnapshotV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                snapshot.validate(tenant).unwrap();
+                assert_eq!(snapshot.projection.corpus,GraphCorpusV1::TopicGraph {
+                    topic_key:schema_scope.topic_key.clone(),
+                });
+                assert_eq!(snapshot.projection.source.artifact_key,topic.context_key());
+                assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Page).count(),2);
+                assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Knowledge).count(),2);
+                assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::About
+                    && e.from.kind==GraphNodeKindV1::Knowledge && e.to.kind==GraphNodeKindV1::Topic));
+                assert!(!snapshot.nodes.iter().any(|n|n.id.key=="ci-foreign-nav-page"));
+                match case {
+                    "topic_graph"=>topic_graph=Some(snapshot),
+                    "topic_graph_repeat"=>assert_eq!(topic_graph.as_ref(),Some(&snapshot)),
+                    _=>panic!("unknown topic graph case"),
+                }
+                eprintln!("CI_TOPIC_GRAPH=PASS case={case} native_temporal knowledge_and_pages exact_scope");
+            } else if contract.reference==PreparePageInventory::contract().reference {
+                let snapshot:GraphSnapshotV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                snapshot.validate(tenant).unwrap();
+                assert_eq!(snapshot.projection.scope.tenant_id,tenant);
+                assert_eq!(snapshot.projection.scope.site_key,schema_scope.site_key);
+                assert_eq!(snapshot.projection.corpus,GraphCorpusV1::TopicPageInventory {
+                    topic_key:schema_scope.topic_key.clone(),
+                });
+                assert_eq!(snapshot.projection.source.artifact_key,topic.context_key());
+                let page_keys=snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Page)
+                    .map(|n|n.id.key.as_str()).collect::<BTreeSet<_>>();
+                assert_eq!(page_keys,BTreeSet::from(["ci-topic-root","ci-topic-care"]));
+                assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::RelatedTo
+                    && e.from.key=="ci-topic-care" && e.to.key=="ci-topic-root"));
+                assert!(!snapshot.nodes.iter().any(|n|n.id.key=="ci-foreign-nav-page"));
+                match case {
+                    "inventory_first"=>inventory_first=Some(snapshot),
+                    "inventory_repeat"=>assert_eq!(inventory_first.as_ref(),Some(&snapshot)),
+                    _=>panic!("unknown page inventory case"),
+                }
+                eprintln!("CI_GRAPH_PAGE_INVENTORY=PASS case={case} native_temporal owned_topic exact_scope");
+            } else if contract.reference==PrepareKnowledgeGraph::contract().reference {
+                let snapshot:GraphSnapshotV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                snapshot.validate(tenant).unwrap();
+                assert_eq!(snapshot.projection.scope.tenant_id,tenant);
+                assert_eq!(snapshot.projection.scope.site_key,schema_scope.site_key);
+                assert_eq!(snapshot.projection.corpus,GraphCorpusV1::TopicKnowledgeHistory {
+                    topic_key:schema_scope.topic_key.clone(),
+                });
+                assert_eq!(snapshot.projection.source.artifact_key,topic.context_key());
+                match case {
+                    "graph_empty"=>assert!(snapshot.nodes.is_empty() && snapshot.edges.is_empty()),
+                    "graph_first"=>{
+                        assert_eq!((snapshot.nodes.len(),snapshot.edges.len()),(5,5));
+                        assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Knowledge).count(),1);
+                        graph_first=Some(snapshot);
+                    }
+                    "graph_revoked"=>{
+                        assert_eq!((snapshot.nodes.len(),snapshot.edges.len()),(7,10));
+                        assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Knowledge).count(),2);
+                        assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::KnowledgeRevocation).count(),1);
+                        assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::Revokes));
+                        assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::Supersedes));
+                        assert_ne!(snapshot.projection.revision,graph_first.as_ref().unwrap().projection.revision);
+                        graph_final=Some(snapshot);
+                        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
+                            .await.unwrap().run_id().to_owned();
+                        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                            .into_events().await.unwrap();
+                        let children=events.iter().filter_map(|e|match &e.attributes {
+                            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                                a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                            _=>None,
+                        }).collect::<Vec<_>>();
+                        assert_eq!(children.len(),2);
+                        let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+                        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+                        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                            .to_json().await.unwrap();
+                        assert_eq!(scheduled_temporal_activities(&history),
+                            vec!["execute_knowledge_schema_owner_v1".to_string()]);
+                        for bytes in [validation,history] {
+                            fs::write(&files.history,bytes).unwrap();
+                            let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                                .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+                                .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+                                .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
+                                .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+                                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                                .output().unwrap();
+                            assert!(replay.status.success(),"graph PG replay: {}",String::from_utf8_lossy(&replay.stderr));
+                            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+                        }
+                        gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+                    }
+                    "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
+                    _=>panic!("unexpected graph history case"),
+                }
+                eprintln!("CI_KNOWLEDGE_GRAPH_HISTORY=PASS case={case}");
+            } else if contract.reference==RecordSourceFragmentDecision::contract().reference {
                 let result:SourceFragmentDecisionResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 match case {
@@ -3921,6 +4201,32 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     };
                     assert_eq!((record.receipt.commit.revision,record.latest_revision,record.use_state),(revision,latest,status));
                     assert_eq!(record.superseded_by_revision,(revision<latest).then_some(revision+1));
+                    assert_eq!(record.editorial_reference,record.current_editorial_reference().unwrap());
+                    if status==VerifiedKnowledgeUseV1::CurrentEligible {
+                        let reference=record.editorial_reference.as_ref().unwrap();
+                        let hash=operation_protocol::owner_content_hash(&serde_json::to_vec(&record.receipt).unwrap());
+                        assert_eq!(reference.support_ref,format!("verified-knowledge-v1:{}",record.receipt.dispatch_key));
+                        assert_eq!(reference.receipt_hash,hash);
+                        assert_eq!(reference.scope,record.receipt.commit.scope);
+                        assert_eq!(reference.claim_key,record.receipt.commit.claim_key);
+                        assert_eq!(reference.revision,revision);
+                        let claim=&record.evidence.as_ref().unwrap().candidate.claim;
+                        assert_eq!(reference.source,claim.evidence.source);
+                        assert_eq!(reference.section_content_hash,claim.evidence.section_content_hash);
+                        // Authored material is not a public HTTPS citation.
+                        let public_support:serde_json::Value=sqlx::query_scalar(
+                            "SELECT pipeline.editorial_topic_support_rows_v1($1,$2)")
+                            .bind(tenant).bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(public_support,serde_json::json!([]));
+                        let mut held=record.clone();
+                        held.use_state=VerifiedKnowledgeUseV1::CurrentHeld;
+                        assert!(held.current_editorial_reference().unwrap().is_none());
+                        let mut stale=record.clone();
+                        stale.latest_revision+=1;
+                        assert!(stale.current_editorial_reference().is_err());
+                    } else {
+                        assert!(record.editorial_reference.is_none());
+                    }
                     if status==VerifiedKnowledgeUseV1::Revoked {
                         assert!(record.evidence.is_none());
                     } else {
@@ -4076,6 +4382,46 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "SELECT count(*) FROM kb.source_fragment_decision_revisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(fragments,2);
+        let receipts:Vec<(String,Vec<u8>)>=sqlx::query_as(
+            "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1
+             AND projection#>>'{corpus,kind}'='topic_knowledge_history' ORDER BY recorded_at")
+            .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(receipts.len(),4);
+        assert_eq!(receipts[1].0,graph_first.as_ref().unwrap().projection.revision);
+        assert_eq!(receipts[2].0,graph_final.as_ref().unwrap().projection.revision);
+        assert_eq!(receipts[2],receipts[3]);
+        let inventory_receipts:Vec<(String,Vec<u8>)>=sqlx::query_as(
+            "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1
+             AND projection#>>'{corpus,kind}'='topic_page_inventory' ORDER BY recorded_at")
+            .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(inventory_receipts.len(),2);
+        assert_eq!(inventory_receipts[0],inventory_receipts[1]);
+        assert_eq!(inventory_receipts[0].0,inventory_first.as_ref().unwrap().projection.revision);
+        assert_eq!(inventory_receipts[0].1,serde_json::to_vec(inventory_first.as_ref().unwrap()).unwrap());
+        assert!(sqlx::query("UPDATE pipeline.knowledge_graph_receipts_v1 SET revision=revision")
+            .execute(&pg.pool).await.is_err());
+        assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_graph_receipts_v1")
+            .fetch_one(&schema_reader_pg).await.is_err());
+        let graph_url=pg.database_url.replacen(
+            "postgres://postgres:postgres_password@",
+            &format!("postgres://{graph_owner}:{password}@"),1);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT EXECUTE ON FUNCTION
+                pipeline.authorize_graph_materialize_v1(uuid,text,bytea,bytea,text),
+                pipeline.authorize_graph_neighborhood_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_impact_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_pagerank_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_communities_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea),
+                pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)
+             TO {graph_owner};"
+        ))).execute(&pg.pool).await.unwrap();
+        Box::pin(verify_native_graph_composition(
+            &pg.pool,&policy_start_pg,&client,&temporal,&routes,&graph_bin,&build,
+            &files.catalog,&files.history,&graph_url,&effect_url,tenant,topic.context_key(),
+            &schema_scope,graph_final.as_ref().unwrap(),inventory_first.as_ref().unwrap(),
+        )).await;
+        eprintln!("CI_KNOWLEDGE_GRAPH_RECEIPT=PASS exact_output immutable same_revision no_direct_read");
         eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
         eprintln!("CI_RESEARCH_QUESTIONS=PASS independent_without_candidate duplicate resolve reopen history stale_revision");
         eprintln!("CI_VERIFIED_KNOWLEDGE_SEARCH=PASS typed_subject_predicate scope_cursor historical held excludes_revoked");
@@ -4084,11 +4430,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         eprintln!("CI_KNOWLEDGE_ADMISSIBILITY=PASS durable_current_basis missing_decision_policy stale_candidate withdrawn_policy no_promotion");
         eprintln!("CI_EXPERT_CANDIDATE_DECISION=PASS direct_decision stale_candidate_rejected authenticated_principal no_review_task history_pagination unresolved_resolution supplementary_evidence_missing_and_forged_rollback");
         eprintln!("CI_GENERIC_CANDIDATE=PASS exact_schema_dictionary_source forged_quote rejected current_and_historical_read no_approval_no_grant");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=verified_knowledge_and_graph");
     // SQL boundary fixture only: the trusted adapter's capability is tested
     // with an isolated synthetic producer, never claimed as Temporal History.
     // No product operation or compatibility is fabricated in the catalog.
-    {
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=produced_input_boundary");
+    Box::pin(async {
         use operation_protocol::{compile_unadmitted_inline_recipe, InlinePureRecipe,
             InlinePureRecipeStep, InlinePureSource, OperationContract, OperationRef,PortId,
             ProducedArtifactEvidenceV1};
@@ -4158,8 +4506,280 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,1);
         eprintln!("CI_PRODUCED_SQL_FENCE=PASS fixture_only exact_input edge distinct_login immutable_repeat changed_bytes_denied");
-    }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=produced_input_boundary");
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
+}
+
+// Native mixed-owner test only. The graph executable installs the canonical
+// constraints explicitly and owns all Bolt access; the PG harness does not
+// compile a Neo4j driver or reproduce any schema DDL.
+#[allow(clippy::too_many_arguments)]
+async fn verify_native_graph_composition(
+    pool:&sqlx::PgPool,policy:&sqlx::PgPool,client:&Client,temporal:&TemporalHarness,
+    routes:&operation_protocol::TrustedRouteCatalog,bin:&std::path::Path,build:&str,
+    catalog:&std::path::Path,history_path:&std::path::Path,graph_url:&str,history_url:&str,
+    tenant:&str,context:&str,scope:&truth_domain::knowledge_model::KnowledgeScopeV1,
+    saved:&projection_contracts::graph::GraphSnapshotV1,
+    inventory:&projection_contracts::graph::GraphSnapshotV1,
+) {
+    use operation_protocol::{
+        compile_unadmitted_inline_recipe,InlinePureRecipe,InlinePureRecipeStep,InlinePureSource,
+        Operation,OperationDagReceiptV1,OperationRef,operation_dag_parent_workflow_id_v2,
+        owner_child_workflow_id_v2,OPERATION_DAG_PARENT_QUEUE_V2,OPERATION_DAG_PARENT_TYPE_V2,
+    };
+    use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1};
+    use projection_contracts::graph::*;
+    use std::collections::{BTreeMap,BTreeSet};
+    use temporalio_common::data_converters::{PayloadConverter,RawValue};
+    use testcontainers::{core::{IntoContainerPort,WaitFor},runners::AsyncRunner,GenericImage,ImageExt};
+
+    let container=GenericImage::new("neo4j","2026.10.2")
+        .with_exposed_port(7687.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Started."))
+        .with_env_var("NEO4J_AUTH","neo4j/neo4j_password")
+        .with_env_var("NEO4J_PLUGINS",r#"["apoc","graph-data-science"]"#)
+        .with_env_var("NEO4J_dbms_security_procedures_unrestricted","apoc.*,gds.*")
+        .start().await.unwrap();
+    let uri=format!("127.0.0.1:{}",container.get_host_port_ipv4(7687.tcp()).await.unwrap());
+    let command=||{
+        let mut cmd=Command::new(bin);
+        cmd.env("NEO4J_URI",&uri).env("NEO4J_USER","neo4j").env("NEO4J_PASSWORD","neo4j_password");
+        cmd
+    };
+    let setup=command().arg("--install-schema").output().unwrap();
+    assert!(setup.status.success(),"native graph schema installation failed: {}",String::from_utf8_lossy(&setup.stderr));
+    assert!(String::from_utf8_lossy(&setup.stdout).contains("GRAPH_SCHEMA_INSTALL=PASS"));
+    let mut worker=ChildGuard {child:command()
+        .env("GRAPH_OWNER_DATABASE_URL",graph_url)
+        .env("GRAPH_HISTORY_DATABASE_URL",history_url)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",catalog)
+        .env("WORKER_BUILD_ID",build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()};
+    let literal=|payload:Vec<u8>| InlinePureSource::Literal {payload};
+    let produced=|step:&str| InlinePureSource::Produced {step:step.into(),port:"output".into()};
+    let step=|id:&str,operation:OperationRef,inputs:BTreeMap<operation_protocol::PortId,InlinePureSource>|
+        InlinePureRecipeStep {id:id.into(),operation,inputs,after:BTreeSet::new()};
+    let changed=saved.nodes.iter().find(|n|n.id.kind==GraphNodeKindV1::SourceFragment).unwrap().id.clone();
+    let selection=GraphImpactSelectionV1 {changed,max_hops:16,max_nodes:100,max_edges:100};
+    let neighborhood=selection.neighborhood();
+    let independent_projection=InlinePureRecipe {steps:vec![
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(saved).unwrap()))])),
+    ]};
+    let independent_read=InlinePureRecipe {steps:vec![
+        step("read",ReadGraphNeighborhood::contract().reference,BTreeMap::from([
+            ("projection".into(),literal(serde_json::to_vec(&saved.projection).unwrap())),
+            ("selection".into(),literal(serde_json::to_vec(&neighborhood).unwrap())),
+        ])),
+    ]};
+    let expected_snapshot=select_neighborhood(saved,&GraphNeighborhoodQueryV1 {
+        projection:saved.projection.clone(),selection:neighborhood.clone(),
+    },tenant).unwrap();
+    let expected=GraphRevisionImpactResultV1::from_snapshot(expected_snapshot.clone(),selection.clone(),tenant).unwrap();
+    assert!(!expected.analysis.confirmed_in_snapshot.is_empty());
+    let independent_impact=InlinePureRecipe {steps:vec![
+        step("impact",AnalyzeGraphImpact::contract().reference,BTreeMap::from([
+            ("snapshot".into(),literal(serde_json::to_vec(&expected_snapshot).unwrap())),
+            ("selection".into(),literal(serde_json::to_vec(&selection).unwrap())),
+        ])),
+    ]};
+    let composed=InlinePureRecipe {steps:vec![
+        step("source",PrepareKnowledgeGraph::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(&PrepareKnowledgeGraphV1 {scope:scope.clone()}).unwrap()))])),
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),produced("source"))])),
+        step("read",ReadGraphNeighborhood::contract().reference,BTreeMap::from([
+            ("projection".into(),produced("project")),
+            ("selection".into(),literal(serde_json::to_vec(&neighborhood).unwrap())),
+        ])),
+        step("impact",AnalyzeGraphImpact::contract().reference,BTreeMap::from([
+            ("snapshot".into(),produced("read")),
+            ("selection".into(),literal(serde_json::to_vec(&selection).unwrap())),
+        ])),
+    ]};
+    let analytics_recipe=|operation:OperationRef,selection:Vec<u8>| InlinePureRecipe {steps:vec![
+        step("analytics",operation,BTreeMap::from([
+            ("projection".into(),literal(serde_json::to_vec(&saved.projection).unwrap())),
+            ("selection".into(),literal(selection)),
+        ])),
+    ]};
+    let cites=BTreeSet::from([GraphRelationV1::Cites]);
+    let cite_edges:Vec<_>=saved.edges.iter().filter(|e|e.relation==GraphRelationV1::Cites
+        && e.evidence==GraphEvidenceV1::Confirmed).collect();
+    // The verified fixture has one exact candidate citation shared by its
+    // confirmed historical revisions. All other nodes are isolated in Cites.
+    assert_eq!(cite_edges.len(),1);
+    let mut connected=vec![cite_edges[0].from.clone(),cite_edges[0].to.clone()];
+    connected.sort();
+    let mut expected_groups:Vec<_>=saved.nodes.iter()
+        .filter(|n|!connected.contains(&n.id)).map(|n|vec![n.id.clone()]).collect();
+    expected_groups.push(connected);
+    expected_groups.sort();
+    let rank_selection=GraphPageRankSelectionV1 {
+        relations:cites.clone(),include_candidates:false,top_k:100,damping_millis:850,max_iterations:20,
+    };
+    let similarity_selection=GraphSimilaritySelectionV1 {
+        metric:GraphSimilarityMetricV1::Jaccard,relations:BTreeSet::from([GraphRelationV1::DerivedFrom]),
+        include_candidates:false,minimum_degree:1,cutoff_millis:1000,top_k:10,top_n:100,
+    };
+    let rank=analytics_recipe(AnalyzeGraphPageRank::contract().reference,serde_json::to_vec(&rank_selection).unwrap());
+    let similarity=analytics_recipe(AnalyzeGraphSimilarity::contract().reference,serde_json::to_vec(&similarity_selection).unwrap());
+    let mut cases=vec![("saved_projection",independent_projection),("saved_read",independent_read),
+        ("saved_impact",independent_impact),("composed",composed),("pagerank",rank),("similarity",similarity)];
+    for (name,algorithm) in [
+        ("wcc",GraphCommunityAlgorithmV1::Wcc),("louvain",GraphCommunityAlgorithmV1::Louvain),
+        ("leiden",GraphCommunityAlgorithmV1::Leiden {random_seed:19}),
+    ] {
+        cases.push((name,analytics_recipe(AnalyzeGraphCommunities::contract().reference,
+            serde_json::to_vec(&GraphCommunitySelectionV1 {algorithm,relations:cites.clone(),include_candidates:false}).unwrap())));
+    }
+    // Materialize the independently prepared page inventory, then use
+    // its exact revision in a separate links-discovery Workflow.
+    let page_revision=|key:&str| inventory.nodes.iter().find(|n|
+        n.id.kind==GraphNodeKindV1::PageRevision && n.id.key==key).unwrap().id.clone();
+    let links_selection=GraphLinkCandidateSelectionV1 {
+        source:page_revision("ci-topic-root"),
+        eligible_targets:BTreeSet::from([page_revision("ci-topic-care")]),
+        max_candidates:10,
+    };
+    let expected_links=discover_link_candidates(inventory,&links_selection,tenant).unwrap();
+    assert!(!expected_links.link_absence_verified);
+    assert!(inventory.edges.iter().any(|e|e.relation==GraphRelationV1::LinksTo
+        && e.from.key==links_selection.source.key && e.to.key=="ci-topic-care"));
+    assert!(expected_links.candidates.is_empty());
+    let links_recipe=|selection:&GraphLinkCandidateSelectionV1| InlinePureRecipe {steps:vec![
+        step("links",DiscoverGraphLinkCandidates::contract().reference,BTreeMap::from([
+            ("projection".into(),literal(serde_json::to_vec(&inventory.projection).unwrap())),
+            ("selection".into(),literal(serde_json::to_vec(selection).unwrap())),
+        ])),
+    ]};
+    let mut forged_links=links_selection.clone();
+    let mut missing=page_revision("ci-topic-care");
+    missing.revision="missing-editorial-revision".into();
+    forged_links.eligible_targets=BTreeSet::from([missing]);
+    cases.push(("page_projection",InlinePureRecipe {steps:vec![
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(inventory).unwrap()))])),
+    ]}));
+    cases.push(("saved_links",links_recipe(&links_selection)));
+    cases.push(("forged_links",links_recipe(&forged_links)));
+    for (name,recipe) in cases {
+        let run_id=Uuid::new_v4();
+        let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
+        let start=serde_json::to_vec(&run).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(context).bind("ci-native-principal").bind(&start)
+            .fetch_one(policy).await.unwrap());
+        let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+        let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+            RawValue::from_value(&run,&PayloadConverter::serde_json()),
+            WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+        let completed=timeout(Duration::from_secs(120),
+            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+        if name=="forged_links" {
+            assert!(completed.is_err(),"unknown page revision must be rejected");
+            assert!(worker.child.try_wait().unwrap().is_none());
+            eprintln!("CI_NATIVE_GRAPH_LINKS_FORGED=PASS missing_revision_denied");
+            continue;
+        }
+        let receipt:OperationDagReceiptV1=completed
+            .unwrap_or_else(|error| panic!("native graph acceptance {name} failed: {error:?}"))
+            .to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order.len(),recipe.steps.len());
+        assert_eq!(receipt.owner_results.len(),recipe.steps.len());
+        let attestations:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
+            .bind(run_id).fetch_one(pool).await.unwrap();
+        assert_eq!(attestations,if name=="composed" {3} else {0});
+        if name=="page_projection" {
+            let actual:GraphRevisionV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
+            assert_eq!(actual,inventory.projection);
+        }
+        if name=="saved_links" {
+            let actual:GraphLinkCandidateResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:links:output".into()].payload).unwrap();
+            assert_eq!(actual,expected_links);
+            assert!(!actual.link_absence_verified);
+            eprintln!("CI_NATIVE_GRAPH_LINKS=PASS independent_saved_revision existing_link_excluded");
+        }
+        if name=="saved_projection" || name=="composed" {
+            let actual:GraphRevisionV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
+            assert_eq!(actual,saved.projection);
+        }
+        if name=="saved_read" || name=="composed" {
+            let actual:GraphSnapshotV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
+            assert_eq!(actual,expected_snapshot);
+        }
+        if name=="saved_impact" || name=="composed" {
+            let actual:GraphRevisionImpactResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:impact:output".into()].payload).unwrap();
+            assert_eq!(actual,expected);
+        }
+        if name=="pagerank" {
+            let actual:GraphPageRankResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:analytics:output".into()].payload).unwrap();
+            actual.validate(tenant).unwrap();
+            assert_eq!(actual.projection,saved.projection);
+            assert_eq!(actual.selection,rank_selection);
+            assert_eq!(actual.gds_version,"2026.10.2");
+            assert_eq!(actual.selected_edges,1);
+            assert_eq!(actual.top[0].node,cite_edges[0].to);
+        }
+        if name=="similarity" {
+            let actual:GraphSimilarityResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:analytics:output".into()].payload).unwrap();
+            actual.validate(tenant).unwrap();
+            assert_eq!(actual.projection,saved.projection);
+            assert_eq!(actual.selection,similarity_selection);
+            assert_eq!(actual.gds_version,"2026.10.2");
+            let knowledge:Vec<_>=saved.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Knowledge)
+                .map(|n|n.id.clone()).collect();
+            assert_eq!(knowledge.len(),2);
+            assert!(actual.pairs.iter().any(|pair|pair.source==knowledge[0]
+                && pair.target==knowledge[1] && pair.score==1.0));
+            assert!(actual.pairs.iter().any(|pair|pair.source==knowledge[1]
+                && pair.target==knowledge[0] && pair.score==1.0));
+        }
+        if ["wcc","louvain","leiden"].contains(&name) {
+            let actual:GraphCommunityResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:analytics:output".into()].payload).unwrap();
+            actual.validate(tenant).unwrap();
+            assert_eq!(actual.projection,saved.projection);
+            assert_eq!(actual.gds_version,"2026.10.2");
+            assert_eq!(actual.selected_edges,1);
+            assert_eq!(actual.groups,expected_groups);
+        }
+        let instances:&[&str]=match name {
+            "composed"=>&["project","read","impact"],
+            "saved_projection"|"page_projection"=>&["project"],
+            "saved_links"=>&["links"],
+            "saved_read"=>&["read"],
+            "saved_impact"=>&["impact"],
+            _=>&["analytics"],
+        };
+        {
+            for &instance in instances {
+                let owner=&receipt.owner_results[&instance.into()];
+                let id=owner_child_workflow_id_v2(&owner.dispatch_execution_key);
+                let child=client.get_workflow_handle::<UntypedWorkflow>(id);
+                let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                assert_eq!(scheduled_temporal_activities(&history),
+                    vec!["execute_graph_owner_v1".to_string()]);
+                fs::write(history_path,history).unwrap();
+                let replay=Command::new(bin).arg("--replay-history").arg(history_path).output().unwrap();
+                assert!(replay.status.success(),"graph replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+                assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
+            }
+        }
+        assert!(worker.child.try_wait().unwrap().is_none());
+        eprintln!("CI_NATIVE_GRAPH_OWNER=PASS case={name} exact_history typed_receipt no_direct_data_transfer");
+    }
 }
 
 // DBA-only fixture verifies relational storage, not native schema Start.

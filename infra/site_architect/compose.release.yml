@@ -171,6 +171,16 @@ services:
     environment:
       <<: *context
       ALEGRIA_ENABLE_KNOWLEDGE_VECTOR_OWNER_V1: "true"
+  graph:
+    <<: *owner
+    profiles: [graph]
+    image: alegria-site-architect-graph:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    env_file:
+      - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/graph.env
+        format: raw
+    networks: [temporal-pg, graph-data]
+    environment:
+      <<: *context
   editorial-provider:
     <<: *owner
     profiles: [editorial]
@@ -230,6 +240,9 @@ networks:
   vector-data:
     external: true
     name: ${SITE_ARCHITECT_VECTOR_DATA_NETWORK:?Operator-provisioned Qdrant data network required}
+  graph-data:
+    external: true
+    name: ${SITE_ARCHITECT_GRAPH_DATA_NETWORK:?Operator-provisioned internal Neo4j data network required}
   # Separate provider egress planes; no default shared network or host ports.
   web-egress: {}
   dataforseo-egress: {}

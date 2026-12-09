@@ -411,10 +411,10 @@ PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
     "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider", "-p", "temporal_web_fetch",
-    "-p", "temporal_knowledge_vector", "-p", "temporal_worker", "-p", "gsc_sync",
+    "-p", "temporal_knowledge_vector", "-p", "temporal_graph_owner", "-p", "temporal_worker", "-p", "gsc_sync",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider", "--bin", "temporal_web_fetch",
-    "--bin", "temporal_knowledge_vector", "--bin", "temporal_worker", "--bin", "gsc_sync",
+    "--bin", "temporal_knowledge_vector", "--bin", "temporal_graph_owner", "--bin", "temporal_worker", "--bin", "gsc_sync",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -525,6 +525,7 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     "INTEGRATION_ACQUISITION_PURE_OWNER_BIN": "temporal_acquisition_pure",
     "INTEGRATION_EDITORIAL_PROVIDER_OWNER_BIN": "temporal_editorial_provider",
     "INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN": "temporal_knowledge_vector",
+    "INTEGRATION_GRAPH_OWNER_BIN": "temporal_graph_owner",
     "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
     # Publishing runs its own task queue and exports its native catalog
     # from the existing worker binary; the scoped runner must stage it too.
@@ -1342,6 +1343,7 @@ SUITE_OWNERS = {
             "app/rust/services/gsc_sync/",
             "app/rust/crates/google_contracts/",
             "app/rust/services/temporal_knowledge_vector/",
+            "app/rust/services/temporal_graph_owner/",
             "app/rust/crates/knowledge_vector_core/",
             "app/rust/crates/media_asset_store/",
             "app/rust/crates/media_asset_contracts/",
@@ -1360,7 +1362,7 @@ SUITE_OWNERS = {
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
             "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts", "web_https_transport",
             "gsc_sync", "google_contracts",
-            "temporal_knowledge_vector", "knowledge_vector_core", "media_asset_store", "media_asset_contracts", "voyage_api",
+            "temporal_knowledge_vector", "temporal_graph_owner", "knowledge_vector_core", "media_asset_store", "media_asset_contracts", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.

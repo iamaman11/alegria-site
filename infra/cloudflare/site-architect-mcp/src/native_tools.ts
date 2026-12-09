@@ -33,7 +33,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async () => invoke("list_operations", newReadId(), {}));
 
   server.registerTool("site_architect_get_operation", {
-    description: "Read the exact installed operation contract, pinned Input/Output/Failure descriptors, native input shape, byte budgets and structural port compatibility. No execution or owner runtime attestation.",
+    description: "Inspect one operation to learn its purpose, exact installed input/output ports, typed schemas and limits. Use the returned business types, not provider IDs or database commands. Inspection is read-only and does not attest execution readiness.",
     inputSchema: nativePayloadSchemas.get_operation, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ operation }) => invoke("get_operation", newReadId(), { operation }));
@@ -49,13 +49,13 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     mode === undefined ? { steps } : { steps, mode }));
 
   server.registerTool("site_architect_execute", {
-    description: "Asynchronously start one installed operation through Temporal. Use get_operation for the native input shape and byte budgets; multiple inputs are keyed by port name. Pure operations need no policy call; migrated effects use installed policy. Returns a stable request UUID and Start outcome. Reconcile uncertain outcomes with get_run; do not retry Start blindly.",
+    description: "Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; multiple inputs are keyed by port name. Installed policy is automatic for supported effects. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",
     inputSchema: nativePayloadSchemas.execute.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
   }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));
 
   server.registerTool("site_architect_execute_dag", {
-    description: "Asynchronously start a strict 1-64-node Temporal DAG with typed Produced port links, returning an immutable request UUID. Installed policy is applied automatically for supported effects; no manual approval or grant. Owner-specific port availability is described by the installed contracts.",
+    description: "Compose 1-64 independent operations through Temporal. Bind outputs to compatible input ports using {kind:'produced',step,port}; provide only business inputs as literals. Do not copy intermediate artifacts into the chat or implement owner-to-owner calls. For graph analysis, prepare the required site/topic/knowledge/page inventory, materialize it, and bind its revision to the chosen analysis in one DAG when needed; reuse an exact existing revision for independent analysis. This is an example, not a mandatory recipe. Installed policy is automatic for supported effects. Use get_run with the stable request UUID.",
     inputSchema: nativePayloadSchemas.execute_dag.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
   }, async ({ request_id, steps }) => invoke("execute_dag", request_id, { steps }));

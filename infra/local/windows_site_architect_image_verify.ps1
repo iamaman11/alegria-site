@@ -30,7 +30,7 @@ function Read-SiteArchitect-Verified-ImageArchive {
     }
 
     $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
-    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'editorial-provider', 'google', 'access-approver')
+    $owners = @('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'graph', 'editorial-provider', 'google', 'access-approver')
     $revisionNumeric = $manifest.schema_revision -is [int] -or $manifest.schema_revision -is [long]
     if (-not $revisionNumeric -or $manifest.schema_revision -ne 3 -or
         $manifest.source_sha -cne $ExpectedSha -or $manifest.images -isnot [array] -or

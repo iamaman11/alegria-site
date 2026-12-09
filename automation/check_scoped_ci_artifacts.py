@@ -87,6 +87,24 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_worker",
         )
 
+    def test_graph_owner_has_independent_exact_source_artifact(self) -> None:
+        plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
+        self.assertIn("graph_owner", plan["runtime"])
+        self.assertEqual(KINDS["graph_owner"], ("temporal_graph_owner",))
+        self.assertEqual(RUNTIME_KIND_BY_BINARY["temporal_graph_owner"], "graph_owner")
+        self.assertEqual(EFFECT_KIND_PACKAGES["graph_owner"], "temporal_graph_owner")
+        self.assertEqual(
+            SUITE_OWNERS["pg_effect_v3"]["runtime_binaries"]["INTEGRATION_GRAPH_OWNER_BIN"],
+            "temporal_graph_owner",
+        )
+        self.assertEqual(RUNTIME_COMMANDS["graph_owner"], (
+            "cargo", "build", "--locked", "-p", "temporal_graph_owner",
+            "--bin", "temporal_graph_owner",
+        ))
+        self.assertNotIn("graph_owner", planned_artifacts_for_report(
+            report_for("semantic_pure_native_v2")
+        )["runtime"])
+
     def test_six_owner_canary_builds_one_harness_and_dedupes_pure_owners(self) -> None:
         plan = planned_artifacts_for_report(report_for(
             "acquisition_native_v2", "one_step_grant_native_v1", "semantic_pure_native_v2",

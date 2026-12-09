@@ -1,7 +1,7 @@
 # siteArchitect native owner images — GitHub-only release
 
 The canonical source is `iamaman11/alegria-site`. Windows is an **installer**,
-not a Docker or Rust build host. These fourteen native images are independent
+not a Docker or Rust build host. These fifteen native images are independent
 release images, not an alias for the existing Temporal Worker:
 
 | Owner | Immutable release image |
@@ -17,6 +17,7 @@ release images, not an alias for the existing Temporal Worker:
 | DataForSEO | `alegria-site-architect-dataforseo:<full-source-SHA>` |
 | Web | `alegria-site-architect-web:<full-source-SHA>` |
 | Knowledge Vector | `alegria-site-architect-knowledge-vector:<full-source-SHA>` |
+| Graph / Neo4j | `alegria-site-architect-graph:<full-source-SHA>` |
 | Editorial provider | `alegria-site-architect-editorial-provider:<full-source-SHA>` |
 | Google | `alegria-site-architect-google:<full-source-SHA>` |
 | One-shot access approver | `alegria-site-architect-access-approver:<full-source-SHA>` |
@@ -41,9 +42,9 @@ After the source changes have passed PR CI and merged into `main`:
 
 The installer writes downloads only beneath `B:\Alegria\runtime` in a
 deterministic cache identified by release SHA and GitHub run ID. It checks
-the exact GitHub run and fourteen executable identities, verifies archive checksum
+the exact GitHub run and fifteen executable identities, verifies archive checksum
 and the **exact workflow signer** for three GitHub attestations: the Docker archive,
-the signed schema-v3 manifest binding all fourteen IDs to its digest, and the
+the signed schema-v3 manifest binding all fifteen IDs to its digest, and the
 complete V3 owner catalog (exact versioned product matrix plus internal routes). All three attestations are required
 before any `docker image load`; after import, image IDs, SHA labels,
 entrypoints and the immutable catalog bytes are read back.
@@ -132,6 +133,8 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)`
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,
@@ -998,3 +1001,104 @@ Dense, BM25 and hybrid searches return the same typed `knowledge.source_search_c
 Native `knowledge.source_vectors.discover` accepts one confirmed query target and selected positive/negative pairs from confirmed source-prepared document references in the same model, dimension and scope. Uses Qdrant universal Query API Discover (not legacy Discover endpoint), excludes examples by logical source identity, groups and scope-filters the remaining candidates, preserves signed native scores under a distinct score kind, and emits the same candidate schema for PostgreSQL freshness review. No new provider send. The complete request digest includes selected examples; the target text alone is not the discovery identity. Per-request bounds are 8 pairs, 16 references and 32 candidates. Inputs are currently authored references; independently produced composite input preparation and full physical acceptance remain open.
 
 Native `knowledge.source_vectors.analyze` performs a full similarity matrix on explicitly selected confirmed source-prepared document references (2–32 sections per request), not a random corpus sample. Qdrant Search Matrix is constrained by exact IDs and scope, and every directed pair must be present. Compare scores with exact stored vectors; reject missing, foreign, inconsistent or duplicate pairs. Reuse the same deterministic complete-link grouping algorithm as peer analysis. Return all unordered pairs, exact text-hash equality, same-source versus distinct-source identity, threshold and groups. This is advisory similarity analysis, not a finding of plagiarism, factual contradiction or SEO cannibalization; page/query/intent and Search Console evidence remain necessary for SEO conclusions. No provider send or new storage. Larger corpus analysis needs explicit typed batches and cross-batch coverage, not silent truncation.
+
+The knowledge-history graph producer uses `postgres.graph.knowledge_history.prepare` in the installed topic policy. Its output is a typed historical corpus, not present-day fact eligibility or a grant to read other topics.
+
+### Native graph operation invocation
+
+ChatGPT is the planner and initiator through the single MCP interface. Temporal executes the chosen single operation or typed DAG; no database determines the sequence. `graph.knowledge_history.prepare@1`, `graph.projection.materialize@1` and `graph.neighborhood.read@1` are independently addressable contracts. Materialization accepts a previously receipted whole snapshot or the compatible produced snapshot; neighborhood accepts an already materialized, exact receipted revision or a produced revision and an authored bounded selection. An example combining all three proves typed dataflow, not a mandatory product workflow. Reuse does not require rerunning the producer, but does require scope, receipt, physical revision and applicable freshness checks. Historical identity alone is not evidence that a revision is current. No direct subject-data call between owners, no new orchestration service, no per-step user grant.
+
+The native graph owner currently accepts topic knowledge history only. Before installed acceptance, prove independent and composed execution against real PostgreSQL, Neo4j and Temporal; verify exact History, receipt, repeated materialization, cross-scope and stale/fabricated-artifact rejection. The owner-side ValidateOnly tests prove shape and binding modes, not execution or authority. Release packaging, installed catalog discovery and MCP operation invocation must also be verified. A source build or fixture result is not installed readiness.
+
+### Graph release activation
+
+The existing main-only release packages the independent `graph` image and exports its native V3 contracts into the same signed catalog, with the same exact source SHA. The Windows importer validates all fifteen image identities; it does not start workflows. The release Compose profile `graph` joins only the existing Temporal/PostgreSQL network and an operator-provisioned internal Neo4j network (`SITE_ARCHITECT_GRAPH_DATA_NETWORK`). There is no new egress, orchestrator, public port or database. Keep `graph.env` in the protected operator configuration directory, never in Git: `GRAPH_OWNER_DATABASE_URL` (only graph admission functions), `GRAPH_HISTORY_DATABASE_URL` (separate existing History writer), `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`. Apply canonical migrations and verify separate tenant-bound roles before activation. Exact-version graph capability/schema checks and the signed catalog are required at worker startup. Packaging and Compose resolution do not establish installed operation readiness.
+
+`graph.pagerank.analyze@1` is a native independently addressable graph
+operation with exact `graph.revision` and `graph.pagerank_selection` ports.
+Use a one-node typed recipe for independent execution or a compatible
+Produced revision from the materializer. The graph login needs EXECUTE on
+`pipeline.authorize_graph_pagerank_v1(uuid,text,bytea,text,bytea,bytea)`
+in addition to the two existing graph admission functions. The private
+selected-revision helper is not granted to runtime roles. The same installed
+policy checks the exact `neo4j.graph.pagerank.analyze` effect; no per-call
+approval is introduced. Physical execution and catalog acceptance remain open.
+
+`graph.communities.analyze@1` uses the same graph revision and selected-revision
+admission. It accepts a typed choice of WCC, Louvain, or Leiden (explicit seed),
+relation types and evidence selection, and returns a complete canonical partition,
+including isolated nodes. No raw Cypher or GDS internal ID is a caller parameter.
+The graph login requires EXECUTE on
+`pipeline.authorize_graph_communities_v1(uuid,text,bytea,text,bytea,bytea)`;
+its History login must not have that authority. Installed topic policy must include
+`neo4j.graph.communities.analyze`. Both G03 and G04 use the same verified temporary
+projection lifecycle. No result is represented as complete if the typed transport
+budget is exceeded. Physical acceptance and production sizing remain open.
+
+`graph.similarity.analyze@1` accepts the same exact graph revision and a typed
+selection of Jaccard, Overlap or Cosine, outgoing relationship types, evidence,
+minimum degree, cutoff and native top-K/top-N. Results are ordered directed pairs,
+not an exhaustive matrix or semantic document similarity. The graph login needs
+EXECUTE on `pipeline.authorize_graph_similarity_v1(uuid,text,bytea,text,bytea,bytea)`;
+its History login must not have it. Installed topic policy must permit the
+`neo4j.graph.similarity.analyze` effect. No new queue or caller approval.
+
+`graph.impact.analyze@1` uses the same revision port and an explicit changed
+business identity plus hop/node/edge bounds. It follows all incoming dependency
+kinds, returns confirmed and possible shortest paths separately, and includes
+the exact evidence snapshot whose edge ordinals explain every path. A bounded
+result is never asserted complete when the dependency closure crosses a boundary.
+This describes the exact revision and corpus, not current site-wide impact.
+The graph login requires EXECUTE on
+`pipeline.authorize_graph_impact_v1(uuid,text,bytea,text,bytea,bytea)` and the
+installed topic policy must permit `neo4j.graph.impact.analyze`. No new user grant.
+
+G07 structural evidence is implemented at the graph contract/adapter layer,
+not yet declared in the installed operation catalog. Reuse the existing
+planning.links.recommend operation for editorial plans; do not treat graph
+evidence as a confirmed link or publishable recommendation. Before exposing
+G07, provide a receipted authoritative SiteRevision with actual links and
+exact eligible page revision identities. Separately prove G02-produced
+snapshot consumption in G06, rather than only its revision-based
+convenience route.
+
+`graph.page_inventory.prepare@1` extends the existing PostgreSQL graph
+source and immutable receipt, with a separate TopicPageInventory corpus.
+It reads all planning/CMS pages in the owned topic, current revision
+identity, query-group and blueprint identities, navigation hierarchy, and
+in-topic planned links. Planned links and blueprint assignments remain
+candidate evidence. No current-public-link claim or whole-site claim is
+made. The same materializer accepts either exact producer by corpus and
+History; no new queue or storage is introduced. The schema reader needs
+EXECUTE on `pipeline.prepare_page_inventory_graph_v1(uuid,text,bytea,bytea,text)`
+and the installed topic policy must include `postgres.graph.page_inventory.prepare`.
+Physical verification, actual rendered links and cross-topic site assembly
+remain open.
+
+G06 final contract (unreleased stage 4): `graph.impact.analyze@1` consumes
+`snapshot:graph.snapshot@1` (G02 output) and `selection:graph.impact_selection@1`.
+A Produced snapshot is tied to `graph.neighborhood.read@1` by actual
+Temporal History and exact SQL admission; no second graph traversal.
+A saved External snapshot is independently compared with the immutable
+physical neighborhood before returning the same evidence and completeness.
+This supersedes the earlier revision-based convenience contract, not the
+native traversal helper. No extra operation or owner is introduced.
+
+G07 is now `graph.links.discover@1`, using the native graph owner and
+existing selected-revision admission, with a saved or produced revision and
+explicit eligible page revisions. TopicPageInventory is supported without
+claiming full-site coverage. It returns shared confirmed neighbors and
+excludes observed actual and planned links by page identity; the result
+explicitly states `link_absence_verified: false`. Editorial approval and
+planning persistence remain with L03, not the graph owner. Install only
+`pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)` for the
+graph principal and `neo4j.graph.links.discover` in the relevant policy.
+
+The graph executable also exposes explicit operator bootstrap
+`--install-schema` using the existing canonical Neo4j constraint installer
+and exact capability check. Normal worker startup still verifies rather
+than creates constraints. The PG/Temporal CI fixture runs the independently
+built and source-authenticated graph binary against disposable Neo4j,
+without linking a graph driver into the PG harness. The fixture exercises
+saved projection/read/impact and a four-operation composition with actual
+History replay. This is CI acceptance, not proof of installed readiness.

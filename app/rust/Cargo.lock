@@ -1695,6 +1695,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "neo4rs",
+ "projection_contracts",
  "tokio",
 ]
 
@@ -2366,6 +2367,7 @@ dependencies = [
  "operation_protocol",
  "planning_contracts",
  "postgres_store",
+ "projection_contracts",
  "serde_json",
  "serial_test",
  "source_html",
@@ -3792,6 +3794,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "contracts",
+ "futures-util",
  "operation_protocol",
  "planning_contracts",
  "planning_domain",
@@ -3799,6 +3802,7 @@ dependencies = [
  "projection_contracts",
  "prost",
  "runtime_models",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "source_html",
@@ -3910,11 +3914,14 @@ dependencies = [
 name = "projection_contracts"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "contracts",
  "operation_protocol",
  "primitives",
  "prost",
+ "schemars 1.2.3",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -5607,6 +5614,31 @@ dependencies = [
  "temporalio-client",
  "temporalio-common",
  "url",
+]
+
+[[package]]
+name = "temporal_graph_owner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "graph_neo4j",
+ "operation_protocol",
+ "projection_contracts",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "temporal_owner_history",
+ "temporalio-client",
+ "temporalio-common",
+ "temporalio-macros",
+ "temporalio-sdk",
+ "temporalio-workflow",
+ "tokio",
+ "trusted_owner_catalog",
+ "url",
+ "uuid",
 ]
 
 [[package]]

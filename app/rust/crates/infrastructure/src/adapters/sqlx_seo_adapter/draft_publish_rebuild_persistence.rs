@@ -1,3 +1,94 @@
+/// Pin only exact section bindings selected by the assembly plan. Never
+/// resolve a historical template reference against today's mutable catalog.
+fn assembled_section_template_bindings(
+    output: &DraftAssembleOutputPayload,
+) -> Result<Vec<Value>, DomainError> {
+    let (Some(draft), Some(brief), Some(plan)) = (
+        &output.draft,
+        &output.editorial_brief,
+        &output.content_block_plan,
+    ) else {
+        return Ok(Vec::new());
+    };
+    if brief.page_node_key != draft.page_node_key
+        || brief.page_brief_key != draft.page_brief_key
+        || plan.page_node_key != draft.page_node_key
+        || plan.page_brief_key != draft.page_brief_key
+    {
+        return Err(validation_failure("section template provenance scope differs"));
+    }
+    let mut selected = BTreeMap::new();
+    for item in &plan.items {
+        if item.template_key.is_empty() {
+            continue;
+        }
+        let mut matches = brief.section_templates.iter().filter(|binding| {
+            binding.template_key == item.template_key && binding.section_role == item.section_role
+        });
+        let Some(binding) = matches.next() else {
+            // An unbound plan key is not proof of a template revision.
+            continue;
+        };
+        if matches.next().is_some() || binding.template_version == 0 {
+            return Err(validation_failure("ambiguous section template provenance"));
+        }
+        // Heading and required are per-page choices, not template content.
+        let mut definition = binding.clone();
+        definition.heading.clear();
+        definition.required = false;
+        let hash = operation_protocol::owner_content_hash(&definition.encode_to_vec());
+        selected.insert(
+            (binding.template_key.clone(), binding.template_version, hash.clone()),
+            json!({
+                "template_key": binding.template_key,
+                "template_version": binding.template_version,
+                "content_hash": hash,
+            }),
+        );
+    }
+    Ok(selected.into_values().collect())
+}
+
+/// Preserve the actual support payload supplied to the editor, not a later
+/// lookup of the mutable rule catalog. Unresolved references remain references.
+fn assembled_support_evidence(
+    output: &DraftAssembleOutputPayload,
+) -> Result<Vec<Value>, DomainError> {
+    let (Some(draft), Some(brief)) = (&output.draft, &output.editorial_brief) else {
+        return Ok(Vec::new());
+    };
+    if brief.page_node_key != draft.page_node_key
+        || brief.page_brief_key != draft.page_brief_key
+        || brief.truth_snapshot_ref != draft.truth_snapshot_ref
+    {
+        return Err(validation_failure("support evidence scope differs"));
+    }
+    let used: BTreeSet<_> = draft
+        .claim_ledger
+        .iter()
+        .flat_map(|claim| claim.support_refs.iter())
+        .filter(|reference| !reference.trim().is_empty())
+        .collect();
+    let mut selected = BTreeMap::new();
+    for support in &brief.verified_support {
+        if !used.contains(&support.support_ref) {
+            continue;
+        }
+        let hash = operation_protocol::owner_content_hash(&support.encode_to_vec());
+        let value = json!({
+            "support_ref": support.support_ref,
+            "content_hash": hash,
+            "support": support,
+        });
+        if let Some(previous) = selected.insert(support.support_ref.clone(), value.clone()) {
+            if previous != value {
+                return Err(validation_failure("conflicting editorial support evidence"));
+            }
+        }
+    }
+    Ok(selected.into_values().collect())
+}
+
 pub async fn persist_draft_assemble_output(
     pool: &PgPool,
     run_id: &str,
@@ -67,6 +158,27 @@ pub async fn persist_draft_assemble_output(
 
     if let Some(draft) = output.draft.as_ref() {
         non_empty(&draft.page_draft_key, "page_draft_key")?;
+        let mut traceability_manifest = json!({
+            "traceability_entries": draft.traceability_entries.clone(),
+            "claim_ledger": draft.claim_ledger.clone(),
+            "content_blocks": draft.content_blocks.clone(),
+            "faq_json": draft.faq_json.clone(),
+            "schema_markup_json": draft.schema_markup_json.clone(),
+            "llm_provider_key": draft.llm_provider_key.clone(),
+            "llm_model_key": draft.llm_model_key.clone(),
+            "generation_request_key": draft.generation_request_key.clone(),
+            "editorial_locale": draft.editorial_locale.clone(),
+            "seo_title": output.page_brief.as_ref().map(|brief| brief.title.as_str()),
+            "seo_meta_description": output.page_brief.as_ref().map(|brief| brief.meta_description.as_str()),
+        });
+        let section_templates = assembled_section_template_bindings(output)?;
+        if !section_templates.is_empty() {
+            traceability_manifest["section_template_bindings"] = json!(section_templates);
+        }
+        let support_evidence = assembled_support_evidence(output)?;
+        if !support_evidence.is_empty() {
+            traceability_manifest["support_evidence"] = json!(support_evidence);
+        }
         let draft_write = sqlx::query(
             r#"
             INSERT INTO site.page_drafts
@@ -89,19 +201,7 @@ pub async fn persist_draft_assemble_output(
         .bind(&draft.page_brief_key)
         .bind(draft.draft_revision as i32)
         .bind(&draft.body_markdown)
-        .bind(Json(json!({
-            "traceability_entries": draft.traceability_entries.clone(),
-            "claim_ledger": draft.claim_ledger.clone(),
-            "content_blocks": draft.content_blocks.clone(),
-            "faq_json": draft.faq_json.clone(),
-            "schema_markup_json": draft.schema_markup_json.clone(),
-            "llm_provider_key": draft.llm_provider_key.clone(),
-            "llm_model_key": draft.llm_model_key.clone(),
-            "generation_request_key": draft.generation_request_key.clone(),
-            "editorial_locale": draft.editorial_locale.clone(),
-            "seo_title": output.page_brief.as_ref().map(|brief| brief.title.as_str()),
-            "seo_meta_description": output.page_brief.as_ref().map(|brief| brief.meta_description.as_str()),
-        })))
+        .bind(Json(traceability_manifest))
         .bind(&draft.qa_verdict)
         .bind(Json(json!([])))
         .bind(&draft.truth_snapshot_ref)
@@ -305,19 +405,38 @@ pub async fn persist_draft_assemble_output(
     Ok(())
 }
 
+fn normalized_assembly_for_persistence(
+    input: &DraftNormalizeInputPayload,
+    output: &DraftNormalizeOutputPayload,
+) -> DraftAssembleOutputPayload {
+    // The normalization input contains the actual support and template
+    // payloads. Do not lose that evidence when adapting to persistence.
+    let editorial_brief = output.draft.as_ref().map(|draft| {
+        contracts::generated::alegria::temporal::v1::EditorialBrief {
+            page_node_key: draft.page_node_key.clone(),
+            page_brief_key: draft.page_brief_key.clone(),
+            truth_snapshot_ref: draft.truth_snapshot_ref.clone(),
+            verified_support: input.verified_support.clone(),
+            section_templates: input.section_templates.clone(),
+            ..Default::default()
+        }
+    });
+    DraftAssembleOutputPayload {
+        page_brief: output.page_brief.clone(),
+        draft: output.draft.clone(),
+        editorial_brief,
+        llm_request: None,
+        content_block_plan: output.content_block_plan.clone(),
+    }
+}
+
 pub async fn persist_draft_normalize_output(
     pool: &PgPool,
     input: &DraftNormalizeInputPayload,
     output: &DraftNormalizeOutputPayload,
 ) -> Result<(), DomainError> {
     upsert_runtime_blob(pool, &input.run_id, "draft_normalize_output", output).await?;
-    let output_as_assemble = DraftAssembleOutputPayload {
-        page_brief: output.page_brief.clone(),
-        draft: output.draft.clone(),
-        editorial_brief: None,
-        llm_request: None,
-        content_block_plan: output.content_block_plan.clone(),
-    };
+    let output_as_assemble = normalized_assembly_for_persistence(input, output);
     persist_draft_assemble_output(pool, &input.run_id, &output_as_assemble).await
 }
 
@@ -678,6 +797,125 @@ mod tests {
     use seo_domain::applicability::{
         decide_support_resolution, ApplicabilityRuleCandidate, SupportResolutionDecision,
     };
+
+    #[test]
+    fn exact_selected_template_binding_is_pinned_not_the_current_catalog() {
+        use contracts::generated::alegria::temporal::v1::{
+            ContentBlockPlanItemState, ContentBlockPlanState, DraftAssembleOutputPayload,
+            DraftState, EditorialBrief, SectionTemplateBinding,
+        };
+        let mut output = DraftAssembleOutputPayload {
+            draft: Some(DraftState {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                ..Default::default()
+            }),
+            editorial_brief: Some(EditorialBrief {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                section_templates: vec![
+                    SectionTemplateBinding {
+                        template_key: "guide".into(),
+                        section_role: "overview".into(),
+                        template_version: 3,
+                        template_body: "exact selected text".into(),
+                        ..Default::default()
+                    },
+                    SectionTemplateBinding {
+                        template_key: "unused".into(),
+                        section_role: "fees".into(),
+                        template_version: 9,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            content_block_plan: Some(ContentBlockPlanState {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                items: vec![ContentBlockPlanItemState {
+                    template_key: "guide".into(),
+                    section_role: "overview".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let selected = super::assembled_section_template_bindings(&output).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["template_key"], "guide");
+        assert_eq!(selected[0]["template_version"], 3);
+        output.editorial_brief.as_mut().unwrap().section_templates[0].template_body =
+            "changed text".into();
+        let changed = super::assembled_section_template_bindings(&output).unwrap();
+        assert_ne!(selected[0]["content_hash"], changed[0]["content_hash"]);
+        output.content_block_plan.as_mut().unwrap().page_brief_key = "foreign".into();
+        assert!(super::assembled_section_template_bindings(&output).is_err());
+    }
+
+    #[test]
+    fn exact_support_payload_is_pinned_only_when_referenced_by_a_claim() {
+        use contracts::generated::alegria::temporal::v1::{
+            ClaimLedgerEntry, DraftAssembleOutputPayload, DraftState, EditorialBrief,
+            SeoVerifiedFactSupportState,
+        };
+        let mut output = DraftAssembleOutputPayload {
+            draft: Some(DraftState {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                truth_snapshot_ref: "snapshot".into(),
+                claim_ledger: vec![ClaimLedgerEntry {
+                    support_refs: vec!["rule".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            editorial_brief: Some(EditorialBrief {
+                page_node_key: "page".into(),
+                page_brief_key: "brief".into(),
+                truth_snapshot_ref: "snapshot".into(),
+                verified_support: vec![
+                    SeoVerifiedFactSupportState {
+                        support_ref: "rule".into(),
+                        fragment_text: "original evidence".into(),
+                        source_url: "https://example.test/source".into(),
+                        ..Default::default()
+                    },
+                    SeoVerifiedFactSupportState {
+                        support_ref: "unused".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let evidence = super::assembled_support_evidence(&output).unwrap();
+        let input = contracts::generated::alegria::temporal::v1::DraftNormalizeInputPayload {
+            verified_support: output.editorial_brief.as_ref().unwrap().verified_support.clone(),
+            ..Default::default()
+        };
+        let normalized =
+            contracts::generated::alegria::temporal::v1::DraftNormalizeOutputPayload {
+                draft: output.draft.clone(),
+                ..Default::default()
+            };
+        let adapted = super::normalized_assembly_for_persistence(&input, &normalized);
+        assert_eq!(super::assembled_support_evidence(&adapted).unwrap(), evidence);
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0]["support_ref"], "rule");
+        assert_eq!(evidence[0]["support"]["fragment_text"], "original evidence");
+        output.editorial_brief.as_mut().unwrap().verified_support[0].fragment_text =
+            "replacement evidence".into();
+        let changed = super::assembled_support_evidence(&output).unwrap();
+        assert_ne!(evidence[0]["content_hash"], changed[0]["content_hash"]);
+        let brief = output.editorial_brief.as_mut().unwrap();
+        let mut conflict = brief.verified_support[0].clone();
+        conflict.fragment_text = "conflicting evidence".into();
+        brief.verified_support.push(conflict);
+        assert!(super::assembled_support_evidence(&output).is_err());
+    }
 
     fn candidate() -> ApplicabilityRuleCandidate {
         ApplicabilityRuleCandidate {

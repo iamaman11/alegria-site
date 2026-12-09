@@ -802,6 +802,90 @@
       "operations": [
         "knowledge.source_vectors.index@1"
       ]
+    },
+    {
+      "id": "KN-GRAPH-01",
+      "decision": "KEEP",
+      "operations": [
+        "graph.knowledge_history.prepare@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-02",
+      "decision": "KEEP",
+      "operations": [
+        "graph.projection.materialize@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-03",
+      "decision": "KEEP",
+      "operations": [
+        "graph.neighborhood.read@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-04",
+      "decision": "KEEP",
+      "operations": [
+        "graph.pagerank.analyze@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-05",
+      "decision": "KEEP",
+      "operations": [
+        "graph.communities.analyze@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-06",
+      "decision": "KEEP",
+      "operations": [
+        "graph.similarity.analyze@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-07",
+      "decision": "KEEP",
+      "operations": [
+        "graph.impact.analyze@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-08",
+      "decision": "KEEP",
+      "operations": [
+        "graph.page_inventory.prepare@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-09",
+      "decision": "KEEP",
+      "operations": [
+        "graph.links.discover@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-10",
+      "decision": "KEEP",
+      "operations": [
+        "graph.topic.prepare@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-11",
+      "decision": "KEEP",
+      "operations": [
+        "graph.site.prepare@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-12",
+      "decision": "KEEP",
+      "operations": [
+        "graph.revisions.compare@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -922,7 +1006,19 @@
     "evidence.sources.review_search@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.source_vectors.discover@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.source_vectors.analyze@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
-    "knowledge.semantic_analysis.read@1": "app/rust/crates/truth_domain/src/vector_similarity.rs"
+    "knowledge.semantic_analysis.read@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
+    "graph.knowledge_history.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.projection.materialize@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.neighborhood.read@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.pagerank.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.communities.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.similarity.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.impact.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.page_inventory.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.links.discover@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.topic.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.site.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.revisions.compare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
