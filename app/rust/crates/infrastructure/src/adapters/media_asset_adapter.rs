@@ -547,10 +547,12 @@ mod tests {
         *changed.last_mut().unwrap() ^= 1;
         fs::write(&target, changed).unwrap();
         assert!(read_manifest_bytes(&root, "tenant", "context", &manifest, PNG.len()).is_err());
-        assert!(super::super::voyage_api_adapter::prepare_materialized_media(
-            &root, "tenant", "context", &manifest,
-        )
-        .is_err());
+        assert!(
+            super::super::voyage_api_adapter::prepare_materialized_media(
+                &root, "tenant", "context", &manifest,
+            )
+            .is_err()
+        );
         fs::write(&target, b"tampered").unwrap();
         assert!(materialize(&root, "tenant", "context", &source).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"tampered");
@@ -603,14 +605,20 @@ mod tests {
             prepared.request_sha256(),
             request.request_digest("tenant").unwrap()
         );
-        assert_eq!(prepared.input_type(), Some(voyage_api::VoyageInputType::Document));
+        assert_eq!(
+            prepared.input_type(),
+            Some(voyage_api::VoyageInputType::Document)
+        );
         let parts = prepared.parts();
         assert_eq!(parts.len(), 1);
-        assert!(matches!(parts[0].as_slice(), [
-            MultimodalPart::Text { text: "oak table" },
-            MultimodalPart::ImageBase64 { .. },
-            MultimodalPart::Text { text: "solid wood" }
-        ]));
+        assert!(matches!(
+            parts[0].as_slice(),
+            [
+                MultimodalPart::Text { text: "oak table" },
+                MultimodalPart::ImageBase64 { .. },
+                MultimodalPart::Text { text: "solid wood" }
+            ]
+        ));
         let mut foreign = request.clone();
         foreign.scope.topic_key = "foreign".into();
         assert!(prepare_multimodal_batch(&root, "tenant", &foreign).is_err());

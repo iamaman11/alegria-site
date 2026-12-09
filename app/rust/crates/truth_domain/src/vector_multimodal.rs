@@ -359,9 +359,14 @@ mod tests {
         let mut vector = vec![0.0; 1024];
         vector[0] = 1.0;
         let vectors = vec![vector];
-        let reference =
-            MultimodalReferenceV1::from_result(&request, &"b".repeat(64), &vectors, usage, "tenant")
-                .unwrap();
+        let reference = MultimodalReferenceV1::from_result(
+            &request,
+            &"b".repeat(64),
+            &vectors,
+            usage,
+            "tenant",
+        )
+        .unwrap();
         reference.verify(&request, &vectors, "tenant").unwrap();
         assert!(reference.point_id(0).is_ok());
         assert!(reference.point_id(1).is_err());
@@ -377,7 +382,9 @@ mod tests {
         assert!(changed.verify(&request, &vectors, "tenant").is_err());
         let mut changed_vectors = vectors;
         changed_vectors[0][0] = 0.5;
-        assert!(reference.verify(&request, &changed_vectors, "tenant").is_err());
+        assert!(reference
+            .verify(&request, &changed_vectors, "tenant")
+            .is_err());
     }
 
     #[test]

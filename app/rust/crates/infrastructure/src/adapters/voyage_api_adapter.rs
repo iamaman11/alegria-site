@@ -148,11 +148,13 @@ pub fn prepare_multimodal_batch(
     use truth_domain::vector_embedding_contract::{EmbeddingFailureV1, EmbeddingModeV1};
     use truth_domain::vector_multimodal::{MultimodalContentV1, MultimodalMediaFormatV1};
 
-    let request_sha256 = request.request_digest(tenant).map_err(|error| match error {
-        EmbeddingFailureV1::BudgetExceeded => Failure::InputTooLarge,
-        EmbeddingFailureV1::InvalidScope => Failure::IdentityMismatch,
-        _ => Failure::InvalidInput,
-    })?;
+    let request_sha256 = request
+        .request_digest(tenant)
+        .map_err(|error| match error {
+            EmbeddingFailureV1::BudgetExceeded => Failure::InputTooLarge,
+            EmbeddingFailureV1::InvalidScope => Failure::IdentityMismatch,
+            _ => Failure::InvalidInput,
+        })?;
     let context = TopicContextIdentity::new(&request.scope.site_key, &request.scope.topic_key)
         .map_err(|_| Failure::IdentityMismatch)?;
     let mut items = Vec::with_capacity(request.items.len());
@@ -242,8 +244,20 @@ fn mp4_video_container(bytes: &[u8]) -> bool {
             }
             mp4 = matches!(
                 &payload[..4],
-                b"isom" | b"iso2" | b"iso3" | b"iso4" | b"iso5" | b"iso6" | b"iso7" | b"iso8"
-                    | b"iso9" | b"mp41" | b"mp42" | b"avc1" | b"dash" | b"M4V "
+                b"isom"
+                    | b"iso2"
+                    | b"iso3"
+                    | b"iso4"
+                    | b"iso5"
+                    | b"iso6"
+                    | b"iso7"
+                    | b"iso8"
+                    | b"iso9"
+                    | b"mp41"
+                    | b"mp42"
+                    | b"avc1"
+                    | b"dash"
+                    | b"M4V "
             );
             mp4
         }
