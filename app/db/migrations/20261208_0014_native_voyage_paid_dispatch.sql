@@ -973,4 +973,157 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.confirm_knowledge_multimodal_v1(UUID,TEXT,UUID,TEXT,JSONB,BIGINT) FROM PUBLIC;
 
+
+-- A Qdrant reference is not its own authority. Require the exact immutable
+-- original receipt in the same authenticated topic, never a caller hash
+-- alone or an unsettled paid attempt.
+CREATE FUNCTION pipeline.require_knowledge_multimodal_reference_v1(
+    p_reference JSONB,p_context TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR p_context IS NULL OR jsonb_typeof(p_reference) IS DISTINCT FROM 'object'
+       OR coalesce(octet_length(p_reference::text),0) NOT BETWEEN 1 AND 524288
+       OR p_reference#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR ('topic|'||(p_reference#>>'{scope,site_key}')||'|'||(p_reference#>>'{scope,topic_key}'))
+          IS DISTINCT FROM p_context
+       OR p_reference#>>'{profile,model}' IS DISTINCT FROM 'voyage-multimodal-3.5'
+       OR p_reference#>>'{profile,dimension}' IS DISTINCT FROM '1024'
+       OR coalesce(p_reference->>'origin','') !~ '^[0-9a-f]{64}$'
+       OR NOT EXISTS(
+           SELECT 1 FROM pipeline.knowledge_vector_paid_dispatches_v2 a
+           WHERE a.tenant_id=v_tenant AND a.context_key=p_context
+             AND a.operation_id='knowledge.multimodal.compute'
+             AND a.reused_from_dispatch_key IS NULL AND a.confirmed_at IS NOT NULL
+             AND a.dispatch_key=p_reference->>'origin'
+             AND a.input_sha=p_reference->>'request_sha256'
+             AND a.result_sha=p_reference->>'result_sha256'
+             AND a.reference_manifest=p_reference)
+    THEN RAISE EXCEPTION 'Multimodal confirmed reference missing' USING ERRCODE='AV001'; END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.require_knowledge_multimodal_reference_v1(JSONB,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.authorize_multimodal_read_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_reference BYTEA)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_reference JSONB;v_context TEXT;
+BEGIN
+    IF coalesce(octet_length(p_reference),0) NOT BETWEEN 1 AND 524288
+    THEN RAISE EXCEPTION 'Multimodal read input denied' USING ERRCODE='AV001'; END IF;
+    v_reference:=convert_from(p_reference,'UTF8')::jsonb;
+    v_context:='topic|'||(v_reference#>>'{scope,site_key}')||'|'||(v_reference#>>'{scope,topic_key}');
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_reference,p_instance,v_context,
+        'knowledge.multimodal.read','knowledge_vector',
+        'qdrant.knowledge.multimodal.read','knowledge.multimodal_reference');
+    PERFORM pipeline.require_knowledge_multimodal_reference_v1(v_reference,v_context);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_multimodal_read_v1(UUID,TEXT,BYTEA,TEXT,BYTEA) FROM PUBLIC;
+
+-- One authorized statement selects the confirmed original document corpus.
+-- No caller-supplied receipt list, offset, Qdrant filter or global item cap.
+-- The worker consumes the snapshot in bounded batches; reuse rows and query
+-- vectors never become document candidates. This is the confirmed semantic
+-- corpus, not yet an assertion of current editorial asset membership.
+CREATE FUNCTION pipeline.authorize_multimodal_search_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,
+    p_reference BYTEA,p_policy BYTEA)
+RETURNS SETOF JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_parent JSONB;v_node JSONB;v_query JSONB;v_policy JSONB;
+    v_context TEXT;v_artifact TEXT;v_binding JSONB;v_bytes JSONB;
+    v_tenant TEXT:=pipeline.current_session_tenant_v1();
+BEGIN
+    IF v_tenant IS NULL OR NOT pipeline.knowledge_vector_worker_identity_v1()
+       OR p_run IS NULL OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
+       OR coalesce(octet_length(p_reference),0) NOT BETWEEN 1 AND 524288
+       OR coalesce(octet_length(p_policy),0) NOT BETWEEN 1 AND 4096
+    THEN RAISE EXCEPTION 'Multimodal search identity denied' USING ERRCODE='AV001'; END IF;
+    v_parent:=convert_from(p_parent,'UTF8')::jsonb;
+    v_query:=convert_from(p_reference,'UTF8')::jsonb;
+    v_policy:=convert_from(p_policy,'UTF8')::jsonb;
+    v_context:='topic|'||(v_query#>>'{scope,site_key}')||'|'||(v_query#>>'{scope,topic_key}');
+    IF v_query#>>'{profile,mode}' IS DISTINCT FROM 'query'
+       OR jsonb_typeof(v_query->'items') IS DISTINCT FROM 'array'
+       OR jsonb_array_length(v_query->'items')<>1
+       OR jsonb_typeof(v_policy) IS DISTINCT FROM 'object'
+       OR (v_policy-ARRAY['selection','limit']::text[])<>'{}'::jsonb
+       OR coalesce(v_policy->>'selection','') NOT IN ('any','image','video','text')
+       OR jsonb_typeof(v_policy->'limit') IS DISTINCT FROM 'number'
+       OR coalesce(v_policy->>'limit','') !~ '^([1-9]|[12][0-9]|3[012])$'
+       OR v_parent->>'schema_revision' IS DISTINCT FROM '6'
+       OR v_parent#>>'{plan,scope,tenant_id}' IS DISTINCT FROM v_tenant
+       OR v_parent#>>'{plan,scope,run_id}' IS DISTINCT FROM p_run::text
+       OR jsonb_typeof(v_parent#>'{plan,nodes}') IS DISTINCT FROM 'array'
+       OR (SELECT count(*) FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+           WHERE n->>'instance'=p_instance)<>1
+    THEN RAISE EXCEPTION 'Multimodal search profile or parent denied' USING ERRCODE='AV001'; END IF;
+    SELECT n INTO v_node FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
+        WHERE n->>'instance'=p_instance;
+    IF v_node->'operation' IS DISTINCT FROM '{"id":"knowledge.multimodal.search","revision":1}'::jsonb
+       OR v_node->'permitted_effects' IS DISTINCT FROM '["qdrant.knowledge.multimodal.search"]'::jsonb
+       OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'knowledge_vector'
+       OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
+       OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
+       OR (v_node->'inputs'-'query'-'policy') IS DISTINCT FROM '{}'::jsonb
+    THEN RAISE EXCEPTION 'Multimodal search exact node denied' USING ERRCODE='AV001'; END IF;
+    v_artifact:=v_node#>>'{inputs,policy,artifact}';
+    SELECT jsonb_agg(get_byte(p_policy,idx) ORDER BY idx) INTO v_bytes
+        FROM generate_series(0,octet_length(p_policy)-1) AS bytes(idx);
+    IF v_artifact IS NULL
+       OR v_node#>'{inputs,policy}' IS DISTINCT FROM jsonb_build_object('source','external','artifact',v_artifact)
+       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM
+          '{"id":"knowledge.multimodal_search_policy","revision":1}'::jsonb
+       OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
+       OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_bytes
+    THEN RAISE EXCEPTION 'Multimodal search policy binding denied' USING ERRCODE='AV001'; END IF;
+    v_binding:=v_node#>'{inputs,query}';v_artifact:=v_binding->>'artifact';
+    IF v_binding->>'source'='external' THEN
+        SELECT jsonb_agg(get_byte(p_reference,idx) ORDER BY idx) INTO v_bytes
+            FROM generate_series(0,octet_length(p_reference)-1) AS bytes(idx);
+        IF v_artifact IS NULL
+           OR v_binding IS DISTINCT FROM jsonb_build_object('source','external','artifact',v_artifact)
+           OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM
+              '{"id":"knowledge.multimodal_reference","revision":1}'::jsonb
+           OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
+           OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_bytes
+        THEN RAISE EXCEPTION 'Multimodal search external query binding denied' USING ERRCODE='AV001'; END IF;
+    ELSIF v_binding->>'source'='produced' THEN
+        IF has_function_privilege(session_user,'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)','EXECUTE')
+           OR NOT EXISTS(SELECT 1 FROM pipeline.site_architect_produced_inputs_v1 a
+               WHERE a.run_id=p_run AND a.instance=p_instance AND a.port='query'
+                 AND a.tenant_id=v_tenant AND a.context_key=v_context AND a.parent_run=p_parent_run
+                 AND a.parent_sha256=encode(public.digest(p_parent,'sha256'),'hex')
+                 AND a.schema_id='knowledge.multimodal_reference' AND a.schema_revision=1
+                 AND a.input_sha256=encode(public.digest(p_reference,'sha256'),'hex')
+                 AND a.recorded_by<>session_user
+                 AND v_binding=jsonb_build_object('source','produced',
+                     'producer',a.producer_evidence->>'producer','port',a.producer_evidence->>'port',
+                     'artifact',a.producer_evidence->>'artifact_id'))
+        THEN RAISE EXCEPTION 'Multimodal search produced query evidence denied' USING ERRCODE='AV001'; END IF;
+    ELSE RAISE EXCEPTION 'Multimodal search query binding denied' USING ERRCODE='AV001';
+    END IF;
+    PERFORM pipeline.require_site_architect_policy_start_v1(
+        p_run,p_parent_run,p_parent,v_context,'qdrant.knowledge.multimodal.search');
+    PERFORM pipeline.require_knowledge_multimodal_reference_v1(v_query,v_context);
+    RETURN QUERY SELECT a.reference_manifest
+        FROM pipeline.knowledge_vector_paid_dispatches_v2 a
+        WHERE a.tenant_id=v_tenant AND a.context_key=v_context
+          AND a.operation_id='knowledge.multimodal.compute'
+          AND a.reused_from_dispatch_key IS NULL AND a.confirmed_at IS NOT NULL
+          AND a.reference_manifest->'scope'=v_query->'scope'
+          AND a.reference_manifest#>>'{profile,mode}'='document'
+          AND a.reference_manifest#>>'{profile,model}'=v_query#>>'{profile,model}'
+          AND a.reference_manifest#>>'{profile,dimension}'=v_query#>>'{profile,dimension}'
+        ORDER BY a.dispatch_key;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_multimodal_search_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
+
 COMMIT;
