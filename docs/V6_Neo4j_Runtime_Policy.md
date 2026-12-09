@@ -169,5 +169,8 @@ server-side cancellation guarantee. Temporary projections are dropped by
 exact name; crash/timeout orphan reconciliation and production memory/time
 measurements remain required before installed acceptance.
 Native provider tests exercise isolation, relationship filtering, ranking,
-result bounds, memory estimate and damaged revision rejection. No separate
-operation is declared in the machine matrix until native routing is added.
+result bounds, memory estimate and damaged revision rejection. The native
+owner declares graph.pagerank.analyze with separate revision and selection
+ports and a typed PageRank result. Its exact policy admission reuses the
+private selected-revision helper with G02; the operation-specific SQL wrappers
+bind the permitted effect and selection schema. Physical acceptance remains open.

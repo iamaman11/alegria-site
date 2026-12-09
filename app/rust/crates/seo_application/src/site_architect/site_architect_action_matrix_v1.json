@@ -823,6 +823,13 @@
       "operations": [
         "graph.neighborhood.read@1"
       ]
+    },
+    {
+      "id": "KN-GRAPH-04",
+      "decision": "KEEP",
+      "operations": [
+        "graph.pagerank.analyze@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -946,7 +953,8 @@
     "knowledge.semantic_analysis.read@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
     "graph.knowledge_history.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
     "graph.projection.materialize@1": "app/rust/crates/projection_contracts/src/graph.rs",
-    "graph.neighborhood.read@1": "app/rust/crates/projection_contracts/src/graph.rs"
+    "graph.neighborhood.read@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.pagerank.analyze@1": "app/rust/crates/projection_contracts/src/graph.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

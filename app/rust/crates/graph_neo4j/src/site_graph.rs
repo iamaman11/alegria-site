@@ -6,10 +6,10 @@ use anyhow::{ensure, Context, Result};
 use neo4rs::{query, Graph, Row};
 use projection_contracts::graph::{
     GraphBodyDigestV1, GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1,
-    GraphPageRankNodeV1, GraphPageRankQueryV1, GraphPageRankResultV1,
-    GRAPH_ANALYTICS_MEMORY_BYTES,
     GraphFailureV1, GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1,
-    GraphOriginV1, GraphRelationV1, GraphRevisionV1, GraphSnapshotV1, GRAPH_ARTIFACT_BYTES,
+    GraphOriginV1, GraphPageRankNodeV1, GraphPageRankQueryV1, GraphPageRankResultV1,
+    GraphRelationV1, GraphRevisionV1, GraphSnapshotV1, GRAPH_ANALYTICS_MEMORY_BYTES,
+    GRAPH_ARTIFACT_BYTES,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
@@ -629,9 +629,7 @@ pub async fn page_rank(
     // A failed cleanup is visible, never reported as a successful operation.
     let cleanup = tokio::time::timeout(
         Duration::from_secs(15),
-        graph.run(
-            query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name),
-        ),
+        graph.run(query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name)),
     )
     .await;
     ensure!(
@@ -703,7 +701,10 @@ async fn page_rank_inner(
             .param("name", name),
         )
         .await?;
-    let counts = rows.next().await?.context(GraphFailureV1::ProjectionIncomplete)?;
+    let counts = rows
+        .next()
+        .await?
+        .context(GraphFailureV1::ProjectionIncomplete)?;
     ensure!(
         counts.get::<i64>("nodes")? == i64::try_from(expected.node_count)?
             && counts.get::<i64>("edges")? == i64::try_from(selected_edges)?
@@ -725,7 +726,10 @@ async fn page_rank_inner(
             .param("iterations", iterations),
         )
         .await?;
-    let estimate = rows.next().await?.context(GraphFailureV1::ProjectionUnavailable)?;
+    let estimate = rows
+        .next()
+        .await?
+        .context(GraphFailureV1::ProjectionUnavailable)?;
     ensure!(
         estimate.get::<i64>("nodeCount")? == i64::try_from(expected.node_count)?
             && estimate.get::<i64>("relationshipCount")? == i64::try_from(selected_edges)?

@@ -1112,8 +1112,7 @@ impl GraphPageRankResultV1 {
                     || !unique.insert(&row.node)
             })
             || self.top.windows(2).any(|p| {
-                p[0].score < p[1].score
-                    || (p[0].score == p[1].score && p[0].node >= p[1].node)
+                p[0].score < p[1].score || (p[0].score == p[1].score && p[0].node >= p[1].node)
             })
         {
             return Err(GraphFailureV1::ProjectionIncomplete);
@@ -1167,6 +1166,40 @@ impl Operation for ReadGraphNeighborhood {
                 "selection".into(),
                 operation_protocol::ArtifactSchema {
                     id: "graph.neighborhood_selection".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
+    }
+}
+
+pub struct AnalyzeGraphPageRank;
+
+impl Operation for AnalyzeGraphPageRank {
+    type Input = GraphPageRankQueryV1;
+    type Output = GraphPageRankResultV1;
+    type Failure = GraphFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = graph_effect_contract(
+            "graph.pagerank.analyze",
+            "graph.revision",
+            "graph.pagerank_result",
+            "neo4j.graph.pagerank.analyze",
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                "projection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.revision".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                "selection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.pagerank_selection".into(),
                     revision: 1,
                 },
             ),

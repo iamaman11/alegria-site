@@ -1013,3 +1013,13 @@ The native graph owner currently accepts topic knowledge history only. Before in
 ### Graph release activation
 
 The existing main-only release packages the independent `graph` image and exports its native V3 contracts into the same signed catalog, with the same exact source SHA. The Windows importer validates all fifteen image identities; it does not start workflows. The release Compose profile `graph` joins only the existing Temporal/PostgreSQL network and an operator-provisioned internal Neo4j network (`SITE_ARCHITECT_GRAPH_DATA_NETWORK`). There is no new egress, orchestrator, public port or database. Keep `graph.env` in the protected operator configuration directory, never in Git: `GRAPH_OWNER_DATABASE_URL` (only graph admission functions), `GRAPH_HISTORY_DATABASE_URL` (separate existing History writer), `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`. Apply canonical migrations and verify separate tenant-bound roles before activation. Exact-version graph capability/schema checks and the signed catalog are required at worker startup. Packaging and Compose resolution do not establish installed operation readiness.
+
+`graph.pagerank.analyze@1` is a native independently addressable graph
+operation with exact `graph.revision` and `graph.pagerank_selection` ports.
+Use a one-node typed recipe for independent execution or a compatible
+Produced revision from the materializer. The graph login needs EXECUTE on
+`pipeline.authorize_graph_pagerank_v1(uuid,text,bytea,text,bytea,bytea)`
+in addition to the two existing graph admission functions. The private
+selected-revision helper is not granted to runtime roles. The same installed
+policy checks the exact `neo4j.graph.pagerank.analyze` effect; no per-call
+approval is introduced. Physical execution and catalog acceptance remain open.

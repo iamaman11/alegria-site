@@ -181,19 +181,26 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.require_knowledge_graph_projection_v1(JSONB,BYTEA) FROM PUBLIC;
 
-CREATE FUNCTION pipeline.authorize_graph_neighborhood_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
+CREATE FUNCTION pipeline.authorize_graph_selected_revision_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA,p_operation TEXT)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_projection JSONB;v_context TEXT;v_parent JSONB;v_node JSONB;
-    v_binding JSONB;v_artifact TEXT;v_bytes JSONB;
+    v_binding JSONB;v_artifact TEXT;v_bytes JSONB;v_effect TEXT;v_schema TEXT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
+    CASE p_operation
+      WHEN 'graph.neighborhood.read' THEN
+        v_effect:='neo4j.graph.neighborhood.read';v_schema:='graph.neighborhood_selection';
+      WHEN 'graph.pagerank.analyze' THEN
+        v_effect:='neo4j.graph.pagerank.analyze';v_schema:='graph.pagerank_selection';
+      ELSE RAISE EXCEPTION 'Graph selected operation denied' USING ERRCODE='AV001';
+    END CASE;
     IF v_tenant IS NULL OR p_run IS NULL OR coalesce(octet_length(p_instance),0) NOT BETWEEN 1 AND 128
        OR coalesce(octet_length(p_parent),0) NOT BETWEEN 1 AND 8388608
        OR coalesce(octet_length(p_revision),0) NOT BETWEEN 1 AND 8192
        OR coalesce(octet_length(p_selection),0) NOT BETWEEN 1 AND 8192
-    THEN RAISE EXCEPTION 'Graph neighborhood input denied' USING ERRCODE='AV001'; END IF;
+    THEN RAISE EXCEPTION 'Graph selected revision input denied' USING ERRCODE='AV001'; END IF;
     v_projection:=convert_from(p_revision,'UTF8')::jsonb;
     v_context:=pipeline.require_knowledge_graph_projection_v1(v_projection,NULL);
     v_parent:=convert_from(p_parent,'UTF8')::jsonb;
@@ -203,25 +210,25 @@ BEGIN
        OR jsonb_typeof(v_parent#>'{plan,nodes}') IS DISTINCT FROM 'array'
        OR (SELECT count(*) FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
            WHERE n->>'instance'=p_instance)<>1
-    THEN RAISE EXCEPTION 'Graph neighborhood parent denied' USING ERRCODE='AV001'; END IF;
+    THEN RAISE EXCEPTION 'Graph selected revision parent denied' USING ERRCODE='AV001'; END IF;
     SELECT n INTO v_node FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
         WHERE n->>'instance'=p_instance;
-    IF v_node->'operation' IS DISTINCT FROM '{"id":"graph.neighborhood.read","revision":1}'::jsonb
-       OR v_node->'permitted_effects' IS DISTINCT FROM '["neo4j.graph.neighborhood.read"]'::jsonb
+    IF v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
+       OR v_node->'permitted_effects' IS DISTINCT FROM jsonb_build_array(v_effect)
        OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'graph_neo4j'
        OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
        OR ((v_node->'inputs')-ARRAY['projection','selection']::text[]) IS DISTINCT FROM '{}'::jsonb
-    THEN RAISE EXCEPTION 'Graph neighborhood exact node denied' USING ERRCODE='AV001'; END IF;
+    THEN RAISE EXCEPTION 'Graph selected revision exact node denied' USING ERRCODE='AV001'; END IF;
     v_artifact:=v_node#>>'{inputs,selection,artifact}';
     SELECT jsonb_agg(get_byte(p_selection,idx) ORDER BY idx) INTO v_bytes
         FROM generate_series(0,octet_length(p_selection)-1) AS bytes(idx);
     IF v_artifact IS NULL
        OR v_node#>'{inputs,selection}' IS DISTINCT FROM jsonb_build_object('source','external','artifact',v_artifact)
-       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"graph.neighborhood_selection","revision":1}'::jsonb
+       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM jsonb_build_object('id',v_schema,'revision',1)
        OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_bytes
-    THEN RAISE EXCEPTION 'Graph neighborhood selection binding denied' USING ERRCODE='AV001'; END IF;
+    THEN RAISE EXCEPTION 'Graph selected revision selection binding denied' USING ERRCODE='AV001'; END IF;
     v_binding:=v_node#>'{inputs,projection}';v_artifact:=v_binding->>'artifact';
     IF v_binding->>'source'='external' THEN
         SELECT jsonb_agg(get_byte(p_revision,idx) ORDER BY idx) INTO v_bytes
@@ -231,7 +238,7 @@ BEGIN
            OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"graph.revision","revision":1}'::jsonb
            OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
            OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM v_bytes
-        THEN RAISE EXCEPTION 'Graph neighborhood external revision denied' USING ERRCODE='AV001'; END IF;
+        THEN RAISE EXCEPTION 'Graph selected revision external revision denied' USING ERRCODE='AV001'; END IF;
     ELSIF v_binding->>'source'='produced' THEN
         IF has_function_privilege(session_user,'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)','EXECUTE')
            OR NOT EXISTS(SELECT 1 FROM pipeline.site_architect_produced_inputs_v1 a
@@ -244,14 +251,36 @@ BEGIN
                  AND v_binding=jsonb_build_object('source','produced',
                      'producer',a.producer_evidence->>'producer','port',a.producer_evidence->>'port',
                      'artifact',a.producer_evidence->>'artifact_id'))
-        THEN RAISE EXCEPTION 'Graph neighborhood produced revision denied' USING ERRCODE='AV001'; END IF;
-    ELSE RAISE EXCEPTION 'Graph neighborhood revision binding denied' USING ERRCODE='AV001';
+        THEN RAISE EXCEPTION 'Graph selected revision produced revision denied' USING ERRCODE='AV001'; END IF;
+    ELSE RAISE EXCEPTION 'Graph selected revision revision binding denied' USING ERRCODE='AV001';
     END IF;
     PERFORM pipeline.require_site_architect_policy_start_v1(
-        p_run,p_parent_run,p_parent,v_context,'neo4j.graph.neighborhood.read');
+        p_run,p_parent_run,p_parent,v_context,v_effect);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_graph_selected_revision_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.authorize_graph_neighborhood_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+BEGIN
+    PERFORM pipeline.authorize_graph_selected_revision_v1(
+        p_run,p_parent_run,p_parent,p_instance,p_revision,p_selection,'graph.neighborhood.read');
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_graph_neighborhood_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.authorize_graph_pagerank_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+BEGIN
+    PERFORM pipeline.authorize_graph_selected_revision_v1(
+        p_run,p_parent_run,p_parent,p_instance,p_revision,p_selection,'graph.pagerank.analyze');
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.authorize_graph_pagerank_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.authorize_graph_materialize_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
