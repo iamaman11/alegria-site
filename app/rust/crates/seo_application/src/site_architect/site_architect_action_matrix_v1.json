@@ -809,6 +809,20 @@
       "operations": [
         "graph.knowledge_history.prepare@1"
       ]
+    },
+    {
+      "id": "KN-GRAPH-02",
+      "decision": "KEEP",
+      "operations": [
+        "graph.projection.materialize@1"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-03",
+      "decision": "KEEP",
+      "operations": [
+        "graph.neighborhood.read@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -930,7 +944,9 @@
     "knowledge.source_vectors.discover@1": "app/rust/crates/truth_domain/src/vector_sources.rs",
     "knowledge.source_vectors.analyze@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
     "knowledge.semantic_analysis.read@1": "app/rust/crates/truth_domain/src/vector_similarity.rs",
-    "graph.knowledge_history.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
+    "graph.knowledge_history.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.projection.materialize@1": "app/rust/crates/projection_contracts/src/graph.rs",
+    "graph.neighborhood.read@1": "app/rust/crates/projection_contracts/src/graph.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

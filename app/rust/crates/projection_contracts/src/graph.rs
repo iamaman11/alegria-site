@@ -1043,12 +1043,29 @@ impl operation_protocol::Operation for ReadGraphNeighborhood {
     type Failure = GraphFailureV1;
 
     fn contract() -> operation_protocol::OperationContract {
-        graph_effect_contract(
+        let mut contract = graph_effect_contract(
             "graph.neighborhood.read",
-            "graph.neighborhood_query",
+            "graph.revision",
             "graph.snapshot",
             "neo4j.graph.neighborhood.read",
-        )
+        );
+        contract.inputs = BTreeMap::from([
+            (
+                "projection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.revision".into(),
+                    revision: 1,
+                },
+            ),
+            (
+                "selection".into(),
+                operation_protocol::ArtifactSchema {
+                    id: "graph.neighborhood_selection".into(),
+                    revision: 1,
+                },
+            ),
+        ]);
+        contract
     }
 }
 

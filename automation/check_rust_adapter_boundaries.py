@@ -74,6 +74,8 @@ GOOGLE_OWNER_MANIFEST = (RUST_ROOT / "services" / "gsc_sync" / "Cargo.toml").res
 GOOGLE_OWNER_SOURCE = (GOOGLE_OWNER_MANIFEST.parent / "src" / "main.rs").resolve()
 KNOWLEDGE_VECTOR_MANIFEST = (RUST_ROOT / "services" / "temporal_knowledge_vector" / "Cargo.toml").resolve()
 KNOWLEDGE_VECTOR_SOURCE = (KNOWLEDGE_VECTOR_MANIFEST.parent / "src" / "main.rs").resolve()
+GRAPH_OWNER_MANIFEST = (RUST_ROOT / "services" / "temporal_graph_owner" / "Cargo.toml").resolve()
+GRAPH_OWNER_SOURCE = (GRAPH_OWNER_MANIFEST.parent / "src" / "main.rs").resolve()
 EDITORIAL_PROVIDER_SDKS = frozenset({"sqlx", "temporalio-client", "temporalio-common", "temporalio-macros", "temporalio-sdk"})
 OWNER_HISTORY_MANIFEST = (RUST_ROOT / "crates" / "temporal_owner_history" / "Cargo.toml").resolve()
 OWNER_HISTORY_SOURCE = (OWNER_HISTORY_MANIFEST.parent / "src" / "lib.rs").resolve()
@@ -226,6 +228,7 @@ MANIFEST_DEP_EXCEPTIONS = {
     EDITORIAL_PROVIDER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     GOOGLE_OWNER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     KNOWLEDGE_VECTOR_MANIFEST: EDITORIAL_PROVIDER_SDKS,
+    GRAPH_OWNER_MANIFEST: EDITORIAL_PROVIDER_SDKS,
     WEB_FETCH_OWNER_MANIFEST: WEB_FETCH_OWNER_RUNTIME_SDKS,
     (RUST_ROOT / "crates" / "web_https_transport" / "Cargo.toml").resolve(): {"reqwest"},
     (INTEGRATION_HARNESS_DIR / "Cargo.toml").resolve(): {
@@ -648,7 +651,7 @@ def acquisition_pure_owner_direct_sdk_allowed(file_path: Path, pattern: re.Patte
 
 def new_site_architect_owner_sdk_allowed(file_path: Path, pattern: re.Pattern[str]) -> bool:
     return exact_temporal_sdk_source_allowed(
-        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE, KNOWLEDGE_VECTOR_SOURCE, GOOGLE_OWNER_SOURCE}),
+        file_path, pattern, exact_files=frozenset({EDITORIAL_PROVIDER_SOURCE, KNOWLEDGE_VECTOR_SOURCE, GOOGLE_OWNER_SOURCE, GRAPH_OWNER_SOURCE}),
         sdk_set=EDITORIAL_PROVIDER_SDKS,
     ) or exact_temporal_sdk_source_allowed(
         file_path, pattern, exact_files=PURE_OWNER_RUNTIME_SOURCE_FILES,
@@ -856,6 +859,17 @@ def main() -> int:
             "trusted_owner_catalog", "truth_domain",
         }:
             violations.append("knowledge vector owner must use only its exact narrow local dependencies")
+        graph_owner_closure, graph_owner_direct = workspace_dependency_closure(GRAPH_OWNER_MANIFEST)
+        for dependency in sorted(graph_owner_closure & (
+            (DAG_PROVIDER_CRATES - {"graph_neo4j"}) | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"temporal_worker", "temporal_gateway", "temporal_orchestrator", "editorial_core"}
+        )):
+            violations.append(f"graph owner links unrelated `{dependency}`")
+        if graph_owner_direct != {
+            "graph_neo4j", "operation_protocol", "projection_contracts",
+            "temporal_owner_history", "trusted_owner_catalog",
+        }:
+            violations.append("graph owner must use only its exact narrow local dependencies")
         for manifest in (SEO_STEPS_PURE_OWNER_MANIFEST, TRUTH_PURE_OWNER_MANIFEST):
             pure_closure, _ = workspace_dependency_closure(manifest)
             for dependency in sorted(pure_closure & (

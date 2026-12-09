@@ -139,3 +139,15 @@ external input or an existing History-attested produced input from the
 same parent. The two graph authorization functions must be granted only
 to the independent graph owner, not the PG graph producer. No new
 production role or deployment is installed by this migration.
+
+The independent temporal_graph_owner now declares a single native queue
+and two installed-policy operations. Graph materialization consumes
+graph.snapshot and returns graph.revision. Neighborhood reading has
+separate graph.revision and graph.neighborhood_selection ports, allowing
+direct composition with the materializer or an independently supplied
+exact revision. Both independently attest Temporal History, authorize
+the exact PG receipt before graph I/O, and reject foreign topic data.
+The graph worker's function-only login cannot record source receipts or
+History proof; the existing separate History login records Produced
+inputs. Native worker compilation, physical cross-owner fixture and
+release packaging are still pending acceptance.
