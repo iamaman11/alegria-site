@@ -397,6 +397,99 @@ mod tests {
         }
     }
 
+    fn verified_link_fixture() -> (ReleaseVerifyInputV1, ReleaseVerificationV1) {
+        let html = r#"<html><body>
+            <a href="/target/">Target</a>
+            <a href="https://example.test/target#section">Duplicate</a>
+            <a href="../target?from=guide">Relative</a>
+            <area href="/target" />
+            <a href="https://other.test/target">External</a>
+            <a href="/guide#self">Self</a>
+            <a href="/unknown">Unknown</a>
+            <!-- <a href="/unlinked">Comment</a> -->
+            <span href="/unlinked">Not a link</span>
+            </body></html>"#;
+        let mut artifact = artifact(html);
+        for name in ["target", "unlinked"] {
+            let path = format!("{name}/index.html");
+            artifact
+                .candidate
+                .files
+                .push(RenderedReleaseFileV1::from_text(
+                    path.clone(),
+                    "<html><body></body></html>".into(),
+                ));
+            artifact.candidate.pages.push(ReleasePreviewPageV1 {
+                page_node_key: name.into(),
+                revision_id: format!("{name}-r1"),
+                canonical_url_path: format!("/{name}"),
+                relative_path: path,
+                required_link_paths: Vec::new(),
+            });
+        }
+        artifact.candidate_hash = publishing_candidate_hash(&artifact.candidate).unwrap();
+        let admission = ReleaseAdmissionV1 {
+            admission_key: "admission".into(),
+            revision: artifact.candidate.revision.clone(),
+            decision_key: artifact.candidate.decision_key.clone(),
+            scope_signature: artifact.candidate.scope_signature.clone(),
+            candidate_hash: artifact.candidate_hash.clone(),
+            materialization_key: artifact.materialization_key.clone(),
+            checked_at: "checked".into(),
+        };
+        let delivery = DeliveryReceiptV1 {
+            delivery_key: "delivery".into(),
+            admission,
+            release_key: "release".into(),
+            activated_at: "activated".into(),
+        };
+        let proof = ReleaseVerificationV1 {
+            delivery_key: delivery.delivery_key.clone(),
+            release: editorial_core::publishing_contracts::VerifiedReleaseV1 {
+                release_key: delivery.release_key.clone(),
+                scope_signature: artifact.candidate.scope_signature.clone(),
+                revision: artifact.candidate.revision.clone(),
+                candidate_hash: artifact.candidate_hash.clone(),
+                verification_key: "verification".into(),
+                verified_at: "verified".into(),
+            },
+            observations: artifact
+                .candidate
+                .files
+                .iter()
+                .map(|file| PublicFileObservationV1 {
+                    relative_path: file.relative_path.clone(),
+                    content_hash: file.content_hash.clone(),
+                    byte_len: file.content.len() as u64,
+                    http_status: 200,
+                })
+                .collect(),
+        };
+        (ReleaseVerifyInputV1 { delivery, artifact }, proof)
+    }
+
+    #[test]
+    fn published_links_require_exact_verified_html_and_deduplicate_real_targets() {
+        let (input, proof) = verified_link_fixture();
+        let result = extract_published_release_links(&input, &proof).unwrap();
+        assert_eq!(result.pages.len(), 3);
+        assert_eq!(result.pages[0].page_node_key, "page");
+        assert_eq!(result.pages[0].targets.len(), 1);
+        assert_eq!(result.pages[0].targets[0].page_node_key, "target");
+        assert_eq!(result.pages[0].targets[0].revision_id, "target-r1");
+        assert_eq!(result.pages[0].html_sha256, proof.observations[0].content_hash);
+        assert!(result.pages[1..].iter().all(|page| page.targets.is_empty()));
+        let mut missing = proof.clone();
+        missing.observations.pop();
+        assert!(extract_published_release_links(&input, &missing).is_err());
+        let mut forged = proof.clone();
+        forged.observations[0].content_hash = "0".repeat(64);
+        assert!(extract_published_release_links(&input, &forged).is_err());
+        let mut other = proof;
+        other.release.candidate_hash = "0".repeat(64);
+        assert!(extract_published_release_links(&input, &other).is_err());
+    }
+
     #[test]
     fn exact_preview_bytes_reuse_existing_render_policy() {
         let html = r#"<!doctype html><html lang="en"><head><title>Guide</title><meta name="description" content="Guide"><link rel="canonical" href="https://example.test/guide"><script type="application/ld+json">{}</script></head><body><nav class="breadcrumbs"></nav><h1>Guide</h1><a href="/target">Target</a></body></html>"#;
