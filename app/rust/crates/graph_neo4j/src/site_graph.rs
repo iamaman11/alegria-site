@@ -13,8 +13,8 @@ use projection_contracts::graph::{
     GraphSimilarityPairV1, GraphSimilarityQueryV1, GraphSimilarityResultV1, GraphSnapshotV1,
     GRAPH_ANALYTICS_MEMORY_BYTES, GRAPH_ARTIFACT_BYTES,
 };
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use projection_contracts::graph as contracts;
 
@@ -304,12 +304,17 @@ fn decode_edge(row: &Row, key: &str, expected: &GraphRevisionV1) -> Result<Physi
     })
 }
 
-fn check_budget(bytes: &Cell<usize>, added: usize) -> Result<()> {
-    bytes.set(bytes.get().saturating_add(added));
-    ensure!(
-        bytes.get() <= GRAPH_ARTIFACT_BYTES,
-        GraphFailureV1::ResultTooLarge
-    );
+// Both sequential scan callbacks share one local budget. The atomic
+// counter is Sync so their async owner Activity remains Send; it does
+// not introduce shared state between invocations or parallel scans.
+fn check_budget(bytes: &AtomicUsize, added: usize) -> Result<()> {
+    bytes
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current
+                .checked_add(added)
+                .filter(|total| *total <= GRAPH_ARTIFACT_BYTES)
+        })
+        .map_err(|_| GraphFailureV1::ResultTooLarge)?;
     Ok(())
 }
 
@@ -386,7 +391,7 @@ pub async fn read_revision(
 ) -> Result<GraphSnapshotV1> {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
-    let bytes = Cell::new(0);
+    let bytes = AtomicUsize::new(0);
     scan_revision(
         graph,
         expected,
@@ -452,7 +457,7 @@ pub async fn neighborhood(
         root.id == selection.root && rows.next().await?.is_none(),
         GraphFailureV1::ProjectionIncomplete
     );
-    let bytes = Cell::new(0);
+    let bytes = AtomicUsize::new(0);
     check_budget(&bytes, root.wire_len()?)?;
     let mut nodes = BTreeMap::from([(root_index, (root, 0_u8))]);
     let mut queue = VecDeque::from([root_index]);
@@ -1101,4 +1106,21 @@ async fn similarity_inner(
     scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await?;
     result.validate(tenant)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn budget_is_send_sync_and_never_exceeds_transport_limit() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<AtomicUsize>();
+        let bytes = AtomicUsize::new(0);
+        check_budget(&bytes, GRAPH_ARTIFACT_BYTES).unwrap();
+        assert!(check_budget(&bytes, 1).is_err());
+        assert_eq!(bytes.load(Ordering::Relaxed), GRAPH_ARTIFACT_BYTES);
+        assert!(check_budget(&bytes, usize::MAX).is_err());
+        assert_eq!(bytes.load(Ordering::Relaxed), GRAPH_ARTIFACT_BYTES);
+    }
 }
