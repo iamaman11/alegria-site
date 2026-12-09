@@ -177,7 +177,11 @@ pub async fn search_confirmed(
         Condition::matches("kind", "knowledge.multimodal_embedding.v1".to_owned()),
     ]);
     filter.must.push(Condition::has_id(
-        candidates.keys().cloned().map(Into::into).collect::<Vec<_>>(),
+        candidates
+            .keys()
+            .cloned()
+            .map(Into::into)
+            .collect::<Vec<_>>(),
     ));
     let limit = (search.limit as usize).min(candidates.len());
     let points =
@@ -194,8 +198,7 @@ pub async fn search_confirmed(
         ensure!(
             payload == vector_qdrant::scored_point_payload_map(&point)
                 && point.score.is_finite()
-                && (point.score - hit.dot_score).abs()
-                    <= 0.0001 * (1.0 + hit.dot_score.abs()),
+                && (point.score - hit.dot_score).abs() <= 0.0001 * (1.0 + hit.dot_score.abs()),
             "multimodal search identity or score mismatch"
         );
         hit.dot_score = point.score;
