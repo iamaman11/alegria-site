@@ -292,7 +292,6 @@ impl GraphRevisionV1 {
         hash(&("site_graph_revision_v1", &self.scope, &self.revision))
     }
 
-
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         self.scope.validate(tenant)?;
         if !valid_key(&self.revision, 128)
