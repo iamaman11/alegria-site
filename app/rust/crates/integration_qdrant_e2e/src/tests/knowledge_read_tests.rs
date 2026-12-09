@@ -907,6 +907,61 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(resolve_reuse(&client,&next_request,candidates,"tenant").await.is_err());
     eprintln!("CI_EMBEDDING_REUSE_QDRANT=PASS partial_readback new_lineage zero_missing tamper_denied missing_denied");
     eprintln!("CI_EMBEDDING_REFERENCE_QDRANT=PASS exact_storage reference_read index_in_place query source_lineage tamper_denied missing_denied");
+
+    // Synthetic coordinates, real Qdrant. The multimodal storage space
+    // must not share the text embedding collection or store source bytes.
+    use knowledge_vector_core::multimodal_storage as mm;
+    use truth_domain::vector_multimodal::{
+        MultimodalContentV1, MultimodalItemV1, MultimodalMediaFormatV1,
+        MultimodalMediaRefV1, MultimodalModelV1, MultimodalProfileV1,
+        MultimodalReferenceV1, MultimodalRequestV1, MultimodalUsageV1,
+    };
+    let media_request = MultimodalRequestV1 {
+        scope: request.scope.clone(),
+        profile: MultimodalProfileV1 {
+            model: MultimodalModelV1::VoyageMultimodal35,
+            dimension: truth_domain::vector_embedding_contract::EmbeddingDimensionV1::D1024,
+            mode: EmbeddingModeV1::Document,
+        },
+        items: vec![MultimodalItemV1 {
+            key: "oak-photo".into(),
+            content: vec![
+                MultimodalContentV1::Text { text: "oak table".into() },
+                MultimodalContentV1::Media {
+                    asset: MultimodalMediaRefV1 {
+                        content_hash: "a".repeat(64),
+                        byte_length: 128,
+                        format: MultimodalMediaFormatV1::Png,
+                    },
+                },
+            ],
+        }],
+    };
+    let mut media_vector = vec![0.0; 1024];
+    media_vector[1] = 1.0;
+    let media_vectors = vec![media_vector];
+    let media_ref = MultimodalReferenceV1::from_result(
+        &media_request, &"e".repeat(64), &media_vectors,
+        MultimodalUsageV1 { text_tokens: 4, image_pixels: 560, video_pixels: 0, total_tokens: 5 },
+        "tenant",
+    ).unwrap();
+    mm::check_storage(&client).await.unwrap();
+    assert!(!client.collection_exists(mm::COLLECTION).await.unwrap());
+    assert!(mm::read_result(&client, &media_request, &media_ref, "tenant").await.is_err());
+    mm::prepare_storage(&client).await.unwrap();
+    assert_ne!(mm::COLLECTION, collection);
+    assert!(mm::persist_result(&client, &media_request, &media_ref, &media_vectors, "foreign").await.is_err());
+    mm::persist_result(&client, &media_request, &media_ref, &media_vectors, "tenant").await.unwrap();
+    assert_eq!(mm::read_result(&client, &media_request, &media_ref, "tenant").await.unwrap(), media_vectors);
+    let mut different = media_request.clone();
+    different.items[0].content.reverse();
+    assert!(mm::read_result(&client, &different, &media_ref, "tenant").await.is_err());
+    let mut forged = media_ref.clone();
+    forged.result_sha256 = "f".repeat(64);
+    assert!(mm::read_result(&client, &media_request, &forged, "tenant").await.is_err());
+    vector_qdrant::delete_point_ids(&client, mm::COLLECTION, vec![media_ref.point_id(0).unwrap()]).await.unwrap();
+    assert!(mm::read_result(&client, &media_request, &media_ref, "tenant").await.is_err());
+    eprintln!("CI_MULTIMODAL_QDRANT=PASS separate_space exact_storage no_create_on_read foreign_scope tamper missing");
 }
 
 #[cfg(feature = "e2e")]
