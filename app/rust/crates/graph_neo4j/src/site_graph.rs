@@ -681,25 +681,60 @@ async fn with_analytics_projection<T>(
         .map_err(|_| anyhow::Error::new(GraphFailureV1::ProjectionUnavailable))
         .and_then(|result| result);
     let cleanup = tokio::time::timeout(Duration::from_secs(15), async {
-        graph
-            .run(query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name))
-            .await?;
+        let mut dropped = graph
+            .execute(
+                query("CYPHER 25 CALL gds.graph.drop($name,false) YIELD graphName RETURN graphName")
+                    .param("name", name),
+            )
+            .await
+            .context("gds_cleanup.drop_execute")?;
+        if let Some(row) = dropped.next().await.context("gds_cleanup.drop_read")? {
+            ensure!(
+                row.get::<String>("graphName")
+                    .context("gds_cleanup.drop_decode")?
+                    == name,
+                "gds_cleanup.drop_identity"
+            );
+            ensure!(
+                dropped
+                    .next()
+                    .await
+                    .context("gds_cleanup.drop_read")?
+                    .is_none(),
+                "gds_cleanup.drop_cardinality"
+            );
+        }
         let mut rows = graph
             .execute(
                 query("CYPHER 25 RETURN gds.graph.exists($name) AS present").param("name", name),
             )
-            .await?;
+            .await
+            .context("gds_cleanup.exists_execute")?;
         let row = rows
             .next()
-            .await?
-            .context(GraphFailureV1::ProjectionUnavailable)?;
+            .await
+            .context("gds_cleanup.exists_read")?
+            .context("gds_cleanup.exists_missing")?;
         ensure!(
-            !row.get::<bool>("present")? && rows.next().await?.is_none(),
-            GraphFailureV1::ProjectionUnavailable
+            !row.get::<bool>("present")
+                .context("gds_cleanup.exists_decode")?,
+            "gds_cleanup.still_present"
+        );
+        ensure!(
+            rows.next()
+                .await
+                .context("gds_cleanup.exists_read")?
+                .is_none(),
+            "gds_cleanup.exists_cardinality"
         );
         Ok::<(), anyhow::Error>(())
     })
     .await;
+    match &cleanup {
+        Ok(Err(error)) => eprintln!("GRAPH_GDS_CLEANUP_PHASE={error}"),
+        Err(_) => eprintln!("GRAPH_GDS_CLEANUP_PHASE=deadline"),
+        Ok(Ok(())) => {}
+    }
     finish_analytics_projection(result, matches!(cleanup, Ok(Ok(()))), name)
 }
 
