@@ -734,11 +734,11 @@ async fn project_analytics(
     let mut rows = graph
         .execute(
             query(
-                "CYPHER 25 MATCH (n:SiteGraphNode {revision_key:$key}) \\
-                 OPTIONAL MATCH (n)-[e:SITE_GRAPH_EDGE {revision_key:$key}]->\\
-                 (m:SiteGraphNode {revision_key:$key}) \\
-                 WHERE e.relation IN $relations AND ($candidates OR e.evidence='confirmed') \\
-                 WITH gds.graph.project($name,n,m,{}, {undirectedRelationshipTypes:$orientation}) AS g \\
+                "CYPHER 25 MATCH (n:SiteGraphNode {revision_key:$key}) \
+                 OPTIONAL MATCH (n)-[e:SITE_GRAPH_EDGE {revision_key:$key}]->\
+                 (m:SiteGraphNode {revision_key:$key}) \
+                 WHERE e.relation IN $relations AND ($candidates OR e.evidence='confirmed') \
+                 WITH gds.graph.project($name,n,m,{}, {undirectedRelationshipTypes:$orientation}) AS g \
                  RETURN g.nodeCount AS nodes,g.relationshipCount AS edges",
             )
             .param("key", key)
@@ -819,8 +819,8 @@ async fn page_rank_inner(
     let mut rows = graph
         .execute(
             query(
-                "CYPHER 25 CALL gds.pageRank.stream.estimate($name,\\
-                 {concurrency:1,dampingFactor:$damping,maxIterations:$iterations,tolerance:0.0000001}) \\
+                "CYPHER 25 CALL gds.pageRank.stream.estimate($name,\
+                 {concurrency:1,dampingFactor:$damping,maxIterations:$iterations,tolerance:0.0000001}) \
                  YIELD nodeCount,relationshipCount,bytesMax RETURN nodeCount,relationshipCount,bytesMax",
             )
             .param("name", name)
@@ -847,9 +847,9 @@ async fn page_rank_inner(
     let mut rows = graph
         .execute(
             query(
-                "CYPHER 25 CALL gds.pageRank.stream($name,\\
-                 {concurrency:1,dampingFactor:$damping,maxIterations:$iterations,tolerance:0.0000001}) \\
-                 YIELD nodeId,score WITH gds.util.asNode(nodeId) AS n,score \\
+                "CYPHER 25 CALL gds.pageRank.stream($name,\
+                 {concurrency:1,dampingFactor:$damping,maxIterations:$iterations,tolerance:0.0000001}) \
+                 YIELD nodeId,score WITH gds.util.asNode(nodeId) AS n,score \
                  RETURN n.revision_key AS revision,n.ordinal AS ordinal,n.uid AS uid,score",
             )
             .param("name", name)
@@ -940,7 +940,7 @@ async fn communities_inner(
         ),
     };
     let estimate_cypher = format!(
-        "CYPHER 25 CALL {procedure}.estimate($name,{config}) \\
+        "CYPHER 25 CALL {procedure}.estimate($name,{config}) \
          YIELD nodeCount,relationshipCount,bytesMax RETURN nodeCount,relationshipCount,bytesMax"
     );
     let mut rows = graph
@@ -966,8 +966,8 @@ async fn communities_inner(
         GraphFailureV1::ResultTooLarge
     );
     let cypher = format!(
-        "CYPHER 25 CALL {procedure}($name,{config}) \\
-         YIELD nodeId,{column} WITH gds.util.asNode(nodeId) AS n,{column} AS group_id \\
+        "CYPHER 25 CALL {procedure}($name,{config}) \
+         YIELD nodeId,{column} WITH gds.util.asNode(nodeId) AS n,{column} AS group_id \
          RETURN n.revision_key AS revision,n.ordinal AS ordinal,n.uid AS uid,group_id"
     );
     let key = expected.physical_key()?;
@@ -1045,7 +1045,7 @@ async fn similarity_inner(
     let top_n = i64::from(selection.top_n);
     let config = "{concurrency:1,similarityMetric:$metric,similarityCutoff:$cutoff,degreeCutoff:$degree,topK:$top_k,topN:$top_n}";
     let estimate = format!(
-        "CYPHER 25 CALL gds.nodeSimilarity.stream.estimate($name,{config}) \\
+        "CYPHER 25 CALL gds.nodeSimilarity.stream.estimate($name,{config}) \
          YIELD nodeCount,relationshipCount,bytesMax RETURN nodeCount,relationshipCount,bytesMax"
     );
     let mut rows = graph
@@ -1075,10 +1075,10 @@ async fn similarity_inner(
         GraphFailureV1::ResultTooLarge
     );
     let cypher = format!(
-        "CYPHER 25 CALL gds.nodeSimilarity.stream($name,{config}) \\
-         YIELD node1,node2,similarity \\
-         WITH gds.util.asNode(node1) AS a,gds.util.asNode(node2) AS b,similarity \\
-         RETURN a.revision_key AS source_revision,a.ordinal AS source_ordinal,a.uid AS source_uid,\\
+        "CYPHER 25 CALL gds.nodeSimilarity.stream($name,{config}) \
+         YIELD node1,node2,similarity \
+         WITH gds.util.asNode(node1) AS a,gds.util.asNode(node2) AS b,similarity \
+         RETURN a.revision_key AS source_revision,a.ordinal AS source_ordinal,a.uid AS source_uid,\
          b.revision_key AS target_revision,b.ordinal AS target_ordinal,b.uid AS target_uid,similarity"
     );
     let key = expected.physical_key()?;
