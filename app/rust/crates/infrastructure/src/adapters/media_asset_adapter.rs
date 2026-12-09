@@ -524,6 +524,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unsupported_or_oversize_raster_before_transport() {
+        use super::super::voyage_api_adapter::prepare_materialized_media;
+        let root = std::env::temp_dir().join(format!("media-owner-{}", uuid::Uuid::new_v4()));
+        DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let manifest = materialize(&root, "tenant", "context", &inline(b"%PDF-1.7")).unwrap();
+        assert!(matches!(
+            prepare_materialized_media(&root, "tenant", "context", &manifest),
+            Err(Failure::InvalidInput)
+        ));
+        // The metadata inspector is intentionally header-only. This
+        // synthetic oversized header tests rejection, not image decoding.
+        let mut bytes = PNG.to_vec();
+        bytes[16..20].copy_from_slice(&4001_u32.to_be_bytes());
+        bytes[20..24].copy_from_slice(&4000_u32.to_be_bytes());
+        let manifest = materialize(&root, "tenant", "context", &inline(&bytes)).unwrap();
+        assert!(matches!(
+            prepare_materialized_media(&root, "tenant", "context", &manifest),
+            Err(Failure::InputTooLarge)
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn staged_source_is_streamed_and_exactly_verified() {
         let root = std::env::temp_dir().join(format!("media-source-{}", uuid::Uuid::new_v4()));
         DirBuilder::new().mode(0o700).create(&root).unwrap();

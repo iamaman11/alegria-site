@@ -8,21 +8,26 @@ pub use voyage_api::*;
 #[cfg(unix)]
 pub struct PreparedMaterializedMedia {
     data_url: String,
-    video: bool,
+    kind: PreparedMediaKind,
+}
+
+#[cfg(unix)]
+enum PreparedMediaKind {
+    Image,
+    Video,
 }
 
 #[cfg(unix)]
 impl PreparedMaterializedMedia {
     pub fn as_part(&self) -> voyage_api::multimodal::MultimodalPart<'_> {
         use voyage_api::multimodal::MultimodalPart;
-        if self.video {
-            MultimodalPart::VideoBase64 {
-                video_base64: &self.data_url,
-            }
-        } else {
-            MultimodalPart::ImageBase64 {
+        match self.kind {
+            PreparedMediaKind::Image => MultimodalPart::ImageBase64 {
                 image_base64: &self.data_url,
-            }
+            },
+            PreparedMediaKind::Video => MultimodalPart::VideoBase64 {
+                video_base64: &self.data_url,
+            },
         }
     }
 }
@@ -70,7 +75,11 @@ pub fn prepare_materialized_media(
     }
     Ok(PreparedMaterializedMedia {
         data_url: format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
-        video,
+        kind: if video {
+            PreparedMediaKind::Video
+        } else {
+            PreparedMediaKind::Image
+        },
     })
 }
 
@@ -108,6 +117,7 @@ fn mp4_video_container(bytes: &[u8]) -> bool {
 
     let mut mp4 = false;
     let mut video = false;
+    let mut media_data = false;
     boxes(bytes, |kind, payload| match kind {
         b"ftyp" => {
             if mp4 || payload.len() < 8 || payload.len() % 4 != 0 {
@@ -119,6 +129,10 @@ fn mp4_video_container(bytes: &[u8]) -> bool {
                     | b"iso9" | b"mp41" | b"mp42" | b"avc1" | b"dash" | b"M4V "
             );
             mp4
+        }
+        b"mdat" => {
+            media_data |= !payload.is_empty();
+            true
         }
         b"moov" => boxes(payload, |kind, payload| {
             kind != b"trak"
@@ -138,6 +152,7 @@ fn mp4_video_container(bytes: &[u8]) -> bool {
         _ => true,
     }) && mp4
         && video
+        && media_data
 }
 
 #[cfg(all(unix, test))]
@@ -161,6 +176,7 @@ mod tests {
             b"moov",
             &atom(b"trak", &atom(b"mdia", &atom(b"hdlr", &hdlr))),
         ));
+        bytes.extend(atom(b"mdat", &[0x42]));
         bytes
     }
 
@@ -171,6 +187,7 @@ mod tests {
         assert!(!mp4_video_container(&bmff(b"mp42", b"soun")));
         assert!(!mp4_video_container(&bmff(b"heic", b"vide")));
         assert!(!mp4_video_container(&bytes[..bytes.len() - 1]));
+        assert!(!mp4_video_container(&bytes[..bytes.len() - 9]));
         let mut broken = bytes;
         broken[0..4].copy_from_slice(&7_u32.to_be_bytes());
         assert!(!mp4_video_container(&broken));
