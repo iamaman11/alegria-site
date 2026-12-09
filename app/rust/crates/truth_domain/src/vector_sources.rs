@@ -859,9 +859,12 @@ impl SourceSearchCandidatesV1 {
     pub fn assessment_requests(&self) -> Vec<SourceCatalogReadV1> {
         let mut requests: Vec<_> = self.hits.iter().map(|hit| hit.read.clone()).collect();
         if let Some(index) = &self.index_observation {
-            requests.extend(index.sections.iter().map(|section| {
-                exact_source_read(&self.scope, section.expected.source.clone())
-            }));
+            requests.extend(
+                index
+                    .sections
+                    .iter()
+                    .map(|section| exact_source_read(&self.scope, section.expected.source.clone())),
+            );
         }
         requests
     }
