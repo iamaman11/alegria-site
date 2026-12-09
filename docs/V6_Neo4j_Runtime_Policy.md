@@ -149,5 +149,5 @@ exact revision. Both independently attest Temporal History, authorize
 the exact PG receipt before graph I/O, and reject foreign topic data.
 The graph worker's function-only login cannot record source receipts or
 History proof; the existing separate History login records Produced
-inputs. Native worker compilation, physical cross-owner fixture and
+inputs. No new History principal is required. Native worker compilation, physical cross-owner fixture and
 release packaging are still pending acceptance.

@@ -3,7 +3,7 @@
 //! projection owner must check its manifest against the authoritative revision.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use operation_protocol::{owner_content_hash, DAG_MAX_RESULT_BYTES};
+use operation_protocol::{owner_content_hash, Operation, OperationContract, DAG_MAX_RESULT_BYTES};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1020,12 +1020,12 @@ mod tests {
 /// These declarations are not yet installed owner routes.
 pub struct MaterializeGraphProjection;
 
-impl operation_protocol::Operation for MaterializeGraphProjection {
+impl Operation for MaterializeGraphProjection {
     type Input = GraphSnapshotV1;
     type Output = GraphRevisionV1;
     type Failure = GraphFailureV1;
 
-    fn contract() -> operation_protocol::OperationContract {
+    fn contract() -> OperationContract {
         graph_effect_contract(
             "graph.projection.materialize",
             "graph.snapshot",
@@ -1037,12 +1037,12 @@ impl operation_protocol::Operation for MaterializeGraphProjection {
 
 pub struct ReadGraphNeighborhood;
 
-impl operation_protocol::Operation for ReadGraphNeighborhood {
+impl Operation for ReadGraphNeighborhood {
     type Input = GraphNeighborhoodQueryV1;
     type Output = GraphSnapshotV1;
     type Failure = GraphFailureV1;
 
-    fn contract() -> operation_protocol::OperationContract {
+    fn contract() -> OperationContract {
         let mut contract = graph_effect_contract(
             "graph.neighborhood.read",
             "graph.revision",
@@ -1074,8 +1074,8 @@ fn graph_effect_contract(
     input: &str,
     output: &str,
     effect: &str,
-) -> operation_protocol::OperationContract {
-    use operation_protocol::{ArtifactSchema, IdempotencyPolicy, OperationContract, OperationRef};
+) -> OperationContract {
+    use operation_protocol::{ArtifactSchema, IdempotencyPolicy, OperationRef};
     let mut contract = OperationContract::pure_single_port(
         OperationRef {
             id: id.into(),

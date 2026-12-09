@@ -19,7 +19,7 @@ use projection_contracts::graph::{
     ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 use temporal_owner_history::RequiredProducer;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
@@ -394,7 +394,20 @@ async fn run_worker() -> Result<()> {
     check_role(&pool, &[MATERIALIZE_SQL, NEIGHBORHOOD_SQL]).await?;
     let history_writer = PgPool::connect(&std::env::var("GRAPH_HISTORY_DATABASE_URL")?).await
         .map_err(|_| anyhow::anyhow!("graph History database unavailable"))?;
-    check_role(&history_writer, &[HISTORY_SQL]).await?;
+    // Reuse the installed History principal. It must not be the graph
+    // effect login or have either graph authorization capability.
+    let can_record: bool = sqlx::query_scalar(
+        "SELECT current_user=session_user
+         AND has_function_privilege(current_user,$1,'EXECUTE')
+         AND NOT has_function_privilege(current_user,$2,'EXECUTE')
+         AND NOT has_function_privilege(current_user,$3,'EXECUTE')",
+    )
+    .bind(HISTORY_SQL)
+    .bind(MATERIALIZE_SQL)
+    .bind(NEIGHBORHOOD_SQL)
+    .fetch_one(&history_writer)
+    .await?;
+    ensure!(can_record, "separate installed History principal required");
     let graph = graph_neo4j::connect_neo4j(
         &std::env::var("NEO4J_URI")?, &std::env::var("NEO4J_USER")?, &std::env::var("NEO4J_PASSWORD")?,
     ).await.map_err(|_| anyhow::anyhow!("installed Neo4j unavailable or schema mismatch"))?;
