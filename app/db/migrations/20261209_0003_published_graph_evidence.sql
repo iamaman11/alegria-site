@@ -87,18 +87,17 @@ CREATE TRIGGER publishing_finalization_pins_links_v1
 -- Select the last reservation per origin, not merely the last successful
 -- receipt. An unresolved replacement or rollback cannot prove current links.
 -- Never disclose foreign topic targets or silently choose between origins.
+-- The pinned release, not the editor's current pointer or route, identifies
+-- the observed public revision. A newer draft is not a public deployment.
 CREATE FUNCTION pipeline.current_verified_topic_links_v1(p_tenant TEXT,p_context TEXT)
 RETURNS SETOF JSONB LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 WITH owned AS (
-    SELECT p.page_node_key,p.current_revision_id,p.canonical_url_path
+    SELECT p.page_node_key
     FROM site.cms_pages p
-    JOIN site.cms_page_revisions r ON r.page_node_key=p.page_node_key
-        AND r.revision_id=p.current_revision_id
     JOIN site.site_scopes s ON s.scope_signature=p.scope_signature
     JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
     WHERE s.context_key=p_context AND s.subject_kind='topic' AND o.tenant_id=p_tenant
-      AND p.current_status='published' AND r.revision_status='published'
 ), releases AS (
     SELECT f.published_links_v1 AS evidence
     FROM pipeline.publishing_delivery_attempts_v1 d
@@ -112,23 +111,29 @@ WITH owned AS (
           WHERE ra.delivery_key=d.delivery_key)
 ), matching AS (
     SELECT o.page_node_key,e.evidence,p.page,
+           jsonb_build_object('revision_id',r.revision_id,
+               'revision_status',r.revision_status,'freshness_class',r.freshness_class,
+               'body_sha256',encode(public.digest(convert_to(r.body_payload::text,'UTF8'),'sha256'),'hex'))
+               AS revision,
            count(*) OVER(PARTITION BY o.page_node_key) AS origin_count
     FROM releases e
     CROSS JOIN LATERAL jsonb_array_elements(e.evidence->'pages') AS p(page)
     JOIN owned o ON o.page_node_key=p.page->>'page_node_key'
-        AND o.current_revision_id=p.page->>'revision_id'
-        AND trim(trailing '/' FROM o.canonical_url_path)
-            =trim(trailing '/' FROM p.page->>'canonical_url_path')
+    JOIN site.cms_page_revisions r ON r.page_node_key=o.page_node_key
+        AND r.revision_id=p.page->>'revision_id'
 )
 SELECT jsonb_build_object(
     'page_key',m.page_node_key,'revision_id',m.page->>'revision_id',
+    'revision',m.revision,
     'delivery_key',m.evidence->>'delivery_key','verification_key',m.evidence->>'verification_key',
     'candidate_hash',m.evidence->>'candidate_hash','html_sha256',m.page->>'html_sha256',
     'targets',COALESCE((
         SELECT jsonb_agg(t.target ORDER BY t.target->>'page_node_key' COLLATE "C")
         FROM jsonb_array_elements(m.page->'targets') AS t(target)
-        JOIN owned o ON o.page_node_key=t.target->>'page_node_key'
-            AND o.current_revision_id=t.target->>'revision_id'
+        JOIN matching target ON target.page_node_key=t.target->>'page_node_key'
+            AND target.page->>'revision_id'=t.target->>'revision_id'
+            AND target.evidence->>'delivery_key'=m.evidence->>'delivery_key'
+            AND target.origin_count=1
     ),'[]'::jsonb))
 FROM matching m WHERE m.origin_count=1;
 $$;
