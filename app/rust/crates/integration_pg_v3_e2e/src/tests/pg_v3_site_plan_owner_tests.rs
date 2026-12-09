@@ -30,7 +30,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::source_catalog::ReadSourceCatalog;
     use truth_domain::vector_rerank::PrepareSourceRerank;
     use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
-    use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1,PreparePageInventory,
+    use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1,PreparePageInventory,PreparePageInventoryV1,
         GraphSnapshotV1,GraphCorpusV1,GraphNodeKindV1,GraphRelationV1};
     use truth_domain::vector_sources::{PrepareSourceEmbeddings,ReviewSourceSearch};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
@@ -3744,6 +3744,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let fragment_read=|version| serde_json::to_vec(&SourceFragmentDecisionReadV1 {
             scope:schema_scope.clone(),decision_key:fragment.decision_key.clone(),version,
         }).unwrap();
+        let inventory_bytes=serde_json::to_vec(&PreparePageInventoryV1 {scope:schema_scope.clone()}).unwrap();
+        let mut foreign_inventory=PreparePageInventoryV1 {scope:schema_scope.clone()};
+        foreign_inventory.scope.site_key="foreign-shop".into();
+        let mut inventory_first:Option<GraphSnapshotV1>=None;
         let graph_query=PrepareKnowledgeGraphV1 {scope:schema_scope.clone()};
         let graph_bytes=serde_json::to_vec(&graph_query).unwrap();
         let mut foreign_graph=graph_query.clone();
@@ -3751,6 +3755,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut graph_first:Option<GraphSnapshotV1>=None;
         let mut graph_final:Option<GraphSnapshotV1>=None;
         for (case,contract,bytes) in [
+            ("inventory_first",PreparePageInventory::contract(),inventory_bytes.clone()),
+            ("inventory_foreign",PreparePageInventory::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
             ("graph_empty",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
             ("graph_foreign",PrepareKnowledgeGraph::contract(),serde_json::to_vec(&foreign_graph).unwrap()),
             ("fragment_empty",ReadSourceFragmentDecision::contract(),fragment_read(KnowledgeSchemaVersionV1::Current)),
@@ -3822,6 +3828,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("verified_revoke",CommitVerifiedKnowledge::contract(),serde_json::to_vec(&revoke).unwrap()),
             ("graph_revoked",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
             ("graph_repeat",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
+            ("inventory_repeat",PreparePageInventory::contract(),inventory_bytes.clone()),
             ("verified_revoked",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("search_revoked",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_old_after_revoke",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:2})),
@@ -3856,12 +3863,34 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
-            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" {
+            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" {
                 assert!(completed.is_err());
                 continue;
             }
             let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
-            if contract.reference==PrepareKnowledgeGraph::contract().reference {
+            if contract.reference==PreparePageInventory::contract().reference {
+                let snapshot:GraphSnapshotV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                snapshot.validate(tenant).unwrap();
+                assert_eq!(snapshot.projection.scope.tenant_id,tenant);
+                assert_eq!(snapshot.projection.scope.site_key,schema_scope.site_key);
+                assert_eq!(snapshot.projection.corpus,GraphCorpusV1::TopicPageInventory {
+                    topic_key:schema_scope.topic_key.clone(),
+                });
+                assert_eq!(snapshot.projection.source.artifact_key,topic.context_key());
+                let page_keys=snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Page)
+                    .map(|n|n.id.key.as_str()).collect::<BTreeSet<_>>();
+                assert_eq!(page_keys,BTreeSet::from(["ci-topic-root","ci-topic-care"]));
+                assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::RelatedTo
+                    && e.from.key=="ci-topic-care" && e.to.key=="ci-topic-root"));
+                assert!(!snapshot.nodes.iter().any(|n|n.id.key=="ci-foreign-nav-page"));
+                match case {
+                    "inventory_first"=>inventory_first=Some(snapshot),
+                    "inventory_repeat"=>assert_eq!(inventory_first.as_ref(),Some(&snapshot)),
+                    _=>panic!("unknown page inventory case"),
+                }
+                eprintln!("CI_GRAPH_PAGE_INVENTORY=PASS case={case} native_temporal owned_topic exact_scope");
+            } else if contract.reference==PrepareKnowledgeGraph::contract().reference {
                 let snapshot:GraphSnapshotV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 snapshot.validate(tenant).unwrap();
@@ -4164,12 +4193,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(fragments,2);
         let receipts:Vec<(String,Vec<u8>)>=sqlx::query_as(
-            "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1 ORDER BY recorded_at")
+            "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1
+             AND projection#>>'{corpus,kind}'='topic_knowledge_history' ORDER BY recorded_at")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
         assert_eq!(receipts.len(),4);
         assert_eq!(receipts[1].0,graph_first.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[2].0,graph_final.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[2],receipts[3]);
+        let inventory_receipts:Vec<(String,Vec<u8>)>=sqlx::query_as(
+            "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1
+             AND projection#>>'{corpus,kind}'='topic_page_inventory' ORDER BY recorded_at")
+            .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
+        assert_eq!(inventory_receipts.len(),2);
+        assert_eq!(inventory_receipts[0],inventory_receipts[1]);
+        assert_eq!(inventory_receipts[0].0,inventory_first.as_ref().unwrap().projection.revision);
+        assert_eq!(inventory_receipts[0].1,serde_json::to_vec(inventory_first.as_ref().unwrap()).unwrap());
         assert!(sqlx::query("UPDATE pipeline.knowledge_graph_receipts_v1 SET revision=revision")
             .execute(&pg.pool).await.is_err());
         assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_graph_receipts_v1")

@@ -366,7 +366,7 @@ impl HistoryGraph {
         let nodes: Vec<_> = self.nodes.into_values().collect();
         let edges: Vec<_> = self.edges.into_iter().collect();
         let content_hash = GraphSnapshotV1::body_hash(&nodes, &edges).map_err(graph_error)?;
-        let revision = digest(&(scope, &content_hash))?;
+        let revision = digest(&(scope, &corpus, &content_hash))?;
         let snapshot = GraphSnapshotV1 {
             projection: GraphRevisionV1 {
                 scope: SiteGraphScopeV1 {
@@ -710,7 +710,7 @@ fn validate_snapshot(
     if snapshot.projection.scope.site_key != scope.site_key
         || &snapshot.projection.corpus != corpus
         || snapshot.coverage != GraphCoverageV1::WholeRevision
-        || snapshot.projection.revision != digest(&(scope, &snapshot.projection.content_hash))?
+        || snapshot.projection.revision != digest(&(scope, corpus, &snapshot.projection.content_hash))?
         || serde_json::to_vec(snapshot).map_err(|_| Failure::WireInvalid)? != bytes
     {
         return Err(Failure::ReceiptInvalid);
