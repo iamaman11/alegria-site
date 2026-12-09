@@ -64,7 +64,10 @@ struct Modalities {
 // The actual decoded format, digest, dimensions and provenance belong
 // to the media owner, not to this transport syntax check.
 fn valid_data_url(value: &str, prefixes: &[&str]) -> bool {
-    let Some(encoded) = prefixes.iter().find_map(|&prefix| value.strip_prefix(prefix)) else {
+    let Some(encoded) = prefixes
+        .iter()
+        .find_map(|&prefix| value.strip_prefix(prefix))
+    else {
         return false;
     };
     let padding = encoded.len() - encoded.trim_end_matches('=').len();
@@ -173,8 +176,5 @@ pub(crate) fn decode_response(
             && (usage.video_pixels > 0) == modalities.video,
         "Voyage multimodal model or usage differs"
     );
-    Ok(MeteredMultimodalEmbeddings {
-        vectors,
-        usage,
-    })
+    Ok(MeteredMultimodalEmbeddings { vectors, usage })
 }

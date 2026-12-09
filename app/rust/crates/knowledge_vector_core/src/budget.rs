@@ -57,8 +57,7 @@ impl MultimodalTariff {
     pub fn maximum_cost(&self) -> Result<u64> {
         ensure!(
             self.model == voyage_api::multimodal::MODEL
-                && (1..=voyage_api::multimodal::MAX_TOTAL_TOKENS)
-                    .contains(&self.max_total_tokens)
+                && (1..=voyage_api::multimodal::MAX_TOTAL_TOKENS).contains(&self.max_total_tokens)
                 && self.max_text_tokens <= self.max_total_tokens
                 && self.usd_micros_per_million_text_tokens > 0
                 && self.usd_micros_per_billion_pixels > 0,
@@ -82,7 +81,10 @@ impl MultimodalTariff {
             "Voyage multimodal usage exceeds admission"
         );
         let cost = self.price(usage.text_tokens, usage.image_pixels, usage.video_pixels)?;
-        ensure!(cost <= reserved, "Voyage multimodal cost exceeds reservation");
+        ensure!(
+            cost <= reserved,
+            "Voyage multimodal cost exceeds reservation"
+        );
         Ok(cost)
     }
 }
