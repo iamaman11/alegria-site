@@ -558,8 +558,8 @@ pub async fn analyze_source_matrix(
     let collection = truth_domain::vector_sources::source_vector_collection(first.profile);
     let document = first.profile.mode == EmbeddingModeV1::Document;
     let mut ids = Vec::new();
-    let mut vectors = Vec::new();
-    let mut positions = BTreeMap::new();
+    let mut vectors: Vec<Vec<f32>> = Vec::new();
+    let mut positions: BTreeMap<String, usize> = BTreeMap::new();
     let mut logical_positions = Vec::new();
     for reference in &request.references {
         let set = read_embedding_reference(client, reference, tenant).await?;
@@ -573,7 +573,8 @@ pub async fn analyze_source_matrix(
             )
             .await?;
             ensure!(
-                indexed.iter().zip(&set.items).all(|(a, b)| a == &b.vector),
+                indexed.len() == set.items.len()
+                    && indexed.iter().zip(&set.items).all(|(a, b)| a == &b.vector),
                 "source matrix vector changed"
             );
         }

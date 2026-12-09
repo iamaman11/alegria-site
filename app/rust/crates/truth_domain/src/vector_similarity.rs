@@ -178,20 +178,19 @@ impl SourceMatrixRequestV1 {
                 reference.validate(tenant)?;
             }
             for (identity, address) in reference.items.iter().zip(&reference.points) {
-                let mut identity = identity.clone();
                 if document {
                     let source = identity.source.as_ref().ok_or(Failure::InvalidCorpus)?;
-                    if !sections.insert((
-                        source.source_key.clone(),
-                        source.snapshot_ref.clone(),
-                        source.section_id.clone(),
-                    )) || !addresses.insert((&address.origin, address.ordinal))
+                    if !sections.insert((&source.source_key, &source.snapshot_ref, &source.section_id))
+                        || !addresses.insert((&address.origin, address.ordinal))
                     {
                         return Err(Failure::InvalidCorpus);
                     }
-                    identity.key = source_point_id(&reference.scope, reference.profile, &identity)?;
                 } else if identity.source.is_some() {
                     return Err(Failure::InvalidCorpus);
+                }
+                let mut identity = identity.clone();
+                if document {
+                    identity.key = source_point_id(&reference.scope, reference.profile, &identity)?;
                 }
                 if !keys.insert(identity.key.clone()) {
                     return Err(Failure::InvalidCorpus);
