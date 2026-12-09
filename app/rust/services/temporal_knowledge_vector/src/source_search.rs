@@ -125,7 +125,7 @@ impl VectorActivities {
             .map_err(|_| terminal("knowledge.source_search.result_invalid"))?;
         let receipt = format!(
             "{}:{}:{}:{}",
-            installed.reference.id,
+            installed.reference.id.as_str(),
             checked.execution_key,
             collection,
             owner_content_hash(&bytes)
