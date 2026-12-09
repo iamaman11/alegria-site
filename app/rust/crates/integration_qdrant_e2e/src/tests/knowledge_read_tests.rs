@@ -657,6 +657,56 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(hybrid_found.hits[0].identity.source.as_ref(),Some(&source));
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"different query".into(),prefetch:20};
     assert!(search_source_vectors(&client,&collection,&hybrid,"tenant").await.is_err());
+    // Native Discovery reuses exact stored query and source vectors.
+    // The selected examples must not be returned as discoveries.
+    use truth_domain::vector_sources::{SourceDiscoveryV1,DiscoveryPairV1,DiscoveryExampleV1,SourceSearchFreshnessV1};
+    let mut negative_source=source.clone();negative_source.section_id="2".into();
+    let mut candidate_source=source.clone();candidate_source.section_id="3".into();
+    let other_request=EmbeddingRequestV1 {
+        scope:scope.clone(),profile:request.profile,
+        corpus:EmbeddingCorpusV1::Text {items:vec![
+            EmbeddingTextV1 {key:"negative".into(),text:"metal machinery".into(),source:Some(negative_source.clone())},
+            EmbeddingTextV1 {key:"candidate".into(),text:"wooden dining table".into(),source:Some(candidate_source.clone())},
+        ]},
+    };
+    let mut opposite=vec![0.0;256];opposite[1]=1.0;
+    let mut similar=vec![0.0;256];similar[0]=0.8;similar[1]=0.6;
+    let other_set=EmbeddingSetV1 {
+        scope:scope.clone(),profile:request.profile,
+        items:other_request.identities("tenant").unwrap().into_iter()
+            .zip([opposite,similar]).map(|(identity,vector)|EmbeddedItemV1 {identity,vector}).collect(),
+    };
+    let other_origin="8".repeat(64);
+    let other_ref=EmbeddingReferenceV1::from_result(&serde_json::to_vec(&other_request).unwrap(),
+        &other_set,&other_origin,"tenant").unwrap();
+    persist_embedding_result(&client,&other_request,&other_set,&other_origin,"tenant").await.unwrap();
+    publish_source_texts(&client,&other_request,&other_ref,"tenant").await.unwrap();
+    let other_index=index_source_vectors(&client,&other_ref,"tenant").await.unwrap();
+    let discovery=SourceDiscoveryV1 {
+        target:query_reference.clone(),examples:vec![reference.clone(),other_ref],
+        pairs:vec![DiscoveryPairV1 {
+            positive:DiscoveryExampleV1 {reference_index:0,key:"fragment".into()},
+            negative:DiscoveryExampleV1 {reference_index:1,key:"negative".into()},
+        }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,
+    };
+    let discovered=knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.unwrap();
+    assert_eq!(discovered.score_kind,SourceVectorScoreKindV1::Discovery);
+    assert_eq!(discovered.query_hash,discovery.query_hash().unwrap());
+    assert_eq!(discovered.hits.len(),1);
+    assert_eq!(discovered.hits[0].identity.source.as_ref(),Some(&candidate_source));
+    discovered.validate("tenant").unwrap();
+    let mut changed=discovery.clone();
+    changed.pairs[0].negative=changed.pairs[0].positive.clone();
+    assert!(changed.validate("tenant").is_err());
+    changed=discovery.clone();changed.pairs[0].negative.key="missing".into();
+    assert!(changed.validate("tenant").is_err());
+    changed=discovery.clone();changed.examples[1].scope.topic_key="foreign".into();
+    assert!(changed.validate("tenant").is_err());
+    changed=discovery.clone();changed.examples[1].result_sha256="b".repeat(64);
+    assert!(knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&changed,"tenant").await.is_err());
+    vector_qdrant::delete_point_ids(&client,&collection,other_index.point_ids).await.unwrap();
+    assert!(knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.is_err());
+    eprintln!("CI_SOURCE_DISCOVERY_REFERENCE=PASS confirmed_readback example_exclusion invalid_pair foreign_scope tamper missing");
     let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);
     vector_qdrant::source_text_search::store_source_texts(&client,&collection,&tampered).await.unwrap();
     assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());

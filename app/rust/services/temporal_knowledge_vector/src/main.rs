@@ -747,7 +747,9 @@ async fn run_worker() -> Result<()> {
     let discovery = source_search::discovery_contract();
     ensure!(
         bundle.routes.catalog().contract(&discovery.reference) == Some(&discovery)
-            && bundle.routes.trusted_snapshot_for([&discovery.reference])?
+            && bundle
+                .routes
+                .trusted_snapshot_for([&discovery.reference])?
                 == vec![route_for(&build, discovery.clone())?]
             && bundle.native_start_mode(&discovery.reference)
                 == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),

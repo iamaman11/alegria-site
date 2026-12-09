@@ -11,8 +11,7 @@ use truth_domain::vector_embedding_contract::{
 };
 use truth_domain::vector_sources::{
     exact_source_read, source_point_id, SourceDiscoveryV1, SourceSearchCandidatesV1,
-    SourceTextSearchV1,
-    SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
+    SourceTextSearchV1, SourceVectorHitV1, SourceVectorIndexReceiptV1, SourceVectorScoreKindV1,
     SourceVectorSearchModeV1, SourceVectorSearchV1,
 };
 pub use vector_qdrant::connect_qdrant;
@@ -325,7 +324,10 @@ pub async fn discover_source_vectors(
     }
     let vector = |example: &DiscoveryExampleV1| -> Result<Vec<f32>> {
         let set = &examples[usize::from(example.reference_index)];
-        let item = set.items.iter().find(|item| item.identity.key == example.key)
+        let item = set
+            .items
+            .iter()
+            .find(|item| item.identity.key == example.key)
             .context("confirmed discovery example missing")?;
         Ok(item.vector.clone())
     };
@@ -335,7 +337,9 @@ pub async fn discover_source_vectors(
         pairs.push((vector(&pair.positive)?, vector(&pair.negative)?));
         for example in [&pair.positive, &pair.negative] {
             excluded.insert(source_point_id(
-                &request.target.scope, profile, request.example_identity(example)?,
+                &request.target.scope,
+                profile,
+                request.example_identity(example)?,
             )?);
         }
     }
@@ -345,14 +349,27 @@ pub async fn discover_source_vectors(
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
-    filter.must_not.extend(excluded.iter().cloned().map(|key| Condition::matches("item_key", key)));
+    filter.must_not.extend(
+        excluded
+            .iter()
+            .cloned()
+            .map(|key| Condition::matches("item_key", key)),
+    );
     let points = vector_qdrant::source_text_search::discover_source_grouped(
-        client, &collection, target.items[0].vector.clone(), pairs,
-        u64::from(request.limit), filter,
-    ).await?;
+        client,
+        &collection,
+        target.items[0].vector.clone(),
+        pairs,
+        u64::from(request.limit),
+        filter,
+    )
+    .await?;
     let hits = collect_source_hits(
-        &request.target.scope, profile, SourceVectorScoreKindV1::Discovery,
-        request.limit, points,
+        &request.target.scope,
+        profile,
+        SourceVectorScoreKindV1::Discovery,
+        request.limit,
+        points,
     )?;
     ensure!(
         hits.iter().all(|hit| !excluded.contains(&hit.identity.key)),

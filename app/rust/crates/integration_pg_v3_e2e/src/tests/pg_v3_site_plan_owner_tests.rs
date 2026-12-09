@@ -1351,6 +1351,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         // the confirmed receipt. No coordinates or source text enter this SQL path.
         let reference=EmbeddingReferenceV1::from_result(
             &input_a,&result,origin.as_ref().unwrap(),tenant).unwrap();
+        let discovery_target=reference.clone();
         let read=ReadEmbeddingResult::contract();
         let index=truth_domain::vector_sources::IndexSourceVectors::contract();
         for contract in [&read,&index] {
@@ -1556,6 +1557,49 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .bind(run).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(paid,0);
         eprintln!("CI_SOURCE_TEXT_SEARCH_SQL=PASS exact_input standalone no_paid_reservation");
+
+        // A confirmed query receipt is insufficient to authorize arbitrary
+        // examples. Neither a fabricated manifest nor a foreign scope can
+        // authorize Discovery or reserve a paid provider dispatch.
+        use truth_domain::vector_sources::{DiscoverSourceVectors,SourceDiscoveryV1,
+            DiscoveryPairV1,DiscoveryExampleV1,SourceSearchFreshnessV1};
+        let discover=DiscoverSourceVectors::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&discover).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        vector_routes.register(discover.clone(),route).unwrap();
+        let target=discovery_target;
+        let mut example=target.clone();example.profile.mode=EmbeddingModeV1::Document;
+        example.items[0].source=Some(truth_domain::operations::FactSourceV1 {
+            source_key:"authored:example".into(),snapshot_ref:"rev-1".into(),section_id:"0".into(),
+        });
+        let mut negative=example.clone();negative.origin="7".repeat(64);
+        negative.items[0].source.as_mut().unwrap().section_id="1".into();
+        let discovery=SourceDiscoveryV1 {
+            target,examples:vec![example,negative],
+            pairs:vec![DiscoveryPairV1 {
+                positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
+                negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
+            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,
+        };
+        let input=serde_json::to_vec(&discovery).unwrap();
+        let run=Uuid::new_v4();let parent_run=Uuid::new_v4().to_string();
+        let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &run.to_string(),&discover.reference,&input).unwrap();
+        let parent=serde_json::to_vec(&plan).unwrap();
+        let instance=plan.plan.nodes[0].instance.as_str();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run).bind(topic.context_key()).bind("ci-native-principal").bind(&parent)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        let denied=sqlx::query("SELECT pipeline.authorize_source_discovery_v1($1,$2,$3,$4,$5)")
+            .bind(run).bind(&parent_run).bind(&parent).bind(&input).bind(instance)
+            .execute(&vector_owner_pg).await;
+        assert!(denied.is_err());
+        let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
+            .bind(run).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(paid,0);
+        eprintln!("CI_SOURCE_DISCOVERY_SQL=PASS fabricated_example_denied no_paid_reservation");
+
 
     }
     let schema_v1=KnowledgeSchemaV1 {

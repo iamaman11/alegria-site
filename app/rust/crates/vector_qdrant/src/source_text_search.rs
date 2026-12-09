@@ -272,7 +272,11 @@ pub async fn discover_source_grouped(
         .into_iter()
         .map(|group| {
             ensure!(group.hits.len() == 1, "invalid discovery group size");
-            let hit = group.hits.into_iter().next().context("missing discovery hit")?;
+            let hit = group
+                .hits
+                .into_iter()
+                .next()
+                .context("missing discovery hit")?;
             ensure!(hit.score.is_finite(), "invalid native discovery score");
             Ok(hit)
         })

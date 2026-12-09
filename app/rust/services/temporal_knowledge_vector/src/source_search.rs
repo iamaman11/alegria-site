@@ -61,7 +61,11 @@ impl VectorActivities {
             .map_err(|_| denied())?;
         let checked = &invocation.checked_dispatch;
         let discovery = is_discovery(&checked.operation);
-        let installed = if discovery { discovery_contract() } else { text_contract() };
+        let installed = if discovery {
+            discovery_contract()
+        } else {
+            text_contract()
+        };
         let port = PortId::from("input");
         let output = PortId::from("output");
         let bound = invocation.bound_inputs.get(&port).ok_or_else(denied)?;
