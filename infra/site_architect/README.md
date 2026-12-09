@@ -303,8 +303,8 @@ present legacy candidate-search functions:
 
 - `pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)`
 - `pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)`
-- `pipeline.begin_knowledge_multimodal_v1(uuid,text,text,text,text,bytea,bytea,bytea,jsonb,boolean)` (draft owner integration)
-- `pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint)` (draft owner integration)
+- `pipeline.begin_knowledge_multimodal_v1(uuid,text,text,text,text,bytea,bytea,bytea,jsonb,boolean)`
+- `pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint)`
 
 Multimodal uses the same run budget and paid-dispatch ledger, with separate installed text-token and image/video-pixel ceilings and rates. A confirmed original manifest carries actual provider counters, while an exact reuse has zero new usage/cost. No new tariff or production grant is installed automatically.
 - `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)`
@@ -324,8 +324,15 @@ Multimodal uses the same run budget and paid-dispatch ledger, with separate inst
 Multimodal read/search use the same vector worker and task queue. Search
 accepts a confirmed query reference plus a modality and result count;
 the owner reads the confirmed document snapshot in bounded batches.
-No new provider request is made by either operation. The paid compute
-route still requires native media access and worker integration.
+No new provider request is made by either operation. Compute uses this
+same worker, tariff and ledger. Set its installed `SEO_STATIC_RELEASE_ROOT`
+to the same private content-addressed store as the publication owner,
+with read-only access for the vector process. Text-only requests need
+no media root. Missing or unsupported physical media is a known no-send
+failure before the committed permit; exact reuse needs neither media
+nor an API credential. The shared store retains its existing Unix
+permission checks. Native Windows media I/O and live owner acceptance
+are not asserted by this implementation.
 
 The existing History evidence login must remain distinct from that vector
 effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the

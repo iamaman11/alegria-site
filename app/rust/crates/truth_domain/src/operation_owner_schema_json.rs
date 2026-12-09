@@ -316,6 +316,63 @@ pub fn multimodal_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, 
     .seal(&contract)
 }
 
+/// Canonical admitted request bytes are also the exact paid reuse identity.
+pub fn encode_multimodal_request(
+    request: &MultimodalRequestV1,
+    tenant: &str,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    request.request_digest(tenant)?;
+    serde_json::to_vec(request).map_err(|_| EmbeddingFailureV1::InvalidCorpus)
+}
+
+pub fn validate_multimodal_compute(
+    request: &operation_protocol::OwnerValidationRequestV1,
+) -> Result<operation_protocol::OwnerValidationResultV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    request
+        .validate_shape()
+        .map_err(|_| Failure::InvalidCorpus)?;
+    let contract = ComputeMultimodal::contract();
+    if request.operation != contract.reference
+        || request.owner != contract.owner
+        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidCorpus)?
+        || request.input_schemas != contract.inputs
+        || request.command_bytes != b"{}"
+        || !request.produced_input_ports.is_empty()
+        || request.external_inputs.len() != 1
+    {
+        return Err(Failure::InvalidCorpus);
+    }
+    let input = request
+        .external_inputs
+        .get(&PortId::from("input"))
+        .ok_or(Failure::InvalidCorpus)?;
+    decode_multimodal_request(&input.payload, &request.scope.tenant_id)?;
+    operation_protocol::OwnerValidationResultV1::accepted(request)
+        .map_err(|_| Failure::InvalidCorpus)
+}
+
+#[derive(Debug, Serialize)]
+pub struct MultimodalExecutionReceiptV1<'a> {
+    pub dispatch_execution_key: &'a str,
+    pub source_content_hash: &'a str,
+    pub request_sha256: &'a str,
+    pub result_sha256: &'a str,
+    pub result_content_hash: &'a str,
+    pub origin: &'a str,
+    /// None means exact reuse, no new provider send or billable counters.
+    pub new_usage: Option<crate::vector_multimodal::MultimodalUsageV1>,
+    pub reserved_cost_usd_micros: u64,
+    pub calculated_cost_usd_micros: u64,
+    pub reused_from_dispatch_key: Option<&'a str>,
+}
+
+pub fn encode_multimodal_execution_receipt(
+    receipt: &MultimodalExecutionReceiptV1<'_>,
+) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    encode_multimodal_artifact(receipt)
+}
+
 pub fn decode_multimodal_request(
     bytes: &[u8],
     tenant: &str,
@@ -1111,6 +1168,7 @@ pub fn encode_vector_search_catalog(
     text_search_route: &operation_protocol::PinnedOwnerRouteV1,
     discovery_route: &operation_protocol::PinnedOwnerRouteV1,
     matrix_route: &operation_protocol::PinnedOwnerRouteV1,
+    multimodal_compute_route: &operation_protocol::PinnedOwnerRouteV1,
     multimodal_read_route: &operation_protocol::PinnedOwnerRouteV1,
     multimodal_search_route: &operation_protocol::PinnedOwnerRouteV1,
 ) -> Result<String, KnowledgeFailureV1> {
@@ -1131,6 +1189,8 @@ pub fn encode_vector_search_catalog(
         source_discovery_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let matrix_schema =
         source_matrix_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
+    let multimodal_compute_schema =
+        multimodal_compute_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let multimodal_read_schema =
         multimodal_read_owner_schema().map_err(|_| KnowledgeFailureV1::WireInvalid)?;
     let multimodal_search_schema =
@@ -1189,6 +1249,12 @@ pub fn encode_vector_search_catalog(
             "route": matrix_route,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": matrix_schema,
+            "native_effect_admission": "local_policy_v1",
+        }, {
+            "contract": ComputeMultimodal::contract(),
+            "route": multimodal_compute_route,
+            "parameter_schema": {"type": "object", "additionalProperties": false},
+            "owner_schema": multimodal_compute_schema,
             "native_effect_admission": "local_policy_v1",
         }, {
             "contract": ReadMultimodal::contract(),

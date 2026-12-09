@@ -1,6 +1,11 @@
 //! Native independent vector owner. The existing Temporal History and
 //! one-step SQL grant are mandatory before any paid provider request.
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use knowledge_vector_core::{
@@ -102,6 +107,7 @@ struct InstalledProvider {
     embedding: ModelTariff,
     rerank: ModelTariff,
     api_key: Option<String>,
+    media_root: Option<PathBuf>,
 }
 
 impl InstalledProvider {
@@ -130,6 +136,11 @@ impl InstalledProvider {
                 }),
             "invalid installed vector provider configuration"
         );
+        let media_root = std::env::var_os("SEO_STATIC_RELEASE_ROOT").map(PathBuf::from);
+        ensure!(
+            media_root.as_ref().is_none_or(|root| root.is_absolute()),
+            "invalid installed private media root"
+        );
         Ok(Self {
             qdrant_url,
             collection,
@@ -148,6 +159,7 @@ impl InstalledProvider {
                     .parse()?,
             },
             api_key,
+            media_root,
         })
     }
 
@@ -526,6 +538,8 @@ impl VectorActivities {
     ) -> Result<OwnerResultV1, ActivityError> {
         if embeddings::is_embedding(&invocation.checked_dispatch.operation) {
             self.execute_embedding(&ctx, &invocation).await
+        } else if multimodal::is_compute(&invocation.checked_dispatch.operation) {
+            self.execute_multimodal_compute(&ctx, &invocation).await
         } else if multimodal::is_read(&invocation.checked_dispatch.operation)
             || multimodal::is_search(&invocation.checked_dispatch.operation)
         {
@@ -571,6 +585,13 @@ impl AlegriaOwnerValidateV1Workflow {
                     ))
                 },
             )
+        } else if multimodal::is_compute(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_multimodal_compute(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.multimodal.compute: {error}")),
+                    ))
+                })
         } else if multimodal::is_read(&request.operation)
             || multimodal::is_search(&request.operation)
         {
@@ -799,6 +820,10 @@ async fn run_worker() -> Result<()> {
     )?;
     for (contract, schema) in [
         (
+            multimodal::compute_contract(),
+            truth_domain::operation_owner_schema_json::multimodal_compute_owner_schema()?,
+        ),
+        (
             multimodal::read_contract(),
             truth_domain::operation_owner_schema_json::multimodal_read_owner_schema()?,
         ),
@@ -923,6 +948,7 @@ async fn main() -> Result<()> {
                     &route_for(&build, source_search::text_contract())?,
                     &route_for(&build, source_search::discovery_contract())?,
                     &route_for(&build, source_search::matrix_contract())?,
+                    &route_for(&build, multimodal::compute_contract())?,
                     &route_for(&build, multimodal::read_contract())?,
                     &route_for(&build, multimodal::search_contract())?,
                 )?
@@ -998,6 +1024,7 @@ mod tests {
             embedding: tariff.clone(),
             rerank: tariff,
             api_key: None,
+            media_root: None,
         };
         assert!(provider.config().is_none());
         provider.api_key = Some("unit-test-credential".into());

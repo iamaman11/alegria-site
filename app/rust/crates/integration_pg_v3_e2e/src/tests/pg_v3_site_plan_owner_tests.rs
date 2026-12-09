@@ -1537,8 +1537,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(counts,(3,1,1,107));
         eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
 
-        // Real SQL policy/ledger fixture only. Compute is still a provisional
-        // route in this fixture; read/search use exported worker contracts.
+        // Real SQL policy/ledger fixture using exported worker contracts.
+        // Provider vectors and counters remain synthetic here.
         use truth_domain::vector_multimodal::{
             ComputeMultimodal,MultimodalContentV1,MultimodalItemV1,MultimodalMediaFormatV1,
             MultimodalMediaRefV1,MultimodalModelV1,MultimodalProfileV1,MultimodalRequestV1,
@@ -1546,9 +1546,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             MultimodalSearchPolicyV1,MultimodalSelectionV1,
         };
         let mm_contract=ComputeMultimodal::contract();
-        let mut mm_route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
-        mm_route.operation=mm_contract.reference.clone();
-        mm_route.contract_hash=mm_contract.fingerprint().unwrap();
+        let mm_entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&mm_contract).unwrap()).unwrap();
+        let mm_route:PinnedOwnerRouteV1=serde_json::from_value(mm_entry["route"].clone()).unwrap();
         vector_routes.register(mm_contract.clone(),mm_route).unwrap();
         sqlx::query("INSERT INTO pipeline.site_architect_voyage_tariffs_v1
             (model,token_limit,rate_micros_per_million,max_text_tokens,max_image_pixels,

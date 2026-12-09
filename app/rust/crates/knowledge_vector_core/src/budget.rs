@@ -94,6 +94,22 @@ impl MultimodalTariff {
         Ok((receipt, self.verify_usage(usage)?))
     }
 
+    pub fn verify_saved_usage(
+        &self,
+        request: &truth_domain::vector_multimodal::MultimodalRequestV1,
+        tenant: &str,
+        usage: truth_domain::vector_multimodal::MultimodalUsageV1,
+    ) -> Result<u64> {
+        request.request_digest(tenant)?;
+        usage.validate_for(request)?;
+        self.verify_usage(voyage_api::multimodal::MultimodalUsage {
+            text_tokens: usage.text_tokens,
+            image_pixels: usage.image_pixels,
+            video_pixels: usage.video_pixels,
+            total_tokens: usage.total_tokens,
+        })
+    }
+
     pub fn verify_usage(&self, usage: voyage_api::multimodal::MultimodalUsage) -> Result<u64> {
         let reserved = self.maximum_cost()?;
         ensure!(
