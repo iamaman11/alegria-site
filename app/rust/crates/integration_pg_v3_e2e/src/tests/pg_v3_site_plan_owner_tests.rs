@@ -1692,9 +1692,37 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert!(record(report_bytes).fetch_one(&schema_reader_pg).await.is_err());
         assert!(sqlx::query("UPDATE pipeline.source_matrix_receipts_v1 SET analysis_revision='changed'")
             .execute(&pg.pool).await.is_err());
+        // A second independent computation over the same identities with
+        // a different explicit grouping threshold. Store both versions.
+        let mut next_matrix=matrix.clone();next_matrix.policy.threshold_bps=0;
+        let next_report=next_matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
+        assert_ne!(next_report.analysis_revision,report.analysis_revision);
+        let next_bytes=serde_json::to_vec(&next_matrix).unwrap();
+        let next_run=Uuid::new_v4();let next_parent=Uuid::new_v4().to_string();
+        let next_dispatch=blake3::hash(next_run.as_bytes()).to_hex().to_string();
+        let (next_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &next_run.to_string(),&matrix_contract.reference,&next_bytes).unwrap();
+        let next_start=serde_json::to_vec(&next_plan).unwrap();
+        let next_instance=next_plan.plan.nodes[0].instance.as_str();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(next_run).bind(topic.context_key()).bind("ci-native-principal")
+            .bind(&next_start).fetch_one(&policy_start_pg).await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.record_source_matrix_receipt_v1($1,$2,$3,$4,$5,$6,$7)")
+            .bind(next_run).bind(&next_parent).bind(&next_start).bind(&next_bytes)
+            .bind(next_instance).bind(&next_dispatch).bind(serde_json::to_vec(&next_report).unwrap())
+            .fetch_one(&vector_owner_pg).await.unwrap());
+        let delta=truth_domain::vector_similarity::compare_matrix_revisions(&report,&next_report).unwrap();
+        assert_eq!(delta.transitions[0].kind,truth_domain::vector_similarity::MatrixGroupTransitionKindV1::Merged);
+        assert_eq!(delta.retained_members,2);
         let read_contract=ReadSourceMatrix::contract();
-        for (revision,found) in [(report.analysis_revision.clone(),true),("f".repeat(64),false)] {
-            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),analysis_revision:revision,previous_revision:None};
+        for (revision,previous_revision,expected) in [
+            (report.analysis_revision.clone(),None,SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),
+                computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()}),
+            ("f".repeat(64),None,SourceMatrixReadResultV1::NotFound),
+            (next_report.analysis_revision.clone(),Some(report.analysis_revision.clone()),SourceMatrixReadResultV1::Compared {comparison:Box::new(delta)}),
+            (next_report.analysis_revision.clone(),Some("f".repeat(64)),SourceMatrixReadResultV1::ComparisonNotFound {missing_revisions:vec!["f".repeat(64)]}),
+        ] {
+            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),analysis_revision:revision,previous_revision};
             let bytes=serde_json::to_vec(&input).unwrap();
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
@@ -1712,12 +1740,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
             let output:SourceMatrixReadResultV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
             gate_a_pg_child_readback(&client,&read_contract.reference,&receipt).await;
-            if found {
-                assert_eq!(output,SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),
-                    computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()});
-            } else {assert_eq!(output,SourceMatrixReadResultV1::NotFound);}
+            assert_eq!(output,expected);
         }
         eprintln!("CI_SOURCE_MATRIX_RECEIPT=PASS exact_input immutable retry independent_read missing no_provider");
+        eprintln!("CI_SOURCE_MATRIX_COMPARISON=PASS independent_read exact_versions merge missing_revision no_provider");
 
 
     }
