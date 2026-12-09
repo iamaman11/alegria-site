@@ -176,7 +176,8 @@ fn functions(access: Access) -> Vec<&'static str> {
         .map(|entry| entry.sql_function)
         .collect();
     if access == Access::Reader {
-        functions.push("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)");
+        functions
+            .push("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)");
     }
     functions
 }

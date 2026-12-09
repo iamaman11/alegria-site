@@ -36,7 +36,8 @@ use uuid::Uuid;
 
 const QUEUE: &str = "alegria-graph-owner-v1";
 const MATERIALIZE_SQL: &str = "pipeline.authorize_graph_materialize_v1(uuid,text,bytea,bytea,text)";
-const NEIGHBORHOOD_SQL: &str = "pipeline.authorize_graph_neighborhood_v1(uuid,text,bytea,text,bytea,bytea)";
+const NEIGHBORHOOD_SQL: &str =
+    "pipeline.authorize_graph_neighborhood_v1(uuid,text,bytea,text,bytea,bytea)";
 const HISTORY_SQL: &str = "pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)";
 
 fn contracts() -> [OperationContract; 2] {
@@ -70,7 +71,10 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
     })
 }
 
-fn descriptor<T: JsonSchema>(artifact: &ArtifactSchema, input: bool) -> Result<OwnerDtoDescriptorV3> {
+fn descriptor<T: JsonSchema>(
+    artifact: &ArtifactSchema,
+    input: bool,
+) -> Result<OwnerDtoDescriptorV3> {
     let settings = SchemaSettings::draft2020_12();
     let generator = if input {
         settings.for_deserialize()
@@ -81,16 +85,22 @@ fn descriptor<T: JsonSchema>(artifact: &ArtifactSchema, input: bool) -> Result<O
         schema_id: artifact.id.clone(),
         revision: artifact.revision,
         format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes: serde_json::to_vec(&generator.into_generator().into_root_schema_for::<T>())?,
+        descriptor_bytes: serde_json::to_vec(
+            &generator.into_generator().into_root_schema_for::<T>(),
+        )?,
     })
 }
 
 fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> {
     let output = PortId::from("output");
-    let (inputs, result) = if contract.reference == MaterializeGraphProjection::contract().reference {
+    let (inputs, result) = if contract.reference == MaterializeGraphProjection::contract().reference
+    {
         let input = PortId::from("input");
         (
-            BTreeMap::from([(input.clone(), descriptor::<GraphSnapshotV1>(&contract.inputs[&input], true)?)]),
+            BTreeMap::from([(
+                input.clone(),
+                descriptor::<GraphSnapshotV1>(&contract.inputs[&input], true)?,
+            )]),
             descriptor::<GraphRevisionV1>(&contract.outputs[&output], false)?,
         )
     } else {
@@ -98,8 +108,14 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
         let selection = PortId::from("selection");
         (
             BTreeMap::from([
-                (projection.clone(), descriptor::<GraphRevisionV1>(&contract.inputs[&projection], true)?),
-                (selection.clone(), descriptor::<GraphNeighborhoodSelectionV1>(&contract.inputs[&selection], true)?),
+                (
+                    projection.clone(),
+                    descriptor::<GraphRevisionV1>(&contract.inputs[&projection], true)?,
+                ),
+                (
+                    selection.clone(),
+                    descriptor::<GraphNeighborhoodSelectionV1>(&contract.inputs[&selection], true)?,
+                ),
             ]),
             descriptor::<GraphSnapshotV1>(&contract.outputs[&output], false)?,
         )
@@ -112,10 +128,14 @@ fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> 
         inputs,
         outputs: BTreeMap::from([(output, result)]),
         failure: descriptor::<Failure>(
-            &ArtifactSchema { id: "graph.failure".into(), revision: 1 },
+            &ArtifactSchema {
+                id: "graph.failure".into(),
+                revision: 1,
+            },
             false,
         )?,
-    }.seal(contract)?)
+    }
+    .seal(contract)?)
 }
 
 fn catalog_document(build: &str) -> Result<String> {
@@ -128,7 +148,9 @@ fn catalog_document(build: &str) -> Result<String> {
             "native_effect_admission": trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1
         }))
     }).collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&serde_json::json!({"schema_revision":3,"entries":entries}))?)
+    Ok(serde_json::to_string(
+        &serde_json::json!({"schema_revision":3,"entries":entries}),
+    )?)
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T, Failure> {
@@ -157,9 +179,13 @@ fn decode_snapshot(bytes: &[u8], tenant: &str) -> Result<GraphSnapshotV1, Failur
     Ok(snapshot)
 }
 
-fn validate_request(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1, Failure> {
+fn validate_request(
+    request: &OwnerValidationRequestV1,
+) -> Result<OwnerValidationResultV1, Failure> {
     let contract = contract_for(&request.operation)?;
-    request.verify_contract(&contract, b"{}").map_err(|_| Failure::AdmissionDenied)?;
+    request
+        .verify_contract(&contract, b"{}")
+        .map_err(|_| Failure::AdmissionDenied)?;
     let tenant = &request.scope.tenant_id;
     if contract.reference == MaterializeGraphProjection::contract().reference {
         if let Some(input) = request.external_inputs.get(&PortId::from("input")) {
@@ -169,7 +195,10 @@ fn validate_request(request: &OwnerValidationRequestV1) -> Result<OwnerValidatio
         if let Some(input) = request.external_inputs.get(&PortId::from("projection")) {
             validate_revision(&decode(&input.payload, 8192)?, tenant)?;
         }
-        let selection = request.external_inputs.get(&PortId::from("selection")).ok_or(Failure::InvalidQuery)?;
+        let selection = request
+            .external_inputs
+            .get(&PortId::from("selection"))
+            .ok_or(Failure::InvalidQuery)?;
         decode::<GraphNeighborhoodSelectionV1>(&selection.payload, 8192)?.validate()?;
     }
     OwnerValidationResultV1::accepted(request).map_err(|_| Failure::AdmissionDenied)
@@ -189,7 +218,10 @@ fn provider_error(error: anyhow::Error) -> ActivityError {
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
     let code = error.as_database_error().and_then(|db| db.code());
-    eprintln!("GRAPH_OWNER_SQLSTATE={}", code.as_deref().unwrap_or("transport"));
+    eprintln!(
+        "GRAPH_OWNER_SQLSTATE={}",
+        code.as_deref().unwrap_or("transport")
+    );
     if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
@@ -218,7 +250,9 @@ impl GraphActivities {
     ) -> Result<OwnerResultV1, ActivityError> {
         let checked = &invocation.checked_dispatch;
         let contract = contract_for(&checked.operation).map_err(terminal)?;
-        invocation.verify_integrity(&self.routes).map_err(|_| terminal(Failure::AdmissionDenied))?;
+        invocation
+            .verify_integrity(&self.routes)
+            .map_err(|_| terminal(Failure::AdmissionDenied))?;
         let info = ctx.info();
         if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
             || info.task_queue != QUEUE
@@ -227,29 +261,54 @@ impl GraphActivities {
             return Err(terminal(Failure::HistoryUnverified));
         }
         let execution = TemporalExecutionIdentityV4 {
-            workflow_id: info.workflow_id.clone().ok_or_else(|| terminal(Failure::HistoryUnverified))?,
-            run_id: info.workflow_run_id.clone().ok_or_else(|| terminal(Failure::HistoryUnverified))?,
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .ok_or_else(|| terminal(Failure::HistoryUnverified))?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .ok_or_else(|| terminal(Failure::HistoryUnverified))?,
         };
         let materialize = contract.reference == MaterializeGraphProjection::contract().reference;
         let port = PortId::from(if materialize { "input" } else { "projection" });
-        let bound = invocation.bound_inputs.get(&port).ok_or_else(|| terminal(Failure::InvalidQuery))?;
+        let bound = invocation
+            .bound_inputs
+            .get(&port)
+            .ok_or_else(|| terminal(Failure::InvalidQuery))?;
         let producer = if materialize {
-            OperationRef { id: "graph.knowledge_history.prepare".into(), revision: 1 }
+            OperationRef {
+                id: "graph.knowledge_history.prepare".into(),
+                revision: 1,
+            }
         } else {
             MaterializeGraphProjection::contract().reference
         };
         let output = PortId::from("output");
         let required = if matches!(&bound.source, ArtifactBinding::Produced { .. }) {
-            vec![RequiredProducer { consumer_port: &port, operation: &producer, output_port: &output }]
+            vec![RequiredProducer {
+                consumer_port: &port,
+                operation: &producer,
+                output_port: &output,
+            }]
         } else {
             Vec::new()
         };
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
-            &self.client, &self.namespace, &invocation, &execution, &self.routes, &required,
-        ).await.map_err(|_| terminal(Failure::HistoryUnverified))?;
+            &self.client,
+            &self.namespace,
+            &invocation,
+            &execution,
+            &self.routes,
+            &required,
+        )
+        .await
+        .map_err(|_| terminal(Failure::HistoryUnverified))?;
         let tenant = &checked.scope.tenant_id;
-        let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::AdmissionDenied))?;
-        if let Some(evidence) = proof.verified_produced_input(&invocation, &port)
+        let run = Uuid::parse_str(&checked.scope.run_id)
+            .map_err(|_| terminal(Failure::AdmissionDenied))?;
+        if let Some(evidence) = proof
+            .verified_produced_input(&invocation, &port)
             .map_err(|_| terminal(Failure::HistoryUnverified))?
         {
             let saved: bool = sqlx::query_scalar(
@@ -273,13 +332,22 @@ impl GraphActivities {
         let bytes = if materialize {
             let snapshot = decode_snapshot(&bound.artifact.payload, tenant).map_err(terminal)?;
             sqlx::query("SELECT pipeline.authorize_graph_materialize_v1($1,$2,$3,$4,$5)")
-                .bind(run).bind(&invocation.parent.run_id).bind(proof.parent_start_bytes())
-                .bind(&bound.artifact.payload).bind(checked.instance.as_str())
-                .execute(&self.pool).await.map_err(sql_error)?;
-            site_graph::materialize(&self.graph, &snapshot, tenant).await.map_err(provider_error)?;
+                .bind(run)
+                .bind(&invocation.parent.run_id)
+                .bind(proof.parent_start_bytes())
+                .bind(&bound.artifact.payload)
+                .bind(checked.instance.as_str())
+                .execute(&self.pool)
+                .await
+                .map_err(sql_error)?;
+            site_graph::materialize(&self.graph, &snapshot, tenant)
+                .await
+                .map_err(provider_error)?;
             serde_json::to_vec(&snapshot.projection)
         } else {
-            let selection = invocation.bound_inputs.get(&PortId::from("selection"))
+            let selection = invocation
+                .bound_inputs
+                .get(&PortId::from("selection"))
                 .ok_or_else(|| terminal(Failure::InvalidQuery))?;
             if !matches!(&selection.source, ArtifactBinding::External { .. }) {
                 return Err(terminal(Failure::AdmissionDenied));
@@ -291,20 +359,29 @@ impl GraphActivities {
             validate_revision(&request.projection, tenant).map_err(terminal)?;
             request.validate(tenant).map_err(terminal)?;
             sqlx::query("SELECT pipeline.authorize_graph_neighborhood_v1($1,$2,$3,$4,$5,$6)")
-                .bind(run).bind(&invocation.parent.run_id).bind(proof.parent_start_bytes())
-                .bind(checked.instance.as_str()).bind(&bound.artifact.payload)
+                .bind(run)
+                .bind(&invocation.parent.run_id)
+                .bind(proof.parent_start_bytes())
+                .bind(checked.instance.as_str())
+                .bind(&bound.artifact.payload)
                 .bind(&selection.artifact.payload)
-                .execute(&self.pool).await.map_err(sql_error)?;
+                .execute(&self.pool)
+                .await
+                .map_err(sql_error)?;
             let snapshot = site_graph::neighborhood(&self.graph, &request, tenant)
-                .await.map_err(provider_error)?;
+                .await
+                .map_err(provider_error)?;
             serde_json::to_vec(&snapshot)
-        }.map_err(|_| terminal(Failure::WireInvalid))?;
+        }
+        .map_err(|_| terminal(Failure::WireInvalid))?;
         OwnerResultV1::from_single_payload(checked, &self.routes, bytes, "neo4j.graph.v1", None)
-            .map_err(|error| terminal(match error {
-                OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
-                OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
-                OwnerPayloadResultError::Integrity(_) => Failure::ProjectionIncomplete,
-            }))
+            .map_err(|error| {
+                terminal(match error {
+                    OwnerPayloadResultError::Wire(_) => Failure::WireInvalid,
+                    OwnerPayloadResultError::Budget(_) => Failure::ResultTooLarge,
+                    OwnerPayloadResultError::Integrity(_) => Failure::ProjectionIncomplete,
+                })
+            })
     }
 }
 
@@ -341,8 +418,14 @@ impl AlegriaOwnerOperationV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.invocation.clone());
         let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(300));
-        options.retry_policy = Some(temporalio_common::RetryPolicy::builder().maximum_attempts(3).build());
-        Ok(ctx.execute_activity(GraphActivities::execute_graph_owner_v1, invocation, options).await?)
+        options.retry_policy = Some(
+            temporalio_common::RetryPolicy::builder()
+                .maximum_attempts(3)
+                .build(),
+        );
+        Ok(ctx
+            .execute_activity(GraphActivities::execute_graph_owner_v1, invocation, options)
+            .await?)
     }
 }
 
@@ -377,22 +460,26 @@ async fn check_role(pool: &PgPool, functions: &[&str]) -> Result<()> {
 
 async fn run_worker() -> Result<()> {
     let build = std::env::var("WORKER_BUILD_ID")?;
-    let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH").context("installed catalog required")?;
+    let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
+        .context("installed catalog required")?;
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
     for contract in contracts() {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
-                && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route(&contract, &build)?]
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route(&contract, &build)?]
                 && bundle.native_start_mode(&contract.reference)
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "installed graph route mismatch"
         );
         bundle.verify_caller_schema(&contract.reference, &schema(&contract)?)?;
     }
-    let pool = PgPool::connect(&std::env::var("GRAPH_OWNER_DATABASE_URL")?).await
+    let pool = PgPool::connect(&std::env::var("GRAPH_OWNER_DATABASE_URL")?)
+        .await
         .map_err(|_| anyhow::anyhow!("graph admission database unavailable"))?;
     check_role(&pool, &[MATERIALIZE_SQL, NEIGHBORHOOD_SQL]).await?;
-    let history_writer = PgPool::connect(&std::env::var("GRAPH_HISTORY_DATABASE_URL")?).await
+    let history_writer = PgPool::connect(&std::env::var("GRAPH_HISTORY_DATABASE_URL")?)
+        .await
         .map_err(|_| anyhow::anyhow!("graph History database unavailable"))?;
     // Reuse the installed History principal. It must not be the graph
     // effect login or have either graph authorization capability.
@@ -409,20 +496,43 @@ async fn run_worker() -> Result<()> {
     .await?;
     ensure!(can_record, "separate installed History principal required");
     let graph = graph_neo4j::connect_neo4j(
-        &std::env::var("NEO4J_URI")?, &std::env::var("NEO4J_USER")?, &std::env::var("NEO4J_PASSWORD")?,
-    ).await.map_err(|_| anyhow::anyhow!("installed Neo4j unavailable or schema mismatch"))?;
+        &std::env::var("NEO4J_URI")?,
+        &std::env::var("NEO4J_USER")?,
+        &std::env::var("NEO4J_PASSWORD")?,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("installed Neo4j unavailable or schema mismatch"))?;
     graph_neo4j::capability::verify(&graph, true).await?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
-    let runtime = Runtime::from_current_tokio(RuntimeOptions::builder().build().map_err(|e| anyhow::anyhow!("{e}"))?)?;
-    let connection = Connection::connect(ConnectionOptions::new(Url::parse(&std::env::var("TEMPORAL_URL")?)?)
-        .identity(format!("alegria-graph-owner:{}", std::process::id())).build()).await?;
-    let client = Client::new(connection, ClientOptions::new(&namespace).build()).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut options = WorkerOptions::new(QUEUE).register_activities(GraphActivities {
-        graph, pool, history_writer, client: client.clone(), namespace, routes: bundle.routes,
-    }).build();
+    let runtime = Runtime::from_current_tokio(
+        RuntimeOptions::builder()
+            .build()
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+    )?;
+    let connection = Connection::connect(
+        ConnectionOptions::new(Url::parse(&std::env::var("TEMPORAL_URL")?)?)
+            .identity(format!("alegria-graph-owner:{}", std::process::id()))
+            .build(),
+    )
+    .await?;
+    let client = Client::new(connection, ClientOptions::new(&namespace).build())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut options = WorkerOptions::new(QUEUE)
+        .register_activities(GraphActivities {
+            graph,
+            pool,
+            history_writer,
+            client: client.clone(),
+            namespace,
+            routes: bundle.routes,
+        })
+        .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
     options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
-    Worker::new(&runtime, client, options).map_err(|e| anyhow::anyhow!("{e}"))?.run().await?;
+    Worker::new(&runtime, client, options)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .run()
+        .await?;
     Ok(())
 }
 
@@ -435,15 +545,25 @@ async fn main() -> Result<()> {
             println!("{}", catalog_document(&std::env::var("WORKER_BUILD_ID")?)?);
             return Ok(());
         }
-        ensure!(argument == "--replay-history", "unknown graph owner command");
+        ensure!(
+            argument == "--replay-history",
+            "unknown graph owner command"
+        );
         let path = args.next().context("missing History file")?;
         ensure!(args.next().is_none(), "unexpected replay argument");
-        let history = WorkflowHistory::from_json(&std::fs::read(path)?).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut options = WorkflowReplayerOptions::new().namespace("default".to_owned()).task_queue(QUEUE.to_owned()).build();
+        let history = WorkflowHistory::from_json(&std::fs::read(path)?)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut options = WorkflowReplayerOptions::new()
+            .namespace("default".to_owned())
+            .task_queue(QUEUE.to_owned())
+            .build();
         options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
         options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
-        WorkflowReplayer::new(options).map_err(|e| anyhow::anyhow!("{e}"))?
-            .replay_workflow(history).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        WorkflowReplayer::new(options)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .replay_workflow(history)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         println!("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS");
         return Ok(());
     }
@@ -462,8 +582,12 @@ mod tests {
         }
         let project = MaterializeGraphProjection::contract();
         let read = ReadGraphNeighborhood::contract();
-        assert_eq!(project.outputs[&"output".into()], read.inputs[&"projection".into()]);
-        let document: serde_json::Value = serde_json::from_str(&catalog_document(&"a".repeat(40)).unwrap()).unwrap();
+        assert_eq!(
+            project.outputs[&"output".into()],
+            read.inputs[&"projection".into()]
+        );
+        let document: serde_json::Value =
+            serde_json::from_str(&catalog_document(&"a".repeat(40)).unwrap()).unwrap();
         assert_eq!(document["entries"].as_array().unwrap().len(), 2);
         assert!(catalog_document("dev").is_err());
     }

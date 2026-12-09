@@ -1069,12 +1069,7 @@ impl Operation for ReadGraphNeighborhood {
     }
 }
 
-fn graph_effect_contract(
-    id: &str,
-    input: &str,
-    output: &str,
-    effect: &str,
-) -> OperationContract {
+fn graph_effect_contract(id: &str, input: &str, output: &str, effect: &str) -> OperationContract {
     use operation_protocol::{ArtifactSchema, IdempotencyPolicy, OperationRef};
     let mut contract = OperationContract::pure_single_port(
         OperationRef {

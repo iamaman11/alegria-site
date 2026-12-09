@@ -298,18 +298,17 @@ pub async fn prepare_knowledge_graph(
     let context = TopicContextIdentity::new(&request.scope.site_key, &request.scope.topic_key)
         .map_err(|_| Failure::InvalidInput)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let saved: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,NULL)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(run.instance)
-    .bind(dispatch_key)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let saved: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,NULL)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .bind(dispatch_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
     if let Some(saved) = saved {
         let snapshot: GraphSnapshotV1 =
             serde_json::from_slice(&saved).map_err(|_| Failure::ReceiptInvalid)?;
@@ -335,19 +334,18 @@ pub async fn prepare_knowledge_graph(
     let snapshot = builder.finish(request)?;
     let bytes = serde_json::to_vec(&snapshot).map_err(|_| Failure::WireInvalid)?;
     validate_snapshot(&snapshot, request, &bytes, run.tenant_id)?;
-    let saved: Vec<u8> = sqlx::query_scalar(
-        "SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,$7)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(run.instance)
-    .bind(dispatch_key)
-    .bind(&bytes)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let saved: Vec<u8> =
+        sqlx::query_scalar("SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,$7)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .bind(dispatch_key)
+            .bind(&bytes)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
     if saved != bytes {
         return Err(Failure::ReceiptInvalid);
     }
