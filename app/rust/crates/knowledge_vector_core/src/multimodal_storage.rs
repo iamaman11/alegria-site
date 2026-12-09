@@ -330,7 +330,10 @@ impl MultimodalCorpusSearch {
         self.result.hits.extend(hits);
         sort_hits(&mut self.result.hits);
         self.result.hits.truncate(search.limit as usize);
-        self.last_origin = search.documents.last().map(|document| document.origin.clone());
+        self.last_origin = search
+            .documents
+            .last()
+            .map(|document| document.origin.clone());
         self.failed = false;
         Ok(())
     }
