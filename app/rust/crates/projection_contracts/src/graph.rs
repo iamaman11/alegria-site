@@ -359,14 +359,98 @@ fn hash<T: Serialize>(value: &T) -> Result<String, GraphFailureV1> {
     Ok(owner_content_hash(&bytes))
 }
 
+/// Stream the exact existing canonical JSON tuple without retaining the
+/// whole revision. A single previous identity enforces canonical ordering.
+pub struct GraphBodyDigestV1 {
+    hasher: blake3::Hasher,
+    nodes: u64,
+    edges: u64,
+    previous_node: Option<GraphNodeIdV1>,
+    previous_edge: Option<GraphEdgeV1>,
+    in_edges: bool,
+}
+
+impl Default for GraphBodyDigestV1 {
+    fn default() -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"[[");
+        Self {
+            hasher,
+            nodes: 0,
+            edges: 0,
+            previous_node: None,
+            previous_edge: None,
+            in_edges: false,
+        }
+    }
+}
+
+impl GraphBodyDigestV1 {
+    pub fn push_node(&mut self, node: &GraphNodeV1) -> Result<(), GraphFailureV1> {
+        if self.in_edges
+            || !node.id.valid()
+            || !node.origin.valid()
+            || self.previous_node.as_ref().is_some_and(|id| id >= &node.id)
+        {
+            return Err(GraphFailureV1::InvalidSnapshot);
+        }
+        let bytes = serde_json::to_vec(node).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+        if self.nodes != 0 {
+            self.hasher.update(b",");
+        }
+        self.hasher.update(&bytes);
+        self.nodes += 1;
+        self.previous_node = Some(node.id.clone());
+        Ok(())
+    }
+
+    fn begin_edges(&mut self) {
+        if !self.in_edges {
+            self.hasher.update(b"],[");
+            self.in_edges = true;
+        }
+    }
+
+    pub fn push_edge(&mut self, edge: &GraphEdgeV1) -> Result<(), GraphFailureV1> {
+        if !edge.from.valid()
+            || !edge.to.valid()
+            || edge.from == edge.to
+            || !edge.origin.valid()
+            || self.previous_edge.as_ref().is_some_and(|last| last >= edge)
+        {
+            return Err(GraphFailureV1::InvalidSnapshot);
+        }
+        let bytes = serde_json::to_vec(edge).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+        self.begin_edges();
+        if self.edges != 0 {
+            self.hasher.update(b",");
+        }
+        self.hasher.update(&bytes);
+        self.edges += 1;
+        self.previous_edge = Some(edge.clone());
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> (String, u64, u64) {
+        self.begin_edges();
+        self.hasher.update(b"]]");
+        (self.hasher.finalize().to_hex().to_string(), self.nodes, self.edges)
+    }
+}
+
 impl GraphSnapshotV1 {
     pub fn body_hash(
         nodes: &[GraphNodeV1],
         edges: &[GraphEdgeV1],
     ) -> Result<String, GraphFailureV1> {
-        let bytes =
-            serde_json::to_vec(&(nodes, edges)).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
-        Ok(owner_content_hash(&bytes))
+        let mut digest = GraphBodyDigestV1::default();
+        for node in nodes {
+            digest.push_node(node)?;
+        }
+        for edge in edges {
+            digest.push_edge(edge)?;
+        }
+        Ok(digest.finish().0)
     }
 
     fn digest(&self) -> Result<String, GraphFailureV1> {
@@ -744,6 +828,29 @@ mod tests {
         .seal("tenant")
         .unwrap();
         (snapshot, query)
+    }
+
+    #[test]
+    fn streaming_body_digest_preserves_canonical_identity() {
+        let (snapshot, _) = fixture();
+        for (nodes, edges) in [
+            (snapshot.nodes.as_slice(), snapshot.edges.as_slice()),
+            (snapshot.nodes.as_slice(), &[][..]),
+            (&[][..], &[][..]),
+        ] {
+            let original = owner_content_hash(&serde_json::to_vec(&(nodes, edges)).unwrap());
+            let mut digest = GraphBodyDigestV1::default();
+            for node in nodes {
+                digest.push_node(node).unwrap();
+            }
+            for edge in edges {
+                digest.push_edge(edge).unwrap();
+            }
+            assert_eq!(digest.finish(), (original, nodes.len() as u64, edges.len() as u64));
+        }
+        let mut digest = GraphBodyDigestV1::default();
+        digest.push_node(&snapshot.nodes[0]).unwrap();
+        assert!(digest.push_node(&snapshot.nodes[0]).is_err());
     }
 
     #[test]

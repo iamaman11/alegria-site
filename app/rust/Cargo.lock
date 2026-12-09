@@ -3911,6 +3911,7 @@ dependencies = [
 name = "projection_contracts"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "contracts",
  "operation_protocol",
  "primitives",

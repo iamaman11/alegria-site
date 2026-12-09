@@ -5,11 +5,12 @@
 use anyhow::{ensure, Context, Result};
 use neo4rs::{query, Graph, Row};
 use projection_contracts::graph::{
-    select_neighborhood, GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1,
-    GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
-    GraphRelationV1, GraphRevisionV1, GraphSnapshotV1, GRAPH_ARTIFACT_BYTES,
+    GraphBodyDigestV1, GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1,
+    GraphFailureV1, GraphNeighborhoodQueryV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1,
+    GraphOriginV1, GraphRelationV1, GraphRevisionV1, GraphSnapshotV1, GRAPH_ARTIFACT_BYTES,
 };
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
 
 pub use projection_contracts::graph as contracts;
 
@@ -189,123 +190,206 @@ fn ordinal(row: &Row, name: &str) -> Result<usize> {
     Ok(usize::try_from(row.get::<i64>(name)?)?)
 }
 
-/// Read the exact bounded revision, including isolated nodes and all
-/// directed physical edges. Missing, foreign, modified, duplicated or
-/// malformed data is an error, never a partial success.
-pub async fn read_revision(
+const NODE_COLUMNS: &str = "n.uid AS uid,n.ordinal AS ordinal,n.kind AS kind, \
+    n.business_key AS key,n.business_revision AS revision, \
+    n.origin_owner AS owner,n.origin_key AS artifact, \
+    n.origin_revision AS origin_revision,n.origin_hash AS origin_hash";
+const EDGE_COLUMNS: &str = "e.uid AS uid,e.ordinal AS ordinal,e.revision_key AS revision_key, \
+    a.uid AS from_uid,a.ordinal AS from_ordinal,a.revision_key AS from_revision, \
+    b.uid AS to_uid,b.ordinal AS to_ordinal,b.revision_key AS to_revision, \
+    a:SiteGraphNode AS from_label,b:SiteGraphNode AS to_label, \
+    a.kind AS from_kind,a.business_key AS from_key,a.business_revision AS from_business_revision, \
+    b.kind AS to_kind,b.business_key AS to_key,b.business_revision AS to_business_revision, \
+    a.origin_owner AS from_owner,a.origin_key AS from_artifact, \
+    a.origin_revision AS from_origin_revision,a.origin_hash AS from_origin_hash, \
+    b.origin_owner AS to_owner,b.origin_key AS to_artifact, \
+    b.origin_revision AS to_origin_revision,b.origin_hash AS to_origin_hash, \
+    e.relation AS relation,e.evidence AS evidence,e.origin_owner AS owner, \
+    e.origin_key AS artifact,e.origin_revision AS origin_revision,e.origin_hash AS origin_hash";
+
+fn decode_node(row: &Row, key: &str, expected: &GraphRevisionV1) -> Result<(usize, GraphNodeV1)> {
+    let index = ordinal(row, "ordinal")?;
+    ensure!(
+        (index as u64) < expected.node_count && row.get::<String>("uid")? == uid(key, index),
+        GraphFailureV1::ProjectionIncomplete
+    );
+    let node = GraphNodeV1 {
+        id: GraphNodeIdV1 {
+            kind: GraphNodeKindV1::from_wire(&row.get::<String>("kind")?)?,
+            key: row.get("key")?,
+            revision: row.get("revision")?,
+        },
+        origin: origin(row)?,
+    };
+    ensure!(
+        node.id.valid() && node.origin.valid(),
+        GraphFailureV1::InvalidSnapshot
+    );
+    Ok((index, node))
+}
+
+fn decode_endpoint(
+    row: &Row,
+    prefix: &str,
+    key: &str,
+    expected: &GraphRevisionV1,
+) -> Result<(usize, GraphNodeV1)> {
+    let index = ordinal(row, &format!("{prefix}_ordinal"))?;
+    ensure!(
+        (index as u64) < expected.node_count
+            && row.get::<String>(&format!("{prefix}_uid"))? == uid(key, index)
+            && row.get::<String>(&format!("{prefix}_revision"))? == key
+            && row.get::<bool>(&format!("{prefix}_label"))?,
+        GraphFailureV1::ProjectionIncomplete
+    );
+    let node = GraphNodeV1 {
+        id: GraphNodeIdV1 {
+            kind: GraphNodeKindV1::from_wire(&row.get::<String>(&format!("{prefix}_kind"))?)?,
+            key: row.get(&format!("{prefix}_key"))?,
+            revision: row.get(&format!("{prefix}_business_revision"))?,
+        },
+        origin: GraphOriginV1 {
+            owner: row.get(&format!("{prefix}_owner"))?,
+            artifact_key: row.get(&format!("{prefix}_artifact"))?,
+            revision: row.get(&format!("{prefix}_origin_revision"))?,
+            content_hash: row.get(&format!("{prefix}_origin_hash"))?,
+        },
+    };
+    ensure!(
+        node.id.valid() && node.origin.valid(),
+        GraphFailureV1::InvalidSnapshot
+    );
+    Ok((index, node))
+}
+
+struct PhysicalEdge {
+    ordinal: usize,
+    from: (usize, GraphNodeV1),
+    to: (usize, GraphNodeV1),
+    edge: GraphEdgeV1,
+}
+
+fn decode_edge(row: &Row, key: &str, expected: &GraphRevisionV1) -> Result<PhysicalEdge> {
+    let index = ordinal(row, "ordinal")?;
+    ensure!(
+        (index as u64) < expected.edge_count
+            && row.get::<String>("uid")? == uid(key, index)
+            && row.get::<String>("revision_key")? == key,
+        GraphFailureV1::ProjectionIncomplete
+    );
+    let from = decode_endpoint(row, "from", key, expected)?;
+    let to = decode_endpoint(row, "to", key, expected)?;
+    let edge = GraphEdgeV1 {
+        from: from.1.id.clone(),
+        to: to.1.id.clone(),
+        relation: GraphRelationV1::from_wire(&row.get::<String>("relation")?)?,
+        evidence: GraphEvidenceV1::from_wire(&row.get::<String>("evidence")?)?,
+        origin: origin(row)?,
+    };
+    ensure!(
+        edge.from != edge.to && edge.origin.valid(),
+        GraphFailureV1::InvalidSnapshot
+    );
+    Ok(PhysicalEdge {
+        ordinal: index,
+        from,
+        to,
+        edge,
+    })
+}
+
+fn check_budget(bytes: &Cell<usize>, added: usize) -> Result<()> {
+    bytes.set(bytes.get().saturating_add(added));
+    ensure!(
+        bytes.get() <= GRAPH_ARTIFACT_BYTES,
+        GraphFailureV1::ResultTooLarge
+    );
+    Ok(())
+}
+
+/// Verify the full ordered body by streaming native rows. Callers choose
+/// whether to retain a bounded result or just corroborate selected objects.
+async fn scan_revision(
     graph: &Graph,
     expected: &GraphRevisionV1,
     tenant: &str,
-) -> Result<GraphSnapshotV1> {
+    mut on_node: impl FnMut(usize, GraphNodeV1) -> Result<()>,
+    mut on_edge: impl FnMut(PhysicalEdge) -> Result<()>,
+) -> Result<()> {
     expected.validate(tenant)?;
     ensure!(
         manifest_exists(graph, expected).await?,
         GraphFailureV1::ProjectionUnavailable
     );
     let key = expected.physical_key()?;
-    let mut rows = graph
-        .execute(
-            query(
-                "MATCH (n:SiteGraphNode {revision_key:$key}) \
-                 RETURN n.uid AS uid,n.ordinal AS ordinal,n.kind AS kind, \
-                 n.business_key AS key,n.business_revision AS revision, \
-                 n.origin_owner AS owner,n.origin_key AS artifact, \
-                 n.origin_revision AS origin_revision,n.origin_hash AS origin_hash \
-                 ORDER BY ordinal",
-            )
-            .param("key", key.clone()),
-        )
-        .await?;
-    let mut nodes = Vec::new();
-    let mut wire_bytes = 0_usize;
-    while let Some(row) = rows.next().await? {
-        ensure!(
-            ordinal(&row, "ordinal")? == nodes.len()
-                && row.get::<String>("uid")? == uid(&key, nodes.len())
-                && (nodes.len() as u64) < expected.node_count,
-            GraphFailureV1::ProjectionIncomplete
-        );
-        let node = GraphNodeV1 {
-            id: GraphNodeIdV1 {
-                kind: GraphNodeKindV1::from_wire(&row.get::<String>("kind")?)?,
-                key: row.get("key")?,
-                revision: row.get("revision")?,
-            },
-            origin: origin(&row)?,
-        };
-        ensure!(
-            node.id.valid() && node.origin.valid(),
-            GraphFailureV1::InvalidSnapshot
-        );
-        wire_bytes = wire_bytes.saturating_add(node.wire_len()?);
-        ensure!(
-            wire_bytes <= GRAPH_ARTIFACT_BYTES,
-            GraphFailureV1::ResultTooLarge
-        );
-        nodes.push(node);
-    }
-    ensure!(
-        nodes.len() as u64 == expected.node_count,
-        GraphFailureV1::ProjectionIncomplete
+    let mut digest = GraphBodyDigestV1::default();
+    let cypher = format!(
+        "MATCH (n:SiteGraphNode {{revision_key:$key}}) RETURN {NODE_COLUMNS} ORDER BY ordinal"
     );
     let mut rows = graph
-        .execute(
-            query(
-                "MATCH (a)-[e:SITE_GRAPH_EDGE]->(b) \
-                 WHERE e.revision_key=$key OR a.revision_key=$key OR b.revision_key=$key \
-                 RETURN e.uid AS uid,e.ordinal AS ordinal,e.revision_key AS revision_key, \
-                 a.uid AS from_uid,a.ordinal AS from_ordinal,a.revision_key AS from_revision, \
-                 b.uid AS to_uid,b.ordinal AS to_ordinal,b.revision_key AS to_revision, \
-                 a:SiteGraphNode AS from_label,b:SiteGraphNode AS to_label, \
-                 e.relation AS relation,e.evidence AS evidence,e.origin_owner AS owner, \
-                 e.origin_key AS artifact,e.origin_revision AS origin_revision, \
-                 e.origin_hash AS origin_hash ORDER BY ordinal",
-            )
-            .param("key", key.clone()),
-        )
+        .execute(query(&cypher).param("key", key.clone()))
         .await?;
-    let mut edges = Vec::new();
+    let mut count = 0;
     while let Some(row) = rows.next().await? {
-        let from = ordinal(&row, "from_ordinal")?;
-        let to = ordinal(&row, "to_ordinal")?;
-        ensure!(
-            ordinal(&row, "ordinal")? == edges.len()
-                && (edges.len() as u64) < expected.edge_count
-                && row.get::<String>("uid")? == uid(&key, edges.len())
-                && row.get::<String>("revision_key")? == key
-                && row.get::<String>("from_revision")? == key
-                && row.get::<String>("to_revision")? == key
-                && row.get::<bool>("from_label")?
-                && row.get::<bool>("to_label")?
-                && row.get::<String>("from_uid")? == uid(&key, from)
-                && row.get::<String>("to_uid")? == uid(&key, to),
-            GraphFailureV1::ProjectionIncomplete
-        );
-        let edge = GraphEdgeV1 {
-            from: nodes
-                .get(from)
-                .context("missing physical edge source")?
-                .id
-                .clone(),
-            to: nodes
-                .get(to)
-                .context("missing physical edge target")?
-                .id
-                .clone(),
-            relation: GraphRelationV1::from_wire(&row.get::<String>("relation")?)?,
-            evidence: GraphEvidenceV1::from_wire(&row.get::<String>("evidence")?)?,
-            origin: origin(&row)?,
-        };
-        ensure!(edge.origin.valid(), GraphFailureV1::InvalidSnapshot);
-        wire_bytes = wire_bytes.saturating_add(edge.wire_len()?);
-        ensure!(
-            wire_bytes <= GRAPH_ARTIFACT_BYTES,
-            GraphFailureV1::ResultTooLarge
-        );
-        edges.push(edge);
+        let (index, node) = decode_node(&row, &key, expected)?;
+        ensure!(index == count, GraphFailureV1::ProjectionIncomplete);
+        digest.push_node(&node)?;
+        on_node(index, node)?;
+        count += 1;
     }
-    // Seal validates exact manifest counts, canonical order and body digest.
-    // The input manifest must be independently authoritative.
+    ensure!(count as u64 == expected.node_count, GraphFailureV1::ProjectionIncomplete);
+    let cypher = format!(
+        "MATCH (a)-[e:SITE_GRAPH_EDGE]->(b) \
+         WHERE e.revision_key=$key OR a.revision_key=$key OR b.revision_key=$key \
+         RETURN {EDGE_COLUMNS} ORDER BY ordinal"
+    );
+    let mut rows = graph.execute(query(&cypher).param("key", key.clone())).await?;
+    let mut count = 0;
+    while let Some(row) = rows.next().await? {
+        let edge = decode_edge(&row, &key, expected)?;
+        ensure!(edge.ordinal == count, GraphFailureV1::ProjectionIncomplete);
+        digest.push_edge(&edge.edge)?;
+        on_edge(edge)?;
+        count += 1;
+    }
+    let (hash, nodes, edges) = digest.finish();
+    ensure!(
+        nodes == expected.node_count && edges == expected.edge_count && hash == expected.content_hash,
+        GraphFailureV1::ProjectionIncomplete
+    );
+    ensure!(
+        manifest_exists(graph, expected).await?,
+        GraphFailureV1::ProjectionUnavailable
+    );
+    Ok(())
+}
+
+/// Read a complete transported revision. Only this operation is limited
+/// by the full artifact budget; the bounded neighborhood is not.
+pub async fn read_revision(
+    graph: &Graph,
+    expected: &GraphRevisionV1,
+    tenant: &str,
+) -> Result<GraphSnapshotV1> {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let bytes = Cell::new(0);
+    scan_revision(
+        graph,
+        expected,
+        tenant,
+        |_, node| {
+            check_budget(&bytes, node.wire_len()?)?;
+            nodes.push(node);
+            Ok(())
+        },
+        |edge| {
+            check_budget(&bytes, edge.edge.wire_len()?)?;
+            edges.push(edge.edge);
+            Ok(())
+        },
+    )
+    .await?;
     Ok(GraphSnapshotV1 {
         projection: expected.clone(),
         coverage: GraphCoverageV1::WholeRevision,
@@ -316,15 +400,186 @@ pub async fn read_revision(
     .seal(tenant)?)
 }
 
-/// First physical G02 implementation over a verified transported revision.
-/// Larger graphs need streamed verification and bounded provider traversal;
-/// no silent truncation of the complete revision is allowed here.
+/// Neo4j expands one scoped native adjacency at a time. Rust retains only
+/// the requested bounded nodes/edges and determines deterministic coverage.
+/// The final scan verifies the whole immutable revision and selected bytes
+/// without constructing a whole-site artifact. Only the installed owner
+/// may write published revisions; this is not database snapshot isolation
+/// against arbitrary concurrent administrative mutation.
 pub async fn neighborhood(
     graph: &Graph,
     request: &GraphNeighborhoodQueryV1,
     tenant: &str,
 ) -> Result<GraphSnapshotV1> {
+    use GraphDirectionV1::{Both, Incoming, Outgoing};
     request.validate(tenant)?;
-    let full = read_revision(graph, &request.projection, tenant).await?;
-    Ok(select_neighborhood(&full, request, tenant)?)
+    let expected = &request.projection;
+    let selection = &request.selection;
+    ensure!(
+        manifest_exists(graph, expected).await?,
+        GraphFailureV1::ProjectionUnavailable
+    );
+    let key = expected.physical_key()?;
+    let cypher = format!(
+        "MATCH (n:SiteGraphNode {{revision_key:$key,kind:$kind, \
+         business_key:$root,business_revision:$revision}}) RETURN {NODE_COLUMNS}"
+    );
+    let mut rows = graph
+        .execute(
+            query(&cypher)
+                .param("key", key.clone())
+                .param("kind", selection.root.kind.as_str())
+                .param("root", selection.root.key.clone())
+                .param("revision", selection.root.revision.clone()),
+        )
+        .await?;
+    let row = rows.next().await?.context(GraphFailureV1::InvalidQuery)?;
+    let (root_index, root) = decode_node(&row, &key, expected)?;
+    ensure!(
+        root.id == selection.root && rows.next().await?.is_none(),
+        GraphFailureV1::ProjectionIncomplete
+    );
+    let bytes = Cell::new(0);
+    check_budget(&bytes, root.wire_len()?)?;
+    let mut nodes = BTreeMap::from([(root_index, (root, 0_u8))]);
+    let mut queue = VecDeque::from([root_index]);
+    let mut edges = BTreeMap::<usize, GraphEdgeV1>::new();
+    let relations: Vec<_> = selection.relations.iter().map(|r| r.as_str().to_string()).collect();
+    let incoming = matches!(selection.direction, Incoming | Both);
+    let outgoing = matches!(selection.direction, Outgoing | Both);
+    let cypher = format!(
+        "MATCH (n:SiteGraphNode {{uid:$uid,revision_key:$key}})-[e:SITE_GRAPH_EDGE]-(other:SiteGraphNode) \
+         WHERE e.revision_key=$key AND other.revision_key=$key AND e.relation IN $relations \
+           AND (($incoming AND endNode(e)=n) OR ($outgoing AND startNode(e)=n)) \
+         WITH e,startNode(e) AS a,endNode(e) AS b RETURN {EDGE_COLUMNS} ORDER BY ordinal"
+    );
+    let mut depth_boundary = false;
+    let mut budget_boundary = false;
+    while let Some(index) = queue.pop_front() {
+        let depth = nodes[&index].1;
+        let mut rows = graph
+            .execute(
+                query(&cypher)
+                    .param("uid", uid(&key, index))
+                    .param("key", key.clone())
+                    .param("relations", relations.clone())
+                    .param("incoming", incoming)
+                    .param("outgoing", outgoing),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let physical = decode_edge(&row, &key, expected)?;
+            if edges.contains_key(&physical.ordinal) {
+                continue;
+            }
+            let (current, neighbor) = if physical.from.0 == index && outgoing {
+                (&physical.from, physical.to)
+            } else if physical.to.0 == index && incoming {
+                (&physical.to, physical.from)
+            } else {
+                anyhow::bail!(GraphFailureV1::ProjectionIncomplete);
+            };
+            ensure!(
+                current.1 == nodes[&index].0
+                    && selection.relations.contains(&physical.edge.relation),
+                GraphFailureV1::ProjectionIncomplete
+            );
+            let known = nodes.contains_key(&neighbor.0);
+            if depth == selection.max_hops && !known {
+                depth_boundary = true;
+                continue;
+            }
+            if edges.len() == usize::from(selection.max_edges)
+                || (!known && nodes.len() == usize::from(selection.max_nodes))
+            {
+                budget_boundary = true;
+                continue;
+            }
+            if known {
+                ensure!(
+                    nodes[&neighbor.0].0 == neighbor.1,
+                    GraphFailureV1::ProjectionIncomplete
+                );
+            } else {
+                check_budget(&bytes, neighbor.1.wire_len()?)?;
+                queue.push_back(neighbor.0);
+                nodes.insert(neighbor.0, (neighbor.1, depth + 1));
+            }
+            check_budget(&bytes, physical.edge.wire_len()?)?;
+            edges.insert(physical.ordinal, physical.edge);
+        }
+    }
+
+    // Corroborate every returned object and every omitted eligible edge
+    // while verifying the canonical full revision digest. An omitted edge
+    // is legitimate only at the declared hop or result-budget boundary.
+    let mut verified_nodes = 0;
+    let mut verified_edges = 0;
+    let mut checked_depth = false;
+    let mut checked_budget = false;
+    scan_revision(
+        graph,
+        expected,
+        tenant,
+        |index, node| {
+            if let Some((selected, _)) = nodes.get(&index) {
+                ensure!(selected == &node, GraphFailureV1::ProjectionIncomplete);
+                verified_nodes += 1;
+            }
+            Ok(())
+        },
+        |physical| {
+            if let Some(edge) = edges.get(&physical.ordinal) {
+                ensure!(edge == &physical.edge, GraphFailureV1::ProjectionIncomplete);
+                verified_edges += 1;
+                return Ok(());
+            }
+            if !selection.relations.contains(&physical.edge.relation) {
+                return Ok(());
+            }
+            for (from, to, enabled) in [
+                (physical.from.0, physical.to.0, outgoing),
+                (physical.to.0, physical.from.0, incoming),
+            ] {
+                if !enabled {
+                    continue;
+                }
+                if let Some((_, depth)) = nodes.get(&from) {
+                    let known = nodes.contains_key(&to);
+                    if *depth == selection.max_hops && !known {
+                        checked_depth = true;
+                    } else {
+                        ensure!(
+                            edges.len() == usize::from(selection.max_edges)
+                                || (!known && nodes.len() == usize::from(selection.max_nodes)),
+                            GraphFailureV1::ProjectionIncomplete
+                        );
+                        checked_budget = true;
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    ensure!(
+        verified_nodes == nodes.len()
+            && verified_edges == edges.len()
+            && checked_depth == depth_boundary
+            && checked_budget == budget_boundary,
+        GraphFailureV1::ProjectionIncomplete
+    );
+
+    Ok(GraphSnapshotV1 {
+        projection: expected.clone(),
+        coverage: GraphCoverageV1::BoundedNeighborhood {
+            selection: selection.clone(),
+            depth_boundary,
+            budget_boundary,
+        },
+        nodes: nodes.into_values().map(|(node, _)| node).collect(),
+        edges: edges.into_values().collect(),
+        snapshot_hash: String::new(),
+    }
+    .seal(tenant)?)
 }
