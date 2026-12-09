@@ -3932,6 +3932,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(delta.revisions.observed,graph_final.as_ref().unwrap().projection);
                 assert_eq!(delta.identical,case=="graph_identical");
+                // The knowledge-only corpus cannot invent page dependencies.
+                assert!(delta.page_reviews.is_empty());
                 if delta.identical {
                     assert!(delta.added_nodes.is_empty() && delta.removed_edges.is_empty());
                 } else {

@@ -775,6 +775,204 @@ pub struct GraphRevisionComparisonV1 {
     pub changed_nodes: Vec<GraphNodeChangeV1>,
     pub added_edges: Vec<GraphEdgeV1>,
     pub removed_edges: Vec<GraphEdgeV1>,
+    /// Review recommendations, not an instruction to publish or delete.
+    pub page_reviews: Vec<GraphPageReviewV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphComparisonSideV1 {
+    Baseline,
+    Observed,
+}
+
+/// Identifies the exact originating entry in this comparison's delta arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphReviewCauseV1 {
+    AddedNode { index: usize },
+    RemovedNode { index: usize },
+    ChangedNode { index: usize },
+    AddedEdge { index: usize },
+    RemovedEdge { index: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphPageReviewV1 {
+    pub side: GraphComparisonSideV1,
+    pub page: GraphNodeIdV1,
+    pub changed: GraphNodeIdV1,
+    pub cause: GraphReviewCauseV1,
+    pub evidence: GraphEvidenceV1,
+    /// Exact dependency edges, ordered from the change toward the page.
+    /// Empty only when the page itself is a change root.
+    pub path: Vec<GraphEdgeV1>,
+}
+
+#[derive(Clone)]
+struct ReviewSeed {
+    root: GraphNodeIdV1,
+    cause: GraphReviewCauseV1,
+    evidence: GraphEvidenceV1,
+}
+
+fn is_page(id: &GraphNodeIdV1) -> bool {
+    matches!(id.kind, GraphNodeKindV1::Page | GraphNodeKindV1::PageRevision)
+}
+
+fn review_seeds(
+    delta: &GraphRevisionComparisonV1,
+    side: GraphComparisonSideV1,
+) -> Vec<ReviewSeed> {
+    use GraphComparisonSideV1::{Baseline, Observed};
+    use GraphReviewCauseV1::{AddedEdge, AddedNode, ChangedNode, RemovedEdge, RemovedNode};
+    let mut seeds = Vec::new();
+    let (nodes, edges) = match side {
+        Baseline => (&delta.removed_nodes, &delta.removed_edges),
+        Observed => (&delta.added_nodes, &delta.added_edges),
+    };
+    for (index, node) in nodes.iter().enumerate() {
+        seeds.push(ReviewSeed {
+            root: node.id.clone(),
+            cause: match side {
+                Baseline => RemovedNode { index },
+                Observed => AddedNode { index },
+            },
+            evidence: GraphEvidenceV1::Confirmed,
+        });
+    }
+    for (index, change) in delta.changed_nodes.iter().enumerate() {
+        seeds.push(ReviewSeed {
+            root: change.before.id.clone(),
+            cause: ChangedNode { index },
+            evidence: GraphEvidenceV1::Confirmed,
+        });
+    }
+    for (index, edge) in edges.iter().enumerate() {
+        if edge.relation.is_dependency() || is_page(&edge.from) {
+            seeds.push(ReviewSeed {
+                root: edge.from.clone(),
+                cause: match side {
+                    Baseline => RemovedEdge { index },
+                    Observed => AddedEdge { index },
+                },
+                evidence: edge.evidence,
+            });
+        }
+    }
+    // A revocation/replacement points to the exact affected historical
+    // version. Its dependents must be considered even if the old node was
+    // retained unchanged in both graphs.
+    for (index, edge) in delta.added_edges.iter().enumerate() {
+        if matches!(edge.relation, GraphRelationV1::Revokes | GraphRelationV1::Supersedes) {
+            seeds.push(ReviewSeed {
+                root: edge.to.clone(),
+                cause: AddedEdge { index },
+                evidence: edge.evidence,
+            });
+        }
+    }
+    seeds
+}
+
+/// Deterministic multi-source traversal. Store one predecessor per node
+/// rather than enumerating all dependency paths or revisiting every root.
+fn review_traces(
+    snapshot: &GraphSnapshotV1,
+    seeds: &[ReviewSeed],
+    confirmed_only: bool,
+) -> BTreeMap<GraphNodeIdV1, (usize, Option<usize>)> {
+    let mut incoming = BTreeMap::<&GraphNodeIdV1, Vec<(usize, &GraphNodeIdV1)>>::new();
+    for (ordinal, edge) in snapshot.edges.iter().enumerate() {
+        if edge.relation.is_dependency()
+            && (!confirmed_only || edge.evidence == GraphEvidenceV1::Confirmed)
+        {
+            incoming
+                .entry(&edge.to)
+                .or_default()
+                .push((ordinal, &edge.from));
+        }
+    }
+    let mut seen = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    for (index, seed) in seeds.iter().enumerate() {
+        if (confirmed_only && seed.evidence != GraphEvidenceV1::Confirmed)
+            || snapshot
+                .nodes
+                .binary_search_by(|node| node.id.cmp(&seed.root))
+                .is_err()
+        {
+            continue;
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = seen.entry(seed.root.clone()) {
+            entry.insert((index, None));
+            queue.push_back(seed.root.clone());
+        }
+    }
+    while let Some(node) = queue.pop_front() {
+        let seed_index = seen[&node].0;
+        if let Some(edges) = incoming.get(&node) {
+            for &(ordinal, dependent) in edges {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    seen.entry(dependent.clone())
+                {
+                    entry.insert((seed_index, Some(ordinal)));
+                    queue.push_back(dependent.clone());
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn page_reviews(
+    baseline: &GraphSnapshotV1,
+    observed: &GraphSnapshotV1,
+    delta: &GraphRevisionComparisonV1,
+) -> Result<Vec<GraphPageReviewV1>, GraphFailureV1> {
+    let mut reviews = Vec::new();
+    let mut bytes = wire_len(delta)?;
+    for (side, snapshot) in [
+        (GraphComparisonSideV1::Baseline, baseline),
+        (GraphComparisonSideV1::Observed, observed),
+    ] {
+        let seeds = review_seeds(delta, side);
+        let confirmed = review_traces(snapshot, &seeds, true);
+        let all = review_traces(snapshot, &seeds, false);
+        for node in snapshot.nodes.iter().filter(|node| is_page(&node.id)) {
+            let (traces, evidence) = if confirmed.contains_key(&node.id) {
+                (&confirmed, GraphEvidenceV1::Confirmed)
+            } else if all.contains_key(&node.id) {
+                (&all, GraphEvidenceV1::Candidate)
+            } else {
+                continue;
+            };
+            let seed = &seeds[traces[&node.id].0];
+            let mut cursor = &node.id;
+            let mut path = Vec::new();
+            while let Some(ordinal) = traces[cursor].1 {
+                let edge = &snapshot.edges[ordinal];
+                path.push(edge.clone());
+                cursor = &edge.to;
+            }
+            path.reverse();
+            let review = GraphPageReviewV1 {
+                side,
+                page: node.id.clone(),
+                changed: seed.root.clone(),
+                cause: seed.cause,
+                evidence,
+                path,
+            };
+            bytes = bytes.saturating_add(wire_len(&review)?);
+            if bytes > GRAPH_ARTIFACT_BYTES {
+                return Err(GraphFailureV1::ResultTooLarge);
+            }
+            reviews.push(review);
+        }
+    }
+    Ok(reviews)
 }
 
 pub fn compare_graph_revisions(
@@ -798,7 +996,7 @@ pub fn compare_graph_revisions(
     let after: BTreeMap<_, _> = observed.nodes.iter().map(|n| (&n.id, n)).collect();
     let before_edges: BTreeSet<_> = baseline.edges.iter().collect();
     let after_edges: BTreeSet<_> = observed.edges.iter().collect();
-    let result = GraphRevisionComparisonV1 {
+    let mut result = GraphRevisionComparisonV1 {
         identical: baseline == observed,
         revisions,
         added_nodes: observed
@@ -832,7 +1030,9 @@ pub fn compare_graph_revisions(
             .difference(&after_edges)
             .map(|edge| (**edge).clone())
             .collect(),
+        page_reviews: Vec::new(),
     };
+    result.page_reviews = page_reviews(baseline, observed, &result)?;
     if wire_len(&result)? > GRAPH_ARTIFACT_BYTES {
         return Err(GraphFailureV1::ResultTooLarge);
     }
@@ -1026,6 +1226,7 @@ mod tests {
         let same = compare_graph_revisions(&baseline, &baseline, "tenant").unwrap();
         assert!(same.identical);
         assert!(same.added_nodes.is_empty() && same.removed_edges.is_empty());
+        assert!(same.page_reviews.is_empty());
 
         let mut observed = baseline.clone();
         observed.edges.pop();
@@ -1048,6 +1249,87 @@ mod tests {
         assert_eq!(
             compare_graph_revisions(&baseline, &foreign, "tenant"),
             Err(GraphFailureV1::InvalidScope)
+        );
+    }
+
+    #[test]
+    fn revision_comparison_reviews_pages_using_revoked_exact_knowledge() {
+        let (mut baseline, _) = fixture();
+        let fact = baseline
+            .nodes
+            .iter()
+            .find(|node| node.id.kind == GraphNodeKindV1::Knowledge)
+            .unwrap()
+            .clone();
+        let inferred = baseline
+            .nodes
+            .iter()
+            .find(|node| node.id.key == "unconfirmed")
+            .unwrap()
+            .clone();
+        baseline.edges.push(edge(
+            &inferred,
+            &fact,
+            GraphRelationV1::DependsOn,
+            GraphEvidenceV1::Candidate,
+        ));
+        baseline.edges.sort();
+        baseline.projection.edge_count = baseline.edges.len() as u64;
+        baseline.projection.content_hash =
+            GraphSnapshotV1::body_hash(&baseline.nodes, &baseline.edges).unwrap();
+        let baseline = baseline.seal("tenant").unwrap();
+
+        let mut observed = baseline.clone();
+        let revoked = node(GraphNodeKindV1::KnowledgeRevocation, "entry-rule-revoked");
+        observed.edges.push(edge(
+            &revoked,
+            &fact,
+            GraphRelationV1::Revokes,
+            GraphEvidenceV1::Confirmed,
+        ));
+        observed.nodes.push(revoked);
+        observed.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        observed.edges.sort();
+        observed.projection.revision = "r2".into();
+        observed.projection.node_count = observed.nodes.len() as u64;
+        observed.projection.edge_count = observed.edges.len() as u64;
+        observed.projection.content_hash =
+            GraphSnapshotV1::body_hash(&observed.nodes, &observed.edges).unwrap();
+        let observed = observed.seal("tenant").unwrap();
+
+        let delta = compare_graph_revisions(&baseline, &observed, "tenant").unwrap();
+        assert_eq!(delta.added_edges.len(), 1);
+        assert_eq!(delta.added_nodes.len(), 1);
+        for side in [GraphComparisonSideV1::Baseline, GraphComparisonSideV1::Observed] {
+            let reviews: Vec<_> = delta
+                .page_reviews
+                .iter()
+                .filter(|review| review.side == side)
+                .collect();
+            let guide = reviews
+                .iter()
+                .find(|review| review.page.key == "visa-guide")
+                .unwrap();
+            assert_eq!(guide.evidence, GraphEvidenceV1::Confirmed);
+            assert_eq!(guide.changed, fact.id);
+            assert_eq!(guide.cause, GraphReviewCauseV1::AddedEdge { index: 0 });
+            assert_eq!(guide.path.len(), 1);
+            assert_eq!(guide.path[0].to, fact.id);
+            assert_eq!(guide.path[0].from, guide.page);
+            assert!(reviews.iter().any(|review| {
+                review.page.key == "guide-pl"
+                    && review.evidence == GraphEvidenceV1::Confirmed
+                    && review.path.len() == 2
+            }));
+            assert!(reviews.iter().any(|review| {
+                review.page.key == "unconfirmed"
+                    && review.evidence == GraphEvidenceV1::Candidate
+            }));
+            assert!(!reviews.iter().any(|review| review.page.key == "other-page"));
+        }
+        assert_eq!(
+            delta,
+            compare_graph_revisions(&baseline, &observed, "tenant").unwrap()
         );
     }
 
