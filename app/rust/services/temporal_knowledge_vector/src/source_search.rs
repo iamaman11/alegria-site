@@ -6,8 +6,8 @@ use knowledge_vector_core::source_retrieval::{
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
     decode_embedding_reference, decode_source_discovery, decode_source_matrix,
-    decode_source_search_policy, decode_source_text_search, encode_source_matrix_report,
-    encode_source_search_matches,
+    decode_source_matrix_report, decode_source_search_policy, decode_source_text_search,
+    encode_source_matrix_report, encode_source_search_matches,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_similarity::AnalyzeSourceMatrix;
@@ -123,21 +123,48 @@ impl VectorActivities {
             .execute(&self.pool)
             .await
             .map_err(|_| terminal("knowledge.source_search.policy_denied"))?;
-        let qdrant =
-            knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
-                .await
-                .map_err(|_| terminal("knowledge.source_search.transport_unavailable"))?;
         let (collection, bytes) = if matrix {
             let request = decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
-            let report = analyze_source_matrix(&qdrant, &request, tenant)
+            // Only a receipt of this exact admitted dispatch can be read on
+            // retry. This is not a fallback to any earlier analysis revision.
+            let saved: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT pipeline.load_source_matrix_receipt_v1($1,$2,$3,$4,$5,$6)",
+            )
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(bytes)
+            .bind(checked.instance.as_str())
+            .bind(&checked.execution_key)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| terminal("knowledge.source_matrix.receipt_read_failed"))?;
+            let report = if let Some(saved) = saved {
+                decode_source_matrix_report(&saved, &request, tenant)
+                    .map_err(|_| terminal("knowledge.source_matrix.receipt_invalid"))?
+            } else {
+                let qdrant = knowledge_vector_core::source_retrieval::connect_qdrant(
+                    &self.provider.qdrant_url,
+                )
                 .await
-                .map_err(|_| terminal("knowledge.source_matrix.analysis_failed"))?;
+                .map_err(|_| terminal("knowledge.source_search.transport_unavailable"))?;
+                analyze_source_matrix(&qdrant, &request, tenant)
+                    .await
+                    .map_err(|_| terminal("knowledge.source_matrix.analysis_failed"))?
+            };
+            report
+                .validate_for(&request, tenant)
+                .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?;
             (
                 source_vector_collection(report.profile),
                 encode_source_matrix_report(&report)
                     .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?,
             )
         } else {
+            let qdrant =
+                knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
+                    .await
+                    .map_err(|_| terminal("knowledge.source_search.transport_unavailable"))?;
             let matches = if discovery {
                 let request = decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
                 discover_source_vectors(&qdrant, &request, tenant).await
@@ -178,6 +205,24 @@ impl VectorActivities {
         result
             .verify_integrity(checked, &self.routes)
             .map_err(|_| denied())?;
+        if matrix {
+            let saved: bool = sqlx::query_scalar(
+                "SELECT pipeline.record_source_matrix_receipt_v1($1,$2,$3,$4,$5,$6,$7)",
+            )
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(&bound.artifact.payload)
+            .bind(checked.instance.as_str())
+            .bind(&checked.execution_key)
+            .bind(&result.outputs[&output].payload)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| terminal("knowledge.source_matrix.receipt_write_failed"))?;
+            if !saved {
+                return Err(terminal("knowledge.source_matrix.receipt_invalid"));
+            }
+        }
         Ok(result)
     }
 

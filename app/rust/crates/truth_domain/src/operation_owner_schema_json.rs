@@ -701,6 +701,21 @@ pub fn validate_source_matrix(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
+pub fn decode_source_matrix_report(
+    bytes: &[u8],
+    request: &SourceMatrixRequestV1,
+    tenant: &str,
+) -> Result<SourceMatrixReportV1, EmbeddingFailureV1> {
+    use EmbeddingFailureV1 as Failure;
+    if bytes.len() > DAG_MAX_RESULT_BYTES / 4 {
+        return Err(Failure::BudgetExceeded);
+    }
+    let report: SourceMatrixReportV1 =
+        decode_unique_input(bytes).map_err(|_| Failure::ReceiptInvalid)?;
+    report.validate_for(request, tenant)?;
+    Ok(report)
+}
+
 pub fn encode_source_matrix_report(
     report: &SourceMatrixReportV1,
 ) -> Result<Vec<u8>, EmbeddingFailureV1> {

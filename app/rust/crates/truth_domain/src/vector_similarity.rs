@@ -273,6 +273,66 @@ pub struct SourceMatrixReportV1 {
     pub groups: Vec<Vec<String>>,
 }
 
+/// Read one exact, immutable, previously computed analysis revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceMatrixReadV1 {
+    pub scope: crate::knowledge_model::KnowledgeScopeV1,
+    pub analysis_revision: String,
+}
+
+impl SourceMatrixReadV1 {
+    pub fn validate(
+        &self,
+        tenant: &str,
+    ) -> Result<(), crate::knowledge_schema_store::KnowledgeSchemaFailureV1> {
+        use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if self.analysis_revision.len() != 64
+            || !self
+                .analysis_revision
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceMatrixReadResultV1 {
+    NotFound,
+    Found {
+        report: SourceMatrixReportV1,
+        computation_run_id: uuid::Uuid,
+        dispatch_key: String,
+    },
+}
+
+pub struct ReadSourceMatrix;
+
+impl Operation for ReadSourceMatrix {
+    type Input = SourceMatrixReadV1;
+    type Output = SourceMatrixReadResultV1;
+    type Failure = crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = crate::verified_support_contract::contract(
+            "knowledge.semantic_analysis.read",
+            "postgres_store",
+            &[("input", "knowledge.source_matrix_read")],
+            ("output", "knowledge.source_matrix_read_result"),
+            Some("postgres.knowledge.semantic_analysis.read"),
+        );
+        contract.idempotency = IdempotencyPolicy::Idempotent;
+        contract
+    }
+}
+
 pub struct AnalyzeSourceMatrix;
 
 impl Operation for AnalyzeSourceMatrix {
