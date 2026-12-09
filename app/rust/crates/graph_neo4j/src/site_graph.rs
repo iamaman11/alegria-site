@@ -683,8 +683,10 @@ async fn with_analytics_projection<T>(
     let cleanup = tokio::time::timeout(Duration::from_secs(15), async {
         let mut dropped = graph
             .execute(
-                query("CYPHER 25 CALL gds.graph.drop($name,false) YIELD graphName RETURN graphName")
-                    .param("name", name),
+                query(
+                    "CYPHER 25 CALL gds.graph.drop($name,false) YIELD graphName RETURN graphName",
+                )
+                .param("name", name),
             )
             .await
             .context("gds_cleanup.drop_execute")?;
