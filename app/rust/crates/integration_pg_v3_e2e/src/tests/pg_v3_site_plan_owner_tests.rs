@@ -818,7 +818,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let topic_changes = ReconcileSite::evaluate(&SiteReconcileInputV1 {
         tree: topic_tree, links: LinkPlanOutputV1 { links: Vec::new() },
         current: SiteSnapshotV1 {
-            scope: topic_scope, tree: IaBuildOutputV1 {
+            scope: topic_scope.clone(), tree: IaBuildOutputV1 {
                 keyword_clusters: Vec::new(),
                 page_nodes: Vec::new(), page_blueprints: Vec::new(),
                 cannibalization_conflicts: Vec::new(),

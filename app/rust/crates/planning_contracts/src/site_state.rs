@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use truth_domain::{
-    observation_contract::{ObservationFailureV1, ObservationPageV1, ObservationScopeV1},
+    observation_contract::{ObservationFailureV1, ObservationPageV1},
     site_scope::TopicContextIdentity,
 };
 
@@ -24,12 +24,12 @@ pub struct SiteStateRequestV1 {
 
 impl SiteStateRequestV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), ObservationFailureV1> {
-        let context = self.context_key()?;
-        if !(ObservationScopeV1 {
-            tenant_id: self.tenant_id.clone(),
-            context_key: context.unwrap_or_else(|| "site-state".into()),
-        })
-        .valid_for(tenant)
+        self.context_key()?;
+        if self.tenant_id != tenant
+            || self.tenant_id.is_empty()
+            || self.tenant_id.len() > 128
+            || self.tenant_id.trim() != self.tenant_id
+            || self.tenant_id.chars().any(char::is_control)
             || !self.page.valid()
         {
             return Err(ObservationFailureV1::InvalidInput);
