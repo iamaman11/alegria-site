@@ -138,7 +138,8 @@ WITH owned AS (
     FROM site.cms_pages p
     JOIN site.site_scopes s ON s.scope_signature=p.scope_signature
     JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
-    WHERE s.context_key=p_context AND s.subject_kind='topic' AND o.tenant_id=p_tenant
+    WHERE (s.context_key=p_context OR 'site|'||s.site_key=p_context)
+        AND s.subject_kind='topic' AND o.tenant_id=p_tenant
 ), releases AS (
     SELECT f.published_links_v1 AS evidence
     FROM pipeline.publishing_delivery_attempts_v1 d
