@@ -4505,7 +4505,7 @@ async fn verify_native_graph_composition(
     let produced=|step:&str| InlinePureSource::Produced {step:step.into(),port:"output".into()};
     let step=|id:&str,operation:OperationRef,inputs:BTreeMap<operation_protocol::PortId,InlinePureSource>|
         InlinePureRecipeStep {id:id.into(),operation,inputs,after:BTreeSet::new()};
-    let changed=saved.nodes.iter().find(|n|n.id.kind==GraphNodeKindV1::SourceRevision).unwrap().id.clone();
+    let changed=saved.nodes.iter().find(|n|n.id.kind==GraphNodeKindV1::SourceFragment).unwrap().id.clone();
     let selection=GraphImpactSelectionV1 {changed,max_hops:16,max_nodes:100,max_edges:100};
     let neighborhood=selection.neighborhood();
     let independent_projection=InlinePureRecipe {steps:vec![
@@ -4543,8 +4543,43 @@ async fn verify_native_graph_composition(
             ("selection".into(),literal(serde_json::to_vec(&selection).unwrap())),
         ])),
     ]};
-    for (name,recipe) in [("saved_projection",independent_projection),("saved_read",independent_read),
-        ("saved_impact",independent_impact),("composed",composed)] {
+    let analytics_recipe=|operation:OperationRef,selection:Vec<u8>| InlinePureRecipe {steps:vec![
+        step("analytics",operation,BTreeMap::from([
+            ("projection".into(),literal(serde_json::to_vec(&saved.projection).unwrap())),
+            ("selection".into(),literal(selection)),
+        ])),
+    ]};
+    let cites=BTreeSet::from([GraphRelationV1::Cites]);
+    let cite_edges:Vec<_>=saved.edges.iter().filter(|e|e.relation==GraphRelationV1::Cites
+        && e.evidence==GraphEvidenceV1::Confirmed).collect();
+    // The verified fixture has one exact candidate citation shared by its
+    // confirmed historical revisions. All other nodes are isolated in Cites.
+    assert_eq!(cite_edges.len(),1);
+    let mut connected=vec![cite_edges[0].from.clone(),cite_edges[0].to.clone()];
+    connected.sort();
+    let mut expected_groups:Vec<_>=saved.nodes.iter()
+        .filter(|n|!connected.contains(&n.id)).map(|n|vec![n.id.clone()]).collect();
+    expected_groups.push(connected);
+    expected_groups.sort();
+    let rank_selection=GraphPageRankSelectionV1 {
+        relations:cites.clone(),include_candidates:false,top_k:100,damping_millis:850,max_iterations:20,
+    };
+    let similarity_selection=GraphSimilaritySelectionV1 {
+        metric:GraphSimilarityMetricV1::Jaccard,relations:BTreeSet::from([GraphRelationV1::DerivedFrom]),
+        include_candidates:false,minimum_degree:1,cutoff_millis:1000,top_k:10,top_n:100,
+    };
+    let rank=analytics_recipe(AnalyzeGraphPageRank::contract().reference,serde_json::to_vec(&rank_selection).unwrap());
+    let similarity=analytics_recipe(AnalyzeGraphSimilarity::contract().reference,serde_json::to_vec(&similarity_selection).unwrap());
+    let mut cases=vec![("saved_projection",independent_projection),("saved_read",independent_read),
+        ("saved_impact",independent_impact),("composed",composed),("pagerank",rank),("similarity",similarity)];
+    for (name,algorithm) in [
+        ("wcc",GraphCommunityAlgorithmV1::Wcc),("louvain",GraphCommunityAlgorithmV1::Louvain),
+        ("leiden",GraphCommunityAlgorithmV1::Leiden {random_seed:19}),
+    ] {
+        cases.push((name,analytics_recipe(AnalyzeGraphCommunities::contract().reference,
+            serde_json::to_vec(&GraphCommunitySelectionV1 {algorithm,relations:cites.clone(),include_candidates:false}).unwrap())));
+    }
+    for (name,recipe) in cases {
         let run_id=Uuid::new_v4();
         let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
         let start=serde_json::to_vec(&run).unwrap();
@@ -4556,7 +4591,8 @@ async fn verify_native_graph_composition(
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
         let receipt:OperationDagReceiptV1=timeout(Duration::from_secs(120),
-            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap()
+            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap()
+            .unwrap_or_else(|error| panic!("native graph acceptance {name} failed: {error:?}"))
             .to_value(&PayloadConverter::serde_json());
         assert_eq!(receipt.order.len(),recipe.steps.len());
         assert_eq!(receipt.owner_results.len(),recipe.steps.len());
@@ -4579,8 +4615,49 @@ async fn verify_native_graph_composition(
                 &receipt.artifacts[&"produced:impact:output".into()].payload).unwrap();
             assert_eq!(actual,expected);
         }
-        if name=="composed" {
-            for instance in ["project","read","impact"] {
+        if name=="pagerank" {
+            let actual:GraphPageRankResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:analytics:output".into()].payload).unwrap();
+            actual.validate(tenant).unwrap();
+            assert_eq!(actual.projection,saved.projection);
+            assert_eq!(actual.selection,rank_selection);
+            assert_eq!(actual.gds_version,"2026.10.2");
+            assert_eq!(actual.selected_edges,1);
+            assert_eq!(actual.top[0].node,cite_edges[0].to);
+        }
+        if name=="similarity" {
+            let actual:GraphSimilarityResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:analytics:output".into()].payload).unwrap();
+            actual.validate(tenant).unwrap();
+            assert_eq!(actual.projection,saved.projection);
+            assert_eq!(actual.selection,similarity_selection);
+            assert_eq!(actual.gds_version,"2026.10.2");
+            let knowledge:Vec<_>=saved.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::Knowledge)
+                .map(|n|n.id.clone()).collect();
+            assert_eq!(knowledge.len(),2);
+            assert!(actual.pairs.iter().any(|pair|pair.source==knowledge[0]
+                && pair.target==knowledge[1] && pair.score==1.0));
+            assert!(actual.pairs.iter().any(|pair|pair.source==knowledge[1]
+                && pair.target==knowledge[0] && pair.score==1.0));
+        }
+        if ["wcc","louvain","leiden"].contains(&name) {
+            let actual:GraphCommunityResultV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:analytics:output".into()].payload).unwrap();
+            actual.validate(tenant).unwrap();
+            assert_eq!(actual.projection,saved.projection);
+            assert_eq!(actual.gds_version,"2026.10.2");
+            assert_eq!(actual.selected_edges,1);
+            assert_eq!(actual.groups,expected_groups);
+        }
+        let instances:&[&str]=match name {
+            "composed"=>&["project","read","impact"],
+            "saved_projection"=>&["project"],
+            "saved_read"=>&["read"],
+            "saved_impact"=>&["impact"],
+            _=>&["analytics"],
+        };
+        {
+            for &instance in instances {
                 let owner=&receipt.owner_results[&instance.into()];
                 let id=owner_child_workflow_id_v2(&owner.dispatch_execution_key);
                 let child=client.get_workflow_handle::<UntypedWorkflow>(id);
