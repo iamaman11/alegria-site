@@ -268,6 +268,21 @@ impl fmt::Display for PublishingFailureV1 {
 
 impl std::error::Error for PublishingFailureV1 {}
 
+impl From<media_asset_contracts::MediaFailureV1> for PublishingFailureV1 {
+    fn from(error: media_asset_contracts::MediaFailureV1) -> Self {
+        use media_asset_contracts::MediaFailureV1 as Media;
+        match error {
+            Media::InvalidInput => Self::InvalidInput,
+            Media::InputTooLarge => Self::InputTooLarge,
+            Media::InvalidPath => Self::InvalidPath,
+            Media::IdentityMismatch => Self::IdentityMismatch,
+            Media::ContentMismatch => Self::ContentMismatch,
+            Media::StorageUnavailable => Self::StorageUnavailable,
+            Media::ReadbackMismatch => Self::ReadbackMismatch,
+        }
+    }
+}
+
 pub fn publishing_contract(
     id: &str,
     owner: &str,

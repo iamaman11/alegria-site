@@ -1343,6 +1343,8 @@ SUITE_OWNERS = {
             "app/rust/crates/google_contracts/",
             "app/rust/services/temporal_knowledge_vector/",
             "app/rust/crates/knowledge_vector_core/",
+            "app/rust/crates/media_asset_store/",
+            "app/rust/crates/media_asset_contracts/",
             "app/rust/crates/voyage_api/",
             "app/rust/services/temporal_web_fetch/",
             "app/rust/crates/web_fetch_contracts/",
@@ -1358,7 +1360,7 @@ SUITE_OWNERS = {
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
             "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts", "web_https_transport",
             "gsc_sync", "google_contracts",
-            "temporal_knowledge_vector", "knowledge_vector_core", "voyage_api",
+            "temporal_knowledge_vector", "knowledge_vector_core", "media_asset_store", "media_asset_contracts", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even
         # when a global schema/CI input cannot be safely narrowed.
@@ -1891,7 +1893,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     ),
     "temporal_draft": (("draft_qa_scenario", "draft_qa_synthetic_full_scenario_persists_page_draft_on_full_harness", 1),),
     "temporal_pure": (("pure_dag_v3", "pure_v3_", 1),),
-    "qdrant_knowledge": (("knowledge_a13", "knowledge_a13_", 3),),
+    "qdrant_knowledge": (("knowledge_a13", "knowledge_a13_", 5),),
     "pg_app_truth": (
         ("truth_adjudication_integrity", "truth_adjudication_", 3),
         ("dataforseo_owner_pg_v1", "dataforseo_owner_pg_", 1),

@@ -120,6 +120,9 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
@@ -128,6 +131,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)`
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,
@@ -147,6 +151,202 @@ requires exact admitted bytes for External and immutable History evidence
 from the distinct login for Produced. Domain scope, revision and source
 checks remain unchanged. Actual compatible product edges still require
 native History acceptance under #150.
+
+## Technology authority and interaction boundaries
+
+This is the deployment interpretation of the accepted #150 plan, not a second
+architecture or execution plan. The GitHub main source and trusted owner
+catalog define code, contracts and releases. An installed runtime holds
+business data, not source-code authority.
+
+| Technology | Owns | Must not own |
+|---|---|---|
+| PostgreSQL business database / CMS | Original sources, factual evidence, decisions, immutable revisions, site state, policy, usage and effect receipts | Vector coordinates, graph projections, provider execution, orchestration |
+| Voyage AI | Embedding and rerank computation under a metered owner | Durable project state, source truth, publishing or independent workflows |
+| Qdrant | Exact paid vector artifacts and scoped semantic indexes | Original source bodies, verified knowledge decisions, CMS revisions or financial authority |
+| Neo4j / GDS | Derived scoped graph, graph traversal and analytical results | Authoritative knowledge/CMS changes or replacement for PostgreSQL |
+| Temporal | Typed independent operation execution, compatible DAG edges, History, replay and failure evidence | Business truth, direct provider calls in the generic workflow, a second CMS or permanent vector query store |
+| Rust owners | Typed subject contracts, deterministic algorithms and the authorized effects of their resources | Hidden cross-owner RPC, untyped arbitrary SQL/Cypher or implicit workflow chains |
+| ChatGPT / native MCP | Discovery, typed inputs, research, expert decisions and composition | Bypassing the owner or editing storage directly |
+| Astro | Reproducible site build from an exact approved CMS snapshot | Durable CMS or runtime orchestration |
+| Cloudflare | Public static delivery, DNS/TLS/CDN/security; separate authenticated MCP transport | Private authoritative CMS storage or unapproved public deployment |
+
+Use the same Temporal execution path for one node and compatible DAGs.
+The vector owner's restricted SQL calls are technical metering/admission, not
+a PostgreSQL subject-owner call. Source preparation reads the authoritative
+version in PostgreSQL; subsequent vector operations consume typed artifacts.
+Index authorization uses input/result digests, not copies of vector arrays.
+Qdrant returns references to exact source revisions; source reads and factual
+decisions belong to the PostgreSQL/Truth owners. Neo4j receives checked scoped
+projections and returns graph observations, not verified claims. Publishing
+consumes exact CMS/revision artifacts and commits published state only after
+independent public readback. The public static site must not need the CMS.
+
+Paid compute, index and source search use compact references in Temporal History.
+Only explicit bounded coordinate materialization for pure algorithms returns arrays.
+The new vector contour stores one exact paid Dot representation in Qdrant.
+Voyage unit length is checked before storage; source search uses the same
+coordinates, activated by an independently authorized metadata update.
+Native grouping by source identity prevents repeated hits from overlapping
+batches; partial reuse of overlapping requests remains a separate requirement.
+
+Current code audit: the native PG owner has an explicit forbidden provider
+dependency fence; the default generic orchestrator does not link site domain
+or provider crates. Its optional native-policy binary is a Start client, not a
+second worker. The existing mixed legacy `temporal_worker` and
+`projection_delivery` / `outbox_worker` still exist in the source tree.
+They are not the target native release execution path and must not be used
+to add new cross-owner composition. The remaining graph/publishing cutovers
+are stages 4 and 8 of #150; their existence in source is not proof of readiness
+or permission to retain a second production renderer.
+
+## Stage 3 vector owner (development acceptance)
+
+The existing Knowledge Vector owner receives the prepared
+`knowledge.embedding_request@1` from PostgreSQL, computes or reuses
+the exact admitted request, and produces `knowledge.embedding_reference@1`.
+The paid result is a typed `knowledge.embedding_reference@1` containing scope,
+profile, original dispatch identity, request/result SHA-256 and ordered item
+identities, never coordinates or source text. Indexing and search resolve this
+reference against the confirmed receipt and exact Qdrant coordinates. Either
+a Produced edge or the exact External reference from a prior run can be used.
+Source indexing additionally requires independently prepared-source lineage.
+The independent `knowledge.rerank` operation ranks the entire supplied
+typed candidate set with rerank-3 or rerank-3-lite. It does not discover
+additional candidates, compute embeddings or read Qdrant. It shares the
+same installed tariff and per-run Voyage budget ledger. Exact confirmed
+requests can be read with zero new tokens and no provider credential.
+Only ranking IDs, hashes, scores and declared source references are
+persisted; no document text or coordinates. The existing PostgreSQL reader supplies exact saved source sections through
+`evidence.sources.prepare_rerank`. Its output is the same typed rerank input.
+The caller selects current-policy-only or explicitly historical/unassessed
+materials; withdrawn, future or missing sections are rejected. Current means
+policy freshness of the selected snapshot, not automatically latest revision.
+The Temporal owner attests the exact producer History before paid admission;
+externally authored inputs retain declared-only provenance. No direct owner RPC.
+
+Source vector indexing activates the same addressed Qdrant points only
+after exact readback of the paid vector and the hash-verified text projection
+from the attested PostgreSQL source preparation. The native Qdrant 1.20 BM25
+full-text index and keyword payload indexes are installed once by the index
+effect; search never creates indexes. The original source remains in PostgreSQL.
+The existing source search policy selects semantic or hybrid explicitly.
+Hybrid uses the original query text (hash-matched to the query vector receipt)
+and native RRF with the same scope filter on both prefetch branches and grouped
+source identity. Results distinguish dot-product scores from RRF; no score is
+a probability or truth assessment. The independent `knowledge.source_text.search` contract uses the same native
+BM25 corpus without a query vector, provider credential or paid budget. The
+explicit document profile selects the installed corpus; this does not yet
+index unembedded source documents.
+Freshness/latest-revision reconciliation and cross-tenant corpus-statistics
+isolation are not established by this index/filter alone.
+
+The explicit `knowledge.embeddings.read` operation materializes a bounded
+coordinate set for pure mathematics; it never invokes Voyage.
+PostgreSQL stores SHA-256 request/result digests, original dispatch identity,
+state, usage and the typed reference manifest of each confirmed original receipt;
+never embedding coordinates or duplicate request text. Scoped reuse discovery
+returns at most one original locator per requested computational input unit.
+The owner must verify the exact Qdrant result before any reuse. The same
+ledger records ordered-input-unit digests (one text or whole contextual
+document). An unresolved overlapping paid attempt blocks another send even
+when the item keys or batch arrangement differ. Unit-level admission locks
+are acquired in stable order; unrelated requests remain independent. Discovery
+and reservation share one transaction. Only the missing provider-input subset
+is admitted for a new paid request; completely reused results require no
+provider credential or cost reservation. Each result references immutable
+physical Qdrant point addresses. Unchanged searchable identities share their
+prior points; a changed source section has its own search projection, using
+already verified coordinates without a second provider call. The
+existing Knowledge Vector owner saves the exact paid vectors in a model/dimension
+Qdrant Dot collection, reads them back before confirming SQL, and resolves reuse
+from the original dispatch without a new provider call. Source indexing only
+sets a checked search-visibility marker on those same points, never writes a
+second copy. Missing or altered paid points deny reuse, not another charge.
+No new service or per-request manual grant is needed for these routes.
+
+### Semantic technology baseline (2026-12-09)
+
+Use the current stable Qdrant server 1.20.3 (local Compose, Windows image
+preflight and physical fixtures must agree) and the official Rust client
+1.20.0. No floating image tags. See
+https://github.com/qdrant/qdrant/releases/tag/v1.20.3 and
+https://docs.rs/qdrant-client/1.20.0/qdrant_client/.
+
+Native typed text profiles: voyage-4-large, voyage-4, voyage-4-lite and
+voyage-code-4; contextual profile: voyage-context-4. V03 uses rerank-3 and
+rerank-3-lite. Target multimodal profile: voyage-multimodal-3.5 including
+text, images and video (not implemented by the text-only adapter). See
+https://docs.voyageai.com/docs/choose-a-model. The legacy contextual
+collection and historical evaluation evidence must not be relabeled as
+new-model data: replace/reindex the legacy surface at cutover. No automatic
+fallback to a retired model.
+
+Stage 3 acceptance must cover scoped semantic and lexical/hybrid retrieval,
+grouping, payload indexes and freshness, typed relevance feedback, source
+and asset lineage, duplicate discovery and clustering, multilingual and
+code retrieval, and multimodal retrieval. Use Qdrant native Query API,
+BM25/full-text or sparse search as appropriate, rank fusion, exact readback,
+and measured precision/recall, latency, memory and provider cost. Retain
+exact float32 coordinates for receipts; evaluate server-side quantization
+and rescoring without silently changing canonical vectors. Named vectors
+and multivectors are only for a proven compatible representation, not
+fabricated from pooled Voyage embeddings. Batch provider processing and
+large-corpus limits require bounded typed execution and durable receipts.
+Do not add another orchestrator, database, user-facing technical phase or
+model inference service solely to exercise a feature. Existing plans #94
+and #150 govern acceptance; this baseline is not a second plan.
+
+For the existing vector login, apply canonical migrations and grant EXECUTE
+on the following function-only capabilities in addition to the still
+present legacy candidate-search functions:
+
+- `pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)`
+- `pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)`
+- `pipeline.begin_knowledge_multimodal_v1(uuid,text,text,text,text,bytea,bytea,bytea,jsonb,boolean)`
+- `pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint)`
+
+Multimodal uses the same run budget and paid-dispatch ledger, with separate installed text-token and image/video-pixel ceilings and rates. A confirmed original manifest carries actual provider counters, while an exact reuse has zero new usage/cost. No new tariff or production grant is installed automatically.
+- `pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb)`
+- `pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea)`
+- `pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb)`
+- `pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.authorize_source_discovery_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.authorize_source_matrix_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.load_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.record_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)`
+- `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea)`
+- `pipeline.authorize_multimodal_read_v1(uuid,text,bytea,text,bytea)`
+- `pipeline.authorize_multimodal_search_v1(uuid,text,bytea,text,bytea,bytea)`
+
+Multimodal read/search use the same vector worker and task queue. Search
+accepts a confirmed query reference plus a modality and result count;
+the owner reads the confirmed document snapshot in bounded batches.
+No new provider request is made by either operation. Compute uses this
+same worker, tariff and ledger. Set its installed `SEO_STATIC_RELEASE_ROOT`
+to the same private content-addressed store as the publication owner,
+with read-only access for the vector process. Text-only requests need
+no media root. Missing or unsupported physical media is a known no-send
+failure before the committed permit; exact reuse needs neither media
+nor an API credential. The shared store retains its existing Unix
+permission checks. Shared media DTOs live in the provider-free
+`media_asset_contracts` crate; the store cannot depend on editorial or vector
+owners. The native Windows reader opens only local drive roots, rejects
+reparse points, pins directories during lookup and holds the exact final
+file handle against write/delete sharing while hashing. Windows
+installation must provision a private ACL-controlled media tree; the
+reader does not grant or change ACLs. Native Windows materialization
+and physical acceptance are not asserted by this implementation.
+
+The existing History evidence login must remain distinct from that vector
+effect login. Configure `KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL` using the
+restricted History login; never grant its recorder function to the vector
+effect login. Allow the corresponding effects on the installed policy and
+install explicit model tariffs and a per-run monetary limit. No implicit
+tariff, paid credential, or production grant is created by a migration.
+This is a provisioning contract, not live provider acceptance.
 
 ## Installed execution policy (first owner cutover)
 
@@ -790,3 +990,11 @@ explicit live acceptance must check native parent/Acquisition Child Temporal
 Histories, the durable PostgreSQL receipt, one-use replay refusal, and
 unknown-outcome behavior. Readiness from transport health, image import,
 offline fixture export or SQL role existence alone is always **NO-GO**.
+
+### Search candidate freshness
+
+Dense, BM25 and hybrid searches return the same typed `knowledge.source_search_candidates` artifact. `evidence.sources.review_search` independently reads exact sections and the latest two distinct snapshot observations on the PostgreSQL owner at one statement time. Current/latest requires a unique newest observed snapshot with current policy; historical mode explicitly permits superseded/stale/unassessed material, never withdrawn/future/missing or changed text. Excluded hits remain diagnostic, not evidence. The review does not certify vector scores, complete index coverage or refill excluded candidates. A search followed by review is a normal typed Temporal DAG, not a new workflow or direct Qdrant-to-PG call.
+
+Native `knowledge.source_vectors.discover` accepts one confirmed query target and selected positive/negative pairs from confirmed source-prepared document references in the same model, dimension and scope. Uses Qdrant universal Query API Discover (not legacy Discover endpoint), excludes examples by logical source identity, groups and scope-filters the remaining candidates, preserves signed native scores under a distinct score kind, and emits the same candidate schema for PostgreSQL freshness review. No new provider send. The complete request digest includes selected examples; the target text alone is not the discovery identity. Per-request bounds are 8 pairs, 16 references and 32 candidates. Inputs are currently authored references; independently produced composite input preparation and full physical acceptance remain open.
+
+Native `knowledge.source_vectors.analyze` performs a full similarity matrix on explicitly selected confirmed source-prepared document references (2–32 sections per request), not a random corpus sample. Qdrant Search Matrix is constrained by exact IDs and scope, and every directed pair must be present. Compare scores with exact stored vectors; reject missing, foreign, inconsistent or duplicate pairs. Reuse the same deterministic complete-link grouping algorithm as peer analysis. Return all unordered pairs, exact text-hash equality, same-source versus distinct-source identity, threshold and groups. This is advisory similarity analysis, not a finding of plagiarism, factual contradiction or SEO cannibalization; page/query/intent and Search Console evidence remain necessary for SEO conclusions. No provider send or new storage. Larger corpus analysis needs explicit typed batches and cross-batch coverage, not silent truncation.

@@ -1,6 +1,11 @@
 //! Native independent vector owner. The existing Temporal History and
 //! one-step SQL grant are mandatory before any paid provider request.
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use knowledge_vector_core::{
@@ -34,16 +39,28 @@ use truth_domain::vector_candidates_contract::{
 use url::Url;
 use uuid::Uuid;
 
+mod embeddings;
+mod multimodal;
+mod rerank;
+mod source_index;
+mod source_search;
+
 const QUEUE: &str = "alegria-knowledge-vector-owner-v1";
 
 fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
+    route_for(build, SearchCanonicalVectorCandidates::contract())
+}
+
+fn route_for(
+    build: &str,
+    contract: operation_protocol::OperationContract,
+) -> Result<PinnedOwnerRouteV1> {
     ensure!(
         build.len() == 40
             && build.bytes().all(|b| b.is_ascii_hexdigit())
             && build.bytes().any(|b| b != b'0'),
         "immutable source SHA required"
     );
-    let contract = SearchCanonicalVectorCandidates::contract();
     Ok(PinnedOwnerRouteV1 {
         operation: contract.reference.clone(),
         owner: contract.owner.clone(),
@@ -90,6 +107,7 @@ struct InstalledProvider {
     embedding: ModelTariff,
     rerank: ModelTariff,
     api_key: Option<String>,
+    media_root: Option<PathBuf>,
 }
 
 impl InstalledProvider {
@@ -118,6 +136,11 @@ impl InstalledProvider {
                 }),
             "invalid installed vector provider configuration"
         );
+        let media_root = std::env::var_os("SEO_STATIC_RELEASE_ROOT").map(PathBuf::from);
+        ensure!(
+            media_root.as_ref().is_none_or(|root| root.is_absolute()),
+            "invalid installed private media root"
+        );
         Ok(Self {
             qdrant_url,
             collection,
@@ -136,6 +159,7 @@ impl InstalledProvider {
                     .parse()?,
             },
             api_key,
+            media_root,
         })
     }
 
@@ -262,6 +286,7 @@ fn reranked_count(matches: &CandidateMatchesV1) -> usize {
 
 struct VectorActivities {
     pool: PgPool,
+    history_writer: Option<PgPool>,
     client: Client,
     namespace: String,
     routes: TrustedRouteCatalog,
@@ -511,7 +536,31 @@ impl VectorActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        self.execute(&ctx, &invocation).await
+        if embeddings::is_embedding(&invocation.checked_dispatch.operation) {
+            self.execute_embedding(&ctx, &invocation).await
+        } else if multimodal::is_compute(&invocation.checked_dispatch.operation) {
+            self.execute_multimodal_compute(&ctx, &invocation).await
+        } else if multimodal::is_read(&invocation.checked_dispatch.operation)
+            || multimodal::is_search(&invocation.checked_dispatch.operation)
+        {
+            self.execute_multimodal_read_or_search(&ctx, &invocation)
+                .await
+        } else if rerank::is_rerank(&invocation.checked_dispatch.operation) {
+            self.execute_rerank(&ctx, &invocation).await
+        } else if source_search::is_text_search(&invocation.checked_dispatch.operation)
+            || source_search::is_discovery(&invocation.checked_dispatch.operation)
+            || source_search::is_matrix(&invocation.checked_dispatch.operation)
+        {
+            self.execute_standalone_search(&ctx, &invocation).await
+        } else if source_search::is_source_search(&invocation.checked_dispatch.operation) {
+            self.execute_source_search(&ctx, &invocation).await
+        } else if source_index::is_source_index(&invocation.checked_dispatch.operation)
+            || source_index::is_embedding_read(&invocation.checked_dispatch.operation)
+        {
+            self.execute_reference_operation(&ctx, &invocation).await
+        } else {
+            self.execute(&ctx, &invocation).await
+        }
     }
 }
 
@@ -527,7 +576,88 @@ impl AlegriaOwnerValidateV1Workflow {
     }
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
-        validate_vector_search_request(&ctx.state(|s| s.request.clone())).map_err(workflow_error)
+        let request = ctx.state(|s| s.request.clone());
+        if embeddings::is_embedding(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_embedding_request(&request).map_err(
+                |error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.embeddings.invalid: {error}")),
+                    ))
+                },
+            )
+        } else if multimodal::is_compute(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_multimodal_compute(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.multimodal.compute: {error}")),
+                    ))
+                })
+        } else if multimodal::is_read(&request.operation)
+            || multimodal::is_search(&request.operation)
+        {
+            truth_domain::operation_owner_schema_json::validate_multimodal_read_or_search(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.multimodal.invalid: {error}")),
+                    ))
+                })
+        } else if rerank::is_rerank(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_rerank_request(&request).map_err(
+                |error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.rerank.invalid: {error}")),
+                    ))
+                },
+            )
+        } else if source_search::is_matrix(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_matrix(&request).map_err(
+                |error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_matrix.invalid: {error}")),
+                    ))
+                },
+            )
+        } else if source_search::is_discovery(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_discovery(&request).map_err(
+                |error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!(
+                            "knowledge.source_discovery.invalid: {error}"
+                        )),
+                    ))
+                },
+            )
+        } else if source_search::is_text_search(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_text_search(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_text.invalid: {error}")),
+                    ))
+                })
+        } else if source_search::is_source_search(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_search_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_vectors.invalid: {error}")),
+                    ))
+                })
+        } else if source_index::is_source_index(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_source_index_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.source_vectors.index: {error}")),
+                    ))
+                })
+        } else if source_index::is_embedding_read(&request.operation) {
+            truth_domain::operation_owner_schema_json::validate_embedding_read_request(&request)
+                .map_err(|error| {
+                    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                        std::io::Error::other(format!("knowledge.embeddings.read: {error}")),
+                    ))
+                })
+        } else {
+            validate_vector_search_request(&request).map_err(workflow_error)
+        }
     }
 }
 
@@ -578,6 +708,140 @@ async fn run_worker() -> Result<()> {
         "installed knowledge vector route mismatch"
     );
     bundle.verify_caller_schema(&contract.reference, &knowledge_vector_owner_schema()?)?;
+    let embedding = embeddings::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&embedding.reference) == Some(&embedding)
+            && bundle.routes.trusted_snapshot_for([&embedding.reference])?
+                == vec![route_for(&build, embedding.clone())?],
+        "installed embedding route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &embedding.reference,
+        &truth_domain::operation_owner_schema_json::embedding_owner_schema()?,
+    )?;
+    let source_search = source_search::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&source_search.reference) == Some(&source_search)
+            && bundle
+                .routes
+                .trusted_snapshot_for([&source_search.reference])?
+                == vec![route_for(&build, source_search.clone())?]
+            && bundle.native_start_mode(&source_search.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source vector route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &source_search.reference,
+        &truth_domain::operation_owner_schema_json::source_vector_search_owner_schema()?,
+    )?;
+    let source_index = source_index::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&source_index.reference) == Some(&source_index)
+            && bundle
+                .routes
+                .trusted_snapshot_for([&source_index.reference])?
+                == vec![route_for(&build, source_index.clone())?]
+            && bundle.native_start_mode(&source_index.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source vector index route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &source_index.reference,
+        &truth_domain::operation_owner_schema_json::source_vector_index_owner_schema()?,
+    )?;
+    let embedding_read = truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&embedding_read.reference) == Some(&embedding_read)
+            && bundle
+                .routes
+                .trusted_snapshot_for([&embedding_read.reference])?
+                == vec![route_for(&build, embedding_read.clone())?]
+            && bundle.native_start_mode(&embedding_read.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed embedding read route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &embedding_read.reference,
+        &truth_domain::operation_owner_schema_json::embedding_read_owner_schema()?,
+    )?;
+    let rerank = rerank::contract();
+    ensure!(
+        bundle.routes.catalog().contract(&rerank.reference) == Some(&rerank)
+            && bundle.routes.trusted_snapshot_for([&rerank.reference])?
+                == vec![route_for(&build, rerank.clone())?]
+            && bundle.native_start_mode(&rerank.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed rerank route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &rerank.reference,
+        &truth_domain::operation_owner_schema_json::rerank_owner_schema()?,
+    )?;
+    let text_search = source_search::text_contract();
+    ensure!(
+        bundle.routes.catalog().contract(&text_search.reference) == Some(&text_search)
+            && bundle
+                .routes
+                .trusted_snapshot_for([&text_search.reference])?
+                == vec![route_for(&build, text_search.clone())?]
+            && bundle.native_start_mode(&text_search.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source text route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &text_search.reference,
+        &truth_domain::operation_owner_schema_json::source_text_search_owner_schema()?,
+    )?;
+    let discovery = source_search::discovery_contract();
+    ensure!(
+        bundle.routes.catalog().contract(&discovery.reference) == Some(&discovery)
+            && bundle.routes.trusted_snapshot_for([&discovery.reference])?
+                == vec![route_for(&build, discovery.clone())?]
+            && bundle.native_start_mode(&discovery.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source discovery route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &discovery.reference,
+        &truth_domain::operation_owner_schema_json::source_discovery_owner_schema()?,
+    )?;
+    let matrix = source_search::matrix_contract();
+    ensure!(
+        bundle.routes.catalog().contract(&matrix.reference) == Some(&matrix)
+            && bundle.routes.trusted_snapshot_for([&matrix.reference])?
+                == vec![route_for(&build, matrix.clone())?]
+            && bundle.native_start_mode(&matrix.reference)
+                == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+        "installed source matrix route mismatch"
+    );
+    bundle.verify_caller_schema(
+        &matrix.reference,
+        &truth_domain::operation_owner_schema_json::source_matrix_owner_schema()?,
+    )?;
+    for (contract, schema) in [
+        (
+            multimodal::compute_contract(),
+            truth_domain::operation_owner_schema_json::multimodal_compute_owner_schema()?,
+        ),
+        (
+            multimodal::read_contract(),
+            truth_domain::operation_owner_schema_json::multimodal_read_owner_schema()?,
+        ),
+        (
+            multimodal::search_contract(),
+            truth_domain::operation_owner_schema_json::multimodal_search_owner_schema()?,
+        ),
+    ] {
+        ensure!(
+            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route_for(&build, contract.clone())?]
+                && bundle.native_start_mode(&contract.reference)
+                    == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+            "installed multimodal route mismatch"
+        );
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
+    }
     // The deployment injects any provider secret only into this dedicated
     // worker. A missing credential allows ValidateOnly and a diagnostic
     // refusal, never a paid claim. No caller/plan/catalog contains secrets.
@@ -600,6 +864,34 @@ async fn run_worker() -> Result<()> {
          AND NOT has_any_column_privilege(current_user,'pipeline.knowledge_vector_admissions_v1','INSERT')")
         .fetch_one(&pool).await.map_err(|_|anyhow::anyhow!("knowledge vector owner privileges unavailable"))?;
     ensure!(rights, "independent knowledge vector role not provisioned");
+    let history_writer = match std::env::var("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL") {
+        Ok(dsn) if !dsn.is_empty() => {
+            let writer = PgPool::connect(&dsn)
+                .await
+                .context("knowledge vector History database unavailable")?;
+            let can_record: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege(current_user,
+                 'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)',
+                 'EXECUTE')",
+            )
+            .fetch_one(&writer)
+            .await?;
+            let effect_can_record: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege(current_user,
+                 'pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)',
+                 'EXECUTE')",
+            )
+            .fetch_one(&pool)
+            .await?;
+            ensure!(
+                can_record && !effect_can_record,
+                "separate History principal required"
+            );
+            Some(writer)
+        }
+        Ok(_) | Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let endpoint = std::env::var("TEMPORAL_URL")?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     let runtime = Runtime::from_current_tokio(
@@ -618,6 +910,7 @@ async fn run_worker() -> Result<()> {
     let mut options = WorkerOptions::new(QUEUE)
         .register_activities(VectorActivities {
             pool,
+            history_writer,
             client: client.clone(),
             namespace,
             routes: bundle.routes,
@@ -639,9 +932,26 @@ async fn main() -> Result<()> {
     if let Some(argument) = args.next() {
         if argument == "--export-trusted-catalog-v3" {
             ensure!(args.next().is_none(), "unexpected catalog export argument");
+            let build = std::env::var("WORKER_BUILD_ID")?;
             println!(
                 "{}",
-                encode_vector_search_catalog(&route(&std::env::var("WORKER_BUILD_ID")?)?)?
+                encode_vector_search_catalog(
+                    &route(&build)?,
+                    &route_for(&build, embeddings::contract())?,
+                    &route_for(&build, source_search::contract())?,
+                    &route_for(&build, source_index::contract())?,
+                    &route_for(
+                        &build,
+                        truth_domain::vector_embedding_contract::ReadEmbeddingResult::contract()
+                    )?,
+                    &route_for(&build, rerank::contract())?,
+                    &route_for(&build, source_search::text_contract())?,
+                    &route_for(&build, source_search::discovery_contract())?,
+                    &route_for(&build, source_search::matrix_contract())?,
+                    &route_for(&build, multimodal::compute_contract())?,
+                    &route_for(&build, multimodal::read_contract())?,
+                    &route_for(&build, multimodal::search_contract())?,
+                )?
             );
             return Ok(());
         }
@@ -714,6 +1024,7 @@ mod tests {
             embedding: tariff.clone(),
             rerank: tariff,
             api_key: None,
+            media_root: None,
         };
         assert!(provider.config().is_none());
         provider.api_key = Some("unit-test-credential".into());

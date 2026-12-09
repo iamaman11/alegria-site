@@ -127,7 +127,19 @@ async fn knowledge_vector_native_acceptance(admitted:Option<VectorAcceptanceConf
     let document: serde_json::Value = serde_json::from_slice(&export.stdout).unwrap();
     let contract = SearchCanonicalVectorCandidates::contract();
     let schema = knowledge_vector_owner_schema().unwrap();
-    assert_eq!(document["entries"].as_array().unwrap().len(), 1);
+    let entries = document["entries"].as_array().unwrap();
+    let actual_ids: std::collections::BTreeSet<_> = entries.iter()
+        .map(|entry| entry["contract"]["reference"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(actual_ids, std::collections::BTreeSet::from([
+        "knowledge.embeddings.compute", "knowledge.embeddings.read",
+        "knowledge.rerank", "knowledge.source_text.search", "knowledge.source_vectors.index",
+        "knowledge.source_vectors.discover", "knowledge.source_vectors.analyze",
+        "knowledge.source_vectors.search", "knowledge.multimodal.read",
+        "knowledge.multimodal.search", "knowledge.multimodal.compute",
+        contract.reference.id.as_str(),
+    ]));
+    assert_eq!(entries.len(), actual_ids.len());
     let entry = &document["entries"][0];
     assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
     assert_eq!(entry["owner_schema"], serde_json::to_value(&schema).unwrap());

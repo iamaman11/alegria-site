@@ -924,8 +924,24 @@ def main() -> int:
             "temporal_worker"}
         )):
             violations.append(f"knowledge vector effect core links unrelated `{dependency}`")
-        if vector_core_direct != {"truth_domain", "vector_qdrant", "voyage_api"}:
-            violations.append("knowledge vector effect core must link only its typed contract and provider adapters")
+        if vector_core_direct != {"truth_domain", "vector_qdrant", "voyage_api", "media_asset_store"}:
+            violations.append("knowledge vector effect core must link only its typed contract and narrow storage/provider adapters")
+        media_store_closure, media_store_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/media_asset_store/Cargo.toml"
+        )
+        if media_store_direct != {"media_asset_contracts", "operation_protocol"}:
+            violations.append("shared media store must not link a subject owner")
+        media_contract_closure, media_contract_direct = workspace_dependency_closure(
+            RUST_ROOT / "crates/media_asset_contracts/Cargo.toml"
+        )
+        if media_contract_direct != {"operation_protocol"}:
+            violations.append("shared media contracts must only depend on the typed protocol")
+        for dependency in sorted((media_store_closure | media_contract_closure) & (
+            DAG_PROVIDER_CRATES | NATIVE_EFFECT_FORBIDDEN_SITE_RUNTIME
+            | {"editorial_core", "editorial_domain", "infrastructure", "postgres_store",
+               "temporal_worker", "temporal_orchestrator", "knowledge_vector_core"}
+        )):
+            violations.append(f"shared media layer links unrelated `{dependency}`")
         infra_closure, infra_direct = workspace_dependency_closure(INFRA_MANIFEST)
         composition_closure, composition_direct = workspace_dependency_closure(COMPOSITION_MANIFEST)
         pg_runtime_closure, pg_runtime_direct = workspace_dependency_closure(PG_RUNTIME_MANIFEST)

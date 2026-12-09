@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 contracts = { path = "../contracts" }
 editorial_domain = { path = "../editorial_domain" }
+media_asset_contracts = { path = "../media_asset_contracts" }
 operation_protocol = { path = "../operation_protocol" }
 primitives = { path = "../primitives" }
 serde = { workspace = true }

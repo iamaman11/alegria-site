@@ -38,7 +38,7 @@ class IntegrationImageParityTests(unittest.TestCase):
 
     def test_stale_qdrant_harness_cannot_pass(self):
         wrong = self.harness.replace(
-            'GenericImage::new("qdrant/qdrant", "v1.20.1")',
+            'GenericImage::new("qdrant/qdrant", "v1.20.3")',
             'GenericImage::new("qdrant/qdrant", "v1.9.0")',
         )
         self.assertIn("harness image mismatch: qdrant", " ".join(

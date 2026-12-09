@@ -147,6 +147,15 @@ pub struct SourceSnapshotSummaryV1 {
     pub first_section: Option<FactSourceV1>,
 }
 
+/// Exact section and content identity obtained from the source catalog.
+/// Immutable reference and digest, not a freshness or truth claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedSourceSectionV1 {
+    pub source: FactSourceV1,
+    pub text_hash: String,
+}
+
 /// Filter by declared origin, observation time and literal text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -230,6 +239,31 @@ impl SourceObservationV1 {
     }
 }
 
+/// A continuation across immutable snapshots and their document-order sections.
+/// The scope is checked on every read; this is not a global snapshot token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceCorpusCursorV1 {
+    AfterSnapshot {
+        snapshot: SourceSnapshotRefV1,
+    },
+    WithinSnapshot {
+        snapshot: SourceSnapshotRefV1,
+        offset: u32,
+    },
+}
+
+impl SourceCorpusCursorV1 {
+    fn valid(&self) -> bool {
+        match self {
+            Self::AfterSnapshot { snapshot } => snapshot.valid(),
+            Self::WithinSnapshot { snapshot, offset } => {
+                snapshot.valid() && *offset > 0 && *offset <= i32::MAX as u32
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceCatalogSelectionV1 {
@@ -241,6 +275,17 @@ pub enum SourceCatalogSelectionV1 {
     },
     ExactSection {
         reference: FactSourceV1,
+    },
+    /// Enumerate exact immutable sections in their saved document order.
+    ListSections {
+        snapshot: SourceSnapshotRefV1,
+        offset: u32,
+        limit: u16,
+    },
+    /// Walk every registered snapshot, without a separate snapshot-list read.
+    ListCorpusSections {
+        after: Option<SourceCorpusCursorV1>,
+        limit: u16,
     },
     ListObservations {
         source_key: String,
@@ -279,6 +324,14 @@ impl SourceCatalogReadV1 {
                     })
             }
             SourceCatalogSelectionV1::ExactSection { reference } => reference.reference_valid(),
+            SourceCatalogSelectionV1::ListSections {
+                snapshot,
+                offset,
+                limit,
+            } => snapshot.valid() && *offset <= i32::MAX as u32 && (1..=16).contains(limit),
+            SourceCatalogSelectionV1::ListCorpusSections { after, limit } => {
+                (1..=16).contains(limit) && after.as_ref().is_none_or(SourceCorpusCursorV1::valid)
+            }
             SourceCatalogSelectionV1::ListObservations {
                 source_key,
                 after,
@@ -438,6 +491,20 @@ pub enum SourceCatalogReadResultV1 {
     },
     SectionNotFound {
         source: SourceSnapshotSummaryV1,
+    },
+    Sections {
+        source: SourceSnapshotSummaryV1,
+        sections: Vec<ExpectedSourceSectionV1>,
+        next_offset: Option<u32>,
+    },
+    CorpusSections {
+        scope: KnowledgeScopeV1,
+        source: SourceSnapshotSummaryV1,
+        sections: Vec<ExpectedSourceSectionV1>,
+        next_after: SourceCorpusCursorV1,
+    },
+    CorpusEnd {
+        scope: KnowledgeScopeV1,
     },
     Found {
         source: SourceSnapshotSummaryV1,

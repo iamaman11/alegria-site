@@ -47,7 +47,7 @@ Retrieval may widen analysis. It may not redefine truth authority.
 
 ## 3. Canonical Model Policy
 
-### 3.1 Active defaults
+### 3.1 Historical runtime defaults awaiting replacement
 
 - general embeddings: `voyage-4-large`
 - contextualized chunk embeddings: `voyage-context-3`
@@ -55,7 +55,235 @@ Retrieval may widen analysis. It may not redefine truth authority.
 
 Historical defaults such as `voyage-3-large` and `voyage-multilingual-2` are not current target policy.
 
-### 3.2 Parameter policy
+### 3.2 Stage 3 target profiles (checked 09 December 2026)
+
+The provider's [model lifecycle](https://docs.voyageai.com/docs/choose-a-model)
+lists the following active models: `voyage-4-large`, `voyage-4`,
+`voyage-4-lite`, `voyage-code-4`, `voyage-context-4`, `voyage-multimodal-3.5`,
+`rerank-3` and `rerank-3-lite`. The current runtime defaults above
+remain descriptive until the corresponding owner, tariff and collection
+migration are accepted. In particular, never query an existing contextual
+index with a different embedding model solely because its dimension matches.
+
+The native Stage 3 target server is Qdrant 1.20.3, with Rust SDK 1.20.0.
+Use `voyage-4-large`, `voyage-context-4` and `rerank-3` as explicit quality
+profiles; `voyage-4` and lite profiles are available for deliberate selection,
+never automatic fallback. `voyage-code-4` is a distinct code retrieval profile.
+General 4-series embeddings are provider-compatible at equal dimensions;
+explicit typed query/document profile selection must preserve model identity.
+Do not infer compatibility of code, contextual and multimodal vector spaces.
+
+Stage 3 uses the existing single-send, metered Voyage transport:
+text batches and contextual documents use exact response indexes, dimensions,
+model identity and provider usage. The contextual request disables provider
+auto-chunking for already identified fragments. The native embedding owner is implemented and its physical SQL/Qdrant
+fixtures passed CI #1717. Live provider and independent mixed Temporal
+acceptance remain pending; transport alone never grants paid-call authority.
+Independent rerank is implemented at the subject-contract/adapter level only.
+
+### 3.3 Full native retrieval capabilities
+
+Use Qdrant Query API, payload indexes, scoped filters, grouping, dense and
+BM25/full-text or sparse search, hybrid rank fusion and example-based discovery
+for actual search tasks. Use exact source readback and freshness checks before
+returning evidence. Preserve full-precision canonical vectors; evaluate native
+quantization/rescoring, dimensions, latency, memory and recall on the same
+labeled corpus. Named vectors and multivectors require a justified real
+representation. Support multilingual/code retrieval, contextual passages,
+text/image/video multimodal retrieval, duplicate/cannibalization analysis and
+clustering. Large corpora use bounded typed composition and supported batch
+inference, not an arbitrary global record ceiling or hidden truncation.
+Acceptance follows #150 (2026-12-09 clarification), not a new workflow.
+
+### User-facing acceptance of Stage 3
+
+The operation count is not a quota. Add or consolidate capabilities according
+to distinct user tasks, using the existing owner catalog and Temporal route.
+The user must be able to discover and understand each available semantic
+operation, its input/output, model/profile, provenance, effect, estimated
+cost ceiling, actual usage and limitations. Search returns readable source
+references and scores, not an unexplained vector array; independent embedding
+computation remains available for composition. Clustering and duplicate
+analysis must work on explicitly supplied compatible data without an
+unnecessary paid call. A contextual embedding set must preserve the same
+ordered document identity across its chunks. Do not mix document revisions or
+query incompatible vector spaces. A source hit is a candidate, not verified
+truth. Reuse the saved source catalog for exact material and dates.
+
+For a bounded search, the source review returns a typed continuation with
+logical hit keys already examined, including rejected stale hits. Repeat
+the same search with these exclusions to request additional candidates
+without recomputing the query embedding. Dense, BM25, hybrid and Discovery
+apply exclusions inside their existing scoped Qdrant filters. An empty
+candidate set or exhausted exclusion budget is explicit, never a proof
+of complete current-index coverage. The per-request exclusion bound is
+128 keys, not a corpus limit. Re-running a filtered query may change RRF
+ranks; the continuation does not freeze a corpus snapshot or establish
+cross-request score comparability. Authoritative freshness is re-assessed
+for each returned set.
+
+Empty searches report the native exact physical count of active points in
+the selected scope and profile before exclusions. An optional bounded list
+of exact source section references and hashes returned by the source
+catalog requests an additional per-section observation of active and
+inactive physical points. This distinguishes no matching stored vector,
+a stored vector awaiting activation and a marked indexed vector for the
+specified immutable section. Counts may include duplicate physical copies;
+they are not a global index revision, proof of exact vector bytes or
+authoritative freshness. Counts and queries are separate reads and may
+observe concurrent updates. Normal nonempty searches without inspection
+do not incur the additional count requests. The current per-batch
+inspection bound is the embedding batch limit, not a corpus limit.
+
+Review also reconciles each explicitly inspected section with the
+authoritative PostgreSQL catalog, at the same assessment time as ranked
+hits. It returns the original physical counts, actual saved section hash
+and catalog eligibility reason, plus a typed state: not eligible, no
+matching point, awaiting activation, or active marker observed. A marked
+point from an obsolete, missing, changed or otherwise ineligible source
+never counts as an eligible section. These are bounded observations, not
+a whole-corpus coverage proof or a transaction shared by both stores.
+
+The existing source catalog read also lists exact section identities for
+one immutable snapshot in document order, with an explicit next offset.
+Each page returns the exact saved text hash and reference without copying
+source text into the output. Use catalog snapshot pages followed by section
+pages (up to 16 per request) as the input for index inspection. The catalog
+is still the only authority; concurrent changes to the set of snapshots
+mean a multi-request walk is not one global snapshot.
+
+For the whole scope, `list_corpus_sections` accepts a single continuation:
+start with no cursor, then use `within_snapshot` for the next document
+offset or `after_snapshot` for the next immutable snapshot in catalog order.
+The response includes the scope and exact section identities, and
+`corpus_end` explicitly terminates enumeration. No snapshot-list call is
+needed per document. All saved revisions are enumerated; authoritative
+review decides eligibility. Insertions behind the cursor are not covered
+by a completed walk. A client must not claim a consistent global snapshot
+or complete current index on that basis alone.
+
+The existing non-paid source text read supports an explicit `inspect_index`
+selection instead of lexical search. No query text, query embedding, ranking,
+or continuation of ranked hits is required. A confirmed missing collection is
+reported explicitly with zero observed points; transport errors remain errors,
+and inspection never creates a collection. Use the same typed review to assess
+catalog eligibility for the selected sections.
+
+The provider-free peer-analysis core compares cosine similarity within one
+validated embedding profile, returns exact item identities and qualifying
+pairs, and groups by deterministic complete-link membership. It includes
+singletons and does not infer duplication or Truth. The pure operation
+still accepts one bounded embedding set. The existing native matrix owner
+also accepts explicitly selected confirmed peer receipts from multiple
+embedding batches (2–32 logical items), using the same scope, model,
+dimension and mode. It preserves distinct query keys, compares all pairs
+including cross-batch pairs, reads exact vector receipts and uses native
+Qdrant Search Matrix over distinct physical points. Reused vectors are
+expanded to their logical items without additional inference. Peer items
+do not need source-index activation or fabricated source references.
+Every matrix report has an explicit stable-key complete-link algorithm
+revision and a content-addressed analysis revision. Each logical member
+retains its confirmed result origin, request/result digest, result ordinal
+and physical point address. A group is addressable by analysis revision and
+ordinal; a structural verifier reconstructs all pairs and groups against
+the exact input, rejecting duplicate or missing pairs, altered identities
+and lineage. The native matrix owner saves the exact typed request and
+report bytes under its already History-attested dispatch in PostgreSQL.
+Retry reads only the receipt of that exact execution; a changed receipt
+is refused. An independent `knowledge.semantic_analysis.read` selects
+one exact analysis revision in its authenticated scope, verifies the
+original request and report and returns the computation locator. It needs
+neither Qdrant nor Voyage. This is a computed result, not an editorial
+decision or a new current-version pointer. The typed read selection
+`compare` compares two exact saved reports without inference:
+added, removed and changed identities, retained members, and connected
+group transitions (unchanged, membership changed, split, merged,
+reorganized, appeared, disappeared). Both profiles and thresholds are
+explicit; membership comparison is not a claim that different models'
+scores are comparable, or proof of a historical predecessor relation.
+The same read supports `assemble` with an explicit corpus (whole confirmed
+embedding manifests and a single policy) and exact saved matrix revisions.
+It validates the supplied selection, partitions whole manifests into
+half-matrix blocks and returns the first missing native matrix request.
+Call the existing analyze operation for that request and supply its saved
+revision on the next read. Every report is authenticated through the
+existing PG receipt, and checked against the exact planned input. Overlap
+must agree; duplicate, unrelated or incomplete reports are refused.
+No partial groups are promoted to a complete result. After every required
+pair is present, stable-key complete-link is applied to the entire selected
+corpus, with a content-addressed assembly result and exact matrix revision
+references. This is coverage of the caller's explicit selection, not proof
+of the entire demand archive. One assembly is bounded to 256 logical items,
+496 matrices, half of the existing input byte limit for its manifest plan,
+and 64 MiB of stored request/report bytes. These are quadratic execution
+budgets, not the size limit of a site; larger global grouping and durable
+assembly revisions still need implementation. The assemble read does not
+write a new business revision or independently verify demand archive provenance.
+These groups are advisory and bounded. The existing MCP demand-page reader
+can also prepare a peer batch from the exact verified archived rows:
+select the target site/topic, explicit general-text model and dimension,
+and a page of at most 16 observations. The tenant is inherited from the
+verified page. Stable item keys bind the run, archive, row offset and exact
+row; duplicate phrases in distinct observations retain their own keys.
+The returned request and member offsets are accompanied by the verified
+page, not an inference receipt or authority to Start. An empty page returns
+no request. Durable demand-observation binding at the execution owner,
+predecessor relationships for business groups and coverage across larger corpus partitions
+still require implementation and acceptance.
+
+These are acceptance requirements, not evidence that the operations or live
+provider calls have already been accepted.
+
+### Multimodal transport and monetary boundary
+
+Official Voyage API and pricing documentation checked 2026-12-09:
+https://docs.voyageai.com/reference/multimodal-embeddings-api and
+https://docs.voyageai.com/docs/pricing. The active model is
+`voyage-multimodal-3.5`. The transport accepts ordered text, image and MP4
+parts, using only inline data URLs for media: no mutable remote URL is
+accepted as immutable content. It sends once, explicitly disables
+truncation, checks every returned index, finite float32 vector and the
+documented default 1024 dimension, and retains text tokens, image pixels,
+video pixels and total model tokens separately. Other advertised
+dimensions require verified REST parameter support before enabling them.
+Syntax validation is not media provenance or decoded-image validation.
+The typed tariff accounts for text and pixel charges separately with
+checked arithmetic; it does not treat the combined context token count
+as the invoice quantity or assume free-tier credits. At the checked date
+the published rates are USD 0.12 per million text tokens and USD 0.60 per
+billion visual pixels, with provider image resizing/billing rules.
+Actual rates and resource ceilings must be installed by the trusted
+owner. The new transport and tariff alone grant no execution authority:
+the existing private media adapter now prepares an exact materialized
+asset for the provider from the authenticated tenant/context and canonical
+manifest. It reads once with a byte ceiling, verifies the content digest
+and inspection on the same bytes, and then encodes those exact bytes.
+Raster headers must stay within the provider's 16 million pixel limit;
+PNG/JPEG/WebP/GIF are supported. MP4 requires an allowed major brand and
+video handler; generic BMFF or audio-only data is not treated as video.
+This is container/header validation, not decoded frame verification or
+licensing. It uses the existing storage and existing provider wire adapter,
+without a new download or public path. The subject contract now describes a scoped ordered text/media request
+using exact materialized content hash, byte length and typed format,
+without a caller-selected URL or path. It binds the model, dimension,
+mode, order, original dispatch, provider usage and actual vectors into
+a separate multimodal result digest and locator. The trusted tariff
+checks actual usage against the exact reserved amount and requested
+modalities. One request is bounded to 16 items, 128 parts, 128 KiB text
+and 20 MB aggregate media, counting repeated parts; these are transport
+budgets, not a media library limit. The local batch adapter resolves every typed asset address in the exact
+authenticated topic, independently checks the bytes and physical format,
+then preserves item and part order and maps query/document/peer mode to
+the provider input type. It performs no provider send. The same canonical
+storage reader is shared with manifest readback. Neither the typed media
+address nor this result digest independently proves a stored asset or
+paid receipt.
+Independent paid admission/usage persistence, vector owner wiring,
+model-specific storage and cross-modal retrieval remain to be integrated
+and accepted. No live paid request
+was made.
+
+### 3.3 Parameter policy
 
 - retrieval indexing:
   - `input_type=document`

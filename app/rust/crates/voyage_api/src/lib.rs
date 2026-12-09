@@ -8,6 +8,7 @@ use tokio::sync::Semaphore;
 
 use http_client::new_default_client;
 
+pub mod multimodal;
 pub mod single_request;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -434,21 +435,95 @@ fn validate_single_usage(model: &str, expected: &str, tokens: u64) -> Result<()>
     Ok(())
 }
 
-fn decode_single_embedding(bytes: &[u8], model: &str) -> Result<Metered<Vec<f32>>> {
-    let mut response: EmbeddingResponse = serde_json::from_slice(bytes)
+fn ordered_embeddings(
+    data: Vec<IndexedEmbedding>,
+    count: usize,
+    dimension: usize,
+) -> Result<Vec<Vec<f32>>> {
+    anyhow::ensure!(data.len() == count, "Voyage embedding count differs");
+    let mut ordered = vec![None; count];
+    for item in data {
+        anyhow::ensure!(
+            item.index < count
+                && ordered[item.index].is_none()
+                && item.embedding.len() == dimension
+                && item.embedding.iter().all(|value| value.is_finite()),
+            "Voyage invalid embedding index, dimension or component"
+        );
+        ordered[item.index] = Some(item.embedding);
+    }
+    ordered
+        .into_iter()
+        .map(|vector| vector.context("Voyage missing embedding"))
+        .collect()
+}
+
+fn decode_metered_embeddings(
+    bytes: &[u8],
+    model: &str,
+    count: usize,
+    dimension: usize,
+) -> Result<Metered<Vec<Vec<f32>>>> {
+    let response: EmbeddingResponse = serde_json::from_slice(bytes)
         .map_err(|_| anyhow::anyhow!("Voyage invalid embedding response"))?;
-    anyhow::ensure!(
-        response.data.len() == 1 && response.data[0].index == 0,
-        "Voyage embedding must match exactly one query"
-    );
     validate_single_usage(&response.model, model, response.usage.total_tokens)?;
-    let vector = response.data.remove(0).embedding;
-    anyhow::ensure!(
-        vector.len() == VECTOR_DIMENSION && vector.iter().all(|value| value.is_finite()),
-        "Voyage invalid embedding dimension or component"
-    );
     Ok(Metered {
-        value: vector,
+        value: ordered_embeddings(response.data, count, dimension)?,
+        total_tokens: response.usage.total_tokens,
+    })
+}
+
+fn decode_single_embedding(bytes: &[u8], model: &str) -> Result<Metered<Vec<f32>>> {
+    let mut batch = decode_metered_embeddings(bytes, model, 1, VECTOR_DIMENSION)?;
+    Ok(Metered {
+        value: batch.value.remove(0),
+        total_tokens: batch.total_tokens,
+    })
+}
+
+#[derive(Deserialize)]
+struct IndexedContextualDocument {
+    index: usize,
+    data: Vec<IndexedEmbedding>,
+}
+
+#[derive(Deserialize)]
+struct MeteredContextualResponse {
+    data: Vec<IndexedContextualDocument>,
+    model: String,
+    usage: SingleRequestUsage,
+}
+
+fn decode_metered_contextual_embeddings(
+    bytes: &[u8],
+    model: &str,
+    chunk_counts: &[usize],
+    dimension: usize,
+) -> Result<Metered<Vec<Vec<Vec<f32>>>>> {
+    let response: MeteredContextualResponse = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("Voyage invalid contextual embedding response"))?;
+    validate_single_usage(&response.model, model, response.usage.total_tokens)?;
+    anyhow::ensure!(
+        response.data.len() == chunk_counts.len(),
+        "Voyage contextual document count differs"
+    );
+    let mut ordered = vec![None; chunk_counts.len()];
+    for document in response.data {
+        anyhow::ensure!(
+            document.index < ordered.len() && ordered[document.index].is_none(),
+            "Voyage contextual document index invalid"
+        );
+        ordered[document.index] = Some(ordered_embeddings(
+            document.data,
+            chunk_counts[document.index],
+            dimension,
+        )?);
+    }
+    Ok(Metered {
+        value: ordered
+            .into_iter()
+            .map(|document| document.context("Voyage missing contextual document"))
+            .collect::<Result<_>>()?,
         total_tokens: response.usage.total_tokens,
     })
 }
@@ -511,6 +586,74 @@ mod single_request_wire_tests {
     }
 
     #[test]
+    fn metered_batch_preserves_input_identity_and_rejects_duplicates() {
+        let response = |indices: &[usize]| {
+            serde_json::to_vec(&serde_json::json!({
+                "data": indices.iter().map(|index| serde_json::json!({
+                    "index": index,
+                    "embedding": vec![*index as f32; 256]
+                })).collect::<Vec<_>>(),
+                "model": "voyage-4-large",
+                "usage": {"total_tokens": 12}
+            }))
+            .unwrap()
+        };
+        let result =
+            decode_metered_embeddings(&response(&[1, 0]), "voyage-4-large", 2, 256).unwrap();
+        assert_eq!(result.total_tokens, 12);
+        assert_eq!(result.value, vec![vec![0.0; 256], vec![1.0; 256]]);
+        for invalid in [vec![0], vec![0, 0], vec![0, 2]] {
+            assert!(
+                decode_metered_embeddings(&response(&invalid), "voyage-4-large", 2, 256).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn metered_contextual_response_checks_both_identity_levels() {
+        let document = |index, chunks: &[usize]| {
+            serde_json::json!({
+                "index": index,
+                "data": chunks.iter().map(|chunk| serde_json::json!({
+                    "index": chunk,
+                    "embedding": vec![*chunk as f32; 256]
+                })).collect::<Vec<_>>()
+            })
+        };
+        let response = |data: Vec<serde_json::Value>| {
+            serde_json::to_vec(&serde_json::json!({
+                "data": data,
+                "model": "voyage-context-4",
+                "usage": {"total_tokens": 20}
+            }))
+            .unwrap()
+        };
+        let valid = response(vec![document(1, &[0]), document(0, &[1, 0])]);
+        let result =
+            decode_metered_contextual_embeddings(&valid, "voyage-context-4", &[2, 1], 256).unwrap();
+        assert_eq!(result.total_tokens, 20);
+        assert_eq!(result.value[0], vec![vec![0.0; 256], vec![1.0; 256]]);
+        assert_eq!(result.value[1], vec![vec![0.0; 256]]);
+        assert!(
+            decode_metered_contextual_embeddings(&valid, "voyage-context-3", &[2, 1], 256).is_err()
+        );
+        for invalid in [
+            vec![document(0, &[0, 1])],
+            vec![document(0, &[0, 1]), document(0, &[0])],
+            vec![document(0, &[0, 0]), document(1, &[0])],
+            vec![document(0, &[0, 2]), document(1, &[0])],
+        ] {
+            assert!(decode_metered_contextual_embeddings(
+                &response(invalid),
+                "voyage-context-4",
+                &[2, 1],
+                256
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
     fn rerank_rejects_missing_duplicate_foreign_and_unordered_results() {
         let response = |pairs: &[(usize, f32)]| {
             let data = pairs
@@ -537,5 +680,109 @@ mod single_request_wire_tests {
         ] {
             assert!(decode_single_rerank(&response(&invalid), 3, 2, "rerank-2.5").is_err());
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct MultimodalResponse {
+    data: Vec<IndexedEmbedding>,
+    model: String,
+    usage: multimodal::MultimodalUsage,
+}
+
+fn decode_multimodal_response(
+    bytes: &[u8],
+    count: usize,
+) -> Result<(String, Vec<Vec<f32>>, multimodal::MultimodalUsage)> {
+    let response: MultimodalResponse = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow::anyhow!("Voyage invalid multimodal response"))?;
+    Ok((
+        response.model,
+        ordered_embeddings(response.data, count, multimodal::DIMENSION)?,
+        response.usage,
+    ))
+}
+
+#[cfg(test)]
+mod multimodal_wire_tests {
+    use super::multimodal::*;
+    use super::VoyageInputType;
+    use serde_json::json;
+
+    #[test]
+    fn exact_ordered_media_wire_without_truncation_or_remote_urls() {
+        let content = [
+            MultimodalPart::Text { text: "oak table" },
+            MultimodalPart::ImageBase64 {
+                image_base64: "data:image/png;base64,YQ==",
+            },
+            MultimodalPart::VideoBase64 {
+                video_base64: "data:video/mp4;base64,Yg==",
+            },
+        ];
+        let inputs = [MultimodalInput { content: &content }];
+        let body = prepare_body(MODEL, &inputs, Some(VoyageInputType::Document)).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "inputs":[{"content":[
+                    {"type":"text","text":"oak table"},
+                    {"type":"image_base64","image_base64":"data:image/png;base64,YQ=="},
+                    {"type":"video_base64","video_base64":"data:video/mp4;base64,Yg=="}
+                ]}],
+                "model":MODEL,
+                "input_type":"document",
+                "truncation":false
+            })
+        );
+        assert!(prepare_body("voyage-4", &inputs, None).is_err());
+        assert!(prepare_body(MODEL, &[], None).is_err());
+        for invalid in [
+            "https://example.com/image.png",
+            "data:image/svg+xml;base64,YQ==",
+            "data:image/png;base64,!!!!",
+            "data:image/png;base64,YQ=",
+        ] {
+            let content = [MultimodalPart::ImageBase64 {
+                image_base64: invalid,
+            }];
+            assert!(prepare_body(MODEL, &[MultimodalInput { content: &content }], None).is_err());
+        }
+    }
+
+    #[test]
+    fn preserves_provider_pixel_counters_and_checks_every_vector() {
+        let text = [MultimodalPart::Text { text: "table" }];
+        let image = [MultimodalPart::ImageBase64 {
+            image_base64: "data:image/jpeg;base64,YQ==",
+        }];
+        let video = [MultimodalPart::VideoBase64 {
+            video_base64: "data:video/mp4;base64,YQ==",
+        }];
+        let inputs = [
+            MultimodalInput { content: &text },
+            MultimodalInput { content: &image },
+            MultimodalInput { content: &video },
+        ];
+        let response = |indices: &[usize], dimension, pixels| {
+            serde_json::to_vec(&json!({
+                "model":MODEL,
+                "data":indices.iter().map(|&index| json!({
+                    "index":index,"embedding":vec![index as f32;dimension]
+                })).collect::<Vec<_>>(),
+                "usage":{"text_tokens":5,"image_pixels":560,
+                    "video_pixels":pixels,"total_tokens":8}
+            }))
+            .unwrap()
+        };
+        let report = decode_response(&response(&[2, 0, 1], DIMENSION, 2240), &inputs).unwrap();
+        assert_eq!(report.vectors[2], vec![2.0; DIMENSION]);
+        assert_eq!(report.usage.text_tokens, 5);
+        assert_eq!(report.usage.image_pixels, 560);
+        assert_eq!(report.usage.video_pixels, 2240);
+        assert!(decode_response(&response(&[0, 0, 2], DIMENSION, 2240), &inputs).is_err());
+        assert!(decode_response(&response(&[0, 1, 2], 256, 2240), &inputs).is_err());
+        assert!(decode_response(&response(&[0, 1, 2], DIMENSION, 0), &inputs).is_err());
     }
 }

@@ -88,7 +88,7 @@ services:
 
   # 3. Слой векторного поиска (Qdrant)
   qdrant:
-    image: qdrant/qdrant:v1.20.1
+    image: qdrant/qdrant:v1.20.3
     container_name: alegria_qdrant
     restart: unless-stopped
     ports:

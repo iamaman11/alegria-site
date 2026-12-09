@@ -19,7 +19,9 @@ use operation_protocol::{
     TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_application::operation_adapter::knowledge_wire::{
-    canonical_enrichment_contract, execute_canonical_enrichment, validate_enrichment_port,
+    canonical_enrichment_contract, execute_canonical_enrichment, execute_peer_similarity,
+    peer_similarity_contract, peer_similarity_owner_schema, validate_enrichment_port,
+    validate_peer_port,
 };
 use seo_application::operation_adapter::{
     commercial_signal_extraction_registry, execute_semantic_operation, execute_signal_operation,
@@ -103,6 +105,8 @@ impl WorkerKind {
             Self::Semantic => {
                 let mut schemas = semantic_extraction_owner_schemas()?;
                 schemas.extend(knowledge_owner_schemas()?);
+                let peer = peer_similarity_owner_schema()?;
+                schemas.insert(peer.schema.operation.clone(), peer);
                 schemas
             }
             Self::SeoSignals | Self::CommercialSignals => signal_extraction_owner_schemas()?,
@@ -164,6 +168,10 @@ fn is_canonical_enrichment(operation: &OperationRef) -> bool {
     operation.revision == 1 && operation.id.as_str() == "knowledge.canonical_enrich"
 }
 
+fn is_peer_similarity(operation: &OperationRef) -> bool {
+    operation == &peer_similarity_contract().reference
+}
+
 fn is_entity_spans(operation: &OperationRef) -> bool {
     operation.revision == 1 && operation.id.as_str() == "semantic.entity_spans"
 }
@@ -192,7 +200,12 @@ fn verify_validation(
             && request.input_schemas == contract.inputs
             && request.command_bytes == b"{}"
             && (request.produced_input_ports.is_empty()
-                || supports_produced(&request.operation, spans_produced_enabled)),
+                || supports_produced(&request.operation, spans_produced_enabled)
+                || (is_peer_similarity(&request.operation)
+                    && request
+                        .produced_input_ports
+                        .iter()
+                        .all(|port| port.as_str() == "embeddings"))),
         "semantic ValidateOnly rejected its pinned contract, settings or input binding"
     );
     let pinned = catalog.trusted_snapshot_for([&request.operation])?;
@@ -200,7 +213,12 @@ fn verify_validation(
         pinned.len() == 1 && pinned[0].task_queue == kind.queue(),
         "ValidateOnly cannot execute on another owner's queue"
     );
-    if is_canonical_enrichment(&request.operation) {
+    if is_peer_similarity(&request.operation) {
+        ensure!(kind == WorkerKind::Semantic, "foreign peer analysis owner");
+        for (port, artifact) in &request.external_inputs {
+            validate_peer_port(port, &artifact.payload, &request.scope.tenant_id)?;
+        }
+    } else if is_canonical_enrichment(&request.operation) {
         ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
         let inputs = request
             .external_inputs
@@ -236,7 +254,20 @@ fn checked_input(
             && invocation.command_bytes == b"{}",
         "semantic owner expects a pure V2 invocation with empty settings"
     );
-    if is_canonical_enrichment(&checked.operation) {
+    if is_peer_similarity(&checked.operation) {
+        ensure!(kind == WorkerKind::Semantic, "foreign peer analysis owner");
+        ensure!(
+            invocation.bound_inputs.len() == 2
+                && invocation
+                    .bound_inputs
+                    .contains_key(&PortId::from("embeddings"))
+                && invocation
+                    .bound_inputs
+                    .get(&PortId::from("policy"))
+                    .is_some_and(|input| matches!(input.source, ArtifactBinding::External { .. })),
+            "peer analysis requires embeddings and an explicit external policy"
+        );
+    } else if is_canonical_enrichment(&checked.operation) {
         ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
         ensure!(
             invocation.bound_inputs.len() == 2
@@ -279,7 +310,14 @@ fn execute_checked(
         .contract(&dispatch.operation)
         .and_then(|contract| contract.outputs.get(&output))
         .context("semantic output schema is absent")?;
-    let payload = if enrichment {
+    let payload = if is_peer_similarity(&dispatch.operation) {
+        let inputs = invocation
+            .bound_inputs
+            .iter()
+            .map(|(port, input)| (port.clone(), input.artifact.payload.clone()))
+            .collect();
+        execute_peer_similarity(&inputs, &dispatch.scope.tenant_id)?
+    } else if enrichment {
         ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
         let inputs = invocation
             .bound_inputs
@@ -498,6 +536,7 @@ fn build_catalog(
     let mut contracts: Vec<_> = registry.catalog().contracts().cloned().collect();
     if kind == WorkerKind::Semantic {
         contracts.push(canonical_enrichment_contract());
+        contracts.push(peer_similarity_contract());
     }
     contracts.sort_by(|left, right| left.reference.cmp(&right.reference));
     for contract in &contracts {
@@ -694,6 +733,7 @@ mod tests {
                 WorkerKind::Semantic,
                 &[
                     "knowledge.canonical_enrich",
+                    "knowledge.vector_similarity.analyze",
                     "semantic.canonicalize_mentions",
                     "semantic.editorial_topics",
                     "semantic.entity_spans",

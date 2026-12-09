@@ -13,10 +13,11 @@ use postgres_store::{
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
-        query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
-        read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_policy,
+        prepare_source_embeddings, prepare_source_rerank, query_expert_decisions,
+        query_research_questions, read, read_admissibility, read_candidate, read_dictionary,
+        read_source_catalog, read_source_fragment_decision, read_source_matrix, read_source_policy,
         read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
-        search_verified_knowledge, KnowledgeSchemaRun,
+        review_source_search, search_verified_knowledge, KnowledgeSchemaRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -43,6 +44,9 @@ use truth_domain::source_fragment_decisions::{
     ReadSourceFragmentDecision, RecordSourceFragmentDecision,
 };
 use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
+use truth_domain::vector_rerank::PrepareSourceRerank;
+use truth_domain::vector_similarity::ReadSourceMatrix;
+use truth_domain::vector_sources::{PrepareSourceEmbeddings, ReviewSourceSearch};
 use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 use uuid::Uuid;
 
@@ -108,6 +112,14 @@ knowledge_operations! {
         "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)";
     ReadSource: ReadSourceCatalog, Reader,
         "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
+    PrepareSourceEmbeddings: PrepareSourceEmbeddings, Reader,
+        "pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)";
+    PrepareSourceRerank: PrepareSourceRerank, Reader,
+        "pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)";
+    ReviewSourceSearch: ReviewSourceSearch, Reader,
+        "pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)";
+    ReadMatrix: ReadSourceMatrix, Reader,
+        "pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)";
     CommitPolicy: CommitSourcePolicy, Writer,
         "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
     ReadPolicy: ReadSourcePolicy, Reader,
@@ -421,6 +433,30 @@ impl KnowledgeSchemaOwner {
             }
             Request::ReadSource(input) => {
                 let output = read_source_catalog(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PrepareSourceEmbeddings(input) => {
+                let output = prepare_source_embeddings(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::PrepareSourceRerank(input) => {
+                let output = prepare_source_rerank(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReviewSourceSearch(input) => {
+                let output = review_source_search(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadMatrix(input) => {
+                let output = read_source_matrix(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

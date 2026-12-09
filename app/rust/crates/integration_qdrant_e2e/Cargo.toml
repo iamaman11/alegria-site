@@ -13,6 +13,7 @@ e2e = [
   "dep:integration_data_fixtures",
   "integration_data_fixtures/e2e",
   "dep:integration_harness",
+  "dep:knowledge_vector_core",
   "dep:primitives",
   "dep:projection_delivery",
   "dep:prost",
@@ -22,6 +23,7 @@ e2e = [
   "dep:serial_test",
   "dep:sqlx",
   "dep:tokio",
+  "dep:truth_domain",
   "dep:uuid",
   "dep:vector_qdrant",
 ]
@@ -30,6 +32,7 @@ e2e = [
 contracts = { path = "../contracts", optional = true }
 integration_data_fixtures = { path = "../integration_data_fixtures", optional = true }
 integration_harness = { path = "../integration_harness", default-features = false, optional = true }
+knowledge_vector_core = { path = "../knowledge_vector_core", optional = true }
 primitives = { path = "../primitives", optional = true }
 projection_delivery = { path = "../projection_delivery", optional = true }
 prost = { workspace = true, optional = true }
@@ -41,5 +44,6 @@ serial_test = { version = "3.2.0", optional = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+truth_domain = { path = "../truth_domain", optional = true }
 uuid = { workspace = true, optional = true }
 vector_qdrant = { path = "../vector_qdrant", optional = true }

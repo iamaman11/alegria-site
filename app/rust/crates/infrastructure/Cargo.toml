@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+media_asset_store = { path = "../media_asset_store" }
 acquisition = { path = "../acquisition" }
 http_client = { path = "../http_client" }
 contracts = { path = "../contracts" }

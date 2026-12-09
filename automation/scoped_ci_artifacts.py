@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 import tomllib
 
 from cargo_feedback import run_cargo
@@ -20,7 +23,7 @@ from ci_impact import (
     suite_commands_by_ci_job,
 )
 from rust_ci_artifacts import (
-    FULL_ONLY_TEST_KINDS, KINDS, assert_source_sha, install as install_ci_artifact,
+    FULL_ONLY_TEST_KINDS, KINDS, TARGET, assert_source_sha, install as install_ci_artifact,
     package as package_ci_artifact,
 )
 
@@ -262,6 +265,36 @@ def scoped_harness_compile_command(package: str) -> list[str]:
     return ["cargo", "test", "-p", package, "--features", "e2e", "--lib", "--locked", "--no-run"]
 
 
+def build_native_policy_client(target: Path = TARGET) -> None:
+    """Compile the required client without contaminating the default parent.
+
+    Both feature modes have the same Cargo executable name. Preserve the
+    already compiled featureless worker while the explicit client build runs.
+    Only a successful compilation can populate the policy alias.
+    """
+    default = target / "temporal_orchestrator"
+    policy = target / "temporal_orchestrator_native_policy"
+    if not default.is_file() or default.is_symlink() or not os.access(default, os.X_OK):
+        raise ValueError("missing default Temporal executable before policy build")
+    if policy.is_symlink() or (policy.exists() and not policy.is_file()):
+        raise ValueError("invalid native policy executable destination")
+    policy.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as directory:
+        saved = Path(directory) / default.name
+        shutil.copy2(default, saved)
+        try:
+            run_cargo([
+                "cargo", "build", "--locked", "--no-default-features",
+                "-p", "temporal_orchestrator", "--bin", "temporal_orchestrator",
+                "--features", "native-policy",
+            ], cwd=WORKSPACE)
+            if not default.is_file() or default.is_symlink() or not os.access(default, os.X_OK):
+                raise ValueError("missing compiled native policy executable")
+            shutil.copy2(default, policy)
+        finally:
+            saved.replace(default)
+
+
 def produce(role: str, report: dict, output: Path) -> dict:
     """Compile only required artifacts; never mix legacy features with V3."""
     manifest = role_manifest(role, report)
@@ -282,6 +315,7 @@ def produce(role: str, report: dict, output: Path) -> dict:
             run_cargo(command, cwd=WORKSPACE)
             # Pack the provider-free Temporal executable first, before a later
             # explicitly featured legacy-Qdrant parent could overwrite it.
+            build_native_policy_client()
             package_ci_artifact("v3", source_sha, output / "v3")
             for kind in kinds:
                 if kind in PURE_KIND_PACKAGES:
@@ -297,6 +331,8 @@ def produce(role: str, report: dict, output: Path) -> dict:
                 command = list(RUNTIME_COMMANDS[kind])
                 print("CI_SCOPED_RUNTIME_BUILD kind=" + kind + " COMMAND=" + " ".join(command), flush=True)
                 run_cargo(command, cwd=WORKSPACE)
+                if kind == "v3":
+                    build_native_policy_client()
                 package_ci_artifact(kind, source_sha, output / kind)
         if combined_effects:
             command = combined_effect_command(effects)

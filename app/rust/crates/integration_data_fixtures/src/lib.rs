@@ -88,7 +88,7 @@ impl PostgresHarness {
 #[cfg(feature = "qdrant")]
 impl QdrantHarness {
     pub async fn start() -> Result<Self> {
-        let image = GenericImage::new("qdrant/qdrant", "v1.20.1")
+        let image = GenericImage::new("qdrant/qdrant", "v1.20.3")
             .with_exposed_port(6334.tcp())
             .with_exposed_port(6333.tcp())
             .with_wait_for(WaitFor::message_on_stdout("Qdrant HTTP listening on 6333"));

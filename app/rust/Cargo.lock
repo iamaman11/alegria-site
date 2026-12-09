@@ -1209,6 +1209,7 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "editorial_domain",
+ "media_asset_contracts",
  "operation_protocol",
  "primitives",
  "schemars 1.2.3",
@@ -2192,6 +2193,7 @@ dependencies = [
  "http_client",
  "hyper",
  "hyper-util",
+ "media_asset_store",
  "operation_protocol",
  "playwright-rs",
  "policies",
@@ -2386,6 +2388,7 @@ dependencies = [
  "contracts",
  "integration_data_fixtures",
  "integration_harness",
+ "knowledge_vector_core",
  "primitives",
  "projection_delivery",
  "prost",
@@ -2397,6 +2400,7 @@ dependencies = [
  "serial_test",
  "sqlx",
  "tokio",
+ "truth_domain",
  "uuid",
  "vector_qdrant",
 ]
@@ -2730,7 +2734,10 @@ name = "knowledge_vector_core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "media_asset_store",
  "truth_domain",
+ "uuid",
  "vector_qdrant",
  "voyage_api",
 ]
@@ -2897,6 +2904,25 @@ checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest",
+]
+
+[[package]]
+name = "media_asset_contracts"
+version = "0.1.0"
+dependencies = [
+ "operation_protocol",
+ "schemars 1.2.3",
+ "serde",
+]
+
+[[package]]
+name = "media_asset_store"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "media_asset_contracts",
+ "operation_protocol",
+ "uuid",
 ]
 
 [[package]]
@@ -6849,6 +6875,7 @@ name = "vector_qdrant"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "qdrant-client",
  "reqwest",
  "serde_json",

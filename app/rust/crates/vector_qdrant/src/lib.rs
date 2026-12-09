@@ -4,13 +4,14 @@ pub use qdrant_client::qdrant::{
     PointStruct, PointsIdsList, ScoredPoint, SearchPointsBuilder, UpsertPointsBuilder,
     VectorParamsBuilder,
 };
-use qdrant_client::qdrant::{PointsOperationResponse, UpdateStatus};
+use qdrant_client::qdrant::{GetPointsBuilder, PointsOperationResponse, UpdateStatus};
 pub use qdrant_client::{Payload, Qdrant};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::env;
 
 pub mod projection_commands;
+pub mod source_text_search;
 
 pub type AlegriaQdrantClient = Qdrant;
 
@@ -158,6 +159,53 @@ pub async fn ensure_dense_collection(
         .await
         .with_context(|| format!("failed to create qdrant collection: {collection_name}"))?;
     Ok(())
+}
+
+/// Validate the installed collection's actual single dense f32 vector
+/// configuration. An existing name alone is not model compatibility.
+pub async fn verify_dense_collection(
+    client: &Qdrant,
+    collection_name: &str,
+    vector_size: u64,
+    distance: Distance,
+) -> Result<()> {
+    use qdrant_client::qdrant::{vectors_config::Config, Datatype};
+    let config = client
+        .collection_info(collection_name)
+        .await?
+        .result
+        .and_then(|info| info.config)
+        .context("missing Qdrant collection configuration")?;
+    let Some(Config::Params(params)) = config
+        .params
+        .and_then(|params| params.vectors_config)
+        .and_then(|vectors| vectors.config)
+    else {
+        bail!("Qdrant collection must have one unnamed dense vector");
+    };
+    if params.size != vector_size
+        || params.distance != distance as i32
+        || !matches!(
+            params.datatype.map(Datatype::try_from),
+            None | Some(Ok(Datatype::Default | Datatype::Float32))
+        )
+        || params.multivector_config.is_some()
+    {
+        bail!("Qdrant collection vector profile mismatch: {collection_name}");
+    }
+    Ok(())
+}
+
+/// Prepare the collection for an admitted effect, then verify the actual
+/// server configuration. No implicit dimension conversion or model fallback.
+pub async fn ensure_checked_dense_collection(
+    client: &Qdrant,
+    collection_name: &str,
+    vector_size: u64,
+    distance: Distance,
+) -> Result<()> {
+    ensure_dense_collection(client, collection_name, vector_size, distance).await?;
+    verify_dense_collection(client, collection_name, vector_size, distance).await
 }
 
 pub async fn ensure_default_dense_collection(
@@ -336,6 +384,271 @@ pub async fn upsert_embedding_points(
         .map(|point| (point.point_id, point.vector, point.payload))
         .collect();
     upsert_batch_map(client, collection_name, mapped).await
+}
+
+/// Compare the provider's canonical cosine vector against the submitted
+/// direction. Qdrant normalizes cosine vectors when storing them.
+fn normalized_dense_matches(expected: &[f32], actual: &[f32]) -> bool {
+    let norm = expected
+        .iter()
+        .map(|&v| f64::from(v).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    norm.is_finite()
+        && norm > 0.0
+        && expected.len() == actual.len()
+        && expected.iter().zip(actual).all(|(&want, &got)| {
+            got.is_finite() && (f64::from(want) / norm - f64::from(got)).abs() <= 0.00001
+        })
+}
+
+/// Read back the entire batch by its exact IDs over the same gRPC connection.
+/// Missing, duplicated, foreign or mismatched points are not confirmation.
+pub async fn verify_dense_embedding_points(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[DenseEmbeddingPoint],
+) -> Result<bool> {
+    use qdrant_client::qdrant::vector_output::Vector;
+    if expected.is_empty() {
+        return Ok(false);
+    }
+    let ids: Vec<qdrant_client::qdrant::PointId> = expected
+        .iter()
+        .map(|point| point.point_id.clone().into())
+        .collect();
+    let response = client
+        .get_points(
+            GetPointsBuilder::new(collection, ids)
+                .with_payload(true)
+                .with_vectors(true),
+        )
+        .await?;
+    if response.result.len() != expected.len() {
+        return Ok(false);
+    }
+    let mut unmatched: Vec<_> = expected.iter().collect();
+    for actual in response.result {
+        let Some(index) = unmatched
+            .iter()
+            .position(|point| actual.id == Some(point.point_id.clone().into()))
+        else {
+            return Ok(false);
+        };
+        let want = unmatched.swap_remove(index);
+        let payload: Payload = actual.payload.into();
+        let actual_payload: Value = payload.into();
+        if actual_payload != serde_json::to_value(&want.payload)? {
+            return Ok(false);
+        }
+        let Some(Vector::Dense(vector)) = actual.vectors.and_then(|v| v.get_vector()) else {
+            return Ok(false);
+        };
+        if !normalized_dense_matches(&want.vector, &vector.data) {
+            return Ok(false);
+        }
+    }
+    Ok(unmatched.is_empty())
+}
+
+/// Read exact unnormalized vectors in the caller's identity order. The
+/// expected descriptors contain only point IDs and immutable string payloads.
+/// Used for paid artifacts stored in a Dot collection (no cosine transform).
+pub async fn read_exact_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+) -> Result<Vec<Vec<f32>>> {
+    read_dense_vectors(client, collection, expected, false, false, false).await
+}
+
+/// Permit the index activation marker and hash-checked source text only.
+/// The paid vector identity remains immutable.
+pub async fn read_indexable_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+    require_indexed: bool,
+) -> Result<Vec<Vec<f32>>> {
+    read_dense_vectors(client, collection, expected, true, require_indexed, false).await
+}
+
+/// The source index requires its exact lexical projection to exist.
+pub async fn read_source_indexable_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+    require_indexed: bool,
+) -> Result<Vec<Vec<f32>>> {
+    read_dense_vectors(client, collection, expected, true, require_indexed, true).await
+}
+
+async fn read_dense_vectors(
+    client: &Qdrant,
+    collection: &str,
+    expected: &[(String, BTreeMap<String, String>)],
+    allow_indexed: bool,
+    require_indexed: bool,
+    require_source_text: bool,
+) -> Result<Vec<Vec<f32>>> {
+    use qdrant_client::qdrant::vector_output::Vector;
+    if expected.is_empty() {
+        bail!("empty vector artifact");
+    }
+    let ids: Vec<qdrant_client::qdrant::PointId> =
+        expected.iter().map(|(id, _)| id.clone().into()).collect();
+    let response = client
+        .get_points(
+            GetPointsBuilder::new(collection, ids)
+                .with_payload(true)
+                .with_vectors(true),
+        )
+        .await?;
+    if response.result.len() != expected.len() {
+        bail!("vector artifact point count mismatch");
+    }
+    let mut ordered = vec![None; expected.len()];
+    for actual in response.result {
+        let index = expected
+            .iter()
+            .position(|(id, _)| actual.id == Some(id.clone().into()))
+            .context("foreign vector artifact point")?;
+        let payload: Payload = actual.payload.into();
+        let mut actual_payload: Value = payload.into();
+        let marker = actual_payload
+            .as_object_mut()
+            .context("invalid vector artifact payload")?
+            .remove("source_indexed");
+        if marker.is_some()
+            && (!allow_indexed
+                || !expected[index].1.contains_key("item_key")
+                || marker.as_ref().and_then(Value::as_str) != Some("true"))
+        {
+            bail!("invalid vector source index marker");
+        }
+        let text = actual_payload
+            .as_object_mut()
+            .context("invalid vector artifact payload")?
+            .remove(source_text_search::SOURCE_TEXT_FIELD);
+        if let Some(text) = &text {
+            let text = text.as_str().context("invalid source text projection")?;
+            if !allow_indexed
+                || !expected[index].1.contains_key("item_key")
+                || expected[index].1.get("text_hash").map(String::as_str)
+                    != Some(blake3::hash(text.as_bytes()).to_hex().as_str())
+            {
+                bail!("source text projection hash mismatch");
+            }
+        }
+        if (require_indexed && marker.is_none())
+            || (require_source_text && text.is_none())
+            || ordered[index].is_some()
+            || actual_payload != serde_json::to_value(&expected[index].1)?
+        {
+            bail!("vector artifact identity mismatch");
+        }
+        let Some(Vector::Dense(vector)) = actual.vectors.and_then(|v| v.get_vector()) else {
+            bail!("missing dense artifact vector");
+        };
+        validate_dense_vector(&vector.data)?;
+        ordered[index] = Some(vector.data);
+    }
+    ordered
+        .into_iter()
+        .map(|vector| vector.context("missing vector artifact point"))
+        .collect()
+}
+
+/// Activate source search on existing points, without writing a vector.
+pub async fn mark_source_points_indexed(
+    client: &Qdrant,
+    collection: &str,
+    ids: &[String],
+) -> Result<()> {
+    use qdrant_client::qdrant::SetPayloadPointsBuilder;
+    if ids.is_empty() {
+        bail!("empty source index activation");
+    }
+    let payload: Payload = serde_json::json!({"source_indexed": "true"}).try_into()?;
+    let response = client
+        .set_payload(
+            SetPayloadPointsBuilder::new(collection, payload)
+                .points_selector(PointsIdsList {
+                    ids: ids.iter().map(|id| id.clone().into()).collect(),
+                })
+                .wait(true),
+        )
+        .await?;
+    ensure_completed_grpc_update(response)
+}
+
+/// Exact native count. Scope/filter construction remains the owner's job.
+pub async fn count_filtered_points(
+    client: &Qdrant,
+    collection: &str,
+    filter: Filter,
+) -> Result<u64> {
+    Ok(client
+        .count(
+            CountPointsBuilder::new(collection)
+                .filter(filter)
+                .exact(true),
+        )
+        .await?
+        .result
+        .context("missing Qdrant count result")?
+        .count)
+}
+
+/// One hit per canonical source identity, even when overlapping paid
+/// requests produced independently addressed immutable artifacts.
+pub async fn search_dense_grouped(
+    client: &Qdrant,
+    collection: &str,
+    vector: Vec<f32>,
+    limit: u64,
+    group_by: &str,
+    filter: Filter,
+) -> Result<Vec<ScoredPoint>> {
+    use qdrant_client::qdrant::QueryPointGroupsBuilder;
+    validate_dense_vector(&vector)?;
+    let result = client
+        .query_groups(
+            QueryPointGroupsBuilder::new(collection, group_by)
+                .query(vector)
+                .limit(limit)
+                .group_size(1u64)
+                .filter(filter)
+                .with_payload(true),
+        )
+        .await?
+        .result
+        .context("missing Qdrant grouped query result")?;
+    result
+        .groups
+        .into_iter()
+        .map(|group| {
+            if group.hits.len() != 1 {
+                bail!("unexpected Qdrant source group size");
+            }
+            group.hits.into_iter().next().context("missing source hit")
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod dense_readback_tests {
+    use super::normalized_dense_matches;
+
+    #[test]
+    fn exact_direction_requires_finite_normalized_coordinates() {
+        assert!(normalized_dense_matches(&[3.0, 4.0], &[0.6, 0.8]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[3.0, 4.0]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[0.8, 0.6]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[f32::NAN, 0.8]));
+        assert!(!normalized_dense_matches(&[3.0, 4.0], &[0.6]));
+        assert!(!normalized_dense_matches(&[0.0, 0.0], &[0.0, 0.0]));
+    }
 }
 
 pub async fn delete_point_ids(

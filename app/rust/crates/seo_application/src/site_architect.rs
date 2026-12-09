@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use dataforseo_contracts::demand::{DemandRunPageRequestV1, DemandRunPageV1};
+pub use dataforseo_contracts::demand::{
+    DemandPageRequestV1, DemandRunPageRequestV1, DemandRunPageV1,
+};
 use operation_protocol::{
     owner_content_hash, ArtifactBinding, ArtifactId, ArtifactSchema, ContractCatalog, EffectId,
     ExternalArtifact, IdempotencyPolicy, OperationInstanceId, OperationNode, PlanError, PlanHash,
@@ -21,12 +23,16 @@ pub use operation_protocol::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod demand_peer;
 mod evidence;
 pub mod matrix;
 mod operation_inspection;
 mod parameters_json;
 mod readiness;
 mod source_bridge;
+pub use demand_peer::{
+    prepare_demand_peer_batch, DemandPeerMemberV1, DemandPeerTargetV1, PreparedDemandPeerBatchV1,
+};
 pub use evidence::{
     preview_consumer_need_evidence, ConsumerNeedAssessmentV1, ConsumerNeedEvidenceBatchV1,
     ConsumerNeedEvidenceError, ConsumerNeedEvidencePointerV1, ConsumerNeedEvidencePreviewV1,

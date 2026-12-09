@@ -33,8 +33,9 @@ use truth_domain::research_questions::{
     ResearchQuestionPageV1, ResearchQuestionQueryV1,
 };
 use truth_domain::source_catalog::{
-    SourceCatalogReadResultV1, SourceCatalogReadV1, SourceCatalogSelectionV1,
-    SourcePolicyAssessmentV1, SourceProvenanceV1, SourceSnapshotRefV1, SourceSnapshotSummaryV1,
+    ExpectedSourceSectionV1, SourceCatalogReadResultV1, SourceCatalogReadV1,
+    SourceCatalogSelectionV1, SourceCorpusCursorV1, SourcePolicyAssessmentV1, SourceProvenanceV1,
+    SourceSnapshotRefV1, SourceSnapshotSummaryV1,
 };
 use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
@@ -43,6 +44,14 @@ use truth_domain::source_fragment_decisions::{
 use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
+};
+use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
+use truth_domain::vector_rerank::{PrepareSourceRerankV1, RerankRequestV1};
+use truth_domain::vector_similarity::{
+    compare_matrix_revisions, SourceMatrixReadResultV1, SourceMatrixReadV1, SourceMatrixSelectionV1,
+};
+use truth_domain::vector_sources::{
+    PrepareSourceEmbeddingsV1, ReviewedSourceSearchV1, SourceSearchCandidatesV1,
 };
 use truth_domain::verified_knowledge_read::{
     validity_contains, CurrentKnowledgeAssessmentV1, VerifiedKnowledgeEvidenceV1,
@@ -422,6 +431,8 @@ struct CatalogReadState {
     material: Option<FragmentMaterial>,
     observations: Option<Vec<truth_domain::source_catalog::SourceObservationV1>>,
     assessed_at_utc_seconds: u64,
+    #[serde(default)]
+    page_materials: Option<Vec<FragmentMaterial>>,
 }
 
 pub async fn read_source_catalog(
@@ -440,7 +451,31 @@ pub async fn read_source_catalog(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
+    resolve_catalog_read(request, state, run.tenant_id)
+}
+
+fn resolve_catalog_read(
+    request: &SourceCatalogReadV1,
+    state: CatalogReadState,
+    tenant: &str,
+) -> Result<SourceCatalogReadResultV1, Failure> {
+    if !matches!(
+        &request.selection,
+        SourceCatalogSelectionV1::ListSections { .. }
+            | SourceCatalogSelectionV1::ListCorpusSections { .. }
+    ) && state.page_materials.is_some()
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
     match &request.selection {
+        SourceCatalogSelectionV1::ListSections {
+            snapshot,
+            offset,
+            limit,
+        } => resolve_section_page(request, state, snapshot, *offset, *limit, tenant),
+        SourceCatalogSelectionV1::ListCorpusSections { after, limit } => {
+            resolve_corpus_page(request, state, after.as_ref(), *limit, tenant)
+        }
         SourceCatalogSelectionV1::ListObservations { .. } => {
             if state.material.is_some() || !state.rows.is_empty() {
                 return Err(Failure::ReceiptInvalid);
@@ -454,9 +489,7 @@ pub async fn read_source_catalog(
             let summaries = state
                 .rows
                 .iter()
-                .map(|row| {
-                    row.summary(&request.scope, run.tenant_id, state.assessed_at_utc_seconds)
-                })
+                .map(|row| row.summary(&request.scope, tenant, state.assessed_at_utc_seconds))
                 .collect::<Result<Vec<_>, _>>()?;
             request.page(summaries)
         }
@@ -471,8 +504,7 @@ pub async fn read_source_catalog(
                 return Err(Failure::ReceiptInvalid);
             }
             let row = &state.rows[0];
-            let source =
-                row.summary(&request.scope, run.tenant_id, state.assessed_at_utc_seconds)?;
+            let source = row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
             if source.reference.source_key != reference.source_key
                 || source.reference.snapshot_ref != reference.snapshot_ref
             {
@@ -492,7 +524,7 @@ pub async fn read_source_catalog(
                 material.captured.as_ref(),
                 material.captured_hash.as_deref(),
                 material.observed_at_utc_seconds,
-                run.tenant_id,
+                tenant,
             )?;
             Ok(match section {
                 Some(section) => SourceCatalogReadResultV1::Found {
@@ -507,6 +539,304 @@ pub async fn read_source_catalog(
             })
         }
     }
+}
+
+fn resolve_corpus_page(
+    request: &SourceCatalogReadV1,
+    state: CatalogReadState,
+    after: Option<&SourceCorpusCursorV1>,
+    limit: u16,
+    tenant: &str,
+) -> Result<SourceCatalogReadResultV1, Failure> {
+    let within = match after {
+        Some(SourceCorpusCursorV1::WithinSnapshot { snapshot, offset }) => {
+            Some((snapshot, *offset))
+        }
+        _ => None,
+    };
+    if state.rows.is_empty() {
+        if within.is_some() {
+            return Err(Failure::ReceiptInvalid);
+        }
+        if state.material.is_some()
+            || state.observations.is_some()
+            || state
+                .page_materials
+                .as_ref()
+                .is_none_or(|items| !items.is_empty())
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        return Ok(SourceCatalogReadResultV1::CorpusEnd {
+            scope: request.scope.clone(),
+        });
+    }
+    if state.rows.len() != 1 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let summary = state.rows[0].summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
+    let snapshot = summary.reference;
+    let offset = if let Some((expected, offset)) = within {
+        if expected != &snapshot || offset as usize >= summary.section_count {
+            return Err(Failure::ReceiptInvalid);
+        }
+        offset
+    } else {
+        let non_advancing = matches!(
+            after,
+            Some(SourceCorpusCursorV1::AfterSnapshot { snapshot: prior }) if prior >= &snapshot
+        );
+        if non_advancing {
+            return Err(Failure::ReceiptInvalid);
+        }
+        0
+    };
+    let SourceCatalogReadResultV1::Sections {
+        source,
+        sections,
+        next_offset,
+    } = resolve_section_page(request, state, &snapshot, offset, limit, tenant)?
+    else {
+        return Err(Failure::ReceiptInvalid);
+    };
+    let next_after = match next_offset {
+        Some(offset) => SourceCorpusCursorV1::WithinSnapshot { snapshot, offset },
+        None => SourceCorpusCursorV1::AfterSnapshot { snapshot },
+    };
+    Ok(SourceCatalogReadResultV1::CorpusSections {
+        scope: request.scope.clone(),
+        source,
+        sections,
+        next_after,
+    })
+}
+
+fn resolve_section_page(
+    request: &SourceCatalogReadV1,
+    state: CatalogReadState,
+    snapshot: &SourceSnapshotRefV1,
+    offset: u32,
+    limit: u16,
+    tenant: &str,
+) -> Result<SourceCatalogReadResultV1, Failure> {
+    let materials = state.page_materials.ok_or(Failure::ReceiptInvalid)?;
+    if state.observations.is_some() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    if state.rows.is_empty() && state.material.is_none() && materials.is_empty() {
+        return Ok(SourceCatalogReadResultV1::SnapshotNotFound);
+    }
+    if state.rows.len() != 1 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let row = &state.rows[0];
+    let source = row.summary(&request.scope, tenant, state.assessed_at_utc_seconds)?;
+    if &source.reference != snapshot {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let start = offset as usize;
+    if start > source.section_count {
+        return Err(Failure::InvalidInput);
+    }
+    let end = (start + usize::from(limit)).min(source.section_count);
+    let mut sections = Vec::with_capacity(end - start);
+    match row {
+        CatalogRow::Authored { summary, .. } => {
+            let material = state.material.ok_or(Failure::ReceiptInvalid)?;
+            let authored = material.authored.as_ref().ok_or(Failure::ReceiptInvalid)?;
+            if authored.summary() != *summary || !materials.is_empty() {
+                return Err(Failure::ReceiptInvalid);
+            }
+            for position in start..end {
+                let reference = snapshot.fragment(position.to_string());
+                sections.push(section_identity(request, &reference, &material, tenant)?);
+            }
+        }
+        CatalogRow::Captured { section_ids, .. } => {
+            if state.material.is_some() || materials.len() != end - start {
+                return Err(Failure::ReceiptInvalid);
+            }
+            for (id, material) in section_ids[start..end].iter().zip(&materials) {
+                let reference = snapshot.fragment(id.to_string());
+                sections.push(section_identity(request, &reference, material, tenant)?);
+            }
+        }
+    }
+    let next_offset = if end < source.section_count {
+        Some(u32::try_from(end).map_err(|_| Failure::ResultTooLarge)?)
+    } else {
+        None
+    };
+    Ok(SourceCatalogReadResultV1::Sections {
+        source,
+        sections,
+        next_offset,
+    })
+}
+
+fn section_identity(
+    request: &SourceCatalogReadV1,
+    reference: &truth_domain::operations::FactSourceV1,
+    material: &FragmentMaterial,
+    tenant: &str,
+) -> Result<ExpectedSourceSectionV1, Failure> {
+    let section = resolve_section(
+        &request.scope,
+        reference,
+        material.authored.as_ref(),
+        material.captured.as_ref(),
+        material.captured_hash.as_deref(),
+        material.observed_at_utc_seconds,
+        tenant,
+    )?
+    .ok_or(Failure::ReceiptInvalid)?;
+    Ok(ExpectedSourceSectionV1 {
+        source: section.source,
+        text_hash: blake3::hash(section.text.as_bytes()).to_hex().to_string(),
+    })
+}
+
+pub async fn prepare_source_embeddings(
+    pool: &PgPool,
+    request: &PrepareSourceEmbeddingsV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<EmbeddingRequestV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(states): Json<Vec<CatalogReadState>> =
+        sqlx::query_scalar("SELECT pipeline.prepare_source_embeddings_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let references: Vec<_> = request
+        .documents
+        .iter()
+        .flat_map(|document| document.sections.iter())
+        .collect();
+    let reads = resolve_prepared_sections(&request.scope, references, states, run.tenant_id)?;
+    request.prepare(reads, run.tenant_id)
+}
+
+fn resolve_prepared_sections(
+    scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
+    references: Vec<&truth_domain::operations::FactSourceV1>,
+    states: Vec<CatalogReadState>,
+    tenant: &str,
+) -> Result<Vec<SourceCatalogReadResultV1>, Failure> {
+    if states.len() != references.len() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    references
+        .into_iter()
+        .zip(states)
+        .map(|(reference, state)| {
+            let read = SourceCatalogReadV1 {
+                scope: scope.clone(),
+                selection: SourceCatalogSelectionV1::ExactSection {
+                    reference: reference.clone(),
+                },
+            };
+            resolve_catalog_read(&read, state, tenant)
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceSearchReviewRow {
+    catalog: CatalogReadState,
+    newest: Vec<truth_domain::source_catalog::SourceObservationV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceSearchReviewState {
+    assessed_at_utc_seconds: u64,
+    items: Vec<SourceSearchReviewRow>,
+}
+
+pub async fn review_source_search(
+    pool: &PgPool,
+    request: &SourceSearchCandidatesV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<ReviewedSourceSearchV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(state): Json<SourceSearchReviewState> =
+        sqlx::query_scalar("SELECT pipeline.review_source_search_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let assessed_at = state.assessed_at_utc_seconds;
+    let reads = resolve_source_assessments(request.assessment_requests(), state, run.tenant_id)?;
+    request.review(reads, assessed_at, run.tenant_id)
+}
+
+type SourceAssessmentRead = (
+    SourceCatalogReadResultV1,
+    Vec<truth_domain::source_catalog::SourceObservationV1>,
+);
+
+fn resolve_source_assessments(
+    requests: Vec<SourceCatalogReadV1>,
+    state: SourceSearchReviewState,
+    tenant: &str,
+) -> Result<Vec<SourceAssessmentRead>, Failure> {
+    if state.items.len() != requests.len() || state.assessed_at_utc_seconds == 0 {
+        return Err(Failure::ReceiptInvalid);
+    }
+    requests
+        .iter()
+        .zip(state.items)
+        .map(|(request, row)| {
+            if row.catalog.assessed_at_utc_seconds != state.assessed_at_utc_seconds {
+                return Err(Failure::ReceiptInvalid);
+            }
+            Ok((
+                resolve_catalog_read(request, row.catalog, tenant)?,
+                row.newest,
+            ))
+        })
+        .collect()
+}
+
+pub async fn prepare_source_rerank(
+    pool: &PgPool,
+    request: &PrepareSourceRerankV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<RerankRequestV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(state): Json<SourceSearchReviewState> =
+        sqlx::query_scalar("SELECT pipeline.prepare_source_rerank_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let assessed_at = state.assessed_at_utc_seconds;
+    let reads = resolve_source_assessments(
+        request
+            .sections
+            .iter()
+            .map(|source| {
+                truth_domain::vector_sources::exact_source_read(&request.scope, source.clone())
+            })
+            .collect(),
+        state,
+        run.tenant_id,
+    )?;
+    request.prepare(reads, assessed_at, run.tenant_id)
 }
 
 pub async fn commit_source_policy(
@@ -1368,6 +1698,96 @@ pub async fn read_source_fragment_decision(
     })
 }
 
+/// Read the immutable computation receipt without opening a connection to
+/// Qdrant or invoking a provider. Verify the exact original request as well.
+pub async fn read_source_matrix(
+    pool: &PgPool,
+    request: &SourceMatrixReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SourceMatrixReadResultV1, Failure> {
+    use truth_domain::operation_owner_schema_json::{
+        decode_source_matrix, decode_source_matrix_report,
+    };
+    request.validate(run.tenant_id)?;
+    let revisions = request.revisions();
+    let rows: Vec<(String, Vec<u8>, Vec<u8>, Uuid, String)> =
+        sqlx::query_as("SELECT * FROM pipeline.read_source_matrix_revision_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_all(pool)
+            .await
+            .map_err(db_error)?;
+    let mut reports = std::collections::BTreeMap::new();
+    for (revision, original, bytes, computation_run_id, dispatch_key) in rows {
+        let original =
+            decode_source_matrix(&original, run.tenant_id).map_err(|_| Failure::ReceiptInvalid)?;
+        let report = decode_source_matrix_report(&bytes, &original, run.tenant_id)
+            .map_err(|_| Failure::ReceiptInvalid)?;
+        if report.scope != request.scope
+            || report.analysis_revision != revision
+            || !revisions.contains(&revision.as_str())
+            || computation_run_id.is_nil()
+            || dispatch_key.len() != 64
+            || !dispatch_key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || reports
+                .insert(revision, (report, computation_run_id, dispatch_key))
+                .is_some()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+    }
+    let missing_revisions: Vec<String> = revisions
+        .into_iter()
+        .filter(|revision| !reports.contains_key(*revision))
+        .map(str::to_owned)
+        .collect();
+    match &request.selection {
+        SourceMatrixSelectionV1::Exact { analysis_revision } => {
+            match reports.remove(analysis_revision) {
+                None => Ok(SourceMatrixReadResultV1::NotFound),
+                Some((report, computation_run_id, dispatch_key)) => {
+                    Ok(SourceMatrixReadResultV1::Found {
+                        report: Box::new(report),
+                        computation_run_id,
+                        dispatch_key,
+                    })
+                }
+            }
+        }
+        SourceMatrixSelectionV1::Compare {
+            analysis_revision,
+            previous_revision,
+        } => {
+            if !missing_revisions.is_empty() {
+                return Ok(SourceMatrixReadResultV1::ComparisonNotFound { missing_revisions });
+            }
+            let previous = &reports[previous_revision].0;
+            let current = &reports[analysis_revision].0;
+            let comparison =
+                compare_matrix_revisions(previous, current).map_err(|_| Failure::InvalidInput)?;
+            Ok(SourceMatrixReadResultV1::Compared {
+                comparison: Box::new(comparison),
+            })
+        }
+        SourceMatrixSelectionV1::Assemble { corpus, .. } => {
+            if !missing_revisions.is_empty() {
+                return Ok(SourceMatrixReadResultV1::AssemblyNotFound { missing_revisions });
+            }
+            let progress = corpus
+                .assemble(run.tenant_id, reports.values().map(|(report, _, _)| report))
+                .map_err(|_| Failure::ReceiptInvalid)?;
+            Ok(SourceMatrixReadResultV1::Assembled {
+                progress: Box::new(progress),
+            })
+        }
+    }
+}
+
 fn db_error(error: sqlx::Error) -> Failure {
     if let Some(db) = error.as_database_error() {
         // Do not log SQL, bound inputs, source material or credentials.
@@ -1381,6 +1801,7 @@ fn db_error(error: sqlx::Error) -> Failure {
             Some("P0002") => Failure::GovernancePending,
             Some("AV005" | "23505") => Failure::RevisionConflict,
             Some("AV003") => Failure::ReceiptInvalid,
+            Some("AV004") => Failure::ResultTooLarge,
             _ => Failure::PersistenceUnavailable,
         };
     }
