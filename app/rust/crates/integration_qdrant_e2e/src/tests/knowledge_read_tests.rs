@@ -953,6 +953,36 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(mm::persist_result(&client, &media_request, &media_ref, &media_vectors, "foreign").await.is_err());
     mm::persist_result(&client, &media_request, &media_ref, &media_vectors, "tenant").await.unwrap();
     assert_eq!(mm::read_result(&client, &media_request, &media_ref, "tenant").await.unwrap(), media_vectors);
+    assert_eq!(mm::read_reference(&client, &media_ref, "tenant").await.unwrap(), media_vectors);
+    use truth_domain::vector_multimodal::{MultimodalSearchV1, MultimodalSelectionV1};
+    let mut query_request = media_request.clone();
+    query_request.profile.mode = EmbeddingModeV1::Query;
+    query_request.items[0].content.truncate(1);
+    let query_ref = MultimodalReferenceV1::from_result(
+        &query_request, &"1".repeat(64), &media_vectors,
+        MultimodalUsageV1 { text_tokens: 4, image_pixels: 0, video_pixels: 0, total_tokens: 4 },
+        "tenant",
+    ).unwrap();
+    mm::persist_result(&client, &query_request, &query_ref, &media_vectors, "tenant").await.unwrap();
+    let mut excluded = media_request.clone();
+    excluded.items[0].key = "unselected-image".into();
+    let excluded_ref = MultimodalReferenceV1::from_result(
+        &excluded, &"2".repeat(64), &media_vectors, media_ref.usage, "tenant",
+    ).unwrap();
+    mm::persist_result(&client, &excluded, &excluded_ref, &media_vectors, "tenant").await.unwrap();
+    let mut search = MultimodalSearchV1 {
+        query: query_ref.clone(), documents: vec![media_ref.clone()],
+        selection: MultimodalSelectionV1::Image, limit: 10,
+    };
+    let hits = mm::search_confirmed(&client, &search, "tenant").await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].identity.key, "oak-photo");
+    assert_eq!(hits[0].dot_score, 1.0);
+    search.selection = MultimodalSelectionV1::Video;
+    assert!(mm::search_confirmed(&client, &search, "tenant").await.unwrap().is_empty());
+    search.documents.push(query_ref);
+    assert!(mm::search_confirmed(&client, &search, "tenant").await.is_err());
+    eprintln!("CI_MULTIMODAL_SEARCH=PASS text_to_image selected_receipt modality_filter query_exclusion");
     let mut different = media_request.clone();
     different.items[0].content.reverse();
     assert!(mm::read_result(&client, &different, &media_ref, "tenant").await.is_err());

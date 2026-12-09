@@ -207,13 +207,17 @@ pub struct MultimodalUsageV1 {
 
 impl MultimodalUsageV1 {
     pub fn validate_for(&self, request: &MultimodalRequestV1) -> Result<(), Failure> {
+        self.validate_identities(&request.identities(&request.scope.tenant_id)?)
+    }
+
+    fn validate_identities(&self, items: &[MultimodalIdentityV1]) -> Result<(), Failure> {
         let mut text = false;
         let mut image = false;
         let mut video = false;
-        for part in request.items.iter().flat_map(|item| &item.content) {
+        for part in items.iter().flat_map(|item| &item.parts) {
             match part {
-                MultimodalContentV1::Text { .. } => text = true,
-                MultimodalContentV1::Media { asset } => {
+                MultimodalPartIdentityV1::Text { .. } => text = true,
+                MultimodalPartIdentityV1::Media { asset } => {
                     if asset.format == MultimodalMediaFormatV1::Mp4 {
                         video = true;
                     } else {
@@ -256,41 +260,105 @@ impl MultimodalReferenceV1 {
         usage: MultimodalUsageV1,
         tenant: &str,
     ) -> Result<Self, Failure> {
-        let items = request.identities(tenant)?;
-        usage.validate_for(request)?;
-        if !digest_valid(origin)
-            || vectors.len() != items.len()
+        let mut reference = Self {
+            scope: request.scope.clone(),
+            profile: request.profile,
+            origin: origin.into(),
+            request_sha256: request.request_digest(tenant)?,
+            result_sha256: "0".repeat(64),
+            items: request.identities(tenant)?,
+            usage,
+        };
+        reference.result_sha256 = reference.result_digest(vectors, tenant)?;
+        Ok(reference)
+    }
+
+    /// Structural checks are not authority: the native owner must verify
+    /// that this exact manifest is a confirmed, scoped PostgreSQL receipt.
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::InvalidScope);
+        }
+        if !self.profile.valid() {
+            return Err(Failure::InvalidProfile);
+        }
+        if !digest_valid(&self.origin)
+            || !digest_valid(&self.request_sha256)
+            || !digest_valid(&self.result_sha256)
+            || self.items.is_empty()
+            || self.items.len() > MAX_EMBEDDING_ITEMS
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut keys = BTreeSet::new();
+        let mut parts = 0usize;
+        let mut media_bytes = 0u64;
+        for item in &self.items {
+            if item.key.is_empty()
+                || item.key.len() > 128
+                || item.key.trim() != item.key
+                || item.key.chars().any(char::is_control)
+                || !keys.insert(&item.key)
+                || item.parts.is_empty()
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            parts = parts
+                .checked_add(item.parts.len())
+                .ok_or(Failure::BudgetExceeded)?;
+            if parts > MAX_MULTIMODAL_PARTS {
+                return Err(Failure::BudgetExceeded);
+            }
+            for part in &item.parts {
+                match part {
+                    MultimodalPartIdentityV1::Text { text_hash } if digest_valid(text_hash) => {}
+                    MultimodalPartIdentityV1::Media { asset } if asset.valid() => {
+                        media_bytes = media_bytes
+                            .checked_add(asset.byte_length)
+                            .ok_or(Failure::BudgetExceeded)?;
+                        if media_bytes > MAX_MULTIMODAL_BATCH_MEDIA_BYTES {
+                            return Err(Failure::BudgetExceeded);
+                        }
+                    }
+                    _ => return Err(Failure::ReceiptInvalid),
+                }
+            }
+        }
+        self.usage.validate_identities(&self.items)
+    }
+
+    fn result_digest(&self, vectors: &[Vec<f32>], tenant: &str) -> Result<String, Failure> {
+        self.validate(tenant)?;
+        if vectors.len() != self.items.len()
             || vectors.iter().any(|vector| {
-                vector.len() != request.profile.dimension.size()
+                vector.len() != self.profile.dimension.size()
                     || !vector.iter().all(|value| value.is_finite())
                     || !vector.iter().any(|value| *value != 0.0)
             })
         {
             return Err(Failure::ReceiptInvalid);
         }
-        let request_sha256 = request.request_digest(tenant)?;
-        // Bind the multimodal profile, ordered content, dispatch and actual
-        // usage to the exact vector result. Never hash it as a text embedding.
         let bytes = serde_json::to_vec(&(
             "multimodal-result-v1",
-            &request.scope,
-            request.profile,
-            origin,
-            &request_sha256,
-            &items,
-            usage,
+            &self.scope,
+            self.profile,
+            &self.origin,
+            &self.request_sha256,
+            &self.items,
+            self.usage,
             vectors,
         ))
         .map_err(|_| Failure::ReceiptInvalid)?;
-        Ok(Self {
-            scope: request.scope.clone(),
-            profile: request.profile,
-            origin: origin.into(),
-            request_sha256,
-            result_sha256: embedding_result_sha256(&bytes),
-            items,
-            usage,
-        })
+        Ok(embedding_result_sha256(&bytes))
+    }
+
+    /// Independently verify stored coordinates without resupplying the
+    /// original text or media. The manifest itself requires owner attestation.
+    pub fn verify_vectors(&self, vectors: &[Vec<f32>], tenant: &str) -> Result<(), Failure> {
+        if self.result_digest(vectors, tenant)? != self.result_sha256 {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
     }
 
     pub fn verify(
@@ -299,10 +367,14 @@ impl MultimodalReferenceV1 {
         vectors: &[Vec<f32>],
         tenant: &str,
     ) -> Result<(), Failure> {
-        if Self::from_result(request, &self.origin, vectors, self.usage, tenant)? != *self {
+        if request.scope != self.scope
+            || request.profile != self.profile
+            || request.request_digest(tenant)? != self.request_sha256
+            || request.identities(tenant)? != self.items
+        {
             return Err(Failure::ReceiptInvalid);
         }
-        Ok(())
+        self.verify_vectors(vectors, tenant)
     }
 
     pub fn point_id(&self, ordinal: usize) -> Result<String, Failure> {
@@ -311,6 +383,84 @@ impl MultimodalReferenceV1 {
         }
         embedding_result_point_id(&self.origin, ordinal)
     }
+}
+
+/// Select the desired modality without exposing Qdrant filters to callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MultimodalSelectionV1 {
+    Any,
+    Image,
+    Video,
+    Text,
+}
+
+impl MultimodalSelectionV1 {
+    pub fn includes(self, item: &MultimodalIdentityV1) -> bool {
+        self == Self::Any
+            || item.parts.iter().any(|part| match (self, part) {
+                (Self::Text, MultimodalPartIdentityV1::Text { .. }) => true,
+                (Self::Image, MultimodalPartIdentityV1::Media { asset }) => {
+                    asset.format != MultimodalMediaFormatV1::Mp4
+                }
+                (Self::Video, MultimodalPartIdentityV1::Media { asset }) => {
+                    asset.format == MultimodalMediaFormatV1::Mp4
+                }
+                _ => false,
+            })
+    }
+}
+
+/// Bounded search over an explicitly admitted set of document manifests.
+/// The owner resolves selection and verifies their durable receipts first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultimodalSearchV1 {
+    pub query: MultimodalReferenceV1,
+    pub documents: Vec<MultimodalReferenceV1>,
+    pub selection: MultimodalSelectionV1,
+    pub limit: u32,
+}
+
+impl MultimodalSearchV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        self.query.validate(tenant)?;
+        if self.query.profile.mode != EmbeddingModeV1::Query || self.query.items.len() != 1 {
+            return Err(Failure::InvalidProfile);
+        }
+        if self.documents.len() > 16 || !(1..=32).contains(&self.limit) {
+            return Err(Failure::BudgetExceeded);
+        }
+        let mut origins = BTreeSet::from([&self.query.origin]);
+        for document in &self.documents {
+            document.validate(tenant)?;
+            if document.scope != self.query.scope {
+                return Err(Failure::InvalidScope);
+            }
+            if document.profile.mode != EmbeddingModeV1::Document
+                || document.profile.model != self.query.profile.model
+                || document.profile.dimension != self.query.profile.dimension
+            {
+                return Err(Failure::InvalidProfile);
+            }
+            if !origins.insert(&document.origin) {
+                return Err(Failure::InvalidCorpus);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Exact material identity plus native dot-product score, not a probability,
+/// license decision or proof of factual truth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultimodalHitV1 {
+    pub origin: String,
+    pub result_sha256: String,
+    pub ordinal: usize,
+    pub identity: MultimodalIdentityV1,
+    pub dot_score: f32,
 }
 
 #[cfg(test)]
@@ -368,6 +518,11 @@ mod tests {
         )
         .unwrap();
         reference.verify(&request, &vectors, "tenant").unwrap();
+        reference.verify_vectors(&vectors, "tenant").unwrap();
+        let mut altered = reference.clone();
+        altered.items[0].parts.reverse();
+        assert!(altered.verify_vectors(&vectors, "tenant").is_err());
+        assert!(reference.verify_vectors(&vectors, "other").is_err());
         assert!(reference.point_id(0).is_ok());
         assert!(reference.point_id(1).is_err());
         let mut changed = request.clone();

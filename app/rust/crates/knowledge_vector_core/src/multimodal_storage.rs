@@ -3,26 +3,21 @@
 //! No media bytes, document text or provider authority in this adapter.
 use std::collections::BTreeMap;
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use truth_domain::vector_embedding_contract::EmbeddingModeV1;
-use truth_domain::vector_multimodal::{MultimodalReferenceV1, MultimodalRequestV1};
-use vector_qdrant::{DenseEmbeddingPoint, Distance, Qdrant};
+use truth_domain::vector_multimodal::{
+    MultimodalHitV1, MultimodalReferenceV1, MultimodalRequestV1, MultimodalSearchV1,
+};
+use vector_qdrant::{Condition, DenseEmbeddingPoint, Distance, Filter, Qdrant};
 
 pub const COLLECTION: &str = "knowledge_multimodal_v1_voyage-multimodal-3.5_1024";
 const DIMENSION: u64 = 1024;
 
 fn descriptors(
-    request: &MultimodalRequestV1,
     reference: &MultimodalReferenceV1,
     tenant: &str,
 ) -> Result<Vec<(String, BTreeMap<String, String>)>> {
-    ensure!(
-        request.scope == reference.scope
-            && request.profile == reference.profile
-            && request.request_digest(tenant)? == reference.request_sha256
-            && request.identities(tenant)? == reference.items,
-        "multimodal request identity mismatch"
-    );
+    reference.validate(tenant)?;
     let mode = match reference.profile.mode {
         EmbeddingModeV1::Query => "query",
         EmbeddingModeV1::Document => "document",
@@ -76,10 +71,21 @@ pub async fn read_result(
     reference: &MultimodalReferenceV1,
     tenant: &str,
 ) -> Result<Vec<Vec<f32>>> {
-    let expected = descriptors(request, reference, tenant)?;
+    let vectors = read_reference(client, reference, tenant).await?;
+    reference.verify(request, &vectors, tenant)?;
+    Ok(vectors)
+}
+
+/// Read only an owner-confirmed manifest; no original text or paid request.
+pub async fn read_reference(
+    client: &Qdrant,
+    reference: &MultimodalReferenceV1,
+    tenant: &str,
+) -> Result<Vec<Vec<f32>>> {
+    let expected = descriptors(reference, tenant)?;
     vector_qdrant::verify_dense_collection(client, COLLECTION, DIMENSION, Distance::Dot).await?;
     let vectors = vector_qdrant::read_exact_dense_vectors(client, COLLECTION, &expected).await?;
-    reference.verify(request, &vectors, tenant)?;
+    reference.verify_vectors(&vectors, tenant)?;
     Ok(vectors)
 }
 
@@ -93,7 +99,7 @@ pub async fn persist_result(
     tenant: &str,
 ) -> Result<()> {
     reference.verify(request, vectors, tenant)?;
-    let expected = descriptors(request, reference, tenant)?;
+    let expected = descriptors(reference, tenant)?;
     vector_qdrant::verify_dense_collection(client, COLLECTION, DIMENSION, Distance::Dot).await?;
     let points = expected
         .into_iter()
@@ -116,4 +122,90 @@ pub async fn persist_result(
         "multimodal exact Qdrant readback mismatch"
     );
     Ok(())
+}
+
+/// Native Qdrant search over only the selected, owner-attested document
+/// points. Check full receipt readback first and validate returned scores
+/// and identities. No provider send or collection creation.
+pub async fn search_confirmed(
+    client: &Qdrant,
+    search: &MultimodalSearchV1,
+    tenant: &str,
+) -> Result<Vec<MultimodalHitV1>> {
+    search.validate(tenant)?;
+    let query = read_reference(client, &search.query, tenant)
+        .await?
+        .pop()
+        .context("missing multimodal query vector")?;
+    let mut candidates = BTreeMap::new();
+    for document in &search.documents {
+        let vectors = read_reference(client, document, tenant).await?;
+        for (ordinal, ((id, payload), vector)) in descriptors(document, tenant)?
+            .into_iter()
+            .zip(vectors)
+            .enumerate()
+        {
+            if search.selection.includes(&document.items[ordinal]) {
+                let score: f64 = query
+                    .iter()
+                    .zip(&vector)
+                    .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                    .sum();
+                ensure!(score.is_finite(), "invalid multimodal dot score");
+                let hit = MultimodalHitV1 {
+                    origin: document.origin.clone(),
+                    result_sha256: document.result_sha256.clone(),
+                    ordinal,
+                    identity: document.items[ordinal].clone(),
+                    dot_score: score as f32,
+                };
+                ensure!(
+                    candidates.insert(id, (payload, hit)).is_none(),
+                    "duplicate multimodal point"
+                );
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut filter = Filter::must([
+        Condition::matches("tenant_id", search.query.scope.tenant_id.clone()),
+        Condition::matches("site_key", search.query.scope.site_key.clone()),
+        Condition::matches("topic_key", search.query.scope.topic_key.clone()),
+        Condition::matches("mode", "document".to_owned()),
+        Condition::matches("kind", "knowledge.multimodal_embedding.v1".to_owned()),
+    ]);
+    filter.must.push(Condition::has_id(
+        candidates.keys().cloned().map(Into::into).collect::<Vec<_>>(),
+    ));
+    let limit = (search.limit as usize).min(candidates.len());
+    let points =
+        vector_qdrant::search_dense(client, COLLECTION, query, limit as u64, Some(filter)).await?;
+    ensure!(points.len() == limit, "incomplete multimodal search");
+    let mut hits = Vec::with_capacity(points.len());
+    for point in points {
+        let id = candidates
+            .keys()
+            .find(|id| point.id == Some((*id).clone().into()))
+            .cloned()
+            .context("foreign or duplicate multimodal hit")?;
+        let (payload, mut hit) = candidates.remove(&id).context("missing multimodal hit")?;
+        ensure!(
+            payload == vector_qdrant::scored_point_payload_map(&point)
+                && point.score.is_finite()
+                && (point.score - hit.dot_score).abs()
+                    <= 0.0001 * (1.0 + hit.dot_score.abs()),
+            "multimodal search identity or score mismatch"
+        );
+        hit.dot_score = point.score;
+        hits.push(hit);
+    }
+    hits.sort_by(|a, b| {
+        b.dot_score
+            .total_cmp(&a.dot_score)
+            .then_with(|| a.origin.cmp(&b.origin))
+            .then_with(|| a.ordinal.cmp(&b.ordinal))
+    });
+    Ok(hits)
 }
