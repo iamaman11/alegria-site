@@ -132,7 +132,8 @@ mod tests {
     use super::*;
     use dataforseo_contracts::demand::{
         DemandArchiveRefV1, DemandEvidenceV1, DemandModeV1, DemandMonthV1, DemandPageRequestV1,
-        DemandPeriodV1, DemandRowsPageV1, DemandRunPageStatusV1, DemandTargetV1, KeywordDemandRowV1,
+        DemandPeriodV1, DemandRowsPageV1, DemandRunPageStatusV1, DemandTargetV1,
+        KeywordDemandRowV1,
     };
     use operation_protocol::RunScope;
 
