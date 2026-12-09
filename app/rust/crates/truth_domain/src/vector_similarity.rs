@@ -299,9 +299,10 @@ impl SourceMatrixReadV1 {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         };
         if !valid(&self.analysis_revision)
-            || self.previous_revision.as_ref().is_some_and(|previous| {
-                !valid(previous) || previous == &self.analysis_revision
-            })
+            || self
+                .previous_revision
+                .as_ref()
+                .is_some_and(|previous| !valid(previous) || previous == &self.analysis_revision)
         {
             return Err(Failure::InvalidInput);
         }
@@ -469,11 +470,19 @@ pub fn compare_matrix_revisions(
         };
         let previous_groups = a
             .into_iter()
-            .map(|ordinal| previous.group_reference(ordinal).ok_or(Failure::ReceiptInvalid))
+            .map(|ordinal| {
+                previous
+                    .group_reference(ordinal)
+                    .ok_or(Failure::ReceiptInvalid)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let current_groups = b
             .into_iter()
-            .map(|ordinal| current.group_reference(ordinal).ok_or(Failure::ReceiptInvalid))
+            .map(|ordinal| {
+                current
+                    .group_reference(ordinal)
+                    .ok_or(Failure::ReceiptInvalid)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         transitions.push(MatrixGroupTransitionV1 {
             previous_groups,
@@ -913,11 +922,20 @@ mod tests {
         let delta = compare_matrix_revisions(&before, &after).unwrap();
         assert_eq!(delta.retained_members, 4);
         assert!(delta.added_members.is_empty());
-        assert_eq!(delta.transitions[0].kind, MatrixGroupTransitionKindV1::Split);
+        assert_eq!(
+            delta.transitions[0].kind,
+            MatrixGroupTransitionKindV1::Split
+        );
         assert_eq!(delta.transitions[0].current_groups.len(), 2);
-        assert_eq!(delta.transitions[1].kind, MatrixGroupTransitionKindV1::Unchanged);
+        assert_eq!(
+            delta.transitions[1].kind,
+            MatrixGroupTransitionKindV1::Unchanged
+        );
         let reverse = compare_matrix_revisions(&after, &before).unwrap();
-        assert_eq!(reverse.transitions[0].kind, MatrixGroupTransitionKindV1::Merged);
+        assert_eq!(
+            reverse.transitions[0].kind,
+            MatrixGroupTransitionKindV1::Merged
+        );
         assert!(compare_matrix_revisions(&before, &before).is_err());
         let mut foreign = after.clone();
         foreign.scope.topic_key = "foreign".into();

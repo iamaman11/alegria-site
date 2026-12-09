@@ -1766,13 +1766,11 @@ pub async fn read_source_matrix(
     }
     match current {
         None => Ok(SourceMatrixReadResultV1::NotFound),
-        Some((report, computation_run_id, dispatch_key)) => {
-            Ok(SourceMatrixReadResultV1::Found {
-                report: Box::new(report),
-                computation_run_id,
-                dispatch_key,
-            })
-        }
+        Some((report, computation_run_id, dispatch_key)) => Ok(SourceMatrixReadResultV1::Found {
+            report: Box::new(report),
+            computation_run_id,
+            dispatch_key,
+        }),
     }
 }
 
