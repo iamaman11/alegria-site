@@ -390,10 +390,7 @@ impl GraphBodyDigestV1 {
         if self.in_edges
             || !node.id.valid()
             || !node.origin.valid()
-            || self
-                .previous_node
-                .as_ref()
-                .is_some_and(|id| id >= &node.id)
+            || self.previous_node.as_ref().is_some_and(|id| id >= &node.id)
         {
             return Err(GraphFailureV1::InvalidSnapshot);
         }
@@ -437,7 +434,11 @@ impl GraphBodyDigestV1 {
     pub fn finish(mut self) -> (String, u64, u64) {
         self.begin_edges();
         self.hasher.update(b"]]");
-        (self.hasher.finalize().to_hex().to_string(), self.nodes, self.edges)
+        (
+            self.hasher.finalize().to_hex().to_string(),
+            self.nodes,
+            self.edges,
+        )
     }
 }
 

@@ -359,7 +359,9 @@ async fn scan_revision(
     }
     let (hash, nodes, edges) = digest.finish();
     ensure!(
-        nodes == expected.node_count && edges == expected.edge_count && hash == expected.content_hash,
+        nodes == expected.node_count
+            && edges == expected.edge_count
+            && hash == expected.content_hash,
         GraphFailureV1::ProjectionIncomplete
     );
     ensure!(
