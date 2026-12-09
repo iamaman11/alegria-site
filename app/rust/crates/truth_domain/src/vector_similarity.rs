@@ -130,7 +130,10 @@ pub fn analyze_peer_similarity(
         groups: complete_link_groups(
             &scores,
             threshold,
-            &items.iter().map(|i| i.identity.key.clone()).collect::<Vec<_>>(),
+            &items
+                .iter()
+                .map(|i| i.identity.key.clone())
+                .collect::<Vec<_>>(),
         ),
     })
 }
@@ -289,8 +292,16 @@ impl SourceMatrixRequestV1 {
                     right: right.key.clone(),
                     cosine: matrix[i][j],
                     exact_text_match: left.text_hash == right.text_hash,
-                    same_source: left.source.as_ref().ok_or(Failure::ReceiptInvalid)?.source_key
-                        == right.source.as_ref().ok_or(Failure::ReceiptInvalid)?.source_key,
+                    same_source: left
+                        .source
+                        .as_ref()
+                        .ok_or(Failure::ReceiptInvalid)?
+                        .source_key
+                        == right
+                            .source
+                            .as_ref()
+                            .ok_or(Failure::ReceiptInvalid)?
+                            .source_key,
                 });
             }
         }
@@ -379,6 +390,49 @@ mod tests {
             report,
             analyze_peer_similarity(&set, "tenant", policy).unwrap()
         );
+    }
+
+    #[test]
+    fn source_matrix_distinguishes_exact_duplicates_and_semantic_overlap() {
+        let mut set = set();
+        set.profile.mode = EmbeddingModeV1::Document;
+        set.items.truncate(3);
+        for (index, item) in set.items.iter_mut().enumerate() {
+            item.identity.source = Some(crate::operations::FactSourceV1 {
+                source_key: format!("authored:source-{index}"),
+                snapshot_ref: "rev-1".into(),
+                section_id: "0".into(),
+            });
+        }
+        let hash = set.items[0].identity.text_hash.clone();
+        set.items[1].identity.text_hash = hash;
+        let reference =
+            EmbeddingReferenceV1::from_result(b"fixture", &set, &"a".repeat(64), "tenant").unwrap();
+        let request = SourceMatrixRequestV1 {
+            references: vec![reference],
+            policy: SimilarityPolicyV1 {
+                threshold_bps: 7500,
+            },
+        };
+        let scores = vec![
+            vec![1.0, 0.8, 0.2],
+            vec![0.8, 1.0, 0.6],
+            vec![0.2, 0.6, 1.0],
+        ];
+        let report = request.report(&scores, "tenant").unwrap();
+        assert_eq!(report.compared_pairs, 3);
+        assert_eq!(report.groups.len(), 2);
+        let matches: Vec<_> = report
+            .pairs
+            .iter()
+            .filter(|pair| pair.exact_text_match)
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert!(!matches[0].same_source);
+        assert_eq!(matches[0].cosine, 0.8);
+        let mut asymmetric = scores;
+        asymmetric[0][1] = 0.9;
+        assert!(request.report(&asymmetric, "tenant").is_err());
     }
 
     #[test]

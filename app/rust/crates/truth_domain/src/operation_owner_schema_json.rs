@@ -34,7 +34,9 @@ use crate::vector_embedding_contract::{
     EmbeddingSetV1, ReadEmbeddingResult,
 };
 use crate::vector_rerank::{RerankDocuments, RerankFailureV1, RerankRequestV1, RerankResultV1};
-use crate::vector_similarity::{AnalyzeSourceMatrix, SimilarityPolicyV1, SourceMatrixReportV1, SourceMatrixRequestV1};
+use crate::vector_similarity::{
+    AnalyzeSourceMatrix, SimilarityPolicyV1, SourceMatrixReportV1, SourceMatrixRequestV1,
+};
 use crate::vector_sources::{
     DiscoverSourceVectors, IndexSourceVectors, SearchSourceText, SearchSourceVectors,
     SourceDiscoveryV1, SourceSearchCandidatesV1, SourceTextSearchV1, SourceVectorIndexReceiptV1,
