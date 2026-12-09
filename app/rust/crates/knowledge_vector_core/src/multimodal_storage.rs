@@ -176,7 +176,9 @@ pub async fn search_confirmed(
         Condition::matches("mode", "document".to_owned()),
         Condition::matches("kind", "knowledge.multimodal_embedding.v1".to_owned()),
     ]);
-    filter.must.push(Condition::has_id(candidates.keys().cloned()));
+    filter
+        .must
+        .push(Condition::has_id(candidates.keys().cloned()));
     let limit = (search.limit as usize).min(candidates.len());
     let points =
         vector_qdrant::search_dense(client, COLLECTION, query, limit as u64, Some(filter)).await?;
