@@ -70,6 +70,30 @@ impl MultimodalTariff {
         )
     }
 
+    /// Convert actual provider counters to the exact domain receipt only
+    /// after checking both the requested modalities and installed tariff.
+    pub fn confirm_request_usage(
+        &self,
+        request: &truth_domain::vector_multimodal::MultimodalRequestV1,
+        tenant: &str,
+        usage: voyage_api::multimodal::MultimodalUsage,
+        reserved_micros: u64,
+    ) -> Result<(truth_domain::vector_multimodal::MultimodalUsageV1, u64)> {
+        request.request_digest(tenant)?;
+        ensure!(
+            self.maximum_cost()? == reserved_micros,
+            "Voyage multimodal reservation mismatch"
+        );
+        let receipt = truth_domain::vector_multimodal::MultimodalUsageV1 {
+            text_tokens: usage.text_tokens,
+            image_pixels: usage.image_pixels,
+            video_pixels: usage.video_pixels,
+            total_tokens: usage.total_tokens,
+        };
+        receipt.validate_for(request)?;
+        Ok((receipt, self.verify_usage(usage)?))
+    }
+
     pub fn verify_usage(&self, usage: voyage_api::multimodal::MultimodalUsage) -> Result<u64> {
         let reserved = self.maximum_cost()?;
         ensure!(

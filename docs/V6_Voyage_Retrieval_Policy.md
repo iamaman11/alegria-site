@@ -263,9 +263,19 @@ PNG/JPEG/WebP/GIF are supported. MP4 requires an allowed major brand and
 video handler; generic BMFF or audio-only data is not treated as video.
 This is container/header validation, not decoded frame verification or
 licensing. It uses the existing storage and existing provider wire adapter,
-without a new download or public path. Independent paid admission/usage
-receipt, vector owner wiring, model-specific storage and cross-modal
-retrieval remain to be integrated and accepted. No live paid request
+without a new download or public path. The subject contract now describes a scoped ordered text/media request
+using exact materialized content hash, byte length and typed format,
+without a caller-selected URL or path. It binds the model, dimension,
+mode, order, original dispatch, provider usage and actual vectors into
+a separate multimodal result digest and locator. The trusted tariff
+checks actual usage against the exact reserved amount and requested
+modalities. One request is bounded to 16 items, 128 parts, 128 KiB text
+and 20 MB aggregate media, counting repeated parts; these are transport
+budgets, not a media library limit. Neither the typed media address nor
+this result digest independently proves a stored asset or paid receipt.
+Independent paid admission/usage persistence, vector owner wiring,
+model-specific storage and cross-modal retrieval remain to be integrated
+and accepted. No live paid request
 was made.
 
 ### 3.3 Parameter policy
