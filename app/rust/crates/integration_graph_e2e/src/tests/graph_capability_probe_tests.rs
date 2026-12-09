@@ -345,6 +345,7 @@ async fn verify_site_revision(graph: &graph_neo4j::Graph) {
     ))
     .await
     .unwrap();
+    assert_eq!(recommendations.snapshot_hash, similarity_graph.snapshot_hash);
     assert_eq!(recommendations.matching_targets, 1);
     assert_eq!(recommendations.candidates[0].target, second.id);
     assert_eq!(recommendations.candidates[0].shared_neighbors, vec![source.id.clone()]);
@@ -566,7 +567,11 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         let key = format!("{ordinal:06}-{}", "x".repeat(220));
         let node = GraphNodeV1 {
             id: GraphNodeIdV1 {
-                kind: GraphNodeKindV1::Page,
+                kind: if ordinal == 0 {
+                    GraphNodeKindV1::Topic
+                } else {
+                    GraphNodeKindV1::PageRevision
+                },
                 key: key.clone(),
                 revision: "r1".into(),
             },
@@ -577,6 +582,32 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         keys.push(key);
     }
     assert!(bytes > GRAPH_ARTIFACT_BYTES);
+    let id = |ordinal: usize| GraphNodeIdV1 {
+        kind: if ordinal == 0 {
+            GraphNodeKindV1::Topic
+        } else {
+            GraphNodeKindV1::PageRevision
+        },
+        key: keys[ordinal].clone(),
+        revision: "r1".into(),
+    };
+    let shared = id(0);
+    let links = GraphLinkCandidateSelectionV1 {
+        source: id(1),
+        eligible_targets: BTreeSet::from([id(2)]),
+        max_candidates: 5,
+    };
+    for from in [id(1), id(2)] {
+        digest
+            .push_edge(&GraphEdgeV1 {
+                from,
+                to: shared.clone(),
+                relation: GraphRelationV1::About,
+                evidence: GraphEvidenceV1::Confirmed,
+                origin: origin.clone(),
+            })
+            .unwrap();
+    }
     let (content_hash, node_count, edge_count) = digest.finish();
     let projection = GraphRevisionV1 {
         scope: SiteGraphScopeV1 {
@@ -596,12 +627,13 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
             graph_neo4j::query(
                 "CREATE (:SiteGraphRevision {revision_key:$key,tenant_id:'tenant', \
                  site_key:'large-catalog',revision:'r1',corpus:'site_revision',content_hash:$hash, \
-                 node_count:$count,edge_count:0,origin_owner:$owner,origin_key:$artifact, \
+                 node_count:$count,edge_count:$edges,origin_owner:$owner,origin_key:$artifact, \
                  origin_revision:$revision,origin_hash:$origin_hash})",
             )
             .param("key", key.clone())
             .param("hash", projection.content_hash.clone())
             .param("count", node_count as i64)
+            .param("edges", edge_count as i64)
             .param("owner", origin.owner.clone())
             .param("artifact", origin.artifact_key.clone())
             .param("revision", origin.revision.clone())
@@ -609,18 +641,37 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
-    let root = keys[0].clone();
+    let root = keys[1].clone();
     graph
         .run(
             graph_neo4j::query(
                 "UNWIND range(0,size($keys)-1) AS i \
                  CREATE (:SiteGraphNode {uid:$key+':'+toString(i),revision_key:$key, \
-                 ordinal:i,kind:'page',business_key:$keys[i],business_revision:'r1', \
+                 ordinal:i,kind:CASE WHEN i=0 THEN 'topic' ELSE 'page_revision' END, \
+                 business_key:$keys[i],business_revision:'r1', \
                  origin_owner:$owner,origin_key:$artifact,origin_revision:$revision, \
                  origin_hash:$origin_hash})",
             )
             .param("key", key.clone())
             .param("keys", keys)
+            .param("owner", origin.owner.clone())
+            .param("artifact", origin.artifact_key.clone())
+            .param("revision", origin.revision.clone())
+            .param("origin_hash", origin.content_hash.clone()),
+        )
+        .await
+        .unwrap();
+    graph
+        .run(
+            graph_neo4j::query(
+                "UNWIND [0,1] AS i \
+                 MATCH (a:SiteGraphNode {uid:$key+':'+toString(i+1)}), \
+                 (b:SiteGraphNode {uid:$key+':0'}) \
+                 CREATE (a)-[:SITE_GRAPH_EDGE {uid:$key+':'+toString(i),revision_key:$key, \
+                 ordinal:i,relation:'about',evidence:'confirmed',origin_owner:$owner, \
+                 origin_key:$artifact,origin_revision:$revision,origin_hash:$origin_hash}]->(b)",
+            )
+            .param("key", key.clone())
             .param("owner", origin.owner)
             .param("artifact", origin.artifact_key)
             .param("revision", origin.revision)
@@ -628,6 +679,17 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         )
         .await
         .unwrap();
+    let recommendations = Box::pin(site_graph::link_candidates(
+        graph,
+        &projection,
+        &links,
+        "tenant",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(recommendations.matching_targets, 1);
+    assert_eq!(recommendations.candidates[0].shared_neighbors, vec![shared]);
+    assert!(!recommendations.link_absence_verified);
     assert!(Box::pin(site_graph::read_revision(graph, &projection, "tenant"))
         .await
         .is_err());
@@ -635,7 +697,7 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
         projection,
         selection: GraphNeighborhoodSelectionV1 {
             root: GraphNodeIdV1 {
-                kind: GraphNodeKindV1::Page,
+                kind: GraphNodeKindV1::PageRevision,
                 key: root,
                 revision: "r1".into(),
             },
@@ -675,5 +737,13 @@ async fn verify_large_neighborhood(graph: &graph_neo4j::Graph) {
     assert!(Box::pin(site_graph::neighborhood(graph, &request, "tenant"))
         .await
         .is_err());
-    eprintln!("CI_SITE_GRAPH_STREAM=PASS 2048_nodes beyond_transport_budget bounded_neighborhood off_neighborhood_tamper");
+    assert!(Box::pin(site_graph::link_candidates(
+        graph,
+        &request.projection,
+        &links,
+        "tenant",
+    ))
+    .await
+    .is_err());
+    eprintln!("CI_SITE_GRAPH_STREAM=PASS 2048_nodes beyond_transport_budget bounded_neighborhood link_candidates off_neighborhood_tamper");
 }

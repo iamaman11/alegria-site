@@ -324,8 +324,27 @@ async fn scan_revision(
     graph: &Graph,
     expected: &GraphRevisionV1,
     tenant: &str,
-    mut on_node: impl FnMut(usize, GraphNodeV1) -> Result<()>,
-    mut on_edge: impl FnMut(PhysicalEdge) -> Result<()>,
+    on_node: impl FnMut(usize, GraphNodeV1) -> Result<()>,
+    on_edge: impl FnMut(PhysicalEdge) -> Result<()>,
+) -> Result<()> {
+    scan_revision_with_state(
+        graph,
+        expected,
+        tenant,
+        &mut (on_node, on_edge),
+        |callbacks, index, node| (callbacks.0)(index, node),
+        |callbacks, edge| (callbacks.1)(edge),
+    )
+    .await
+}
+
+async fn scan_revision_with_state<S>(
+    graph: &Graph,
+    expected: &GraphRevisionV1,
+    tenant: &str,
+    state: &mut S,
+    mut on_node: impl FnMut(&mut S, usize, GraphNodeV1) -> Result<()>,
+    mut on_edge: impl FnMut(&mut S, PhysicalEdge) -> Result<()>,
 ) -> Result<()> {
     expected.validate(tenant)?;
     ensure!(
@@ -345,7 +364,7 @@ async fn scan_revision(
         let (index, node) = decode_node(&row, &key, expected)?;
         ensure!(index == count, GraphFailureV1::ProjectionIncomplete);
         digest.push_node(&node)?;
-        on_node(index, node)?;
+        on_node(state, index, node)?;
         count += 1;
     }
     ensure!(
@@ -365,7 +384,7 @@ async fn scan_revision(
         let edge = decode_edge(&row, &key, expected)?;
         ensure!(edge.ordinal == count, GraphFailureV1::ProjectionIncomplete);
         digest.push_edge(&edge.edge)?;
-        on_edge(edge)?;
+        on_edge(state, edge)?;
         count += 1;
     }
     let (hash, nodes, edges) = digest.finish();
@@ -614,15 +633,17 @@ pub async fn link_candidates(
     selection: &contracts::GraphLinkCandidateSelectionV1,
     tenant: &str,
 ) -> Result<contracts::GraphLinkCandidateResultV1> {
-    contracts::GraphLinkCandidateQueryV1 {
-        projection: revision.clone(),
-        selection: selection.clone(),
-    }
-    .validate(tenant)?;
-    let snapshot = read_revision(graph, revision, tenant).await?;
-    Ok(contracts::discover_link_candidates(
-        &snapshot, selection, tenant,
-    )?)
+    let mut scan = contracts::GraphLinkCandidateScanV1::new(revision, selection, tenant)?;
+    scan_revision_with_state(
+        graph,
+        revision,
+        tenant,
+        &mut scan,
+        |scan, _, node| Ok(scan.push_node(&node)?),
+        |scan, edge| Ok(scan.push_edge(&edge.edge)?),
+    )
+    .await?;
+    Ok(scan.finish()?)
 }
 
 /// Exact incoming dependency closure, with the original snapshot as evidence.
