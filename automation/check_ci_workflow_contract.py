@@ -810,7 +810,7 @@ def check() -> None:
     # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
     # on the effect shards. Authenticate its bundle before any native owner test.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 10
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 11
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in legacy_job
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in pg_runner
@@ -820,7 +820,7 @@ def check() -> None:
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
     # The browser-only test artifact is built on the existing compiler,
     # authenticated and executed only on the Chromium-provisioned shard.
-    # All nine native runtime/harness installs remain unconditional.
+    # All ten native runtime/harness installs remain unconditional.
     browser_step = "      - name: Provision exact Playwright browser for native QA observation\n"
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
