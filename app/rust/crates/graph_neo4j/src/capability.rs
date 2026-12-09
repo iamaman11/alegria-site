@@ -20,7 +20,12 @@ const REQUIRED_PROCEDURES: &[&str] = &[
     "gds.wcc.stream.estimate",
 ];
 
-const REQUIRED_FUNCTIONS: &[&str] = &["gds.graph.project", "gds.util.asNode", "gds.version"];
+const REQUIRED_FUNCTIONS: &[&str] = &[
+    "gds.graph.exists",
+    "gds.graph.project",
+    "gds.util.asNode",
+    "gds.version",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphCapabilities {

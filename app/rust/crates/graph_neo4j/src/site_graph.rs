@@ -680,10 +680,25 @@ async fn with_analytics_projection<T>(
         .await
         .map_err(|_| anyhow::Error::new(GraphFailureV1::ProjectionUnavailable))
         .and_then(|result| result);
-    let cleanup = tokio::time::timeout(
-        Duration::from_secs(15),
-        graph.run(query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name)),
-    )
+    let cleanup = tokio::time::timeout(Duration::from_secs(15), async {
+        graph
+            .run(query("CYPHER 25 CALL gds.graph.drop($name,false)").param("name", name))
+            .await?;
+        let mut rows = graph
+            .execute(
+                query("CYPHER 25 RETURN gds.graph.exists($name) AS present").param("name", name),
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .context(GraphFailureV1::ProjectionUnavailable)?;
+        ensure!(
+            !row.get::<bool>("present")? && rows.next().await?.is_none(),
+            GraphFailureV1::ProjectionUnavailable
+        );
+        Ok::<(), anyhow::Error>(())
+    })
     .await;
     finish_analytics_projection(result, matches!(cleanup, Ok(Ok(()))), name)
 }

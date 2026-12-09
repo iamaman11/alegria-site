@@ -297,3 +297,16 @@ result remains a structural recommendation, not a proof of absent links;
 link_absence_verified is false. No edit, approval, embedding, or new
 storage is performed. Full-site coverage and physical owner acceptance
 remain open.
+
+### Verified GDS cleanup
+
+The adapter now checks the exact locally generated projection name through
+the native Cypher 25 `gds.graph.exists` function after dropping it. Both
+steps share the existing cleanup deadline. Successful analytics require
+confirmed absence; if analysis failed, its original typed failure is retained
+and unconfirmed cleanup is logged separately. The physical graph fixture
+keeps an unrelated projection alive and verifies no adapter-created
+temporary projections remain after the analytics tests. This is a
+normal/handled-failure lifecycle check, not proof of recovery after worker
+death or a late server-side projection creation. No blanket prefix-based
+deletion is allowed in a shared catalog. [Native graph existence check](https://neo4j.com/docs/graph-data-science/current/management-ops/graph-exists/).

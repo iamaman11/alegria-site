@@ -146,13 +146,40 @@ async fn graph_capability_probe_binds_context_key() {
         }
     }
     assert!(found, "shared neighbor must have Jaccard similarity one");
+    eprintln!("CI_GRAPH_STAGE4_PROVIDER=PASS neo4j_2026_10_2 gds_2026_10_2 cypher25_acyclic scoped_projection pagerank wcc node_similarity");
+    // Keep an unrelated native projection alive through all adapter tests.
+    Box::pin(verify_site_revision(&graph)).await;
+    Box::pin(verify_large_neighborhood(&graph)).await;
+    let mut catalog = graph
+        .execute(query(
+            "CYPHER 25 CALL gds.graph.list() YIELD graphName \
+             WHERE graphName STARTS WITH 'alegria-gds-' RETURN count(*) AS remaining",
+        ))
+        .await
+        .unwrap();
+    let remaining = catalog.next().await.unwrap().unwrap();
+    assert_eq!(remaining.get::<i64>("remaining").unwrap(), 0);
+    assert!(catalog.next().await.unwrap().is_none());
+    let mut preserved = graph
+        .execute(
+            query("CYPHER 25 RETURN gds.graph.exists($name) AS present")
+                .param("name", "stage4-known-graph"),
+        )
+        .await
+        .unwrap();
+    assert!(preserved
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<bool>("present")
+        .unwrap());
+    assert!(preserved.next().await.unwrap().is_none());
     graph
         .run(query("CYPHER 25 CALL gds.graph.drop($name)").param("name", "stage4-known-graph"))
         .await
         .unwrap();
-    eprintln!("CI_GRAPH_STAGE4_PROVIDER=PASS neo4j_2026_10_2 gds_2026_10_2 cypher25_acyclic scoped_projection pagerank wcc node_similarity");
-    Box::pin(verify_site_revision(&graph)).await;
-    Box::pin(verify_large_neighborhood(&graph)).await;
+    eprintln!("CI_SITE_GRAPH_CLEANUP=PASS no_temporary_projections unrelated_projection_preserved");
 }
 
 async fn verify_site_revision(graph: &graph_neo4j::Graph) {
