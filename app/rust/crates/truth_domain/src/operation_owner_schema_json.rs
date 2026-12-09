@@ -37,8 +37,8 @@ use crate::vector_rerank::{RerankDocuments, RerankFailureV1, RerankRequestV1, Re
 use crate::vector_similarity::SimilarityPolicyV1;
 use crate::vector_sources::{
     DiscoverSourceVectors, IndexSourceVectors, SearchSourceText, SearchSourceVectors,
-    SourceDiscoveryV1, SourceSearchCandidatesV1,
-    SourceTextSearchV1, SourceVectorIndexReceiptV1, SourceVectorSearchPolicyV1,
+    SourceDiscoveryV1, SourceSearchCandidatesV1, SourceTextSearchV1, SourceVectorIndexReceiptV1,
+    SourceVectorSearchPolicyV1,
 };
 use crate::verified_support_contract::KnowledgeFailureV1;
 
@@ -565,8 +565,7 @@ pub fn validate_source_text_search(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
-pub fn source_discovery_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-{
+pub fn source_discovery_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     let contract = DiscoverSourceVectors::contract();
     let input = PortId::from("input");
     let output = PortId::from("output");

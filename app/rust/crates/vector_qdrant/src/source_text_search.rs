@@ -254,7 +254,9 @@ pub async fn discover_source_grouped(
     let result = client
         .query_groups(
             QueryPointGroupsBuilder::new(collection, "item_key")
-                .query(Query::new_discover(DiscoverInputBuilder::new(target, context)))
+                .query(Query::new_discover(DiscoverInputBuilder::new(
+                    target, context,
+                )))
                 .limit(limit)
                 .group_size(1u64)
                 .filter(filter)

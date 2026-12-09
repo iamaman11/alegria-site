@@ -573,12 +573,15 @@ impl AlegriaOwnerValidateV1Workflow {
                 },
             )
         } else if source_search::is_discovery(&request.operation) {
-            truth_domain::operation_owner_schema_json::validate_source_discovery(&request)
-                .map_err(|error| {
+            truth_domain::operation_owner_schema_json::validate_source_discovery(&request).map_err(
+                |error| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.source_discovery.invalid: {error}")),
+                        std::io::Error::other(format!(
+                            "knowledge.source_discovery.invalid: {error}"
+                        )),
                     ))
-                })
+                },
+            )
         } else if source_search::is_text_search(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_text_search(&request)
                 .map_err(|error| {

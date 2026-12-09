@@ -6,8 +6,7 @@ use knowledge_vector_core::source_retrieval::{
 use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
     decode_embedding_reference, decode_source_discovery, decode_source_search_policy,
-    decode_source_text_search,
-    encode_source_search_matches,
+    decode_source_text_search, encode_source_search_matches,
 };
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_sources::{
