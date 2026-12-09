@@ -121,7 +121,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.authorize_source_discovery_v1(UUID,TEXT,BYTEA,BYTEA,TEXT) FROM PUBLIC;
--- Analyze exact selected confirmed source-prepared references, not an
+-- Analyze exact selected confirmed document or peer references, not an
 -- unbounded or silently sampled corpus. No paid reservation.
 CREATE FUNCTION pipeline.authorize_source_matrix_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
@@ -142,7 +142,7 @@ BEGIN
     v_context:='topic|'||(v_first#>>'{scope,site_key}')||'|'||(v_first#>>'{scope,topic_key}');
     IF v_first#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
-       OR v_first#>>'{profile,mode}' IS DISTINCT FROM 'document'
+       OR coalesce(v_first#>>'{profile,mode}','') NOT IN ('document','peer')
     THEN RAISE EXCEPTION 'Source matrix scope denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
@@ -156,7 +156,7 @@ BEGIN
         v_count:=v_count+jsonb_array_length(v_reference->'items');
         IF v_count>32 THEN RAISE EXCEPTION 'Source matrix item bound exceeded' USING ERRCODE='AV001'; END IF;
         PERFORM pipeline.require_knowledge_embedding_reference_v1(
-            convert_to(v_reference::text,'UTF8'),v_context,TRUE);
+            convert_to(v_reference::text,'UTF8'),v_context,v_first#>>'{profile,mode}'='document');
     END LOOP;
     IF v_count<2 THEN RAISE EXCEPTION 'Source matrix requires two sections' USING ERRCODE='AV001'; END IF;
 END;

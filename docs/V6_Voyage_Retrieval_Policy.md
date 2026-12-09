@@ -172,9 +172,18 @@ catalog eligibility for the selected sections.
 The provider-free peer-analysis core compares cosine similarity within one
 validated embedding profile, returns exact item identities and qualifying
 pairs, and groups by deterministic complete-link membership. It includes
-singletons and does not infer duplication or Truth. V1 uses the existing
-embedding batch bound; larger corpus analysis and native owner routing still
-require implementation and acceptance.
+singletons and does not infer duplication or Truth. The pure operation
+still accepts one bounded embedding set. The existing native matrix owner
+also accepts explicitly selected confirmed peer receipts from multiple
+embedding batches (2–32 logical items), using the same scope, model,
+dimension and mode. It preserves distinct query keys, compares all pairs
+including cross-batch pairs, reads exact vector receipts and uses native
+Qdrant Search Matrix over distinct physical points. Reused vectors are
+expanded to their logical items without additional inference. Peer items
+do not need source-index activation or fabricated source references.
+These groups are advisory and bounded; durable demand-observation binding,
+versioned business groups and coverage across larger corpus partitions
+still require implementation and acceptance.
 
 These are acceptance requirements, not evidence that the operations or live
 provider calls have already been accepted.

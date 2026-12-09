@@ -138,7 +138,7 @@ pub fn analyze_peer_similarity(
     })
 }
 
-/// Maximum explicitly selected source sections per complete matrix. This
+/// Maximum explicitly selected logical items per complete matrix. This
 /// is an execution bound, not a limit on the corpus or site.
 pub const MAX_SOURCE_MATRIX_ITEMS: usize = 32;
 
@@ -150,32 +150,56 @@ pub struct SourceMatrixRequestV1 {
 }
 
 impl SourceMatrixRequestV1 {
-    /// Canonical source identities in the input order. Logical aliases and
-    /// duplicate physical addresses are rejected rather than sampled twice.
+    /// Logical identities in input order. Document mode uses canonical
+    /// section keys; peer mode retains caller-assigned distinct item keys.
+    /// Peer items can share a confirmed physical vector after exact reuse.
     pub fn identities(&self, tenant: &str) -> Result<Vec<EmbeddingIdentityV1>, EmbeddingFailureV1> {
         use EmbeddingFailureV1 as Failure;
         let first = self.references.first().ok_or(Failure::InvalidCorpus)?;
         if self.references.len() > MAX_SOURCE_MATRIX_ITEMS || self.policy.threshold_bps > 10_000 {
             return Err(Failure::InvalidCorpus);
         }
+        let document = match first.profile.mode {
+            EmbeddingModeV1::Document => true,
+            EmbeddingModeV1::Peer => false,
+            EmbeddingModeV1::Query => return Err(Failure::InvalidProfile),
+        };
         let mut identities = Vec::new();
         let mut sections = BTreeSet::new();
         let mut addresses = BTreeSet::new();
+        let mut keys = BTreeSet::new();
         for reference in &self.references {
-            reference.validate_source(tenant)?;
             if reference.scope != first.scope || reference.profile != first.profile {
                 return Err(Failure::InvalidProfile);
             }
+            if document {
+                reference.validate_source(tenant)?;
+            } else {
+                reference.validate(tenant)?;
+            }
             for (identity, address) in reference.items.iter().zip(&reference.points) {
-                let source = identity.source.as_ref().ok_or(Failure::InvalidCorpus)?;
-                if !sections.insert((&source.source_key, &source.snapshot_ref, &source.section_id))
-                    || !addresses.insert((&address.origin, address.ordinal))
-                {
+                let mut identity = identity.clone();
+                if document {
+                    let source = identity.source.as_ref().ok_or(Failure::InvalidCorpus)?;
+                    if !sections.insert((
+                        source.source_key.clone(),
+                        source.snapshot_ref.clone(),
+                        source.section_id.clone(),
+                    )) || !addresses.insert((&address.origin, address.ordinal))
+                    {
+                        return Err(Failure::InvalidCorpus);
+                    }
+                    identity.key = source_point_id(&reference.scope, reference.profile, &identity)?;
+                } else if identity.source.is_some() {
                     return Err(Failure::InvalidCorpus);
                 }
-                let mut identity = identity.clone();
-                identity.key = source_point_id(&reference.scope, reference.profile, &identity)?;
+                if !keys.insert(identity.key.clone()) {
+                    return Err(Failure::InvalidCorpus);
+                }
                 identities.push(identity);
+                if identities.len() > MAX_SOURCE_MATRIX_ITEMS {
+                    return Err(Failure::InvalidCorpus);
+                }
             }
         }
         if !(2..=MAX_SOURCE_MATRIX_ITEMS).contains(&identities.len()) {
@@ -197,8 +221,9 @@ pub struct SourceMatrixPairV1 {
     /// Dot product of confirmed unit vectors, not a probability.
     pub cosine: f64,
     pub exact_text_match: bool,
-    /// Same origin (e.g. two revisions) is distinct from overlap between
-    /// different documents. Neither implies SEO cannibalization.
+    /// True only when both document items have the same source key.
+    /// Peer items have no source. Neither overlap nor exact text equality
+    /// implies SEO cannibalization.
     pub same_source: bool,
 }
 
@@ -295,13 +320,8 @@ impl SourceMatrixRequestV1 {
                     same_source: left
                         .source
                         .as_ref()
-                        .ok_or(Failure::ReceiptInvalid)?
-                        .source_key
-                        == right
-                            .source
-                            .as_ref()
-                            .ok_or(Failure::ReceiptInvalid)?
-                            .source_key,
+                        .zip(right.source.as_ref())
+                        .is_some_and(|(a, b)| a.source_key == b.source_key),
                 });
             }
         }
@@ -433,6 +453,41 @@ mod tests {
         let mut asymmetric = scores;
         asymmetric[0][1] = 0.9;
         assert!(request.report(&asymmetric, "tenant").is_err());
+    }
+
+    #[test]
+    fn peer_matrix_compares_across_receipts_and_preserves_distinct_keys() {
+        let mut first = set();
+        let second_items = first.items.split_off(2);
+        let mut second = first.clone();
+        second.items = second_items;
+        let a = EmbeddingReferenceV1::from_result(b"first", &first, &"a".repeat(64), "tenant")
+            .unwrap();
+        let b = EmbeddingReferenceV1::from_result(b"second", &second, &"b".repeat(64), "tenant")
+            .unwrap();
+        let request = SourceMatrixRequestV1 {
+            references: vec![a, b],
+            policy: SimilarityPolicyV1 {
+                threshold_bps: 7000,
+            },
+        };
+        let scores = vec![
+            vec![1.0, 0.8, 0.0, -1.0],
+            vec![0.8, 1.0, 0.8, -0.8],
+            vec![0.0, 0.8, 1.0, 0.0],
+            vec![-1.0, -0.8, 0.0, 1.0],
+        ];
+        let report = request.report(&scores, "tenant").unwrap();
+        assert_eq!(report.compared_pairs, 6);
+        assert!(report.pairs.iter().all(|pair| !pair.same_source));
+        assert_eq!(report.groups[0], vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(report.groups.len(), 3);
+        let mut invalid = request.clone();
+        invalid.references[1].items[0].key = "a".into();
+        assert!(invalid.validate("tenant").is_err());
+        invalid = request;
+        invalid.references[1].profile.mode = EmbeddingModeV1::Query;
+        assert!(invalid.validate("tenant").is_err());
     }
 
     #[test]

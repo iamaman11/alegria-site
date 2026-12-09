@@ -544,8 +544,8 @@ pub async fn discover_source_vectors(
     Ok(result)
 }
 
-/// Analyze all pairs among explicit confirmed source references. Native
-/// Search Matrix runs over their exact point IDs, never an arbitrary sample.
+/// Analyze all pairs among explicit confirmed document or peer references.
+/// Native Search Matrix runs over exact point IDs, never an arbitrary sample.
 /// Readback authenticates the coordinates and the matrix must agree with
 /// their dot products within floating-point tolerance.
 pub async fn analyze_source_matrix(
@@ -556,37 +556,61 @@ pub async fn analyze_source_matrix(
     request.validate(tenant)?;
     let first = &request.references[0];
     let collection = truth_domain::vector_sources::source_vector_collection(first.profile);
+    let document = first.profile.mode == EmbeddingModeV1::Document;
     let mut ids = Vec::new();
     let mut vectors = Vec::new();
+    let mut positions = BTreeMap::new();
+    let mut logical_positions = Vec::new();
     for reference in &request.references {
         let set = read_embedding_reference(client, reference, tenant).await?;
         let expected = reference_descriptors(reference, tenant)?;
-        let indexed = vector_qdrant::read_source_indexable_dense_vectors(
-            client,
-            &collection,
-            &expected,
-            true,
-        )
-        .await?;
-        for (((id, _), item), vector) in expected.into_iter().zip(set.items).zip(indexed) {
-            ensure!(vector == item.vector, "source matrix vector changed");
-            ids.push(id);
-            vectors.push(vector);
+        if document {
+            let indexed = vector_qdrant::read_source_indexable_dense_vectors(
+                client,
+                &collection,
+                &expected,
+                true,
+            )
+            .await?;
+            ensure!(
+                indexed.iter().zip(&set.items).all(|(a, b)| a == &b.vector),
+                "source matrix vector changed"
+            );
+        }
+        for ((id, _), item) in expected.into_iter().zip(set.items) {
+            let position = if let Some(&position) = positions.get(&id) {
+                ensure!(
+                    vectors[position] == item.vector,
+                    "reused matrix vector changed"
+                );
+                position
+            } else {
+                let position = ids.len();
+                positions.insert(id.clone(), position);
+                ids.push(id);
+                vectors.push(item.vector);
+                position
+            };
+            logical_positions.push(position);
         }
     }
+    let mut scope = partition(&first.scope, first.profile);
+    if !document {
+        scope.remove("source_indexed");
+        scope.insert("mode".into(), "peer".into());
+    }
     let filter = Filter::must(
-        partition(&first.scope, first.profile)
+        scope
             .into_iter()
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
-    let matrix = vector_qdrant::source_text_search::complete_source_matrix(
-        client,
-        &collection,
-        &ids,
-        filter,
-    )
-    .await?;
+    let matrix = if ids.len() == 1 {
+        vec![vec![1.0]]
+    } else {
+        vector_qdrant::source_text_search::complete_source_matrix(client, &collection, &ids, filter)
+            .await?
+    };
     for (i, left) in vectors.iter().enumerate() {
         for (j, right) in vectors.iter().enumerate().skip(i + 1) {
             let dot: f64 = left
@@ -600,7 +624,11 @@ pub async fn analyze_source_matrix(
             );
         }
     }
-    Ok(request.report(&matrix, tenant)?)
+    let logical_matrix: Vec<Vec<f64>> = logical_positions
+        .iter()
+        .map(|&i| logical_positions.iter().map(|&j| matrix[i][j]).collect())
+        .collect();
+    Ok(request.report(&logical_matrix, tenant)?)
 }
 
 fn collect_source_hits(

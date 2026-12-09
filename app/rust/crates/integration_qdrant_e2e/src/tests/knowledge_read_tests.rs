@@ -802,6 +802,53 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     vector_qdrant::delete_point_ids(&client,&collection,other_index.point_ids).await.unwrap();
     assert!(knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&matrix_request,"tenant").await.is_err());
     eprintln!("CI_SOURCE_MATRIX_QDRANT=PASS full_pair_coverage exact_vector_check complete_link duplicates_denied foreign_scope tamper missing");
+
+    // More logical peer items than one Voyage request, from independently
+    // stored batches. No source publication or paid provider required.
+    let mut peer_refs=Vec::new();
+    for batch in 0..2 {
+        let mut peer=request.clone();
+        peer.profile.mode=EmbeddingModeV1::Peer;
+        peer.corpus=EmbeddingCorpusV1::Text {items:(0..9).map(|i|EmbeddingTextV1 {
+            key:format!("query-{batch}-{i}"),text:format!("furniture query {batch} {i}"),source:None,
+        }).collect()};
+        let identities=peer.identities("tenant").unwrap();
+        let peer_set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
+            items:identities.into_iter().enumerate().map(|(i,identity)| {
+                let mut vector=vec![0.0;256];vector[i%2]=1.0;EmbeddedItemV1 {identity,vector}
+            }).collect()};
+        let origin=if batch==0 {"1".repeat(64)} else {"2".repeat(64)};
+        let bytes=serde_json::to_vec(&peer).unwrap();
+        let receipt=EmbeddingReferenceV1::from_result(&bytes,&peer_set,&origin,"tenant").unwrap();
+        persist_embedding_result(&client,&peer,&peer_set,&origin,"tenant").await.unwrap();
+        peer_refs.push(receipt);
+    }
+    let peer_matrix=SourceMatrixRequestV1 {references:peer_refs.clone(),policy:SimilarityPolicyV1 {threshold_bps:9000}};
+    let peer_report=knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&peer_matrix,"tenant").await.unwrap();
+    assert_eq!(peer_report.identities.len(),18);
+    assert_eq!(peer_report.compared_pairs,153);
+    assert_eq!(peer_report.groups.len(),2);
+    assert_eq!(peer_report.groups[0].len(),10);
+    assert_eq!(peer_report.groups[1].len(),8);
+    assert!(peer_report.pairs.iter().all(|p|!p.same_source));
+    assert!(peer_report.pairs.iter().any(|p|p.left=="query-0-0" && p.right=="query-1-0" && p.cosine==1.0));
+    // The same physical vector may be reused under a different logical key.
+    let mut reused=read_embedding_reference(&client,&peer_refs[0],"tenant").await.unwrap();
+    reused.items[0].identity.key="renamed-query".into();
+    reused.items.truncate(1);
+    let reused_ref=EmbeddingReferenceV1::from_addressed_result(b"renamed",&reused,&"3".repeat(64),
+        vec![peer_refs[0].points[0].clone()],"tenant").unwrap();
+    let mut reused_request=peer_matrix.clone();reused_request.references.push(reused_ref);
+    let reused_report=knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&reused_request,"tenant").await.unwrap();
+    assert_eq!(reused_report.compared_pairs,171);
+    assert!(reused_report.pairs.iter().any(|p|p.left=="query-0-0" && p.right=="renamed-query" && p.exact_text_match && p.cosine==1.0));
+    let mut mixed=peer_matrix.clone();mixed.references.push(reference.clone());
+    assert!(mixed.validate("tenant").is_err());
+    let mut duplicate=peer_matrix.clone();duplicate.references.push(peer_refs[0].clone());
+    assert!(duplicate.validate("tenant").is_err());
+    let mut changed=peer_matrix.clone();changed.references[0].result_sha256="b".repeat(64);
+    assert!(knowledge_vector_core::source_retrieval::analyze_source_matrix(&client,&changed,"tenant").await.is_err());
+    eprintln!("CI_PEER_MATRIX_QDRANT=PASS cross_batch 18_items 153_pairs exact_reuse 19_items 171_pairs");
     assert!(knowledge_vector_core::source_retrieval::discover_source_vectors(&client,&discovery,"tenant").await.is_err());
     eprintln!("CI_SOURCE_DISCOVERY_REFERENCE=PASS confirmed_readback example_exclusion invalid_pair foreign_scope tamper missing");
     let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);
