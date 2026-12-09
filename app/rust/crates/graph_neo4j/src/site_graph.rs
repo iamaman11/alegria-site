@@ -620,7 +620,9 @@ pub async fn link_candidates(
         GraphFailureV1::InvalidQuery
     );
     let snapshot = read_revision(graph, revision, tenant).await?;
-    Ok(contracts::discover_link_candidates(&snapshot, selection, tenant)?)
+    Ok(contracts::discover_link_candidates(
+        &snapshot, selection, tenant,
+    )?)
 }
 
 /// Exact incoming dependency closure, with the original snapshot as evidence.

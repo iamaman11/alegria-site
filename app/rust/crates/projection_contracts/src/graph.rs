@@ -967,7 +967,8 @@ mod tests {
         };
         let expected_target = target.id.clone();
         let expected_topic = topic.id.clone();
-        full.nodes.extend([source, target, linked, uncertain, topic]);
+        full.nodes
+            .extend([source, target, linked, uncertain, topic]);
         full.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         full.edges.sort();
         full.projection.node_count = full.nodes.len() as u64;
@@ -1608,7 +1609,10 @@ pub fn discover_link_candidates(
     }
     let ids: BTreeSet<_> = snapshot.nodes.iter().map(|node| &node.id).collect();
     if !ids.contains(&selection.source)
-        || selection.eligible_targets.iter().any(|id| !ids.contains(id))
+        || selection
+            .eligible_targets
+            .iter()
+            .any(|id| !ids.contains(id))
     {
         return Err(GraphFailureV1::InvalidQuery);
     }
@@ -1644,8 +1648,10 @@ pub fn discover_link_candidates(
                 continue;
             }
             if let Some(other) = neighbors.get(target) {
-                let shared_neighbors: Vec<_> =
-                    source.intersection(other).map(|id| (**id).clone()).collect();
+                let shared_neighbors: Vec<_> = source
+                    .intersection(other)
+                    .map(|id| (**id).clone())
+                    .collect();
                 if !shared_neighbors.is_empty() {
                     candidates.push(GraphLinkCandidateV1 {
                         target: target.clone(),

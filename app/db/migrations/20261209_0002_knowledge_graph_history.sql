@@ -291,34 +291,34 @@ REVOKE ALL ON FUNCTION pipeline.authorize_graph_pagerank_v1(UUID,TEXT,BYTEA,TEXT
 CREATE FUNCTION pipeline.authorize_graph_communities_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 BEGIN
     PERFORM pipeline.authorize_graph_selected_revision_v1(
         p_run,p_parent_run,p_parent,p_instance,p_revision,p_selection,'graph.communities.analyze');
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.authorize_graph_communities_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.authorize_graph_similarity_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 BEGIN
     PERFORM pipeline.authorize_graph_selected_revision_v1(
         p_run,p_parent_run,p_parent,p_instance,p_revision,p_selection,'graph.similarity.analyze');
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.authorize_graph_similarity_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.authorize_graph_impact_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_instance TEXT,p_revision BYTEA,p_selection BYTEA)
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER
-SET search_path=pg_catalog SET row_security=off AS $
+SET search_path=pg_catalog SET row_security=off AS $$
 BEGIN
     PERFORM pipeline.authorize_graph_selected_revision_v1(
         p_run,p_parent_run,p_parent,p_instance,p_revision,p_selection,'graph.impact.analyze');
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.authorize_graph_impact_v1(UUID,TEXT,BYTEA,TEXT,BYTEA,BYTEA) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.authorize_graph_materialize_v1(
