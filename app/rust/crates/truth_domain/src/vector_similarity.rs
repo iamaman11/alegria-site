@@ -307,7 +307,7 @@ impl SourceMatrixReadV1 {
 pub enum SourceMatrixReadResultV1 {
     NotFound,
     Found {
-        report: SourceMatrixReportV1,
+        report: Box<SourceMatrixReportV1>,
         computation_run_id: uuid::Uuid,
         dispatch_key: String,
     },

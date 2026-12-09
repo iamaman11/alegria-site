@@ -138,6 +138,7 @@ BEGIN
     IF v_req#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
        OR coalesce(v_context,'') COLLATE "C" !~ '^topic[|][a-z0-9][a-z0-9_-]{0,63}[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(v_revision,'') !~ '^[0-9a-f]{64}$'
+       OR has_any_column_privilege(session_user,'pipeline.source_matrix_receipts_v1','SELECT')
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership WHERE context_key=v_context AND tenant_id=v_tenant)
     THEN RAISE EXCEPTION 'Source matrix revision scope denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(

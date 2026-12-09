@@ -47,6 +47,7 @@ use truth_domain::source_policy::{
 };
 use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
 use truth_domain::vector_rerank::{PrepareSourceRerankV1, RerankRequestV1};
+use truth_domain::vector_similarity::{SourceMatrixReadResultV1, SourceMatrixReadV1};
 use truth_domain::vector_sources::{
     PrepareSourceEmbeddingsV1, ReviewedSourceSearchV1, SourceSearchCandidatesV1,
 };
@@ -1692,6 +1693,51 @@ pub async fn read_source_fragment_decision(
     }
     Ok(SourceFragmentDecisionReadResultV1::Found {
         record: state.record,
+    })
+}
+
+/// Read the immutable computation receipt without opening a connection to
+/// Qdrant or invoking a provider. Verify the exact original request as well.
+pub async fn read_source_matrix(
+    pool: &PgPool,
+    request: &SourceMatrixReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SourceMatrixReadResultV1, Failure> {
+    use truth_domain::operation_owner_schema_json::{
+        decode_source_matrix, decode_source_matrix_report,
+    };
+    request.validate(run.tenant_id)?;
+    let saved: Option<(Vec<u8>, Vec<u8>, Uuid, String)> =
+        sqlx::query_as("SELECT * FROM pipeline.read_source_matrix_revision_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_error)?;
+    let Some((original, bytes, computation_run_id, dispatch_key)) = saved else {
+        return Ok(SourceMatrixReadResultV1::NotFound);
+    };
+    let original =
+        decode_source_matrix(&original, run.tenant_id).map_err(|_| Failure::ReceiptInvalid)?;
+    let report = decode_source_matrix_report(&bytes, &original, run.tenant_id)
+        .map_err(|_| Failure::ReceiptInvalid)?;
+    if report.scope != request.scope
+        || report.analysis_revision != request.analysis_revision
+        || computation_run_id.is_nil()
+        || dispatch_key.len() != 64
+        || !dispatch_key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(SourceMatrixReadResultV1::Found {
+        report: Box::new(report),
+        computation_run_id,
+        dispatch_key,
     })
 }
 

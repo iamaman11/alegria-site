@@ -187,7 +187,14 @@ retains its confirmed result origin, request/result digest, result ordinal
 and physical point address. A group is addressable by analysis revision and
 ordinal; a structural verifier reconstructs all pairs and groups against
 the exact input, rejecting duplicate or missing pairs, altered identities
-and lineage. This does not replace trusted owner History or prove storage.
+and lineage. The native matrix owner saves the exact typed request and
+report bytes under its already History-attested dispatch in PostgreSQL.
+Retry reads only the receipt of that exact execution; a changed receipt
+is refused. An independent `knowledge.semantic_analysis.read` selects
+one exact analysis revision in its authenticated scope, verifies the
+original request and report and returns the computation locator. It needs
+neither Qdrant nor Voyage. This is a computed result, not an editorial
+decision or a new current-version pointer.
 These groups are advisory and bounded. The existing MCP demand-page reader
 can also prepare a peer batch from the exact verified archived rows:
 select the target site/topic, explicit general-text model and dimension,
@@ -197,7 +204,7 @@ row; duplicate phrases in distinct observations retain their own keys.
 The returned request and member offsets are accompanied by the verified
 page, not an inference receipt or authority to Start. An empty page returns
 no request. Durable demand-observation binding at the execution owner,
-versioned business groups and coverage across larger corpus partitions
+predecessor relationships for business groups and coverage across larger corpus partitions
 still require implementation and acceptance.
 
 These are acceptance requirements, not evidence that the operations or live

@@ -131,6 +131,7 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)`
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,
@@ -309,6 +310,8 @@ present legacy candidate-search functions:
 - `pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.authorize_source_discovery_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.authorize_source_matrix_v1(uuid,text,bytea,bytea,text)`
+- `pipeline.load_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text)`
+- `pipeline.record_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)`
 - `pipeline.authorize_source_vector_index_v1(uuid,text,bytea,text,text,bytea)`
 - `pipeline.authorize_embedding_read_v1(uuid,text,bytea,text,text,bytea)`
 
