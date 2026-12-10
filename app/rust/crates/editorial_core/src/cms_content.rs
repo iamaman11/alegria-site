@@ -473,6 +473,128 @@ impl PageContentV1 {
     }
 }
 
+/// Business selector returned by site inventory. Tenant ownership is checked
+/// again by the installed PG owner; the caller cannot select its own principal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentPageV1 {
+    pub tenant_id: String,
+    pub site_key: String,
+    pub page_key: String,
+}
+
+impl CmsContentPageV1 {
+    pub fn valid_for(&self, tenant: &str) -> bool {
+        self.tenant_id == tenant
+            && key(tenant)
+            && (1..=64).contains(&self.site_key.len())
+            && self.site_key.as_bytes()[0].is_ascii_alphanumeric()
+            && self.site_key.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+            })
+            && key(&self.page_key)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentCommitV1 {
+    pub page: CmsContentPageV1,
+    /// None is allowed only for a first authored revision of an empty page.
+    pub expected_revision_id: Option<String>,
+    pub reason: String,
+    pub content: PageContentV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CmsContentFailureV1 {
+    AdmissionDenied,
+    InvalidInput,
+    Structure { issue: ContentValidationIssueV1 },
+    RevisionConflict,
+    ReceiptInvalid,
+    PersistenceUnavailable,
+    OutcomeUnknown,
+}
+
+impl fmt::Display for CmsContentFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CMS content: {self:?}")
+    }
+}
+
+impl std::error::Error for CmsContentFailureV1 {}
+
+fn valid_reason(reason: &str) -> bool {
+    (1..=2048).contains(&reason.len())
+        && !reason.trim().is_empty()
+        && !reason.chars().any(char::is_control)
+}
+
+impl CmsContentCommitV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if self
+            .expected_revision_id
+            .as_ref()
+            .is_some_and(|id| !key(id))
+            || !valid_reason(&self.reason)
+        {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        self.content
+            .validate_structure()
+            .map_err(|issue| CmsContentFailureV1::Structure { issue })
+    }
+}
+
+/// Exact persistence receipt, not proof of content quality or public delivery.
+/// The hash pins the original input bytes, not a separately editable body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReceiptV1 {
+    pub page: CmsContentPageV1,
+    pub revision_id: String,
+    pub number: u64,
+    pub base_revision_id: Option<String>,
+    pub principal: String,
+    pub reason: String,
+    pub content: PageContentV1,
+    pub dispatch_key: String,
+    pub input_sha256: String,
+}
+
+impl CmsContentReceiptV1 {
+    pub fn validate_for(
+        &self,
+        request: &CmsContentCommitV1,
+        dispatch: &str,
+        input_sha256: &str,
+    ) -> Result<(), CmsContentFailureV1> {
+        if self.page != request.page
+            || self.base_revision_id != request.expected_revision_id
+            || self.content != request.content
+            || self.reason != request.reason
+            || !key(&self.revision_id)
+            || self.base_revision_id.as_ref() == Some(&self.revision_id)
+            || self.number == 0
+            || (self.number == 1) != self.base_revision_id.is_none()
+            || !(1..=256).contains(&self.principal.len())
+            || self.principal.chars().any(char::is_control)
+            || !digest(dispatch)
+            || self.dispatch_key != dispatch
+            || !digest(input_sha256)
+            || self.input_sha256 != input_sha256
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +613,44 @@ mod tests {
             meta_description: None,
             blocks,
         }
+    }
+
+    #[test]
+    fn commit_receipt_pins_content_base_dispatch_and_exact_input() {
+        let request = CmsContentCommitV1 {
+            page: CmsContentPageV1 {
+                tenant_id: "tenant".into(),
+                site_key: "furniture".into(),
+                page_key: "contact".into(),
+            },
+            expected_revision_id: None,
+            reason: "Create contact page".into(),
+            content: document(Vec::new()),
+        };
+        assert!(request.validate("tenant").is_ok());
+        assert_eq!(
+            request.validate("another"),
+            Err(CmsContentFailureV1::AdmissionDenied)
+        );
+        let mut receipt = CmsContentReceiptV1 {
+            page: request.page.clone(),
+            revision_id: "revision-1".into(),
+            number: 1,
+            base_revision_id: None,
+            principal: "installed-author".into(),
+            reason: request.reason.clone(),
+            content: request.content.clone(),
+            dispatch_key: "a".repeat(64),
+            input_sha256: "b".repeat(64),
+        };
+        assert!(receipt
+            .validate_for(&request, &"a".repeat(64), &"b".repeat(64))
+            .is_ok());
+        receipt.content.title = "Changed".into();
+        assert_eq!(
+            receipt.validate_for(&request, &"a".repeat(64), &"b".repeat(64)),
+            Err(CmsContentFailureV1::ReceiptInvalid)
+        );
     }
 
     #[test]
