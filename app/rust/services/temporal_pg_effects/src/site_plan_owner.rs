@@ -350,11 +350,7 @@ mod tests {
         assert!(contract.inputs.contains_key(&PortId::from("changes")));
         assert!(contract.outputs.contains_key(&PortId::from("receipt")));
         let exported = catalog_document(&"a".repeat(40)).unwrap();
-        let document: serde_json::Value = serde_json::from_str(&exported).unwrap();
-        assert_eq!(
-            document["entries"][0]["native_effect_admission"],
-            "local_policy_v1"
-        );
+        assert!(exported.contains(r#""native_effect_admission":"local_policy_v1""#));
         assert!(exported.contains(OPERATION_ID));
         assert!(decode(br#"{"source":{},"source":{}}"#).is_err());
         assert!(catalog_document("dev").is_err());

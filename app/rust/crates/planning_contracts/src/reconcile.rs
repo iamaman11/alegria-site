@@ -406,17 +406,18 @@ impl OwnerPureOperation for ReconcileSite {
         let retired_page_keys = prior
             .iter()
             .filter(|(key, page)| {
-                !desired.is_empty()
-                    && !desired.contains_key(*key)
-                    && matches!(
-                        page.lifecycle_state.as_str(),
-                        "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
-                    )
-                    && (planning_domain::identity::is_opaque_topic_identifier(&page.canonical_slug)
-                        || page
+                matches!(
+                    page.lifecycle_state.as_str(),
+                    "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
+                ) && (desired.get(*key).is_some_and(|next| next.lifecycle_state == "deprecated")
+                    || (!desired.is_empty()
+                        && !desired.contains_key(*key)
+                        && (planning_domain::identity::is_opaque_topic_identifier(
+                            &page.canonical_slug,
+                        ) || page
                             .canonical_url_path
                             .split('/')
-                            .any(planning_domain::identity::is_opaque_topic_identifier))
+                            .any(planning_domain::identity::is_opaque_topic_identifier))))
             })
             .map(|(key, _)| (*key).to_owned())
             .collect();

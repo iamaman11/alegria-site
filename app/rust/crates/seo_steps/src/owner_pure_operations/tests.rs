@@ -81,7 +81,13 @@ fn pure_operations_have_real_strict_owner_dto_schema_bounds() {
     assert!(check.effects.is_empty());
     assert_eq!(check.inputs.len(), 2);
     assert_eq!(check.outputs.len(), 1);
-    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 20);
+    let author = crate::site_plan_author::AuthorSitePlan::contract();
+    assert_eq!(author.owner, OperationOwnerId::from("seo_steps"));
+    assert_eq!(author.idempotency, IdempotencyPolicy::Pure);
+    assert!(author.effects.is_empty());
+    assert_eq!(author.inputs.len(), 2);
+    assert_eq!(author.outputs, reconcile.outputs);
+    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 21);
 }
 
 #[test]

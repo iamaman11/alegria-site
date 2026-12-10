@@ -1,6 +1,7 @@
 //! Shared planning wire types for independent pure and PostgreSQL owners.
 //! No provider, database, workflow runtime, or SEO application dependency.
 //! Protobuf conversions retain the existing transport identities exactly.
+pub mod author;
 pub mod global_reconcile;
 pub mod link_wire;
 pub mod monitoring;

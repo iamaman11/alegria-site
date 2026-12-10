@@ -887,7 +887,7 @@ does not turn any of these technical methods into a required fixed site step.
 | PL-01 | SPLIT | seo_application SERP + PG owner | External SERP provider read and PG persist separated | V1+semi-auto | app/rust/crates/seo_steps/src/serp_ingest_step.rs |
 | PL-02 | KEEP | seo_steps SERP | PURE normalize; PG journal in Activity | V1+semi-auto | app/rust/crates/seo_steps/src/serp_normalize_step.rs |
 | PL-03 | KEEP | seo_steps opportunity | PURE discovery; PG persistence separately | V1+semi-auto | app/rust/crates/seo_steps/src/opportunity_build_step.rs |
-| PL-04 | KEEP | seo_domain IA + seo_steps | PURE page/blueprint planning; PG persistence separately | V1+semi-auto | app/rust/crates/seo_steps/src/ia_build_step.rs |
+| PL-04 | SPLIT | seo_domain IA + seo_steps | PURE demand-derived IA or explicit authored structural edits against a current snapshot; same reconciliation and PG persistence | V1+semi-auto | app/rust/crates/seo_steps/src/ia_build_step.rs; app/rust/crates/planning_contracts/src/author.rs |
 | PL-05 | KEEP | seo_domain link policy | PURE scoped page-link rules; PG/Neo4j projection separately | V1+semi-auto | app/rust/crates/seo_domain/src/link_recommendation.rs |
 | PL-06 | SPLIT | seo_steps reconcile policy + PG atomic owner | Global site plan and navigation, one PG transaction + Outbox | V1+semi-auto | app/rust/crates/seo_steps/src/global_site_reconcile_step.rs |
 | ED-01 | KEEP | seo_steps editorial | PURE draft assembly; input references verified Truth | V1+semi-auto | app/rust/crates/seo_steps/src/draft_assemble_step.rs |

@@ -244,9 +244,10 @@
     },
     {
       "id": "PL-04",
-      "decision": "KEEP",
+      "decision": "SPLIT",
       "operations": [
-        "planning.ia.build@1"
+        "planning.ia.build@1",
+        "planning.site_plan.author@1"
       ]
     },
     {
@@ -940,6 +941,7 @@
     "seo_steps.normalize_serp_queries@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "seo_steps.build_seo_opportunities@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "planning.ia.build@1": "app/rust/crates/seo_steps/src/owner_pure_operations/planning.rs",
+    "planning.site_plan.author@1": "app/rust/crates/planning_contracts/src/author.rs",
     "planning.links.recommend@1": "app/rust/crates/seo_steps/src/owner_pure_operations/planning.rs",
     "truth.candidate.validate@1": "app/rust/crates/truth_domain/src/operations.rs",
     "truth.triples.build@1": "app/rust/crates/truth_domain/src/operations.rs",

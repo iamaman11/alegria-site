@@ -1,0 +1,694 @@
+//! Author a structural change set against an observed planning snapshot.
+//! No demand evidence, provider calls, database access or publication.
+use std::collections::{BTreeMap, BTreeSet};
+
+use operation_protocol::{
+    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef,
+    OwnerPureOperation,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    reconcile::{validate_current_snapshot, ReconcileSite, SiteReconcileFailureV1},
+    PlannedLinkV1, PlannedPageV1, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1,
+};
+use planning_domain::identity::seo_artifact_key;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PageReferenceV1 {
+    /// Stable human-assigned key, independent of the public URL.
+    Authored { key: String },
+    /// Existing imported/researched page identity from the observed plan.
+    Existing { page_node_key: String },
+}
+
+impl PageReferenceV1 {
+    fn resolve(&self, scope: &str) -> Result<String, AuthorPlanFailureV1> {
+        match self {
+            Self::Authored { key } if business_key(key) => {
+                Ok(seo_artifact_key("authored_page_v1", &[scope, key]))
+            }
+            Self::Existing { page_node_key } if text_key(page_node_key, 128) => {
+                Ok(page_node_key.clone())
+            }
+            _ => Err(AuthorPlanFailureV1::InvalidPage),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoredPageKindV1 {
+    Home,
+    Section,
+    Article,
+    Listing,
+    Detail,
+    Landing,
+    Contact,
+    Legal,
+}
+
+impl AuthoredPageKindV1 {
+    fn page_type(self) -> &'static str {
+        match self {
+            Self::Home => "home_page",
+            Self::Section => "hub_page",
+            Self::Article => "article_page",
+            Self::Listing => "listing_page",
+            Self::Detail => "detail_page",
+            Self::Landing => "landing_page",
+            Self::Contact => "contact_page",
+            Self::Legal => "legal_page",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoredIntentV1 {
+    Informational,
+    Navigational,
+    Commercial,
+    Transactional,
+}
+
+impl AuthoredIntentV1 {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Informational => "informational",
+            Self::Navigational => "navigational",
+            Self::Commercial => "commercial",
+            Self::Transactional => "transactional",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PageEditV1 {
+    Create {
+        key: String,
+        url_path: String,
+        parent: Option<PageReferenceV1>,
+        kind: AuthoredPageKindV1,
+        intent: AuthoredIntentV1,
+        menu_group: String,
+    },
+    Move {
+        page: PageReferenceV1,
+        url_path: String,
+        parent: Option<PageReferenceV1>,
+        menu_group: String,
+    },
+    Retire {
+        page: PageReferenceV1,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LinkEditV1 {
+    Add {
+        from: PageReferenceV1,
+        to: PageReferenceV1,
+    },
+    Remove {
+        from: PageReferenceV1,
+        to: PageReferenceV1,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SitePlanEditsV1 {
+    pub pages: Vec<PageEditV1>,
+    pub links: Vec<LinkEditV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorSitePlanInputV1 {
+    pub current: SiteSnapshotV1,
+    pub edits: SitePlanEditsV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum AuthorPlanFailureV1 {
+    InvalidBudget,
+    InvalidPage,
+    InvalidPath,
+    InvalidLink,
+    DuplicateEdit,
+    UnknownPage,
+    ProtectedPage,
+    ProtectedLink,
+    EmptyPlan,
+    Reconcile { reason: SiteReconcileFailureV1 },
+}
+
+impl std::fmt::Display for AuthorPlanFailureV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "planning.site_plan.author: {self:?}")
+    }
+}
+
+impl std::error::Error for AuthorPlanFailureV1 {}
+
+fn business_key(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+fn text_key(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len())
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn slug(path: &str) -> Result<String, AuthorPlanFailureV1> {
+    if path == "/" {
+        return Ok("home".into());
+    }
+    if path.len() > 512
+        || !path.starts_with('/')
+        || path.contains("//")
+        || path.contains(['?', '#', '\\', '%'])
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
+        || path
+            .trim_matches('/')
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return Err(AuthorPlanFailureV1::InvalidPath);
+    }
+    let segment = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    if !text_key(segment, 128)
+        || planning_domain::identity::is_opaque_topic_identifier(segment)
+    {
+        return Err(AuthorPlanFailureV1::InvalidPath);
+    }
+    Ok(segment.into())
+}
+
+fn parent_key(
+    parent: &Option<PageReferenceV1>,
+    scope: &str,
+) -> Result<String, AuthorPlanFailureV1> {
+    parent
+        .as_ref()
+        .map(|page| page.resolve(scope))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+impl SitePlanEditsV1 {
+    /// Validate independently supplied edits even when current is Produced.
+    pub fn validate(&self) -> Result<(), AuthorPlanFailureV1> {
+        use AuthorPlanFailureV1 as F;
+        if self.pages.len() > 64
+            || self.links.len() > 128
+            || (self.pages.is_empty() && self.links.is_empty())
+        {
+            return Err(F::InvalidBudget);
+        }
+        for edit in &self.pages {
+            match edit {
+                PageEditV1::Create {
+                    key,
+                    url_path,
+                    parent,
+                    menu_group,
+                    ..
+                } => {
+                    if !business_key(key) || !text_key(menu_group, 128) {
+                        return Err(F::InvalidPage);
+                    }
+                    slug(url_path)?;
+                    parent_key(parent, "validate")?;
+                }
+                PageEditV1::Move {
+                    page,
+                    url_path,
+                    parent,
+                    menu_group,
+                } => {
+                    page.resolve("validate")?;
+                    if !text_key(menu_group, 128) {
+                        return Err(F::InvalidPage);
+                    }
+                    slug(url_path)?;
+                    parent_key(parent, "validate")?;
+                }
+                PageEditV1::Retire { page } => {
+                    page.resolve("validate")?;
+                }
+            }
+        }
+        for edit in &self.links {
+            let (from, to) = match edit {
+                LinkEditV1::Add { from, to } | LinkEditV1::Remove { from, to } => (from, to),
+            };
+            if from.resolve("validate")? == to.resolve("validate")? {
+                return Err(F::InvalidLink);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct AuthorSitePlan;
+
+fn schema(id: &str) -> ArtifactSchema {
+    ArtifactSchema {
+        id: id.into(),
+        revision: 1,
+    }
+}
+
+impl Operation for AuthorSitePlan {
+    type Input = AuthorSitePlanInputV1;
+    type Output = SiteChangesV1;
+    type Failure = AuthorPlanFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "planning.site_plan.author".into(),
+                revision: 1,
+            },
+            owner: "seo_steps".into(),
+            inputs: BTreeMap::from([
+                ("current".into(), schema("planning.site_snapshot")),
+                ("edits".into(), schema("planning.site_plan.edits")),
+            ]),
+            outputs: BTreeMap::from([("changes".into(), schema("planning.site_changes"))]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::new(),
+            idempotency: IdempotencyPolicy::Pure,
+        }
+    }
+}
+
+fn protected(page: &PlannedPageV1, current: &SiteSnapshotV1) -> bool {
+    current.published_page_keys.contains(&page.page_node_key)
+        || !matches!(
+            page.lifecycle_state.as_str(),
+            "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
+        )
+}
+
+fn live_link(link: &PlannedLinkV1) -> bool {
+    matches!(link.status.as_str(), "candidate" | "accepted" | "applied")
+}
+
+impl OwnerPureOperation for AuthorSitePlan {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        use AuthorPlanFailureV1 as F;
+        input.edits.validate()?;
+        let current = &input.current;
+        let scope = current
+            .scope
+            .signature()
+            .map_err(|_| F::Reconcile {
+                reason: SiteReconcileFailureV1::InvalidScope,
+            })?;
+        validate_current_snapshot(current, &scope).map_err(|reason| F::Reconcile { reason })?;
+        let mut tree = current.tree.clone();
+        let mut pages: BTreeMap<_, _> = tree
+            .page_nodes
+            .drain(..)
+            .map(|page| (page.page_node_key.clone(), page))
+            .collect();
+        let mut touched = BTreeSet::new();
+        for edit in &input.edits.pages {
+            let key = match edit {
+                PageEditV1::Create { key, .. } => {
+                    PageReferenceV1::Authored { key: key.clone() }.resolve(&scope)?
+                }
+                PageEditV1::Move { page, .. } | PageEditV1::Retire { page } => {
+                    page.resolve(&scope)?
+                }
+            };
+            if !touched.insert(key.clone()) {
+                return Err(F::DuplicateEdit);
+            }
+            match edit {
+                PageEditV1::Create {
+                    url_path,
+                    parent,
+                    kind,
+                    intent,
+                    menu_group,
+                    ..
+                } => {
+                    if pages.contains_key(&key) {
+                        return Err(F::DuplicateEdit);
+                    }
+                    let parent = parent_key(parent, &scope)?;
+                    pages.insert(
+                        key.clone(),
+                        PlannedPageV1 {
+                            page_node_key: key,
+                            scope_signature: scope.clone(),
+                            keyword_cluster_key: String::new(),
+                            blueprint_key: String::new(),
+                            page_type_key: kind.page_type().into(),
+                            dominant_intent: intent.key().into(),
+                            canonical_slug: slug(url_path)?,
+                            canonical_url_path: url_path.clone(),
+                            lifecycle_state: "planned".into(),
+                            parent_page_node_key: parent.clone(),
+                            hierarchy_depth: 1,
+                            menu_group: menu_group.clone(),
+                            breadcrumb_policy: "path_segments".into(),
+                            canonical_url_family: if parent.is_empty() {
+                                "site_root".into()
+                            } else {
+                                "site_child".into()
+                            },
+                        },
+                    );
+                }
+                PageEditV1::Move {
+                    url_path,
+                    parent,
+                    menu_group,
+                    ..
+                } => {
+                    let page = pages.get_mut(&key).ok_or(F::UnknownPage)?;
+                    if protected(page, current) {
+                        return Err(F::ProtectedPage);
+                    }
+                    page.canonical_slug = slug(url_path)?;
+                    page.canonical_url_path = url_path.clone();
+                    page.parent_page_node_key = parent_key(parent, &scope)?;
+                    page.hierarchy_depth = 1;
+                    if matches!(page.canonical_url_family.as_str(), "site_root" | "site_child") {
+                        page.canonical_url_family = if page.parent_page_node_key.is_empty() {
+                            "site_root".into()
+                        } else {
+                            "site_child".into()
+                        };
+                    }
+                    page.menu_group = menu_group.clone();
+                }
+                PageEditV1::Retire { .. } => {
+                    let page = pages.get_mut(&key).ok_or(F::UnknownPage)?;
+                    if protected(page, current)
+                        || current.links.links.iter().any(|link| {
+                            link.status == "applied"
+                                && (link.source_key == key || link.target_key == key)
+                        })
+                    {
+                        return Err(F::ProtectedPage);
+                    }
+                    page.lifecycle_state = "deprecated".into();
+                }
+            }
+        }
+        // Keep every untouched identity, including deprecated history.
+        // A live page must not be left underneath a retired or unknown parent.
+        let mut paths = BTreeSet::new();
+        for page in pages.values() {
+            if !paths.insert(page.canonical_url_path.trim_end_matches('/')) {
+                return Err(F::InvalidPath);
+            }
+            if !page.parent_page_node_key.is_empty()
+                && pages
+                    .get(&page.parent_page_node_key)
+                    .is_none_or(|parent| {
+                        page.lifecycle_state != "deprecated" && parent.lifecycle_state == "deprecated"
+                    })
+            {
+                return Err(F::InvalidPage);
+            }
+        }
+        if input.edits.pages.iter().any(|edit| matches!(edit, PageEditV1::Retire { .. }))
+            && pages.values().all(|page| matches!(page.lifecycle_state.as_str(), "deprecated" | "blocked"))
+        {
+            // Whole-scope retirement is a separate lifecycle decision. Keep
+            // this authoring operation able to resume a normal active plan.
+            return Err(F::EmptyPlan);
+        }
+        let mut links = current.links.clone();
+        let obsolete_required = |link: &PlannedLinkV1| {
+            link.required
+                && live_link(link)
+                && pages.get(&link.source_key).zip(pages.get(&link.target_key))
+                    .is_some_and(|(source, target)| {
+                        source.parent_page_node_key != target.page_node_key
+                            && target.parent_page_node_key != source.page_node_key
+                    })
+        };
+        if links.links.iter().any(|link| obsolete_required(link) && link.status == "applied") {
+            return Err(F::ProtectedLink);
+        }
+        links.links.retain(|link| !obsolete_required(link));
+        let mut pairs = BTreeSet::new();
+        for edit in &input.edits.links {
+            let (from, to, adding) = match edit {
+                LinkEditV1::Add { from, to } => (from, to, true),
+                LinkEditV1::Remove { from, to } => (from, to, false),
+            };
+            let source = from.resolve(&scope)?;
+            let target = to.resolve(&scope)?;
+            if source == target || !pairs.insert((source.clone(), target.clone())) {
+                return Err(F::InvalidLink);
+            }
+            for key in [&source, &target] {
+                if pages.get(key).is_none_or(|page| {
+                    adding && !planning_domain::link_recommendation::linkable_state(&page.lifecycle_state)
+                }) {
+                    return Err(F::UnknownPage);
+                }
+            }
+            let matching = |link: &PlannedLinkV1| {
+                link.source_key == source && link.target_key == target && live_link(link)
+            };
+            if adding {
+                let mut found = false;
+                for link in links.links.iter_mut().filter(|link| matching(link)) {
+                    found = true;
+                    if link.status == "candidate" {
+                        link.status = "accepted".into();
+                    }
+                }
+                if found {
+                    continue;
+                }
+                // Same canonical optional link identity as the existing
+                // structural policy. Explicit author choice is not graph evidence.
+                let key = seo_artifact_key(
+                    "link_recommendation",
+                    &[&scope, &source, &target, "contextual", "descriptive", "seo_link_score@1"],
+                );
+                links.links.retain(|link| link.key != key);
+                links.links.push(PlannedLinkV1 {
+                    key,
+                    scope_signature: scope.clone(),
+                    source_key: source,
+                    target_key: target,
+                    role: "contextual".into(),
+                    anchor_strategy: "descriptive".into(),
+                    required: false,
+                    score: 0.0,
+                    status: "accepted".into(),
+                    reason: "authored_link".into(),
+                    shared_topics: Vec::new(),
+                    graph_confidence: 0.0,
+                });
+            } else {
+                if pages[&source].parent_page_node_key == target
+                    || pages[&target].parent_page_node_key == source
+                    || links.links.iter().any(|link| {
+                        matching(link) && (link.required || link.status == "applied")
+                    })
+                {
+                    return Err(F::ProtectedLink);
+                }
+                if !links.links.iter().any(matching) {
+                    return Err(F::InvalidLink);
+                }
+                links.links.retain(|link| !matching(link));
+            }
+        }
+        tree.page_nodes = pages.into_values().collect();
+        ReconcileSite::evaluate(&SiteReconcileInputV1 {
+            tree,
+            links,
+            current: current.clone(),
+        })
+        .map_err(|reason| F::Reconcile { reason })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{IaBuildOutputV1, LinkPlanOutputV1, PlanningScopeV1, TopicPlanningScopeV1};
+
+    fn current() -> SiteSnapshotV1 {
+        SiteSnapshotV1 {
+            scope: PlanningScopeV1::Topic(TopicPlanningScopeV1 {
+                market: "global".into(),
+                locale: "en".into(),
+                site_key: "example".into(),
+                topic_key: "guides".into(),
+                raw_scope_tuple: None,
+                scope_signature: None,
+            }),
+            tree: IaBuildOutputV1 {
+                keyword_clusters: Vec::new(),
+                page_nodes: Vec::new(),
+                page_blueprints: Vec::new(),
+                cannibalization_conflicts: Vec::new(),
+            },
+            links: LinkPlanOutputV1 { links: Vec::new() },
+            published_page_keys: Vec::new(),
+        }
+    }
+
+    fn reference(key: &str) -> PageReferenceV1 {
+        PageReferenceV1::Authored { key: key.into() }
+    }
+
+    fn create(key: &str, path: &str, parent: Option<&str>) -> PageEditV1 {
+        PageEditV1::Create {
+            key: key.into(),
+            url_path: path.into(),
+            parent: parent.map(reference),
+            kind: AuthoredPageKindV1::Section,
+            intent: AuthoredIntentV1::Informational,
+            menu_group: "guides".into(),
+        }
+    }
+
+    fn first() -> SiteChangesV1 {
+        AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+            current: current(),
+            edits: SitePlanEditsV1 {
+                pages: vec![
+                    create("cities", "/cities/", Some("guides")),
+                    create("guides", "/guides/", None),
+                    create("trains", "/trains/", None),
+                ],
+                links: vec![LinkEditV1::Add {
+                    from: reference("cities"),
+                    to: reference("trains"),
+                }],
+            },
+        })
+        .unwrap()
+    }
+
+    fn saved(changes: &SiteChangesV1) -> SiteSnapshotV1 {
+        SiteSnapshotV1 {
+            scope: changes.source.current.scope.clone(),
+            tree: changes.tree.clone(),
+            links: changes.links.clone(),
+            published_page_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn authors_without_demand_and_reuses_canonical_writer() {
+        let changes = first();
+        assert_eq!(changes.tree.page_nodes.len(), 3);
+        assert!(changes.tree.keyword_clusters.is_empty());
+        assert_eq!(changes.links.links.len(), 3);
+        assert!(changes.links.links.iter().any(|link| {
+            link.reason == "authored_link" && link.status == "accepted"
+                && link.graph_confidence == 0.0
+        }));
+        let prepared = crate::reconcile::prepare_site_plan_write(
+            &changes,
+            &changes.source.current,
+        )
+        .unwrap();
+        assert_eq!(prepared.ia.page_nodes.len(), 3);
+        let scope = changes.source.current.scope.signature().unwrap();
+        let key = reference("cities").resolve(&scope).unwrap();
+        let page = changes.tree.page_nodes.iter().find(|p| p.page_node_key == key).unwrap();
+        assert_eq!(page.hierarchy_depth, 2);
+    }
+
+    #[test]
+    fn move_preserves_identity_and_expires_obsolete_structural_links() {
+        let snapshot = saved(&first());
+        let scope = snapshot.scope.signature().unwrap();
+        let key = reference("cities").resolve(&scope).unwrap();
+        let old_parent = reference("guides").resolve(&scope).unwrap();
+        let changes = AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+            current: snapshot,
+            edits: SitePlanEditsV1 {
+                pages: vec![PageEditV1::Move {
+                    page: reference("cities"),
+                    url_path: "/destinations/cities/".into(),
+                    parent: Some(reference("trains")),
+                    menu_group: "destinations".into(),
+                }],
+                links: Vec::new(),
+            },
+        })
+        .unwrap();
+        let page = changes.tree.page_nodes.iter().find(|p| p.page_node_key == key).unwrap();
+        assert_eq!(page.canonical_url_path, "/destinations/cities/");
+        assert_eq!(page.parent_page_node_key, reference("trains").resolve(&scope).unwrap());
+        assert!(changes.links.links.iter().any(|link| {
+            link.source_key == key && link.target_key == old_parent && link.status == "expired"
+        }));
+        assert!(!changes.links.links.iter().any(|link| {
+            link.source_key == key && link.target_key == old_parent && live_link(link)
+        }));
+    }
+
+    #[test]
+    fn explicit_retirement_is_counted_and_protected_identity_is_denied() {
+        let snapshot = saved(&first());
+        let scope = snapshot.scope.signature().unwrap();
+        let key = reference("cities").resolve(&scope).unwrap();
+        let edits = SitePlanEditsV1 {
+            pages: vec![PageEditV1::Retire { page: reference("cities") }],
+            links: Vec::new(),
+        };
+        let changes = AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+            current: snapshot.clone(),
+            edits: edits.clone(),
+        })
+        .unwrap();
+        assert_eq!(changes.retired_page_keys, vec![key.clone()]);
+        assert_eq!(changes.tree.page_nodes.iter().find(|page| page.page_node_key == key)
+            .unwrap().lifecycle_state, "deprecated");
+        assert!(crate::reconcile::prepare_site_plan_write(&changes, &snapshot).is_ok());
+        let mut published = snapshot;
+        published.published_page_keys.push(key);
+        assert_eq!(AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+            current: published, edits,
+        }), Err(AuthorPlanFailureV1::ProtectedPage));
+    }
+
+    #[test]
+    fn rejects_url_collisions_and_invalid_hierarchy() {
+        let edits = |pages| AuthorSitePlanInputV1 {
+            current: current(),
+            edits: SitePlanEditsV1 { pages, links: Vec::new() },
+        };
+        assert_eq!(AuthorSitePlan::evaluate(&edits(vec![
+            create("a", "/same/", None), create("b", "/same", None),
+        ])), Err(AuthorPlanFailureV1::InvalidPath));
+        assert!(AuthorSitePlan::evaluate(&edits(vec![
+            create("a", "/a/", Some("b")), create("b", "/b/", Some("a")),
+        ])).is_err());
+        assert_eq!(AuthorSitePlan::evaluate(&edits(vec![
+            create("a", "/../invalid/", None),
+        ])), Err(AuthorPlanFailureV1::InvalidPath));
+    }
+}

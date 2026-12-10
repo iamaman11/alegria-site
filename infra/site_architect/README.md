@@ -1170,3 +1170,8 @@ creates the exact scope inside the page/link/navigation transaction. Read
 never provisions. Failure or stale snapshot leaves no partial initial scope.
 Independent readback returns the same projection. New CI acceptance must prove
 this behavior, including the actual signed native MCP first-write scenario.
+
+
+### Authored site structure
+
+`planning.site_plan.author@1` accepts the current planning snapshot and typed edits. It can be composed after `planning.site_plan.read@1` using an independently History-attested Produced input. Its output is the same `planning.site_changes@1` accepted by the canonical atomic writer; it creates no separate store or runtime. Use human-assigned keys for new pages, independent of URLs; use the observed page identity for existing pages. Edits can create, move, or retire unpublished plan pages and add or remove optional planned links. The owner derives scope-bound identifiers, slug and hierarchy depth, preserves untouched entries, and delegates to the existing reconciliation policy. No demand data or external provider is required. Published and editorially protected pages are not rewritten; actual publication and redirect management are separate acceptance requirements. New operation acceptance requires exact-head CI and native History-backed execution, not just declaration in the catalog.

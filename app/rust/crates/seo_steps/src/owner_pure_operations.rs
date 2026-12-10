@@ -44,6 +44,7 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<BuildSeoOpportunities>()?;
     catalog.register::<PrepareOpportunityInput>()?;
     catalog.register::<BuildInformationArchitecture>()?;
+    catalog.register::<crate::site_plan_author::AuthorSitePlan>()?;
     catalog.register::<RecommendInternalLinks>()?;
     catalog.register::<crate::site_reconcile_operation::ReconcileSite>()?;
     catalog.register::<RedactEditorialPii>()?;
