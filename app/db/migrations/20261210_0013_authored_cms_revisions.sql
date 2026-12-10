@@ -187,4 +187,68 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
 
+-- Independent read of exact authored content or the current working head.
+-- Legacy rows are identified, not represented as invented typed blocks.
+CREATE FUNCTION pipeline.read_cms_content_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_exact TEXT;
+    v_latest TEXT;v_public TEXT;v_selection JSONB;
+    v_row site.cms_page_revisions%ROWTYPE;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 393216
+    THEN RAISE EXCEPTION 'CMS content read denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    v_exact:=v_input->>'revision_id';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR NOT coalesce(jsonb_typeof(v_input->'revision_id') IN ('null','string'),FALSE)
+       OR (v_exact IS NOT NULL AND octet_length(v_exact) NOT BETWEEN 1 AND 128)
+    THEN RAISE EXCEPTION 'CMS content selector denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.read','postgres_store','postgres.cms.content.read','cms.content.read_request');
+    -- Stabilize the observation against canonical page writes.
+    PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
+    IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
+    THEN RAISE EXCEPTION 'CMS page scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT revision_id INTO v_latest FROM site.cms_page_revisions
+        WHERE page_node_key=v_key AND authored_schema_revision=1
+        ORDER BY authored_number DESC LIMIT 1;
+    SELECT c.current_revision_id INTO v_public FROM site.cms_pages c
+        JOIN site.cms_page_revisions r ON r.page_node_key=c.page_node_key
+            AND r.revision_id=c.current_revision_id
+        WHERE c.page_node_key=v_key AND c.published_at IS NOT NULL
+            AND r.revision_status='published';
+    IF v_exact IS NOT NULL OR v_latest IS NOT NULL THEN
+        SELECT * INTO v_row FROM site.cms_page_revisions
+            WHERE page_node_key=v_key AND revision_id=coalesce(v_exact,v_latest);
+        IF NOT FOUND THEN
+            v_selection:=jsonb_build_object('kind','missing');
+        ELSIF v_row.authored_schema_revision IS NULL THEN
+            v_selection:=jsonb_build_object('kind','legacy','revision_id',v_row.revision_id);
+        ELSE
+            v_selection:=jsonb_build_object('kind','authored','status',v_row.revision_status,
+                'receipt',jsonb_build_object('page',v_page,'revision_id',v_row.revision_id,
+                    'number',v_row.authored_number,'base_revision_id',v_row.authored_base_revision_id,
+                    'principal',v_row.authored_principal,'reason',v_row.revision_reason,
+                    'content',v_row.body_payload,'dispatch_key',v_row.authored_dispatch_key,
+                    'input_sha256',v_row.authored_input_sha256));
+        END IF;
+    ELSIF EXISTS(SELECT 1 FROM site.cms_page_revisions WHERE page_node_key=v_key)
+       OR EXISTS(SELECT 1 FROM site.page_drafts WHERE page_node_key=v_key) THEN
+        v_selection:=jsonb_build_object('kind','legacy_history');
+    ELSE
+        v_selection:=jsonb_build_object('kind','empty');
+    END IF;
+    RETURN jsonb_build_object('page',v_page,'latest_authored_revision_id',v_latest,
+        'observed_published_revision_id',v_public,'selection',v_selection);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+
 COMMIT;

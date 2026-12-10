@@ -595,6 +595,118 @@ impl CmsContentReceiptV1 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReadV1 {
+    pub page: CmsContentPageV1,
+    /// None selects the latest authored revision, not the public revision.
+    pub revision_id: Option<String>,
+}
+
+impl CmsContentReadV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if self.revision_id.as_ref().is_some_and(|id| !key(id)) {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CmsContentStatusV1 {
+    Draft,
+    ReviewRequired,
+    Approved,
+    Blocked,
+    Published,
+    Superseded,
+    RolledBack,
+    Deprecated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CmsContentSelectionV1 {
+    Empty,
+    Missing,
+    LegacyHistory,
+    Legacy {
+        revision_id: String,
+    },
+    Authored {
+        status: CmsContentStatusV1,
+        receipt: Box<CmsContentReceiptV1>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentStateV1 {
+    pub page: CmsContentPageV1,
+    pub latest_authored_revision_id: Option<String>,
+    /// Observation of persisted CMS publication state, not public HTTPS proof.
+    pub observed_published_revision_id: Option<String>,
+    pub selection: CmsContentSelectionV1,
+}
+
+impl CmsContentStateV1 {
+    pub fn validate_for(&self, request: &CmsContentReadV1) -> Result<(), CmsContentFailureV1> {
+        let expected = request
+            .revision_id
+            .as_ref()
+            .or(self.latest_authored_revision_id.as_ref());
+        if self.page != request.page
+            || self
+                .latest_authored_revision_id
+                .as_ref()
+                .is_some_and(|id| !key(id))
+            || self
+                .observed_published_revision_id
+                .as_ref()
+                .is_some_and(|id| !key(id))
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        let valid = match &self.selection {
+            CmsContentSelectionV1::Empty => {
+                expected.is_none() && self.observed_published_revision_id.is_none()
+            }
+            CmsContentSelectionV1::Missing => {
+                request.revision_id.is_some()
+                    && request.revision_id != self.latest_authored_revision_id
+            }
+            CmsContentSelectionV1::LegacyHistory => expected.is_none(),
+            CmsContentSelectionV1::Legacy { revision_id } => {
+                request.revision_id.as_ref() == Some(revision_id)
+                    && self.latest_authored_revision_id.as_ref() != Some(revision_id)
+                    && key(revision_id)
+            }
+            CmsContentSelectionV1::Authored { receipt, .. } => {
+                let restored = CmsContentCommitV1 {
+                    page: self.page.clone(),
+                    expected_revision_id: receipt.base_revision_id.clone(),
+                    reason: receipt.reason.clone(),
+                    content: receipt.content.clone(),
+                };
+                expected == Some(&receipt.revision_id)
+                    && self.latest_authored_revision_id.is_some()
+                    && restored.validate(&self.page.tenant_id).is_ok()
+                    && receipt
+                        .validate_for(&restored, &receipt.dispatch_key, &receipt.input_sha256)
+                        .is_ok()
+            }
+        };
+        if !valid {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
