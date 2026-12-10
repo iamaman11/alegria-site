@@ -3129,7 +3129,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 // inventory without a DBA-created planning scope.
                 let empty_scope=PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
                     market:"global".into(),locale:"en".into(),
-                    site_key:site.site_key.clone(),topic_key:subject_topic.topic_key.clone(),
+                    site_key:scope.site_key.clone(),topic_key:scope.topic_key.clone(),
                     raw_scope_tuple:None,scope_signature:None,
                 });
                 let plan_request=SitePlanReadV1 {tenant_id:tenant.into(),scope:empty_scope.clone()};
