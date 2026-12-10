@@ -3259,7 +3259,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             intent:AuthoredIntentV1::Informational,menu_group:"destinations".into(),
                         },
                         PageEditV1::Move {
-                            page:PageReferenceV1::Existing {page_node_key:"ci-travel-paris".into()},
+                            page:PageReferenceV1::Url {path:"/en/ci-native-travel/cities/paris/".into()},
                             url_path:"/en/ci-native-travel/destinations/paris/".into(),
                             parent:Some(PageReferenceV1::Authored {key:"destinations".into()}),
                             menu_group:"destinations".into(),
@@ -3317,7 +3317,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["status"],"observed");
                 assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
-                eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page move navigation expired_links exact_history");
+                eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page url_selector move navigation expired_links exact_history");
 
                 // Second topic and locale of the same site, created through
                 // the same installed workspace and independent owners.

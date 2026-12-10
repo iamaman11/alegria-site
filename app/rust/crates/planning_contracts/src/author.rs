@@ -22,9 +22,41 @@ pub enum PageReferenceV1 {
     Authored { key: String },
     /// Existing imported/researched page identity from the observed plan.
     Existing { page_node_key: String },
+    /// Address in the observed snapshot, not an address created by this edit.
+    Url { path: String },
 }
 
 impl PageReferenceV1 {
+    fn validate(&self) -> Result<(), AuthorPlanFailureV1> {
+        match self {
+            Self::Url { path } => slug(path).map(|_| ()),
+            _ => self.resolve("validate").map(|_| ()),
+        }
+    }
+
+    fn resolve_in(
+        &self,
+        scope: &str,
+        current: &SiteSnapshotV1,
+    ) -> Result<String, AuthorPlanFailureV1> {
+        let Self::Url { path } = self else {
+            return self.resolve(scope);
+        };
+        self.validate()?;
+        // The validated snapshot already guarantees unique paths modulo a
+        // trailing slash. Resolve against that immutable base, never edits
+        // applied earlier in this request.
+        current
+            .tree
+            .page_nodes
+            .iter()
+            .find(|page| {
+                page.canonical_url_path.trim_end_matches('/') == path.trim_end_matches('/')
+            })
+            .map(|page| page.page_node_key.clone())
+            .ok_or(AuthorPlanFailureV1::UnknownPage)
+    }
+
     fn resolve(&self, scope: &str) -> Result<String, AuthorPlanFailureV1> {
         match self {
             Self::Authored { key } if business_key(key) => {
@@ -181,10 +213,11 @@ fn slug(path: &str) -> Result<String, AuthorPlanFailureV1> {
 fn parent_key(
     parent: &Option<PageReferenceV1>,
     scope: &str,
+    current: &SiteSnapshotV1,
 ) -> Result<String, AuthorPlanFailureV1> {
     parent
         .as_ref()
-        .map(|page| page.resolve(scope))
+        .map(|page| page.resolve_in(scope, current))
         .transpose()
         .map(Option::unwrap_or_default)
 }
@@ -212,7 +245,9 @@ impl SitePlanEditsV1 {
                         return Err(F::InvalidPage);
                     }
                     slug(url_path)?;
-                    parent_key(parent, "validate")?;
+                    if let Some(parent) = parent {
+                        parent.validate()?;
+                    }
                 }
                 PageEditV1::Move {
                     page,
@@ -220,15 +255,17 @@ impl SitePlanEditsV1 {
                     parent,
                     menu_group,
                 } => {
-                    page.resolve("validate")?;
+                    page.validate()?;
                     if !text_key(menu_group, 128) {
                         return Err(F::InvalidPage);
                     }
                     slug(url_path)?;
-                    parent_key(parent, "validate")?;
+                    if let Some(parent) = parent {
+                        parent.validate()?;
+                    }
                 }
                 PageEditV1::Retire { page } => {
-                    page.resolve("validate")?;
+                    page.validate()?;
                 }
             }
         }
@@ -236,7 +273,9 @@ impl SitePlanEditsV1 {
             let (from, to) = match edit {
                 LinkEditV1::Add { from, to } | LinkEditV1::Remove { from, to } => (from, to),
             };
-            if from.resolve("validate")? == to.resolve("validate")? {
+            from.validate()?;
+            to.validate()?;
+            if from == to {
                 return Err(F::InvalidLink);
             }
         }
@@ -311,7 +350,7 @@ impl OwnerPureOperation for AuthorSitePlan {
                     PageReferenceV1::Authored { key: key.clone() }.resolve(&scope)?
                 }
                 PageEditV1::Move { page, .. } | PageEditV1::Retire { page } => {
-                    page.resolve(&scope)?
+                    page.resolve_in(&scope, current)?
                 }
             };
             if !touched.insert(key.clone()) {
@@ -329,7 +368,7 @@ impl OwnerPureOperation for AuthorSitePlan {
                     if pages.contains_key(&key) {
                         return Err(F::DuplicateEdit);
                     }
-                    let parent = parent_key(parent, &scope)?;
+                    let parent = parent_key(parent, &scope, current)?;
                     pages.insert(
                         key.clone(),
                         PlannedPageV1 {
@@ -366,7 +405,7 @@ impl OwnerPureOperation for AuthorSitePlan {
                     }
                     page.canonical_slug = slug(url_path)?;
                     page.canonical_url_path = url_path.clone();
-                    page.parent_page_node_key = parent_key(parent, &scope)?;
+                    page.parent_page_node_key = parent_key(parent, &scope, current)?;
                     page.hierarchy_depth = 1;
                     if matches!(
                         page.canonical_url_family.as_str(),
@@ -448,8 +487,8 @@ impl OwnerPureOperation for AuthorSitePlan {
                 LinkEditV1::Add { from, to } => (from, to, true),
                 LinkEditV1::Remove { from, to } => (from, to, false),
             };
-            let source = from.resolve(&scope)?;
-            let target = to.resolve(&scope)?;
+            let source = from.resolve_in(&scope, current)?;
+            let target = to.resolve_in(&scope, current)?;
             if source == target || !pairs.insert((source.clone(), target.clone())) {
                 return Err(F::InvalidLink);
             }
@@ -698,6 +737,65 @@ mod tests {
                 edits,
             }),
             Err(AuthorPlanFailureV1::ProtectedPage)
+        );
+    }
+
+    #[test]
+    fn observed_url_selects_stable_identity_without_exposing_hashes() {
+        let snapshot = saved(&first());
+        let scope = snapshot.scope.signature().unwrap();
+        let key = reference("cities").resolve(&scope).unwrap();
+        let edits = SitePlanEditsV1 {
+            pages: vec![PageEditV1::Move {
+                page: PageReferenceV1::Url {
+                    path: "/cities".into(),
+                },
+                url_path: "/destinations/cities/".into(),
+                parent: Some(PageReferenceV1::Url {
+                    path: "/trains/".into(),
+                }),
+                menu_group: "destinations".into(),
+            }],
+            links: Vec::new(),
+        };
+        let changes = AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+            current: snapshot.clone(),
+            edits: edits.clone(),
+        })
+        .unwrap();
+        let page = changes
+            .tree
+            .page_nodes
+            .iter()
+            .find(|page| page.page_node_key == key)
+            .unwrap();
+        assert_eq!(page.canonical_url_path, "/destinations/cities/");
+        assert_eq!(
+            page.parent_page_node_key,
+            reference("trains").resolve(&scope).unwrap()
+        );
+        let mut protected_snapshot = snapshot.clone();
+        protected_snapshot.published_page_keys.push(key);
+        assert_eq!(
+            AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+                current: protected_snapshot,
+                edits,
+            }),
+            Err(AuthorPlanFailureV1::ProtectedPage)
+        );
+        assert_eq!(
+            AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+                current: snapshot,
+                edits: SitePlanEditsV1 {
+                    pages: vec![PageEditV1::Retire {
+                        page: PageReferenceV1::Url {
+                            path: "/unknown/".into(),
+                        },
+                    }],
+                    links: Vec::new(),
+                },
+            }),
+            Err(AuthorPlanFailureV1::UnknownPage)
         );
     }
 
