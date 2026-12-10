@@ -590,6 +590,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0002_site_projects.sql",include_str!("../../../../../db/migrations/20261210_0002_site_projects.sql")),
         ("20261210_0003_site_topics_workspace_policy.sql",include_str!("../../../../../db/migrations/20261210_0003_site_topics_workspace_policy.sql")),
         ("20261210_0004_workspace_knowledge_lineage.sql",include_str!("../../../../../db/migrations/20261210_0004_workspace_knowledge_lineage.sql")),
+        ("20261210_0005_workspace_vector_dispatch.sql",include_str!("../../../../../db/migrations/20261210_0005_workspace_vector_dispatch.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -727,7 +728,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -3139,6 +3140,108 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(result.records,vec![record]);
                 assert_eq!(result.next_after,None);
                 eprintln!("CI_NATIVE_WORKSPACE_RESEARCH=PASS authenticated_principal exact_saved_revision");
+                // Real admitted SQL dispatch boundary, without sending to
+                // Voyage. The installed workspace budget is deliberately zero.
+                // All three provider operations must reach the transport
+                // boundary for the owned topic and refuse a paid reservation.
+                use truth_domain::vector_embedding_contract::{
+                    ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
+                    EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
+                };
+                use truth_domain::vector_rerank::{Rerank, RerankRequestV1,RerankModelV1,RerankDocumentV1};
+                use truth_domain::vector_multimodal::{
+                    ComputeMultimodal,MultimodalContentV1,MultimodalItemV1,MultimodalModelV1,
+                    MultimodalProfileV1,MultimodalRequestV1,
+                };
+                let embedding=EmbeddingRequestV1 {
+                    scope:scope.clone(),
+                    profile:EmbeddingProfileV1 {model:EmbeddingModelV1::Voyage4,
+                        dimension:EmbeddingDimensionV1::D256,mode:EmbeddingModeV1::Query},
+                    corpus:EmbeddingCorpusV1::Text {items:vec![EmbeddingTextV1 {
+                        key:"query".into(),text:"city reference".into(),source:None,
+                    }]},
+                };
+                let rank=RerankRequestV1 {
+                    scope:scope.clone(),model:RerankModelV1::Rerank3,query:"city".into(),
+                    documents:vec![RerankDocumentV1 {key:"guide".into(),text:"City guide".into(),source:None}],
+                };
+                let multimodal=MultimodalRequestV1 {
+                    scope:scope.clone(),profile:MultimodalProfileV1 {
+                        model:MultimodalModelV1::VoyageMultimodal35,
+                        dimension:EmbeddingDimensionV1::D1024,mode:EmbeddingModeV1::Document,
+                    },
+                    items:vec![MultimodalItemV1 {key:"guide".into(),content:vec![
+                        MultimodalContentV1::Text {text:"City guide".into()},
+                    ]}],
+                };
+                for (contract,body,case) in [
+                    (ComputeEmbeddings::contract(),json!(embedding),"embedding"),
+                    (Rerank::contract(),json!(rank),"rerank"),
+                    (ComputeMultimodal::contract(),json!(multimodal),"multimodal"),
+                ] {
+                    let entry=vector_document["entries"].as_array().unwrap().iter().find(|e|
+                        e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+                    let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+                    let mut routes=TrustedRouteCatalog::default();
+                    routes.register(contract.clone(),route).unwrap();
+                    for owned in [true,false] {
+                        let mut body=body.clone();
+                        if !owned {body["scope"]=json!(schema_scope);}
+                        let input=serde_json::to_vec(&body).unwrap();
+                        let run=Uuid::new_v4();
+                        let parent_run=Uuid::new_v4().to_string();
+                        let child_run=Uuid::new_v4().to_string();
+                        let dispatch=blake3::hash(run.as_bytes()).to_hex().to_string();
+                        let (plan,_)=operation_protocol::compile_unadmitted_inline_step_v1(
+                            &routes,tenant,&run.to_string(),&contract.reference,&input).unwrap();
+                        let instance=plan.plan.nodes[0].instance.as_str();
+                        let parent=serde_json::to_vec(&plan).unwrap();
+                        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                            .bind(run).bind(workspace).bind("ci-native-principal")
+                            .bind(&parent).fetch_one(&policy_start_pg).await.unwrap());
+                        for can_send in [false,true] {
+                            let state=match case {
+                                "embedding"=>{
+                                    let request:EmbeddingRequestV1=serde_json::from_value(body.clone()).unwrap();
+                                    let ids=serde_json::to_value(request.identities(tenant).unwrap()).unwrap();
+                                    let found=sqlx::query_scalar::<_,Value>(
+                                        "SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
+                                        .bind(run).bind(&parent_run).bind(&parent).bind(instance)
+                                        .bind(&input).bind(sqlx::types::Json(ids)).fetch_all(&vector_owner_pg).await;
+                                    if owned {assert!(found.unwrap().is_empty());} else {assert!(found.is_err());}
+                                    sqlx::query_scalar::<_,String>(
+                                        "SELECT state FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+                                        .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                                        .bind(&parent).bind(&input).bind("voyage-4").bind(can_send)
+                                        .bind(sqlx::types::Json(body.clone())).fetch_one(&vector_owner_pg).await
+                                }
+                                "rerank"=>sqlx::query_scalar::<_,String>(
+                                    "SELECT state FROM pipeline.begin_knowledge_rerank_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+                                    .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                                    .bind(&parent).bind(&input).bind(can_send).fetch_one(&vector_owner_pg).await,
+                                "multimodal"=>{
+                                    let request:MultimodalRequestV1=serde_json::from_value(body.clone()).unwrap();
+                                    let ids=serde_json::to_value(request.identities(tenant).unwrap()).unwrap();
+                                    sqlx::query_scalar::<_,String>(
+                                        "SELECT state FROM pipeline.begin_knowledge_multimodal_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+                                        .bind(run).bind(instance).bind(&parent_run).bind(&child_run).bind(&dispatch)
+                                        .bind(&parent).bind(&input).bind(&input)
+                                        .bind(ids).bind(can_send).fetch_one(&vector_owner_pg).await
+                                }
+                                _=>unreachable!(),
+                            };
+                            if owned && !can_send {
+                                assert_eq!(state.unwrap(),"transport_unavailable","{case}");
+                            } else {
+                                assert!(state.is_err(),"{case} owned={owned} can_send={can_send}");
+                            }
+                        }
+                        let reservations:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
+                            .bind(run).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(reservations,0);
+                    }
+                }
+                eprintln!("CI_WORKSPACE_VOYAGE_ADMISSION=PASS three_operations exact_topic foreign_denied zero_budget no_provider");
                 let counts:(i64,i64,i64)=sqlx::query_as(
                     "SELECT (SELECT count(*) FROM pipeline.site_architect_execution_policies_v1 WHERE context_key IN ($1,$2)),
                             (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$3),
