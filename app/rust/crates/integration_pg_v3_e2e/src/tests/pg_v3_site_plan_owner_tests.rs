@@ -640,7 +640,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
-         GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
@@ -723,7 +723,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
-        ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)",true),
         ("pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
@@ -3577,6 +3577,34 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(by_url["selection"]["status"],"blocked");
                 assert_eq!(by_url["selection"]["review_number"],5);
                 eprintln!("CI_NATIVE_CMS_URL_READ=PASS direct_url canonical_identity trailing_slash current_review");
+
+                // Same commit operation, compact typed edits, exact base
+                // and immutable unchanged evidence/block preservation.
+                let patch=json!({"page":page,"expected_revision_id":revision,
+                    "reason":"Improve title only","edits":[{"kind":"set_title","title":"Cities — updated"}]});
+                let patch_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&patch_id,
+                    json!({"operation":commit_operation,"input":patch})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&patch_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let saved:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(saved["number"],4);
+                assert_eq!(saved["content"]["title"],"Cities — updated");
+                assert_eq!(saved["content"]["blocks"],by_url["selection"]["receipt"]["content"]["blocks"]);
+                let stale_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
+                    json!({"operation":commit_operation,"input":patch})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&stale_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                eprintln!("CI_NATIVE_CMS_PATCH=PASS same_commit exact_base preserved_blocks stale_denied");
 
 
                 // Second topic and locale of the same site, created through

@@ -138,7 +138,7 @@ macro_rules! knowledge_operations {
 
 knowledge_operations! {
     CommitContent: CommitCmsContent, Writer,
-        "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text)";
+        "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)";
     ReadContent: ReadCmsContent, Reader,
         "pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)";
     ContentHistory: ListCmsContentHistory, Reader,

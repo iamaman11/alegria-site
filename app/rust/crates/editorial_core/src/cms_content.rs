@@ -571,6 +571,127 @@ impl CmsContentCommitV1 {
     }
 }
 
+/// Compact changes to a saved content snapshot. A replacement keeps the
+/// stable block identity and explicitly supplies its new evidence references.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CmsContentEditV1 {
+    SetTitle { title: String },
+    SetDescription { meta_description: Option<String> },
+    ReplaceBlock { block: ContentBlockV1 },
+    InsertBlock {
+        after: Option<String>,
+        block: ContentBlockV1,
+    },
+    RemoveBlock { block_key: String },
+    MoveBlock {
+        block_key: String,
+        after: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentPatchV1 {
+    pub page: CmsContentPageV1,
+    pub expected_revision_id: String,
+    pub reason: String,
+    pub edits: Vec<CmsContentEditV1>,
+}
+
+impl CmsContentPatchV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if !key(&self.expected_revision_id)
+            || !valid_reason(&self.reason)
+            || !(1..=64).contains(&self.edits.len())
+        {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn materialize(
+        &self,
+        base: &PageContentV1,
+        tenant: &str,
+    ) -> Result<CmsContentCommitV1, CmsContentFailureV1> {
+        self.validate(tenant)?;
+        let mut content = base.clone();
+        let position = |blocks: &[ContentBlockV1], key: &str| {
+            blocks
+                .iter()
+                .position(|block| block.key == key)
+                .ok_or(CmsContentFailureV1::InvalidInput)
+        };
+        let insertion = |blocks: &[ContentBlockV1], after: &Option<String>| {
+            after
+                .as_deref()
+                .map_or(Ok(0), |key| position(blocks, key).map(|index| index + 1))
+        };
+        for edit in &self.edits {
+            match edit {
+                CmsContentEditV1::SetTitle { title } => content.title = title.clone(),
+                CmsContentEditV1::SetDescription { meta_description } => {
+                    content.meta_description = meta_description.clone();
+                }
+                CmsContentEditV1::ReplaceBlock { block } => {
+                    let index = position(&content.blocks, &block.key)?;
+                    content.blocks[index] = block.clone();
+                }
+                CmsContentEditV1::InsertBlock { after, block } => {
+                    if content.blocks.iter().any(|item| item.key == block.key) {
+                        return Err(CmsContentFailureV1::InvalidInput);
+                    }
+                    let index = insertion(&content.blocks, after)?;
+                    content.blocks.insert(index, block.clone());
+                }
+                CmsContentEditV1::RemoveBlock { block_key } => {
+                    let index = position(&content.blocks, block_key)?;
+                    content.blocks.remove(index);
+                }
+                CmsContentEditV1::MoveBlock { block_key, after } => {
+                    let index = position(&content.blocks, block_key)?;
+                    let block = content.blocks.remove(index);
+                    let index = insertion(&content.blocks, after)?;
+                    content.blocks.insert(index, block);
+                }
+            }
+            if content.blocks.len() > MAX_CONTENT_BLOCKS {
+                return Err(CmsContentFailureV1::InvalidInput);
+            }
+        }
+        let result = CmsContentCommitV1 {
+            page: self.page.clone(),
+            expected_revision_id: Some(self.expected_revision_id.clone()),
+            reason: self.reason.clone(),
+            content,
+        };
+        result.validate(tenant)?;
+        Ok(result)
+    }
+}
+
+/// One public commit operation, two mutually exclusive input shapes.
+/// Full creation/replacement and compact edits share one persisted snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CmsContentWriteV1 {
+    Full(CmsContentCommitV1),
+    Patch(CmsContentPatchV1),
+}
+
+impl CmsContentWriteV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        match self {
+            Self::Full(request) => request.validate(tenant),
+            Self::Patch(request) => request.validate(tenant),
+        }
+    }
+}
+
 /// Exact persistence receipt, not proof of content quality or public delivery.
 /// The hash pins the original input bytes, not a separately editable body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1043,6 +1164,52 @@ mod tests {
             meta_description: None,
             blocks,
         }
+    }
+
+    #[test]
+    fn compact_edits_preserve_unmodified_blocks_and_reject_missing_anchors() {
+        let first = block(
+            "intro",
+            ContentBlockBodyV1::Heading {
+                level: 2,
+                text: "Intro".into(),
+            },
+        );
+        let other = block(
+            "other",
+            ContentBlockBodyV1::Heading {
+                level: 2,
+                text: "Other".into(),
+            },
+        );
+        let base = document(vec![first.clone(), other.clone()]);
+        let mut patch = CmsContentPatchV1 {
+            page: CmsContentPageV1 {
+                tenant_id: "tenant".into(),
+                site_key: "example".into(),
+                page_key: "page".into(),
+            },
+            expected_revision_id: "revision-1".into(),
+            reason: "Improve introduction".into(),
+            edits: vec![CmsContentEditV1::ReplaceBlock {
+                block: block(
+                    "intro",
+                    ContentBlockBodyV1::Heading {
+                        level: 2,
+                        text: "New intro".into(),
+                    },
+                ),
+            }],
+        };
+        let changed = patch.materialize(&base, "tenant").unwrap();
+        assert_eq!(changed.content.blocks[1], other);
+        assert_ne!(changed.content.blocks[0], first);
+        assert_eq!(base.blocks[0], first);
+        patch.edits.push(CmsContentEditV1::MoveBlock {
+            block_key: "intro".into(),
+            after: Some("absent".into()),
+        });
+        assert!(patch.materialize(&base, "tenant").is_err());
     }
 
     #[test]

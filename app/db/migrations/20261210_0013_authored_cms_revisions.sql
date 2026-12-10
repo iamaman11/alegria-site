@@ -153,7 +153,8 @@ REVOKE ALL ON FUNCTION pipeline.resolve_cms_content_evidence_v1(jsonb,text,text)
 
 -- Typed owner validates the exact reconstructed evidence before committing its transaction.
 CREATE FUNCTION pipeline.commit_cms_content_v1(
-    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT,
+    p_prepare BOOLEAN,p_content JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
@@ -171,17 +172,16 @@ BEGIN
        OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
        OR coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
-       OR jsonb_typeof(v_body) IS DISTINCT FROM 'object'
-       OR jsonb_typeof(v_body->'title') IS DISTINCT FROM 'string'
-       OR coalesce(octet_length(v_body->>'title'),0) NOT BETWEEN 1 AND 4096
-       OR jsonb_typeof(v_body->'blocks') IS DISTINCT FROM 'array'
+       OR p_prepare IS NULL
+       OR (v_input ? 'content')=(v_input ? 'edits')
+       OR (v_input ? 'edits' AND (v_base IS NULL
+           OR jsonb_typeof(v_input->'edits') IS DISTINCT FROM 'array'))
+       OR (v_input ? 'content' AND (p_prepare OR p_content IS NOT NULL))
        OR jsonb_typeof(v_input->'reason') IS DISTINCT FROM 'string'
        OR coalesce(octet_length(v_reason),0) NOT BETWEEN 1 AND 2048
        OR (v_input ? 'expected_revision_id'
            AND NOT coalesce(jsonb_typeof(v_input->'expected_revision_id') IN ('null','string'),FALSE))
     THEN RAISE EXCEPTION 'CMS content shape denied' USING ERRCODE='AV001'; END IF;
-    IF jsonb_array_length(v_body->'blocks')>128
-    THEN RAISE EXCEPTION 'CMS block limit exceeded' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
         'cms.content.commit','postgres_store','postgres.cms.content.commit','cms.content.commit_request');
@@ -193,11 +193,35 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'CMS page unavailable' USING ERRCODE='AV001'; END IF;
     SELECT * INTO v_scope FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant);
     IF NOT FOUND THEN RAISE EXCEPTION 'CMS page scope denied' USING ERRCODE='AV001'; END IF;
+    -- The trusted typed owner prepares only the exact immutable base, then
+    -- materializes edits in Rust within this same locked transaction.
+    IF p_prepare THEN
+        IF NOT (v_input ? 'edits') OR p_content IS NOT NULL
+           OR jsonb_array_length(v_input->'edits') NOT BETWEEN 1 AND 64
+        THEN RAISE EXCEPTION 'CMS patch prepare denied' USING ERRCODE='AV001'; END IF;
+        SELECT body_payload INTO v_body FROM site.cms_page_revisions
+            WHERE page_node_key=v_key AND revision_id=v_base AND authored_schema_revision=1;
+        IF NOT FOUND THEN RAISE EXCEPTION 'CMS patch base unavailable' USING ERRCODE='AV005'; END IF;
+        RETURN v_body;
+    END IF;
+    IF v_input ? 'edits' THEN
+        IF p_content IS NULL THEN RAISE EXCEPTION 'CMS patch material missing' USING ERRCODE='AV001'; END IF;
+        v_body:=p_content;
+    END IF;
+    IF jsonb_typeof(v_body) IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_body->'title') IS DISTINCT FROM 'string'
+       OR coalesce(octet_length(v_body->>'title'),0) NOT BETWEEN 1 AND 4096
+       OR jsonb_typeof(v_body->'blocks') IS DISTINCT FROM 'array'
+       OR octet_length(v_body::text)>524288
+    THEN RAISE EXCEPTION 'CMS snapshot denied' USING ERRCODE='AV001'; END IF;
+    IF jsonb_array_length(v_body->'blocks')>128
+    THEN RAISE EXCEPTION 'CMS block limit exceeded' USING ERRCODE='AV001'; END IF;
     SELECT * INTO v_old FROM site.cms_page_revisions
         WHERE authored_run_id=p_run AND authored_instance=p_instance;
     IF FOUND THEN
         IF v_old.page_node_key<>v_key OR v_old.authored_input_sha256<>v_hash
            OR v_old.authored_dispatch_key<>p_dispatch OR v_old.authored_principal<>v_actor
+           OR v_old.body_payload IS DISTINCT FROM v_body
         THEN RAISE EXCEPTION 'CMS content receipt conflict' USING ERRCODE='AV003'; END IF;
         RETURN jsonb_build_object('receipt',jsonb_build_object('page',v_page,'revision_id',v_old.revision_id,
             'number',v_old.authored_number,'base_revision_id',v_old.authored_base_revision_id,
@@ -257,7 +281,7 @@ BEGIN
         'dispatch_key',p_dispatch,'input_sha256',v_hash),'evidence',v_evidence);
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) FROM PUBLIC;
 
 -- Independent read of exact authored content or the current working head.
 -- Legacy rows are identified, not represented as invented typed blocks.

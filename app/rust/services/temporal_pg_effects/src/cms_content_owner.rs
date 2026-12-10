@@ -2,7 +2,7 @@
 use editorial_core::cms_content::{
     CmsContentCommitV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
     CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewReceiptV1, CmsContentReviewV1,
-    CmsContentStateV1, ContentBlockBodyV1, ContentEvidenceV1,
+    CmsContentStateV1, CmsContentWriteV1, ContentBlockBodyV1, ContentEvidenceV1, PageContentV1,
 };
 use operation_protocol::{owner_content_hash, Operation, OperationContract};
 use postgres_store::knowledge_schema_store::{
@@ -22,7 +22,7 @@ use truth_domain::{
 pub(crate) struct CommitCmsContent;
 
 impl Operation for CommitCmsContent {
-    type Input = CmsContentCommitV1;
+    type Input = CmsContentWriteV1;
     type Output = CmsContentReceiptV1;
     type Failure = Failure;
 
@@ -242,28 +242,52 @@ fn verify_evidence(
 
 pub(crate) async fn commit_content(
     pool: &PgPool,
-    request: &CmsContentCommitV1,
+    request: &CmsContentWriteV1,
     run: KnowledgeSchemaRun<'_>,
     dispatch: &str,
 ) -> Result<CmsContentReceiptV1, Failure> {
     request.validate(run.tenant_id).map_err(content_failure)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let Json(state): Json<CommitState> =
-        sqlx::query_scalar("SELECT pipeline.commit_cms_content_v1($1,$2,$3,$4,$5,$6)")
-            .bind(run.run_id)
-            .bind(run.parent_run)
-            .bind(run.parent_start)
-            .bind(run.input_bytes)
-            .bind(dispatch)
-            .bind(run.instance)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_error)?;
+    let query = "SELECT pipeline.commit_cms_content_v1($1,$2,$3,$4,$5,$6,$7,$8)";
+    let materialized = match request {
+        CmsContentWriteV1::Full(full) => full.clone(),
+        CmsContentWriteV1::Patch(patch) => {
+            let Json(base): Json<PageContentV1> = sqlx::query_scalar(query)
+                .bind(run.run_id)
+                .bind(run.parent_run)
+                .bind(run.parent_start)
+                .bind(run.input_bytes)
+                .bind(dispatch)
+                .bind(run.instance)
+                .bind(true)
+                .bind(None::<Json<PageContentV1>>)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            patch
+                .materialize(&base, run.tenant_id)
+                .map_err(content_failure)?
+        }
+    };
+    let derived = matches!(request, CmsContentWriteV1::Patch(_))
+        .then_some(Json(&materialized.content));
+    let Json(state): Json<CommitState> = sqlx::query_scalar(query)
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch)
+        .bind(run.instance)
+        .bind(false)
+        .bind(derived)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
     state
         .receipt
-        .validate_for(request, dispatch, &sha256(run.input_bytes))
+        .validate_for(&materialized, dispatch, &sha256(run.input_bytes))
         .map_err(content_failure)?;
-    verify_evidence(request, state.evidence, run.tenant_id)?;
+    verify_evidence(&materialized, state.evidence, run.tenant_id)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(state.receipt)
 }
