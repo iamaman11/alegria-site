@@ -1,5 +1,8 @@
 //! Site metadata on the existing restricted PostgreSQL owner.
 use crate::knowledge_schema_store::{db_error, KnowledgeSchemaRun};
+use planning_contracts::page_route::{
+    PageRouteCommitV1, PageRouteReceiptV1, PageRouteSelectorV1, PageRouteStateV1,
+};
 use planning_contracts::site_inventory::{SiteInventoryPageV1, SiteInventoryRequestV1};
 use planning_contracts::site_project::{
     SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
@@ -124,6 +127,50 @@ pub async fn read_site_inventory(
     request.validate(run.tenant_id)?;
     let result: Json<SiteInventoryPageV1> =
         sqlx::query_scalar("SELECT pipeline.read_site_inventory_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.0.validate_for(request)?;
+    Ok(result.0)
+}
+
+pub async fn commit_page_route(
+    pool: &PgPool,
+    request: &PageRouteCommitV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch: &str,
+) -> Result<PageRouteReceiptV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let receipt: Json<PageRouteReceiptV1> =
+        sqlx::query_scalar("SELECT pipeline.commit_page_route_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    receipt.0.validate_for(request, dispatch)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(receipt.0)
+}
+
+pub async fn read_page_route(
+    pool: &PgPool,
+    request: &PageRouteSelectorV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<PageRouteStateV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let result: Json<PageRouteStateV1> =
+        sqlx::query_scalar("SELECT pipeline.read_page_route_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)

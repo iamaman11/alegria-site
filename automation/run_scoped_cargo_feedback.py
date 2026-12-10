@@ -137,7 +137,7 @@ GATE_A_EVIDENCE_KINDS = frozenset({
 # exercises one internal helper that is intentionally outside the canonical action matrix.
 GATE_A_PURE_SUITE_COUNTS = {
     "semantic_pure_native_v2": 8,
-    "seo_steps_native_v2": 20,
+    "seo_steps_native_v2": 21,
 }
 # These pure suites cover every public contract in their subject owner files.
 # The matrix is authoritative; adding another operation must not require

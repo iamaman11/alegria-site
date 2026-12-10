@@ -756,6 +756,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_cases.push(seo_steps_native_v2_ports_case(
         ReconcileSite::contract(), reconcile_ports(&invalid_reconcile), &build_id,
     ));
+    let invalid_author=SitePlanEditsV1 {pages:Vec::new(),links:Vec::new()};
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        AuthorSitePlan::contract(),std::collections::BTreeMap::from([
+            ("current".into(),serde_json::to_vec(&reconcile_input.current).unwrap()),
+            ("edits".into(),serde_json::to_vec(&invalid_author).unwrap()),
+        ]),&build_id,
+    ));
     let mut invalid_cms = cms_decision.clone();
     invalid_cms["candidate"]["revision_hash"] = serde_json::json!("b".repeat(64));
     invalid_cases.push(seo_steps_native_v2_ports_case(

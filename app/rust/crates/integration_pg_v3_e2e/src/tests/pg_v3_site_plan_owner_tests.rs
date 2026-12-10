@@ -18,6 +18,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         SiteReconcileInputV1, SiteSnapshotV1,
     };
     use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
+    use planning_contracts::page_route::{CommitPageRoute,ReadPageRoute,PageRouteSelectorV1,PageRouteCommitV1,PageRouteActionV1,PageRouteStateV1,PageRouteReceiptV1};
     use planning_contracts::site_inventory::{ReadSiteInventory,SiteInventoryRequestV1,SiteInventoryPageV1};
     use planning_contracts::site_plan_read::{ReadSitePlan,SitePlanReadV1};
     use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects, SiteProjectCommitV1, SiteProjectListV1, SiteProjectV1, SiteProjectReceiptV1, SiteProjectPageV1, CommitSiteTopic, ListSiteTopics, SiteTopicCommitV1, SiteTopicListV1, SiteTopicV1, SiteTopicReceiptV1, SiteTopicPageV1};
@@ -102,8 +103,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),35);
-    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),37);
+    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
@@ -120,6 +121,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<CommitSiteProject>(failure).unwrap()
         } else if contract.reference==ListSiteProjects::contract().reference {
             owner_schema::<ListSiteProjects>(failure).unwrap()
+        } else if contract.reference==CommitPageRoute::contract().reference {
+            owner_schema::<CommitPageRoute>(failure).unwrap()
+        } else if contract.reference==ReadPageRoute::contract().reference {
+            owner_schema::<ReadPageRoute>(failure).unwrap()
         } else if contract.reference==ReadSiteInventory::contract().reference {
             owner_schema::<ReadSiteInventory>(failure).unwrap()
         } else if contract.reference==ReadSitePlan::contract().reference {
@@ -625,6 +630,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0009_site_plan_installed_policy.sql",include_str!("../../../../../db/migrations/20261210_0009_site_plan_installed_policy.sql")),
         ("20261210_0010_site_inventory.sql",include_str!("../../../../../db/migrations/20261210_0010_site_inventory.sql")),
         ("20261210_0011_site_url_namespace.sql",include_str!("../../../../../db/migrations/20261210_0011_site_url_namespace.sql")),
+        ("20261210_0012_page_route_plan.sql",include_str!("../../../../../db/migrations/20261210_0012_page_route_plan.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -633,6 +639,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_page_route_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
@@ -710,6 +718,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_page_route_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
@@ -775,12 +785,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -3441,6 +3451,118 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(counts,(4,0,0));
                 eprintln!("CI_NATIVE_SITE_URL_NAMESPACE=PASS cross_topic cross_locale slash_alias typed_conflict atomic_no_residue");
+
+                // Authoritative CMS fixture, not a claim of external delivery.
+                // Route planning must keep this published revision and path
+                // intact until the later release/verification operation.
+                let public_path="/en/ci-native-travel/destinations/paris/";
+                let route_page="ci-travel-paris";
+                let public_revision="ci-travel-paris-public-revision";
+                sqlx::query("INSERT INTO site.page_blueprints (blueprint_key,page_type_key,dominant_intent)
+                    VALUES ('ci-route-blueprint','detail_page','informational')")
+                    .execute(&pg.pool).await.unwrap();
+                sqlx::query("INSERT INTO site.page_briefs (page_brief_key,page_node_key,blueprint_key,title)
+                    VALUES ('ci-route-brief',$1,'ci-route-blueprint','Paris')")
+                    .bind(route_page).execute(&pg.pool).await.unwrap();
+                sqlx::query("INSERT INTO site.page_drafts (page_draft_key,page_node_key,page_brief_key,draft_revision,body_markdown,truth_snapshot_ref)
+                    VALUES ('ci-route-draft',$1,'ci-route-brief',1,'Published fixture','ci-route-fixture')")
+                    .bind(route_page).execute(&pg.pool).await.unwrap();
+                sqlx::query("INSERT INTO site.cms_page_revisions (revision_id,page_node_key,page_draft_key,page_brief_key,title,h1,blueprint_key,revision_status)
+                    VALUES ($1,$2,'ci-route-draft','ci-route-brief','Paris','Paris','ci-route-blueprint','published')")
+                    .bind(public_revision).bind(route_page).execute(&pg.pool).await.unwrap();
+                sqlx::query("INSERT INTO site.cms_pages (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status,published_at)
+                    VALUES ($1,$2,$3,'en','detail_page','informational','ci-route-document',$4,'published',now())")
+                    .bind(route_page).bind(&first_signature).bind(public_path).bind(public_revision)
+                    .execute(&pg.pool).await.unwrap();
+                sqlx::query("UPDATE site.page_nodes SET lifecycle_state='published' WHERE page_node_key=$1")
+                    .bind(route_page).execute(&pg.pool).await.unwrap();
+                let selector=PageRouteSelectorV1 {tenant_id:tenant.into(),site_key:scope.site_key.clone(),page_key:route_page.into()};
+                let route_request=|expected,action| PageRouteCommitV1 {
+                    page:selector.clone(),expected_route_revision:expected,
+                    expected_public_path:public_path.into(),expected_content_revision:public_revision.into(),action,
+                };
+                let planned_path="/en/ci-native-travel/paris-guide/";
+                for (case,expected,action,success) in [
+                    ("move",0,PageRouteActionV1::Move {to_path:planned_path.into()},true),
+                    ("stale",0,PageRouteActionV1::Retire,false),
+                    ("occupied",1,PageRouteActionV1::Move {to_path:"/pl/pociagi/".into()},false),
+                    ("keep",1,PageRouteActionV1::Keep,true),
+                    ("retire",2,PageRouteActionV1::Retire,true),
+                ] {
+                    let request=route_request(expected,action);
+                    let route_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&route_id,
+                        json!({"operation":CommitPageRoute::contract().reference,"input":&request})).await;
+                    assert_eq!(accepted["status"],"accepted","{case}: {accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&route_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    if !success {
+                        assert!(completed.is_err(),"{case}");
+                        let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.page_route_revisions_v1 WHERE run_id=$1")
+                            .bind(Uuid::parse_str(&route_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(count,0);
+                        continue;
+                    }
+                    let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                    let result:PageRouteReceiptV1=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    result.validate_for(&request,&result.dispatch_key).unwrap();
+                    assert_eq!(result.plan.revision,expected+1);
+                    let read_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
+                        json!({"operation":ReadPageRoute::contract().reference,"input":&selector})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&read_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let state:PageRouteStateV1=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    state.validate_for(&selector).unwrap();
+                    assert_eq!(state.public_path,public_path);
+                    assert_eq!(state.content_revision,public_revision);
+                    assert_eq!(state.plan,Some(result.plan));
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&read_id,json!({})).await;
+                    assert_eq!(observed["status"],"observed");
+                    assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                    if case=="move" {
+                        // A pending redirect destination is also reserved
+                        // against the ordinary planning owner.
+                        let edits=SitePlanEditsV1 {pages:vec![PageEditV1::Create {
+                            key:"route-collision".into(),url_path:planned_path.into(),parent:None,
+                            kind:AuthoredPageKindV1::Section,intent:AuthoredIntentV1::Informational,
+                            menu_group:"transport".into()}],links:Vec::new()};
+                        let id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&id,
+                            json!({"steps":[
+                                step("read",ReadSitePlan::contract().reference,
+                                    json!(SitePlanReadV1 {tenant_id:tenant.into(),scope:second_scope.clone()}),vec![]),
+                                {"id":"author","operation":AuthorSitePlan::contract().reference,
+                                    "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
+                                        "edits":{"kind":"literal","value":edits}},"after":[]},
+                                {"id":"save","operation":CommitSitePlan::contract().reference,
+                                    "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}
+                            ]})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                            operation_dag_parent_workflow_id_v2(&id));
+                        assert!(timeout(Duration::from_secs(90),
+                            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                        let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                            .to_json().await.unwrap();
+                        assert!(std::str::from_utf8(&history).unwrap().contains("UrlConflict"));
+                    }
+                }
+                let actual:(String,String,String,i64)=sqlx::query_as(
+                    "SELECT p.canonical_url_path,c.canonical_url_path,c.current_revision_id,
+                      (SELECT count(*) FROM site.page_route_revisions_v1 WHERE page_key=$1)
+                      FROM site.page_nodes p JOIN site.cms_pages c USING(page_node_key) WHERE p.page_node_key=$1")
+                    .bind(route_page).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(actual,(public_path.into(),public_path.into(),public_revision.into(),3));
+                eprintln!("CI_NATIVE_PAGE_ROUTE_PLAN=PASS move cancel retire stale occupied shared_reservation immutable_public_revision exact_history not_delivered");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();

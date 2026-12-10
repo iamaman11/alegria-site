@@ -6,6 +6,7 @@ pub mod global_reconcile;
 pub mod link_wire;
 pub mod monitoring;
 pub mod operation_owner_schema_json;
+pub mod page_route;
 pub mod reconcile;
 pub mod scope;
 pub mod site_inventory;

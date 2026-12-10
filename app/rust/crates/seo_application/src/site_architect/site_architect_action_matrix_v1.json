@@ -260,6 +260,8 @@
       "id": "PL-06",
       "decision": "SPLIT",
       "operations": [
+        "planning.page_route.commit@1",
+        "planning.page_route.read@1",
         "planning.site_inventory.read@1",
         "planning.site_plan.read@1",
         "planning.site_plan.author@1",
@@ -967,6 +969,8 @@
     "site.state.read@1": "app/rust/crates/planning_contracts/src/site_state.rs",
     "planning.site_reconcile@1": "app/rust/crates/planning_contracts/src/reconcile.rs",
     "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    "planning.page_route.commit@1": "app/rust/crates/planning_contracts/src/page_route.rs",
+    "planning.page_route.read@1": "app/rust/crates/planning_contracts/src/page_route.rs",
     "planning.site_inventory.read@1": "app/rust/crates/planning_contracts/src/site_inventory.rs",
     "planning.site_plan.read@1": "app/rust/crates/planning_contracts/src/site_plan_read.rs",
     "planning.site_plan.commit@1": "app/rust/crates/planning_contracts/src/lib.rs",
