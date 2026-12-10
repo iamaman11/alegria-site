@@ -2,6 +2,7 @@
 //! A structurally valid design is not evidence of a rendered page or asset rights.
 use std::collections::{BTreeMap, BTreeSet};
 
+use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -461,6 +462,119 @@ pub struct SiteDesignHistoryPageV1 {
     pub scope: SiteDesignScopeV1,
     pub entries: Vec<SiteDesignRevisionSummaryV1>,
     pub next_before_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesignFailureV1 {
+    AdmissionDenied,
+    InvalidInput,
+    Structure { issue: DesignIssueV2 },
+    MediaNotAdmitted,
+    RevisionConflict,
+    PersistenceUnavailable,
+    ReceiptInvalid,
+    OutcomeUnknown,
+    GovernancePending,
+    WireInvalid,
+    ResultTooLarge,
+    OwnerNotInstalled,
+}
+
+impl DesignFailureV1 {
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::GovernancePending | Self::PersistenceUnavailable)
+    }
+
+    pub fn diagnostic_message(&self) -> String {
+        let code = match self {
+            Self::AdmissionDenied => "admission_denied",
+            Self::InvalidInput => "invalid_input",
+            Self::MediaNotAdmitted => "media_not_admitted",
+            Self::RevisionConflict => "revision_conflict",
+            Self::PersistenceUnavailable => "persistence_unavailable",
+            Self::ReceiptInvalid => "receipt_invalid",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::GovernancePending => "governance_pending",
+            Self::WireInvalid => "wire_invalid",
+            Self::ResultTooLarge => "result_too_large",
+            Self::OwnerNotInstalled => "owner_not_installed",
+            Self::Structure { issue } => match issue.code {
+                DesignIssueCodeV2::CollectionLimit => "structure.collection_limit",
+                DesignIssueCodeV2::InvalidKey => "structure.invalid_key",
+                DesignIssueCodeV2::InvalidFontAsset => "structure.invalid_font_asset",
+                DesignIssueCodeV2::InvalidTokenValue => "structure.invalid_token_value",
+                DesignIssueCodeV2::UnknownToken => "structure.unknown_token",
+                DesignIssueCodeV2::InvalidTypography => "structure.invalid_typography",
+                DesignIssueCodeV2::InsufficientContrast => "structure.insufficient_contrast",
+                DesignIssueCodeV2::InvalidGrid => "structure.invalid_grid",
+                DesignIssueCodeV2::MissingComponent => "structure.missing_component",
+                DesignIssueCodeV2::UnknownTemplate => "structure.unknown_template",
+            },
+        };
+        OwnerFailureDiagnosticV1 {
+            code: format!("design.site_spec.{code}"),
+            item_index: None,
+        }
+        .temporal_message()
+    }
+}
+
+impl std::fmt::Display for DesignFailureV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.diagnostic_message())
+    }
+}
+
+impl std::error::Error for DesignFailureV1 {}
+
+use DesignFailureV1 as Failure;
+
+impl SiteDesignCommitV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        let input = self;
+        if !input.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !input.expected_revision.checked_add(1).is_some_and(design_revision_valid)
+            || !design_reason_valid(&input.reason)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        input.design.validate().map_err(|issue| Failure::Structure { issue })?;
+        // Until media rights are independently admitted, do not persist a
+        // design claiming an arbitrary private font locator.
+        if input.design.fonts.values().any(|font| matches!(font, DesignFontV2::Asset { .. })) {
+            return Err(Failure::MediaNotAdmitted);
+        }
+        Ok(())
+    }
+}
+
+impl SiteDesignReadV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if self.revision.is_some_and(|revision| !design_revision_valid(revision)) {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+impl SiteDesignHistoryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !(1..=50).contains(&self.limit)
+            || self.before_revision.is_some_and(|revision| !design_revision_valid(revision))
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

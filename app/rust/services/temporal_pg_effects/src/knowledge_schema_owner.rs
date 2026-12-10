@@ -73,9 +73,11 @@ use super::cms_content_owner::{
     SelectApprovedCmsContent,
 };
 
+use editorial_core::site_design::DesignFailureV1;
+
 use super::site_design_owner::{
-    commit_design, list_design_history, read_design, CommitSiteDesign, DesignFailureV1,
-    ListSiteDesignHistory, ReadSiteDesign,
+    commit_design, list_design_history, read_design, CommitSiteDesign, ListSiteDesignHistory,
+    ReadSiteDesign,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
