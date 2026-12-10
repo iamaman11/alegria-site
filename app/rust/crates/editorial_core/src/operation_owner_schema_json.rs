@@ -1216,9 +1216,7 @@ pub fn publishing_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
     use crate::cms_review_contracts::CmsApprovedRevisionV1;
-    use crate::media_asset::{
-        InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2,
-    };
+    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2};
     use crate::publishing_contracts::*;
     fn schema<O: Operation>(
         inputs: BTreeMap<PortId, OwnerDtoDescriptorV3>,
@@ -1328,9 +1326,7 @@ pub fn prepare_publishing_effect(
     inputs: &BTreeMap<PortId, &[u8]>,
 ) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
-    use crate::media_asset::{
-        InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2,
-    };
+    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2};
     use crate::publishing_contracts::*;
     use PreparedPublishingEffectV1 as Prepared;
     use PublishingFailureV1 as F;
