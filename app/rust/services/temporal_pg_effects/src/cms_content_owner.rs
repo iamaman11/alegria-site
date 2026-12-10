@@ -1,11 +1,11 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
     CmsContentApprovedRequestV1, CmsContentApprovedV1, CmsContentCommitV1, CmsContentCompareV1,
-    CmsContentComparisonV1, CmsContentFailureV1,
-    CmsContentHistoryPageV1, CmsContentHistoryV1, CmsContentReadV1, CmsContentReceiptV1,
-    CmsContentReviewHistoryPageV1, CmsContentReviewHistoryV1, CmsContentReviewReceiptV1,
-    CmsContentReviewV1, CmsContentStateV1, CmsContentWriteV1, ContentBlockBodyV1,
-    CmsEvidenceFindingV1, CmsEvidenceStateV1, ContentEvidenceV1, PageContentV1,
+    CmsContentComparisonV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
+    CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewHistoryPageV1,
+    CmsContentReviewHistoryV1, CmsContentReviewReceiptV1, CmsContentReviewV1, CmsContentStateV1,
+    CmsContentWriteV1, CmsEvidenceFindingV1, CmsEvidenceStateV1, ContentBlockBodyV1,
+    ContentEvidenceV1, PageContentV1,
 };
 use operation_protocol::{owner_content_hash, Operation, OperationContract};
 use postgres_store::knowledge_schema_store::{

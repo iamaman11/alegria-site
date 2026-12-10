@@ -67,9 +67,9 @@ use uuid::Uuid;
 
 use super::cms_content_owner::{
     commit_content, compare_content, content_failure, list_content_history, list_review_history,
-    read_content, review_content, CommitCmsContent, CompareCmsContent, ListCmsContentHistory,
-    ListCmsReviewHistory, ReadCmsContent, ReviewCmsContent, SelectApprovedCmsContent,
-    select_approved_content,
+    read_content, review_content, select_approved_content, CommitCmsContent, CompareCmsContent,
+    ListCmsContentHistory, ListCmsReviewHistory, ReadCmsContent, ReviewCmsContent,
+    SelectApprovedCmsContent,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
