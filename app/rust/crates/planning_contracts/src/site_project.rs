@@ -236,8 +236,7 @@ impl SiteTopicCommitV1 {
         if !tenant_key(&self.tenant_id, tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !self.topic.valid()
-            || self.expected_revision.checked_add(1) != Some(self.topic.revision)
+        if !self.topic.valid() || self.expected_revision.checked_add(1) != Some(self.topic.revision)
         {
             return Err(Failure::InvalidInput);
         }
@@ -254,11 +253,7 @@ pub struct SiteTopicReceiptV1 {
 }
 
 impl SiteTopicReceiptV1 {
-    pub fn validate_for(
-        &self,
-        request: &SiteTopicCommitV1,
-        dispatch: &str,
-    ) -> Result<(), Failure> {
+    pub fn validate_for(&self, request: &SiteTopicCommitV1, dispatch: &str) -> Result<(), Failure> {
         if self.topic != request.topic
             || self.previous_revision != request.expected_revision
             || self.dispatch_key != dispatch
