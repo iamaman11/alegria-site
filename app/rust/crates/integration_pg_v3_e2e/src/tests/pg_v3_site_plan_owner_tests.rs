@@ -3277,6 +3277,36 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     {"id":"save","operation":CommitSitePlan::contract().reference,
                         "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}
                 ]});
+                // The exact same recipe is inspectable before execution.
+                // Structural validation cannot write a business run or start a child.
+                let preview_id=Uuid::new_v4().to_string();
+                let preview=signed_call(&pg.pool,address,&key,NativeMcpAction::Validate,&preview_id,payload.clone()).await;
+                assert_eq!(preview["status"],"structurally_valid","{preview}");
+                let plan=&preview["result"];
+                assert_eq!(plan["execution_started"],false);
+                assert_eq!(plan["owner_validation"],"not_performed");
+                assert_eq!(plan["step_count"],3);
+                let steps=plan["planned_steps"].as_array().unwrap();
+                assert_eq!(steps.len(),3);
+                let find_step=|id:&str| steps.iter().find(|step|step["node"]["instance"]==id).unwrap();
+                let read=find_step("read");
+                let author=find_step("author");
+                let save=find_step("save");
+                assert_eq!(read["owner"],"postgres_store");
+                assert_eq!(author["owner"],"seo_steps");
+                assert_eq!(author["idempotency"],"pure");
+                assert_eq!(author["node"]["inputs"]["current"]["source"],"produced");
+                assert_eq!(author["node"]["inputs"]["current"]["producer"],"read");
+                assert_eq!(author["input_schemas"]["current"],read["output_schemas"]["output"]);
+                assert_eq!(save["owner"],serde_json::to_value(CommitSitePlan::contract().owner).unwrap());
+                assert_eq!(save["node"]["inputs"]["changes"]["producer"],"author");
+                assert_eq!(save["input_schemas"]["changes"],author["output_schemas"]["changes"]);
+                assert_eq!(save["node"]["permitted_effects"],serde_json::to_value(CommitSitePlan::contract().effects).unwrap());
+                let preview_rows:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=$1")
+                    .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(preview_rows,0);
+                assert!(plan.get("admitted").is_none());
+                eprintln!("CI_NATIVE_PLAN_EXPLANATION=PASS actual_compiled_nodes owners typed_bindings effects no_business_run");
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&authored_id,payload).await;
                 assert_eq!(accepted["status"],"accepted","{accepted}");
                 let handle=client.get_workflow_handle::<UntypedWorkflow>(
