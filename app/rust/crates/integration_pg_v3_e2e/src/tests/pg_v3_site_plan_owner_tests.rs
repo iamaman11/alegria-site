@@ -4895,13 +4895,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("ci-topic-root","/en-gb/furniture-shop/warranty/","hub_page"),
             ("ci-topic-care","/en-gb/furniture-shop/warranty/care/","detail_page"),
         ] {
-            let blueprint=format!("{page}-graph-blueprint");
+            // The route and graph fixtures share the canonical detail-page
+            // blueprint for the same type, intent, scope class and version.
+            let blueprint=if kind=="detail_page" {
+                "ci-route-blueprint".to_owned()
+            } else {
+                let key=format!("{page}-graph-blueprint");
+                sqlx::query("INSERT INTO site.page_blueprints (blueprint_key,page_type_key,dominant_intent)
+                    VALUES ($1,$2,'informational')")
+                    .bind(&key).bind(kind).execute(&pg.pool).await.unwrap();
+                key
+            };
             let brief=format!("{page}-graph-brief");
             let draft=format!("{page}-graph-draft");
             let revision=format!("{page}-graph-revision");
-            sqlx::query("INSERT INTO site.page_blueprints (blueprint_key,page_type_key,dominant_intent)
-                VALUES ($1,$2,'informational')")
-                .bind(&blueprint).bind(kind).execute(&pg.pool).await.unwrap();
             sqlx::query("INSERT INTO site.page_briefs (page_brief_key,page_node_key,blueprint_key,title)
                 VALUES ($1,$2,$3,'Graph editorial fixture')")
                 .bind(&brief).bind(page).bind(&blueprint).execute(&pg.pool).await.unwrap();
