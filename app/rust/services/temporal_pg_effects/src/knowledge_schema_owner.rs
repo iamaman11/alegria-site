@@ -29,7 +29,8 @@ use postgres_store::{
         review_source_search, search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
-        commit_site_project, commit_site_topic, list_site_projects, list_site_topics, read_site_plan,
+        commit_site_project, commit_site_topic, list_site_projects, list_site_topics,
+        read_site_plan,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };

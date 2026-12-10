@@ -1,10 +1,10 @@
 //! Site metadata on the existing restricted PostgreSQL owner.
 use crate::knowledge_schema_store::{db_error, KnowledgeSchemaRun};
-use planning_contracts::{site_plan_read::SitePlanReadV1, SiteSnapshotV1};
 use planning_contracts::site_project::{
     SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
     SiteTopicCommitV1, SiteTopicListV1, SiteTopicPageV1, SiteTopicReceiptV1,
 };
+use planning_contracts::{site_plan_read::SitePlanReadV1, SiteSnapshotV1};
 use sqlx::{types::Json, PgPool};
 use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
 

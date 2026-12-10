@@ -3,7 +3,8 @@ use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use truth_domain::{
-    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure, verified_support_contract::contract,
+    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
+    verified_support_contract::contract,
 };
 
 use crate::{PlanningScopeV1, SiteSnapshotV1};
@@ -65,7 +66,9 @@ impl Operation for ReadSitePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{reconcile::ReconcileSite, IaBuildOutputV1, LinkPlanOutputV1, TopicPlanningScopeV1};
+    use crate::{
+        reconcile::ReconcileSite, IaBuildOutputV1, LinkPlanOutputV1, TopicPlanningScopeV1,
+    };
 
     #[test]
     fn exact_read_snapshot_is_the_existing_reconcile_input() {
