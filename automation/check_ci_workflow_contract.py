@@ -810,7 +810,15 @@ def check() -> None:
     # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
     # on the effect shards. Authenticate its bundle before any native owner test.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 11
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 12
+    assert pg_runner.count('name: rust-e2e-seo-steps-pure-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind seo_steps_pure --source-sha "$GITHUB_SHA"') == 1
+    author_step = "      - name: Authenticate exact independent planning owner\n"
+    assert pg_runner.count(author_step) == 1
+    author_install = pg_runner.split(author_step, 1)[1].split("\n      - name:", 1)[0]
+    assert "        if: matrix.shard == 'pg_effect_cms_planning'" in author_install
+    assert '--kind seo_steps_pure --source-sha "$GITHUB_SHA"' in author_install
+    assert pg_runner.index(author_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in legacy_job
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in pg_runner
@@ -820,12 +828,13 @@ def check() -> None:
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
     # The browser-only test artifact is built on the existing compiler,
     # authenticated and executed only on the Chromium-provisioned shard.
-    # All ten native runtime/harness installs remain unconditional.
+    # The independent authoring owner is also needed only in CMS/planning.
+    # All ten shared native runtime/harness installs remain unconditional.
     browser_step = "      - name: Provision exact Playwright browser for native QA observation\n"
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
-    assert pg_runner.count("if: matrix.shard") == 3
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning'") == 3
+    assert pg_runner.count("if: matrix.shard") == 5
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning'") == 5
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1
     redirect_test = pg_runner.split(redirect_step, 1)[1].split("\n      - name:", 1)[0]
