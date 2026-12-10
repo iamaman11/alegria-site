@@ -1,13 +1,15 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
-    CmsContentCommitV1, CmsContentFailureV1, CmsContentReadV1, CmsContentReceiptV1, CmsContentStateV1,
+    CmsContentCommitV1, CmsContentFailureV1, CmsContentReadV1, CmsContentReceiptV1,
+    CmsContentStateV1,
 };
 use operation_protocol::{Operation, OperationContract};
 use postgres_store::knowledge_schema_store::KnowledgeSchemaRun;
 use sha2::{Digest, Sha256};
 use sqlx::{types::Json, PgPool};
 use truth_domain::{
-    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure, verified_support_contract::contract,
+    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
+    verified_support_contract::contract,
 };
 
 pub(crate) struct CommitCmsContent;
