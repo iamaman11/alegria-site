@@ -144,11 +144,40 @@ impl NativeSingleInput {
     }
 }
 
+/// Read-only explanation derived from the exact compiled node and its pinned
+/// owner contract. No DTO bytes, credentials or provider requests are exposed.
+#[derive(Serialize)]
+struct PlannedStepView {
+    node: operation_protocol::OperationNode,
+    owner: operation_protocol::OperationOwnerId,
+    idempotency: operation_protocol::IdempotencyPolicy,
+    invalidates: BTreeSet<operation_protocol::ArtifactTypeId>,
+    input_schemas: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+    output_schemas: BTreeMap<PortId, operation_protocol::ArtifactSchema>,
+}
+
+impl PlannedStepView {
+    fn from_contract(
+        node: &operation_protocol::OperationNode,
+        contract: &operation_protocol::OperationContract,
+    ) -> Self {
+        Self {
+            node: node.clone(),
+            owner: contract.owner.clone(),
+            idempotency: contract.idempotency,
+            invalidates: contract.invalidates.clone(),
+            input_schemas: contract.inputs.clone(),
+            output_schemas: contract.outputs.clone(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct PureValidation {
     validation_level: &'static str,
     step_count: usize,
     plan_hash: PlanHash,
+    planned_steps: Vec<PlannedStepView>,
     owner_dto_validated: bool,
     owner_validation: &'static str,
     execution_started: bool,
@@ -158,11 +187,26 @@ pub(super) struct PureValidation {
 }
 
 impl PureValidation {
-    fn from_run(run: &OperationDagRunV6) -> Self {
-        Self {
+    fn from_run(
+        run: &OperationDagRunV6,
+        catalog: &operation_protocol::ContractCatalog,
+    ) -> Result<Self, PureApplicationError> {
+        let planned_steps = run
+            .plan
+            .nodes
+            .iter()
+            .map(|node| {
+                let contract = catalog
+                    .contract(&node.operation)
+                    .ok_or(PureApplicationError::OperationNotInstalled)?;
+                Ok(PlannedStepView::from_contract(node, contract))
+            })
+            .collect::<Result<Vec<_>, PureApplicationError>>()?;
+        Ok(Self {
             validation_level: "installed_contract_and_dag_structure_only",
             step_count: run.plan.nodes.len(),
             plan_hash: run.plan.hash.clone(),
+            planned_steps,
             owner_dto_validated: false,
             owner_validation: "not_performed",
             execution_started: false,
@@ -173,7 +217,7 @@ impl PureValidation {
             } else {
                 "not_evaluated"
             },
-        }
+        })
     }
 }
 
@@ -242,9 +286,10 @@ impl PureApplication {
         request_id: &RequestId,
         request: &PureRequest,
     ) -> Result<PureValidation, PureApplicationError> {
-        Ok(PureValidation::from_run(
+        PureValidation::from_run(
             &self.compile_structure(request_id, request)?,
-        ))
+            self.catalog.routes.catalog(),
+        )
     }
 
     fn compile_structure(
@@ -1028,6 +1073,17 @@ mod tests {
             assert_eq!(run.admitted.len(), 2);
             assert_eq!(node.outputs.values().collect::<BTreeSet<_>>().len(), 2);
             assert!(run.plan.allowed_effects.is_empty());
+            let preview = PureValidation::from_run(&run, routes.catalog()).unwrap();
+            assert!(!preview.execution_started);
+            assert_eq!(preview.owner_validation, "not_performed");
+            assert_eq!(preview.planned_steps.len(), 1);
+            let step = &preview.planned_steps[0];
+            assert_eq!(step.owner.as_str(), "fixture_owner");
+            assert_eq!(step.idempotency, contract.idempotency);
+            assert_eq!(&step.node, node);
+            assert_eq!(step.input_schemas, contract.inputs);
+            assert_eq!(step.output_schemas, contract.outputs);
+            assert_eq!(step.invalidates, contract.invalidates);
             for invalid in [
                 None,
                 Some(BTreeMap::from([("input".into(), b"{}".to_vec())])),

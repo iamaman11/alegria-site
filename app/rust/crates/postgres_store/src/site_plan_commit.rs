@@ -30,85 +30,11 @@ async fn load_site_plan_snapshot_in_tx(
     scope: &str,
 ) -> Result<planning_contracts::reconcile::SiteSnapshotV1, DomainError> {
     let snapshot: Json<planning_contracts::reconcile::SiteSnapshotV1> =
-        sqlx::query_scalar(
-            r#"
-            SELECT jsonb_build_object(
-                'scope',CASE WHEN s.subject_kind='topic' THEN jsonb_build_object(
-                    'market',s.market,'locale',s.locale,
-                    'site_key',s.site_key,'topic_key',s.topic_key)
-                ELSE jsonb_build_object(
-                    'market',s.market,'locale',s.locale,
-                    'country_code',s.country_code,'visa_type',s.visa_type,
-                    'applicant_profile',s.applicant_profile) END,
-                'tree',jsonb_build_object(
-                    'keyword_clusters',COALESCE((
-                        SELECT jsonb_agg(jsonb_build_object(
-                            'cluster_key',k.cluster_key,'scope_signature',k.scope_signature,
-                            'seed_keyword',k.seed_keyword,'dominant_intent',k.dominant_intent,
-                            'status',k.status,'cluster_version',k.cluster_version,
-                            'reason_code',COALESCE(k.reason_payload->>'reason_code',''),
-                            'topic_keys',COALESCE(k.reason_payload->'topic_keys','[]'::jsonb),
-                            'triple_refs',COALESCE(k.reason_payload->'triple_refs','[]'::jsonb),
-                            'graph_confidence',COALESCE(k.reason_payload->'graph_confidence','0'::jsonb),
-                            'support_refs',COALESCE(k.reason_payload->'support_refs','[]'::jsonb)
-                        ) ORDER BY k.cluster_key) FROM site.keyword_clusters k
-                        WHERE k.scope_signature=s.scope_signature),'[]'::jsonb),
-                    'page_nodes',COALESCE((
-                        SELECT jsonb_agg(jsonb_build_object(
-                            'page_node_key',p.page_node_key,'scope_signature',p.scope_signature,
-                            'keyword_cluster_key',COALESCE(p.keyword_cluster_key,''),
-                            'blueprint_key',COALESCE(p.blueprint_key,''),
-                            'page_type_key',p.page_type_key,'dominant_intent',p.dominant_intent,
-                            'canonical_slug',p.canonical_slug,'canonical_url_path',p.canonical_url_path,
-                            'lifecycle_state',p.lifecycle_state,
-                            'parent_page_node_key',COALESCE(p.parent_page_node_key,''),
-                            'hierarchy_depth',p.hierarchy_depth,'menu_group',p.menu_group,
-                            'breadcrumb_policy',p.breadcrumb_policy,
-                            'canonical_url_family',p.canonical_url_family
-                        ) ORDER BY p.page_node_key) FROM site.page_nodes p
-                        WHERE p.scope_signature=s.scope_signature),'[]'::jsonb),
-                    'page_blueprints',COALESCE((
-                        SELECT jsonb_agg(jsonb_build_object(
-                            'blueprint_key',b.blueprint_key,'page_type_key',b.page_type_key,
-                            'dominant_intent',b.dominant_intent,'scope_class',b.scope_class,
-                            'blueprint_version',b.blueprint_version,'status',b.status,
-                            'required_sections',COALESCE(b.section_plan->'required_sections','[]'::jsonb),
-                            'title_pattern',b.title_pattern,
-                            'canonical_url_family',COALESCE(b.section_plan->>'canonical_url_family','')
-                        ) ORDER BY b.blueprint_key) FROM site.page_blueprints b
-                        WHERE EXISTS(SELECT 1 FROM site.page_nodes p
-                            WHERE p.scope_signature=s.scope_signature
-                              AND p.blueprint_key=b.blueprint_key)),'[]'::jsonb),
-                    'cannibalization_conflicts',COALESCE((
-                        SELECT jsonb_agg(jsonb_build_object(
-                            'conflict_key',c.conflict_key,'scope_signature',c.scope_signature,
-                            'page_key_a',c.page_key_a,'page_key_b',c.page_key_b,
-                            'conflict_reason',c.conflict_reason,'severity',c.severity,'status',c.status
-                        ) ORDER BY c.conflict_key) FROM site.cannibalization_conflicts c
-                        WHERE c.scope_signature=s.scope_signature),'[]'::jsonb)),
-                'links',jsonb_build_object('links',COALESCE((
-                    SELECT jsonb_agg(jsonb_build_object(
-                        'key',l.link_recommendation_key,'scope_signature',l.scope_signature,
-                        'source_key',l.source_page_key,'target_key',l.target_page_key,
-                        'role',l.link_role,'anchor_strategy',l.anchor_strategy,'required',l.required_flag,
-                        'score',l.score,'status',l.status,
-                        'reason',COALESCE(l.reason_payload->>'reason_code',''),
-                        'shared_topics',COALESCE(l.reason_payload->'topic_keys','[]'::jsonb),
-                        'graph_confidence',COALESCE(l.reason_payload->'graph_confidence','0'::jsonb)
-                    ) ORDER BY l.link_recommendation_key) FROM site.link_recommendations l
-                    WHERE l.scope_signature=s.scope_signature),'[]'::jsonb)),
-                'published_page_keys',COALESCE((
-                    SELECT jsonb_agg(c.page_node_key ORDER BY c.page_node_key)
-                    FROM site.cms_pages c JOIN site.page_nodes p USING(page_node_key)
-                    WHERE p.scope_signature=s.scope_signature AND c.published_at IS NOT NULL
-                ),'[]'::jsonb))
-            FROM site.site_scopes s WHERE s.scope_signature=$1
-            "#,
-        )
-        .bind(scope)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(classify_sqlx)?;
+        sqlx::query_scalar("SELECT pipeline.site_plan_snapshot_rows_v1($1)")
+            .bind(scope)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(classify_sqlx)?;
     Ok(snapshot.0)
 }
 
@@ -195,8 +121,12 @@ pub enum SitePlanCommitError {
 
 impl SitePlanCommitError {
     fn from_sqlx(error: sqlx::Error) -> Self {
-        if matches!(&error, sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001")) {
-            return Failure::ScopeDenied.into();
+        if let sqlx::Error::Database(db) = &error {
+            match db.code().as_deref() {
+                Some("AV001") => return Failure::ScopeDenied.into(),
+                Some("AV006") => return Failure::UrlConflict.into(),
+                _ => {}
+            }
         }
         Self::Database(classify_sqlx(error))
     }
@@ -239,9 +169,8 @@ pub async fn commit_site_plan(
     })
 }
 
-/// Exact admitted External input and the original sealed parent Start bytes.
-/// The SQL capability binds both to existing tenant/business governance;
-/// the future native Activity must obtain them from actual server History.
+/// Exact admitted External or History-attested Produced input and sealed Start.
+/// The SQL capability binds both to installed policy and the exact subject.
 pub async fn commit_site_plan_typed(
     pool: &PgPool,
     run_id: Uuid,
@@ -272,10 +201,8 @@ pub async fn commit_site_plan_typed(
         Option<i32>,
         Option<i32>,
         Option<Vec<String>>,
-        String,
-        String,
     );
-    let (receipt_id, changes_sha256, pages, links, retired, diagnostics, source_hash, command_hash): StagedReceipt =
+    let (receipt_id, changes_sha256, pages, links, retired, diagnostics): StagedReceipt =
         sqlx::query_as("SELECT * FROM pipeline.prepare_site_plan_commit_v1($1,$2,$3,$4,$5,$6,$7)")
             .bind(run_id)
             .bind(instance)
@@ -287,13 +214,6 @@ pub async fn commit_site_plan_typed(
             .fetch_one(&mut *tx)
             .await
             .map_err(SitePlanCommitError::from_sqlx)?;
-    // The independently approved protocol hashes use BLAKE3. Verify both
-    // inside this transaction, before either canonical writes or replay.
-    if source_hash != operation_protocol::owner_content_hash(changes_bytes)
-        || command_hash != operation_protocol::owner_content_hash(b"{}")
-    {
-        return Err(Failure::ScopeDenied.into());
-    }
     if let (Some(pages), Some(links), Some(retired), Some(diagnostics)) =
         (pages, links, retired, diagnostics)
     {

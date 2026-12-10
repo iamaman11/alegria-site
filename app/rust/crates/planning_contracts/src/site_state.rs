@@ -6,31 +6,53 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use truth_domain::observation_contract::{
-    ObservationFailureV1, ObservationPageV1, ObservationScopeV1,
+use truth_domain::{
+    observation_contract::{ObservationFailureV1, ObservationPageV1},
+    site_scope::TopicContextIdentity,
 };
+
+use crate::PlanningScopeV1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteStateRequestV1 {
-    pub scope: ObservationScopeV1,
-    pub scope_signature: String,
+    pub tenant_id: String,
+    /// Business identity, not a caller-generated database signature.
+    pub scope: PlanningScopeV1,
     pub page: ObservationPageV1,
 }
 
 impl SiteStateRequestV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), ObservationFailureV1> {
-        if self.scope.valid_for(tenant)
-            && self.scope_signature.len() == 64
-            && self
-                .scope_signature
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            && self.page.valid()
+        self.context_key()?;
+        if self.tenant_id != tenant
+            || self.tenant_id.is_empty()
+            || self.tenant_id.len() > 128
+            || self.tenant_id.trim() != self.tenant_id
+            || self.tenant_id.chars().any(char::is_control)
+            || !self.page.valid()
         {
-            Ok(())
-        } else {
-            Err(ObservationFailureV1::InvalidInput)
+            return Err(ObservationFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+
+    /// The current generic topic identity already determines its context.
+    /// For an existing visa scope the database resolves the owned context
+    /// from the exact business selector; it never trusts an external hash.
+    pub fn context_key(&self) -> Result<Option<String>, ObservationFailureV1> {
+        match self
+            .scope
+            .normalized()
+            .map_err(|_| ObservationFailureV1::InvalidInput)?
+        {
+            PlanningScopeV1::Topic(topic) => Ok(Some(
+                TopicContextIdentity::new(&topic.site_key, &topic.topic_key)
+                    .map_err(|_| ObservationFailureV1::InvalidInput)?
+                    .context_key()
+                    .to_owned(),
+            )),
+            PlanningScopeV1::Visa(_) => Ok(None),
         }
     }
 }
@@ -122,6 +144,8 @@ pub struct SitePageStateV1 {
 #[serde(deny_unknown_fields)]
 pub struct SiteStateSnapshotV1 {
     pub request: SiteStateRequestV1,
+    /// Resolved by the authoritative owner, for diagnostics and typed reuse.
+    pub scope_signature: String,
     pub observed_at: String,
     pub market: String,
     pub locale: String,
@@ -132,8 +156,13 @@ pub struct SiteStateSnapshotV1 {
 
 impl SiteStateSnapshotV1 {
     pub fn validate_for(&self, request: &SiteStateRequestV1) -> Result<(), ObservationFailureV1> {
-        request.validate(&request.scope.tenant_id)?;
+        request.validate(&request.tenant_id)?;
+        let signature = request
+            .scope
+            .signature()
+            .map_err(|_| ObservationFailureV1::InvalidInput)?;
         if &self.request != request
+            || self.scope_signature != signature
             || self.observed_at.is_empty()
             || self.market.is_empty()
             || self.locale.is_empty()
@@ -196,11 +225,15 @@ mod tests {
     #[test]
     fn exact_scope_and_independent_read_contract() {
         let mut input = SiteStateRequestV1 {
-            scope: ObservationScopeV1 {
-                tenant_id: "tenant".into(),
-                context_key: "context".into(),
-            },
-            scope_signature: "a".repeat(64),
+            tenant_id: "tenant".into(),
+            scope: PlanningScopeV1::Topic(crate::TopicPlanningScopeV1 {
+                market: "global".into(),
+                locale: "en".into(),
+                site_key: "example".into(),
+                topic_key: "support".into(),
+                raw_scope_tuple: None,
+                scope_signature: None,
+            }),
             page: ObservationPageV1 {
                 after: None,
                 limit: 10,
@@ -208,7 +241,14 @@ mod tests {
         };
         assert!(input.validate("tenant").is_ok());
         assert!(input.validate("foreign").is_err());
-        input.scope_signature = "untrusted".into();
+        assert_eq!(
+            input.context_key().unwrap().as_deref(),
+            Some("topic|example|support")
+        );
+        let PlanningScopeV1::Topic(topic) = &mut input.scope else {
+            panic!("expected topic");
+        };
+        topic.scope_signature = Some("untrusted".into());
         assert!(input.validate("tenant").is_err());
         assert_eq!(ReadSiteState::contract().inputs.len(), 1);
         assert_eq!(ReadSiteState::contract().outputs.len(), 1);

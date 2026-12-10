@@ -141,7 +141,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let build_id = env::var("GITHUB_SHA").expect("real worker binary must pin exact CI SHA");
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
-    assert_eq!(schemas.len(), 20);
+    use seo_steps::site_plan_author::{AuthorSitePlan,SitePlanEditsV1,PageEditV1,AuthoredPageKindV1,AuthoredIntentV1};
+    assert_eq!(schemas.len(), 21);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -233,6 +234,16 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
     let technical = TechnicalAuditInputV1 { url: "https://example.test/guide".into(), html: html.into(), content_hash: owner_content_hash(html.as_bytes()), http_status: None, x_robots_tag: None };
     use seo_steps::monitoring_series::{CompareMonitoringSeries, MonitoringSeriesAssessmentV1};
+    let authored_edits=SitePlanEditsV1 {
+        pages:vec![PageEditV1::Create {key:"contact".into(),url_path:"/contact/".into(),
+            parent:None,kind:AuthoredPageKindV1::Contact,intent:AuthoredIntentV1::Navigational,
+            menu_group:"main".into()}],
+        links:Vec::new(),
+    };
+    let author_ports=std::collections::BTreeMap::from([
+        ("current".into(),serde_json::to_vec(&reconcile_input.current).unwrap()),
+        ("edits".into(),serde_json::to_vec(&authored_edits).unwrap()),
+    ]);
     let cases = [
         seo_steps_native_v2_case(
             ExtractProceduralRules::contract(),
@@ -306,6 +317,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(AuditTechnicalQuality::contract(), serde_json::to_vec(&technical).unwrap(), &build_id),
         seo_steps_native_v2_case(AuditBrowserQuality::contract(), br#"{"observation":{"source":{"kind":"caller_supplied"},"url":"https://example.test/","viewport_width_css_px":360,"viewport_height_css_px":800,"document_scroll_width_css_px":400,"document_client_width_css_px":360,"http_status":200,"dom_content_loaded_ms":100,"load_event_ms":200,"largest_contentful_paint_ms":null,"cumulative_layout_shift_millionths":null,"console_error_count":0,"request_failure_count":2,"images_missing_alt":null}}"#.to_vec(), &build_id),
         seo_steps_native_v2_case(CompareMonitoringSeries::contract(), br#"{"baseline":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":100,"end_utc_seconds":200,"samples":[{"observed_at_utc_seconds":110,"value":100.0},{"observed_at_utc_seconds":120,"value":200.0}]},"current":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":200,"end_utc_seconds":300,"samples":[{"observed_at_utc_seconds":210,"value":300.0}]}}"#.to_vec(), &build_id),
+        seo_steps_native_v2_ports_case(AuthorSitePlan::contract(), author_ports, &build_id),
     ];
     let entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
@@ -519,6 +531,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.current.sample_count, 1);
                 assert_eq!(output.absolute_change, 150.0);
                 assert_eq!(output.relative_change_ratio, Some(1.0));
+            },
+            20 => {
+                let output: SiteChangesV1=serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.tree.page_nodes.len(),1);
+                assert_eq!(output.tree.page_nodes[0].canonical_url_path,"/contact/");
+                assert!(output.tree.keyword_clusters.is_empty());
+                eprintln!("CI_TEMPORAL_SITE_AUTHOR_INDEPENDENT=PASS");
             },
             _ => unreachable!(),
         }
@@ -736,6 +755,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_reconcile.tree.page_nodes[0].scope_signature = "foreign".into();
     invalid_cases.push(seo_steps_native_v2_ports_case(
         ReconcileSite::contract(), reconcile_ports(&invalid_reconcile), &build_id,
+    ));
+    let invalid_author=SitePlanEditsV1 {pages:Vec::new(),links:Vec::new()};
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        AuthorSitePlan::contract(),std::collections::BTreeMap::from([
+            ("current".into(),serde_json::to_vec(&reconcile_input.current).unwrap()),
+            ("edits".into(),serde_json::to_vec(&invalid_author).unwrap()),
+        ]),&build_id,
     ));
     let mut invalid_cms = cms_decision.clone();
     invalid_cms["candidate"]["revision_hash"] = serde_json::json!("b".repeat(64));

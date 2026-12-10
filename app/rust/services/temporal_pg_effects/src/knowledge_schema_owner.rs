@@ -9,6 +9,12 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use planning_contracts::page_route::{CommitPageRoute, ReadPageRoute};
+use planning_contracts::site_inventory::ReadSiteInventory;
+use planning_contracts::site_plan_read::ReadSitePlan;
+use planning_contracts::site_project::{
+    CommitSiteProject, CommitSiteTopic, ListSiteProjects, ListSiteTopics,
+};
 use postgres_store::{
     knowledge_graph::{
         compare_saved_graph_revisions, prepare_knowledge_graph, prepare_page_inventory,
@@ -23,6 +29,10 @@ use postgres_store::{
         read_source_catalog, read_source_fragment_decision, read_source_matrix, read_source_policy,
         read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
         review_source_search, search_verified_knowledge, KnowledgeSchemaRun,
+    },
+    site_project::{
+        commit_page_route, commit_site_project, commit_site_topic, list_site_projects,
+        list_site_topics, read_page_route, read_site_inventory, read_site_plan,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -105,6 +115,22 @@ macro_rules! knowledge_operations {
 }
 
 knowledge_operations! {
+    CommitProject: CommitSiteProject, Writer,
+        "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
+    ListProjects: ListSiteProjects, Reader,
+        "pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)";
+    CommitTopic: CommitSiteTopic, Writer,
+        "pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text)";
+    ListTopics: ListSiteTopics, Reader,
+        "pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)";
+    ReadPlan: ReadSitePlan, Reader,
+        "pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)";
+    ReadInventory: ReadSiteInventory, Reader,
+        "pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)";
+    CommitRoute: CommitPageRoute, Writer,
+        "pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text)";
+    ReadRoute: ReadPageRoute, Reader,
+        "pipeline.read_page_route_v1(uuid,text,bytea,bytea,text)";
     Commit: CommitKnowledgeSchema, Writer,
         "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)";
     Read: ReadKnowledgeSchema, Reader,
@@ -405,6 +431,54 @@ impl KnowledgeSchemaOwner {
                 })
             })?;
         match request {
+            Request::CommitRoute(input) => {
+                let output = commit_page_route(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadRoute(input) => {
+                let output = read_page_route(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadInventory(input) => {
+                let output = read_site_inventory(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadPlan(input) => {
+                let output = read_site_plan(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitTopic(input) => {
+                let output = commit_site_topic(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ListTopics(input) => {
+                let output = list_site_topics(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CommitProject(input) => {
+                let output = commit_site_project(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ListProjects(input) => {
+                let output = list_site_projects(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
             Request::Commit(input) => {
                 // Check the exact projected result before a durable mutation.
                 let expected = KnowledgeSchemaCommitReceiptV1 {

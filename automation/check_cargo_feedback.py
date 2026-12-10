@@ -905,7 +905,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 "CI_GATE_A_OPERATION=web.site.crawl@1 evidence=live_accepted",
             ], successful=True)
 
-    def test_gate_a_seo_design_quality_monitoring_requires_twenty_paired_observations(self) -> None:
+    def test_gate_a_seo_design_quality_monitoring_requires_twenty_one_paired_observations(self) -> None:
         operations = [
             "cms.review.decision.check@1",
             "design.site_spec.validate@1",
@@ -918,6 +918,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "monitoring.series.compare@1",
             "planning.ia.build@1",
             "planning.links.recommend@1",
+            "planning.site_plan.author@1",
             "planning.site_reconcile@1",
             "publishing.preview.validate@1",
             "publishing.rebuild_impact.detect@1",
@@ -934,11 +935,12 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         ]
         observed = gate_a_fixture_observations("seo_steps_native_v2", lines, successful=True)
         self.assertEqual(observed["status"], "passed_fixture_suite")
-        self.assertEqual(len(observed["operations"]), 20)
-        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]), 19)
+        self.assertEqual(len(observed["operations"]), 21)
+        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]), 20)
         for operation in (
             "design.site_spec.validate@1", "quality.browser.audit@1",
             "quality.technical.audit@1", "monitoring.series.compare@1",
+            "planning.site_plan.author@1",
         ):
             incomplete = [line for line in lines if operation not in line]
             with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):

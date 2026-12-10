@@ -162,6 +162,9 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
 }
 
 use crate::owner_pure_operations::{IaBuildOutputV1, LinkPlanOutputV1};
+use crate::site_plan_author::{
+    AuthorPlanFailureV1, AuthorSitePlan, AuthorSitePlanInputV1, SitePlanEditsV1,
+};
 use crate::site_reconcile_operation::{
     CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1, SiteReconcileFailureV1,
     SiteReconcileInputV1, SiteSnapshotV1,
@@ -345,6 +348,116 @@ pub fn execute_site_reconcile_ports(
     serialize_output(&output)
 }
 
+/// Decode each available authoring port at ValidateOnly. A Produced current
+/// snapshot is checked against server History and evaluated at execution.
+pub fn validate_site_author_ports(
+    ports: &BTreeMap<PortId, Vec<u8>>,
+) -> Result<(), SeoStepsPureWireError> {
+    let contract = AuthorSitePlan::contract();
+    if ports.keys().any(|port| !contract.inputs.contains_key(port)) {
+        return Err(SeoStepsPureWireError::InvalidInput);
+    }
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    if ports.len() == 2 {
+        return execute_site_author_ports(ports).map(|_| ());
+    }
+    if let Some(bytes) = ports.get(&PortId::from("edits")) {
+        let edits: SitePlanEditsV1 =
+            decode_cms_port(bytes).map_err(|_| SeoStepsPureWireError::InvalidInput)?;
+        edits.validate().map_err(author_failure)?;
+    }
+    if let Some(bytes) = ports.get(&PortId::from("current")) {
+        let _: SiteSnapshotV1 =
+            decode_cms_port(bytes).map_err(|_| SeoStepsPureWireError::InvalidInput)?;
+    }
+    Ok(())
+}
+
+fn author_failure(failure: AuthorPlanFailureV1) -> SeoStepsPureWireError {
+    serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
+        SeoStepsPureWireError::DomainFailure {
+            operation: AuthorSitePlan::contract().reference,
+            failure_json,
+        }
+    })
+}
+
+pub fn execute_site_author_ports(
+    ports: &BTreeMap<PortId, Vec<u8>>,
+) -> Result<Vec<u8>, SeoStepsPureWireError> {
+    if ports.len() != 2 {
+        return Err(SeoStepsPureWireError::InvalidInput);
+    }
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    let input = AuthorSitePlanInputV1 {
+        current: decode_cms_port(
+            ports
+                .get(&PortId::from("current"))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)?,
+        edits: decode_cms_port(
+            ports
+                .get(&PortId::from("edits"))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)?,
+    };
+    let output = AuthorSitePlan::evaluate(&input).map_err(author_failure)?;
+    serialize_output(&output)
+}
+
+fn site_author_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = AuthorSitePlan::contract();
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                "current".into(),
+                descriptor::<SiteSnapshotV1>(
+                    &contract.inputs[&PortId::from("current")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+            (
+                "edits".into(),
+                descriptor::<SitePlanEditsV1>(
+                    &contract.inputs[&PortId::from("edits")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            "changes".into(),
+            descriptor::<SiteChangesV1>(
+                &contract.outputs[&PortId::from("changes")],
+                WireRole::SerializeOutput,
+            )?,
+        )]),
+        failure: descriptor::<AuthorPlanFailureV1>(
+            &ArtifactSchema {
+                id: "planning.site_plan.author_failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?,
+    }
+    .seal(&contract)
+}
+
 fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     let contract = ReconcileSite::contract();
     let input = |port: &str| {
@@ -514,6 +627,7 @@ pub fn seo_steps_owner_schemas(
             WireRole::SerializeFailure,
         )?)?,
         site_reconcile_schema()?,
+        site_author_schema()?,
         owner_schema::<ValidatePublishingPreview>(publishing_failure_schema()?)?,
         publishing_rebuild_schema()?,
         cms_review_owner_schemas()?
@@ -725,7 +839,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 20);
+        assert_eq!(schemas.len(), 21);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
@@ -739,6 +853,7 @@ mod tests {
                 BuildInformationArchitecture::contract(),
                 RecommendInternalLinks::contract(),
                 ReconcileSite::contract(),
+                AuthorSitePlan::contract(),
                 CheckCmsReviewDecision::contract(),
                 RedactEditorialPii::contract(),
                 AssessEditorialContentContract::contract(),
@@ -781,6 +896,7 @@ mod tests {
             BuildInformationArchitecture::contract().reference,
             RecommendInternalLinks::contract().reference,
             ReconcileSite::contract().reference,
+            AuthorSitePlan::contract().reference,
             CheckCmsReviewDecision::contract().reference,
             RedactEditorialPii::contract().reference,
             AssessEditorialContentContract::contract().reference,

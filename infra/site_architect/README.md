@@ -118,6 +118,7 @@ The owner declaration is the source of the required SQL function sets:
 
 **Reader:**
 
+- `pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
@@ -351,7 +352,48 @@ install explicit model tariffs and a per-run monetary limit. No implicit
 tariff, paid credential, or production grant is created by a migration.
 This is a provisioning contract, not live provider acceptance.
 
-## Installed execution policy (first owner cutover)
+## Installed execution policy
+
+The Stage 5 site identity model uses one installed workspace for an authenticated
+principal. The workspace is a canonical `workspace|<key>` context owned by its
+tenant; the normal MCP start process is configured with this context, never a
+context provided by the caller. The PostgreSQL owner registers sites and topics
+inside checked effect transactions. Site and topic metadata are revisioned;
+`site.project.commit`, `site.project.list`, `site.topic.commit` and
+`site.topic.list` use the existing typed owner catalog and Temporal execution.
+The list operations accept an exact business key and optional saved revision;
+otherwise they return current metadata. No separate site or topic grant is
+required by this model. Existing exact-context starts retain their scope while
+the remaining owners are migrated.
+
+`planning.site_plan.read` returns the complete current planning snapshot for
+an exact topic/market/locale (or a saved visa scope) using the existing
+`planning.site_snapshot` port, directly compatible with `planning.site_reconcile`.
+A registered topic with a declared locale and no plan returns empty inventory;
+reading never creates a scope. This is not a site-wide aggregate or historical
+plan reader. The PG writer and reader use the same canonical projection.
+Provision EXECUTE on the non-definer `pipeline.site_plan_snapshot_rows_v1(text)`
+only to the existing plan writer in addition to its current table rights;
+the restricted reader receives only `pipeline.read_site_plan_v1`, not the
+projection helper. First-plan persistence under installed workspace authority
+and site-wide discovery remain separate functional gaps.
+
+The installed start context is the authority for the run, its monetary budget,
+and Temporal History evidence. The concrete site or topic in the typed operation
+is the authority for business storage, receipt lineage and reuse. Do not equate
+them or replace target checks with tenant-wide access. Current workspace migration
+covers metadata, scoped knowledge/source operations and exact target admission
+for paid vector dispatch. The existing Web owner uses the installed Start policy
+in addition to its independently configured egress policy. A Web capture is
+bound to its original Start authority; raw registration explicitly selects an
+owned site or topic and stores that target in the immutable registration receipt.
+Catalog, observation history, section resolution and source policy use that
+stored target, never a tenant-wide lookup. Reusing an existing Web attempt cannot
+issue a second send permit. Historical registrations retain their exact original
+context. Positive installed Web/Archive/History and paid provider verification,
+downstream vector paths and the remaining effect-owner paths still require
+separate exact tests. Existing administrative contexts must be adopted through
+an explicit owned migration, not silently claimed by a new site key.
 
 Policy is configured by the administrator once per authenticated principal and owned
 context. A function-only Start login calls `authorize_site_architect_local_run_v1`
@@ -574,6 +616,15 @@ Pathological JSON escape expansion, a smaller installed policy source
 budget or a large compound DAG may still be rejected. No truncation.
 
 The same installed orchestrator also accepts a bounded, typed DAG recipe.
+Structural `validate` returns `planned_steps`: the exact compiled node identity,
+operation, owner, input bindings (External or Produced), output artifact IDs,
+ordering constraints, permitted effects, typed input/output schemas, invalidated
+artifact types and declared idempotency policy. This is an explanation of the
+compiled plan, not actual execution order, owner validation, effect admission or
+provider/runtime evidence. It is derived from the existing installed catalog and
+plan, not a second registry; raw input and output DTO bytes are not echoed.
+Use `get_operation` for full pinned owner schemas and `get_run` for observed
+Temporal History and receipts.
 The native GetOperation response derives `structural_port_compatibility` from
 the installed route contracts: exact schema ID and revision matches for
 each input and output, including empty match lists. Schema-only declarations
@@ -1102,3 +1153,49 @@ built and source-authenticated graph binary against disposable Neo4j,
 without linking a graph driver into the PG harness. The fixture exercises
 saved projection/read/impact and a four-operation composition with actual
 History replay. This is CI acceptance, not proof of installed readiness.
+
+### Site plan commit under installed policy (stage 5 cutover)
+
+`planning.site_plan.commit@1` uses its existing typed `changes` port, the
+existing restricted planning writer and the same atomic canonical transaction.
+The compiled owner declares LocalPolicyV1. The input may be External or a
+Produced result with the independently attested Temporal History proof; the
+existing technical History login records proof for the actual port. No
+one-step plan grant, manual topic scope provisioning or second writer.
+
+Apply `20261210_0009_site_plan_installed_policy.sql` before starting the new
+worker. The old prepare function is replaced (its six result columns are the
+receipt fields; legacy grant hashes are removed). Re-establish EXECUTE on
+`pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text)`
+for the existing restricted planning writer only; retain its existing finish
+and snapshot capabilities and restricted table grants. The installed policy
+must allow `postgres.site_plan.commit`. The technical History role needs its
+existing Produced-input recording function, not planning table grants. Stop
+old in-flight plan commits before applying the cutover. Historical receipts
+remain unchanged and do not provide authorization for a new effect.
+
+The first nonempty plan for an owned registered topic and declared locale
+creates the exact scope inside the page/link/navigation transaction. Read
+never provisions. Failure or stale snapshot leaves no partial initial scope.
+Independent readback returns the same projection. New CI acceptance must prove
+this behavior, including the actual signed native MCP first-write scenario.
+
+
+### Authored site structure
+
+`planning.site_plan.author@1` accepts the current planning snapshot and typed edits. It can be composed after `planning.site_plan.read@1` using an independently History-attested Produced input. Its output is the same `planning.site_changes@1` accepted by the canonical atomic writer; it creates no separate store or runtime. Use human-assigned keys for new pages, independent of URLs. For existing pages use either their observed identity or a typed URL reference, for example `{"kind":"url","path":"/guides/"}`. URL references resolve only against the exact input snapshot (trailing slash aliases are equivalent); unknown paths fail rather than creating a page. Parent and link references follow the same rule. New pages in the same edit set continue to use their authored keys. Edits can create, move, or retire unpublished plan pages and add or remove optional planned links. The owner derives scope-bound identifiers, slug and hierarchy depth, preserves untouched entries, and delegates to the existing reconciliation policy. No demand data or external provider is required. Published and editorially protected pages are not rewritten; actual publication and redirect management are separate acceptance requirements. New operation acceptance requires exact-head CI and native History-backed execution, not just declaration in the catalog.
+
+
+### Site-wide planning inventory
+
+`planning.site_inventory.read@1` is an independent current observation by the registered site key, with optional exact topic, market and locale filters. It returns a keyset page (up to 50 records) of actual canonical page identities, URLs, parents, hierarchy depth, menu group, planning lifecycle and observed CMS publication fields. Each call observes current state; pagination is not a frozen export. An empty registered site returns an empty inventory, while an unauthorized or unregistered site is denied. Exact per-topic snapshots and planned links remain available through `planning.site_plan.read@1`; this operation does not observe public delivery. Apply migration `20261210_0010_site_inventory.sql`, grant EXECUTE on `pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)` only to the existing function-only reader and include `postgres.site_inventory.read` in the installed site/workspace policy. No data table, new service or per-topic grant.
+
+
+### Site URL namespace
+
+For native topic-based site planning, the existing atomic commit reserves paths across every topic, market and locale of a single site, including deprecated rows. A trailing slash is not a distinct path. Different registered sites remain separate namespaces; a future published domain mapping must enforce its own unique host ownership. The existing locked prepare transaction rejects a conflicting path before the staged receipt with typed `UrlConflict`, not a retry or scope grant. Apply `20261210_0011_site_url_namespace.sql` after the installed-policy prepare migration; the same function signature and EXECUTE rights are retained. The change does not rewrite published URLs, release deprecated paths, or claim a deployed redirect. This is the native planning write fence, not a general constraint on administrative SQL or historical non-native writes.
+
+
+### Desired public route changes (planning only)
+
+`planning.page_route.read@1` reads the exact current published page address and content revision plus its latest desired route revision. `planning.page_route.commit@1` records Move, Retire, or Keep (cancel pending changes), with exact expected public path, published content revision and route revision. Move reserves an unoccupied destination and describes a permanent redirect to the same stable page; Retire describes removal with Gone; Keep releases an unapplied destination. No redirect chain is authored between pages. Stale revision and occupied destination are rejected as RevisionConflict. New destinations use the same authored URL rules as new plan pages, including Unicode; percent-encoded segments, whitespace, controls, dot segments and opaque technical slugs are rejected. Historical observed addresses are not normalized by this change. The old address and content remain untouched; neither receipt is proof of external delivery. Only currently published, consistent CMS revisions in registered sites are eligible. Native planning and route writes share the canonical table locks and pending path reservation. Apply `20261210_0012_page_route_plan.sql`; grant only EXECUTE on its commit function to the existing function-only writer and read function to the existing function-only reader, and include the corresponding postgres.page_route effects in installed policy. The immutable route revision table is canonical desired state, not a second CMS. Stage 8 must consume the exact route revision in the Astro/Cloudflare release, validate the route map, deploy and independently verify it before changing observed publication state. No claim of live redirect or retirement at stage 5.
