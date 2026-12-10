@@ -28,9 +28,9 @@ fn path(value: &str) -> bool {
 
 fn destination(value: &str) -> bool {
     path(value)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b'-' | b'_'))
+        && value.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b'-' | b'_')
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -152,11 +152,7 @@ pub struct PageRouteReceiptV1 {
 }
 
 impl PageRouteReceiptV1 {
-    pub fn validate_for(
-        &self,
-        request: &PageRouteCommitV1,
-        dispatch: &str,
-    ) -> Result<(), Failure> {
+    pub fn validate_for(&self, request: &PageRouteCommitV1, dispatch: &str) -> Result<(), Failure> {
         if self.page != request.page
             || !self.plan.valid()
             || request.expected_route_revision.checked_add(1) != Some(self.plan.revision)
