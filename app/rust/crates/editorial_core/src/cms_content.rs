@@ -10,6 +10,7 @@ use url::Url;
 pub const MAX_CONTENT_TEXT_BYTES: usize = 128 * 1024;
 pub const MAX_CONTENT_BLOCKS: usize = 128;
 const MAX_COLLECTION: usize = 128;
+const MAX_CONTENT_ITEMS: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -202,7 +203,10 @@ fn digest(value: &str) -> bool {
 }
 
 #[derive(Default)]
-struct ContentBudget(usize);
+struct ContentBudget {
+    text_bytes: usize,
+    items: usize,
+}
 
 impl ContentBudget {
     fn text(&mut self, value: &str, max: usize, allow_empty: bool) -> Checked {
@@ -214,11 +218,15 @@ impl ContentBudget {
         {
             return Err(Code::InvalidText);
         }
-        self.0 = self
-            .0
+        self.items += 1;
+        if self.items > MAX_CONTENT_ITEMS {
+            return Err(Code::CollectionLimit);
+        }
+        self.text_bytes = self
+            .text_bytes
             .checked_add(value.len())
             .ok_or(Code::TextBudgetExceeded)?;
-        if self.0 > MAX_CONTENT_TEXT_BYTES {
+        if self.text_bytes > MAX_CONTENT_TEXT_BYTES {
             return Err(Code::TextBudgetExceeded);
         }
         Ok(())
@@ -253,7 +261,9 @@ impl ContentLinkV1 {
             Self::External { url } => {
                 budget.text(url, 2048, false)?;
                 let parsed = Url::parse(url).map_err(|_| Code::InvalidLink)?;
-                if !matches!(parsed.scheme(), "https" | "http")
+                if !(url.starts_with("https://") || url.starts_with("http://"))
+                    || url.contains('\\')
+                    || !matches!(parsed.scheme(), "https" | "http")
                     || parsed.host_str().is_none()
                     || !parsed.username().is_empty()
                     || parsed.password().is_some()
@@ -428,7 +438,9 @@ impl PageContentV1 {
             code,
         };
         let mut budget = ContentBudget::default();
-        budget.text(&self.title, 4096, false).map_err(document_issue)?;
+        budget
+            .text(&self.title, 4096, false)
+            .map_err(document_issue)?;
         budget
             .optional_text(&self.meta_description, 4096)
             .map_err(document_issue)?;
@@ -546,7 +558,10 @@ mod tests {
                 },
             },
         )]);
-        assert_eq!(link.validate_structure().unwrap_err().code, Code::InvalidLink);
+        assert_eq!(
+            link.validate_structure().unwrap_err().code,
+            Code::InvalidLink
+        );
         let table = document(vec![block(
             "table",
             ContentBlockBodyV1::Table {
@@ -557,7 +572,10 @@ mod tests {
                 rows: vec![vec!["5".into(), "6".into()]],
             },
         )]);
-        assert_eq!(table.validate_structure().unwrap_err().code, Code::InvalidTable);
+        assert_eq!(
+            table.validate_structure().unwrap_err().code,
+            Code::InvalidTable
+        );
     }
 
     #[test]
@@ -587,7 +605,34 @@ mod tests {
                 },
             },
         )]);
-        assert_eq!(media.validate_structure().unwrap_err().code, Code::InvalidMedia);
+        assert_eq!(
+            media.validate_structure().unwrap_err().code,
+            Code::InvalidMedia
+        );
+    }
+
+    #[test]
+    fn empty_table_cells_cannot_evade_aggregate_item_budget() {
+        let table = |key| {
+            block(
+                key,
+                ContentBlockBodyV1::Table {
+                    columns: vec![
+                        ContentTableColumnV1 {
+                            label: "Value".into(),
+                            unit: None,
+                        };
+                        32
+                    ],
+                    rows: vec![vec![String::new(); 32]; 128],
+                },
+            )
+        };
+        let large = document(vec![table("first"), table("second")]);
+        assert_eq!(
+            large.validate_structure().unwrap_err().code,
+            Code::CollectionLimit
+        );
     }
 
     #[test]
