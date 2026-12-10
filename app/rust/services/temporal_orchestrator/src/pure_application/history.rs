@@ -7,15 +7,16 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use futures_util::StreamExt;
+use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash, ArtifactSchema, ExecutionPlan,
-    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, OperationRef, OwnerInvocationV1, OwnerValidationReportV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PlanHash, PortId,
-    TemporalExecutionIdentityV4, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
-    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
-    OWNER_VALIDATION_PARENT_TYPE_V1,
+    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
+    ArtifactSchema, ExecutionPlan, OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId,
+    OperationRef, OwnerInvocationV1, OwnerValidationReportV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, PlanHash, PortId, TemporalExecutionIdentityV4,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1,
+    OWNER_VALIDATION_CHILD_TYPE_V1, OWNER_VALIDATION_PARENT_TYPE_V1,
 };
 use prost::Message;
 use serde::Serialize;
@@ -410,7 +411,8 @@ fn public_failure(mut failure: Option<&Failure>) -> Option<OwnerFailureDiagnosti
     // Never return their message, stack, raw details or encoded attributes.
     for _ in 0..16 {
         let current = failure?;
-        if let Some(diagnostic) = OwnerFailureDiagnosticV1::from_temporal_message(&current.message) {
+        if let Some(diagnostic) = OwnerFailureDiagnosticV1::from_temporal_message(&current.message)
+        {
             return Some(diagnostic);
         }
         failure = current.cause.as_deref();
@@ -431,8 +433,12 @@ fn observe_child_failures(
         else {
             continue;
         };
-        let init = by_id.get(&failed.initiated_event_id).context("missing failed Child initiation")?;
-        let start = by_id.get(&failed.started_event_id).context("missing failed Child start")?;
+        let init = by_id
+            .get(&failed.initiated_event_id)
+            .context("missing failed Child initiation")?;
+        let start = by_id
+            .get(&failed.started_event_id)
+            .context("missing failed Child start")?;
         let Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(init_attrs)) =
             &init.attributes
         else {
@@ -453,7 +459,10 @@ fn observe_child_failures(
                 }),
             "failed Child identity differs from History"
         );
-        let kind = init_attrs.workflow_type.as_ref().map(|kind| kind.name.as_str());
+        let kind = init_attrs
+            .workflow_type
+            .as_ref()
+            .map(|kind| kind.name.as_str());
         let (instance, operation, phase) = match kind {
             Some(OWNER_VALIDATION_CHILD_TYPE_V1) => {
                 let request: OwnerValidationRequestV1 =
@@ -463,11 +472,17 @@ fn observe_child_failures(
                     &request.parent == parent
                         && init_attrs.workflow_id
                             == operation_protocol::owner_validation_child_workflow_id_v1(
-                                parent, &request.plan_hash, &request.instance,
+                                parent,
+                                &request.plan_hash,
+                                &request.instance,
                             ),
                     "failed validation Child differs from sealed plan"
                 );
-                (request.instance, request.operation, FailurePhase::Validation)
+                (
+                    request.instance,
+                    request.operation,
+                    FailurePhase::Validation,
+                )
             }
             Some(OWNER_OPERATION_CHILD_TYPE_V1) => {
                 let invocation: OwnerInvocationV1 =
@@ -477,9 +492,12 @@ fn observe_child_failures(
                     &invocation.parent == parent
                         && checked.scope == run.plan.scope
                         && checked.plan_hash == run.plan.hash
-                        && operation_protocol::checked_execution_key(&checked, &checked.input_hash)?
-                            == checked.execution_key
-                        && init_attrs.workflow_id == owner_child_workflow_id_v2(&checked.execution_key)
+                        && operation_protocol::checked_execution_key(
+                            &checked,
+                            &checked.input_hash
+                        )? == checked.execution_key
+                        && init_attrs.workflow_id
+                            == owner_child_workflow_id_v2(&checked.execution_key)
                         && run.plan.nodes.iter().any(|node| {
                             node.instance == checked.instance && node.operation == checked.operation
                         }),
@@ -492,7 +510,10 @@ fn observe_child_failures(
         ensure!(
             run.pinned_routes.iter().any(|route| {
                 route.operation == operation
-                    && init_attrs.task_queue.as_ref().is_some_and(|queue| queue.name == route.task_queue)
+                    && init_attrs
+                        .task_queue
+                        .as_ref()
+                        .is_some_and(|queue| queue.name == route.task_queue)
             }),
             "failed Child queue differs from sealed route"
         );
@@ -503,7 +524,10 @@ fn observe_child_failures(
             event_id: event.event_id,
             diagnostic: public_failure(failed.failure.as_ref()),
         });
-        ensure!(failures.len() <= operation_protocol::DAG_MAX_NODES * 2, "too many failed Children");
+        ensure!(
+            failures.len() <= operation_protocol::DAG_MAX_NODES * 2,
+            "too many failed Children"
+        );
     }
     Ok(failures)
 }

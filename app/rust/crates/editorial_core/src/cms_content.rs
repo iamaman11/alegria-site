@@ -566,7 +566,9 @@ impl CmsContentFailureV1 {
                 };
                 (
                     format!("cms.content.structure.{code}"),
-                    issue.block_index.and_then(|index| u32::try_from(index).ok()),
+                    issue
+                        .block_index
+                        .and_then(|index| u32::try_from(index).ok()),
                 )
             }
             failure => (failure.to_string(), None),

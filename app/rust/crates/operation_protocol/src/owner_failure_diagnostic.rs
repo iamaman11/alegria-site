@@ -19,7 +19,10 @@ impl OwnerFailureDiagnosticV1 {
         !self.code.is_empty()
             && self.code.len() <= MAX_CODE_BYTES
             && self.code.split('.').all(|segment| {
-                segment.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                segment
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_lowercase)
                     && segment.bytes().all(|byte| {
                         byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
                     })
