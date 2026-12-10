@@ -269,8 +269,8 @@ pub(crate) async fn commit_content(
                 .map_err(content_failure)?
         }
     };
-    let derived = matches!(request, CmsContentWriteV1::Patch(_))
-        .then_some(Json(&materialized.content));
+    let derived =
+        matches!(request, CmsContentWriteV1::Patch(_)).then_some(Json(&materialized.content));
     let Json(state): Json<CommitState> = sqlx::query_scalar(query)
         .bind(run.run_id)
         .bind(run.parent_run)

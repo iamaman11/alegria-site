@@ -576,14 +576,22 @@ impl CmsContentCommitV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CmsContentEditV1 {
-    SetTitle { title: String },
-    SetDescription { meta_description: Option<String> },
-    ReplaceBlock { block: ContentBlockV1 },
+    SetTitle {
+        title: String,
+    },
+    SetDescription {
+        meta_description: Option<String>,
+    },
+    ReplaceBlock {
+        block: ContentBlockV1,
+    },
     InsertBlock {
         after: Option<String>,
         block: ContentBlockV1,
     },
-    RemoveBlock { block_key: String },
+    RemoveBlock {
+        block_key: String,
+    },
     MoveBlock {
         block_key: String,
         after: Option<String>,
