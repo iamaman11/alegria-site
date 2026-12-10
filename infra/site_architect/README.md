@@ -351,7 +351,29 @@ install explicit model tariffs and a per-run monetary limit. No implicit
 tariff, paid credential, or production grant is created by a migration.
 This is a provisioning contract, not live provider acceptance.
 
-## Installed execution policy (first owner cutover)
+## Installed execution policy
+
+The Stage 5 site identity model uses one installed workspace for an authenticated
+principal. The workspace is a canonical `workspace|<key>` context owned by its
+tenant; the normal MCP start process is configured with this context, never a
+context provided by the caller. The PostgreSQL owner registers sites and topics
+inside checked effect transactions. Site and topic metadata are revisioned;
+`site.project.commit`, `site.project.list`, `site.topic.commit` and
+`site.topic.list` use the existing typed owner catalog and Temporal execution.
+The list operations accept an exact business key and optional saved revision;
+otherwise they return current metadata. No separate site or topic grant is
+required by this model. Existing exact-context starts retain their scope while
+the remaining owners are migrated.
+
+The installed start context is the authority for the run, its monetary budget,
+and Temporal History evidence. The concrete site or topic in the typed operation
+is the authority for business storage, receipt lineage and reuse. Do not equate
+them or replace target checks with tenant-wide access. Current workspace migration
+covers metadata and scoped knowledge/source operations; captured raw sources,
+paid vector dispatch scope and remaining effect-owner paths require separate
+exact tests before claiming whole-application workspace acceptance. Existing
+administrative contexts must be adopted through an explicit owned migration,
+not silently claimed by a new site key.
 
 Policy is configured by the administrator once per authenticated principal and owned
 context. A function-only Start login calls `authorize_site_architect_local_run_v1`
