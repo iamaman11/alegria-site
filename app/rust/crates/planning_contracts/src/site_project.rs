@@ -4,8 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use truth_domain::{
-    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
-    site_scope::TopicContextIdentity,
+    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure, site_scope::TopicContextIdentity,
     verified_support_contract::contract,
 };
 
@@ -48,8 +47,7 @@ impl SiteProjectV1 {
             && self.locales.iter().all(|locale| {
                 (1..=64).contains(&locale.len())
                     && locale.split('-').all(|part| {
-                        !part.is_empty()
-                            && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
                     })
                     && locale == &locale.to_ascii_lowercase()
             })
@@ -89,12 +87,18 @@ pub struct SiteProjectReceiptV1 {
 }
 
 impl SiteProjectReceiptV1 {
-    pub fn validate_for(&self, request: &SiteProjectCommitV1, dispatch: &str) -> Result<(), Failure> {
+    pub fn validate_for(
+        &self,
+        request: &SiteProjectCommitV1,
+        dispatch: &str,
+    ) -> Result<(), Failure> {
         if self.project != request.project
             || self.previous_revision != request.expected_revision
             || self.dispatch_key != dispatch
             || dispatch.len() != 64
-            || !dispatch.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !dispatch
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(Failure::ReceiptInvalid);
         }
@@ -141,7 +145,10 @@ impl SiteProjectPageV1 {
         for project in &self.sites {
             if !project.valid()
                 || previous.is_some_and(|key| key >= project.site_key.as_str())
-                || request.site_key.as_ref().is_some_and(|key| key != &project.site_key)
+                || request
+                    .site_key
+                    .as_ref()
+                    .is_some_and(|key| key != &project.site_key)
             {
                 return Err(Failure::ReceiptInvalid);
             }

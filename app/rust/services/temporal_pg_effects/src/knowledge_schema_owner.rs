@@ -11,7 +11,6 @@ use operation_protocol::{
 };
 use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects};
 use postgres_store::{
-    site_project::{commit_site_project, list_site_projects},
     knowledge_graph::{
         compare_saved_graph_revisions, prepare_knowledge_graph, prepare_page_inventory,
         prepare_site_graph, prepare_topic_graph, CompareGraphRevisions, PrepareKnowledgeGraph,
@@ -26,6 +25,7 @@ use postgres_store::{
         read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
         review_source_search, search_verified_knowledge, KnowledgeSchemaRun,
     },
+    site_project::{commit_site_project, list_site_projects},
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
