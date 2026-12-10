@@ -135,6 +135,16 @@ impl PublishingOwnerAdapter {
     ) -> Result<PublishingOwnerDecision, PublishingOwnerError> {
         let sources = publishing_start_source_bytes(invocation)?;
         let checked = &invocation.checked_dispatch;
+        // Exact node identity is required for installed-policy media. Other
+        // publication effects still have their existing single-node admission.
+        let authority_sources = if matches!(
+            checked.operation.id.as_str(),
+            "media.asset.inspect" | "media.asset.materialize"
+        ) {
+            serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
+        } else {
+            serde_json::to_value(&sources).map_err(|_| F::ContentMismatch)?
+        };
         let mut tx = self.authority_pool.begin().await.map_err(sql_error)?;
         let (Json(authority), permit, stored, digest): (
             Json<PublishingStartAuthorityV1>,
@@ -150,7 +160,7 @@ impl PublishingOwnerAdapter {
         .bind(&checked.execution_key)
         .bind(parent_start_bytes)
         .bind(checked.operation.id.as_str())
-        .bind(Json(&sources))
+        .bind(Json(&authority_sources))
         .fetch_one(&mut *tx)
         .await
         .map_err(sql_error)?;

@@ -793,6 +793,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0016_media_revision_bindings.sql",include_str!("../../../../../db/migrations/20261210_0016_media_revision_bindings.sql")),
         ("20261210_0017_media_usage.sql",include_str!("../../../../../db/migrations/20261210_0017_media_usage.sql")),
         ("20261211_0001_site_media_installed_policy.sql",include_str!("../../../../../db/migrations/20261211_0001_site_media_installed_policy.sql")),
+        ("20261211_0002_publication_dispatch_ledger.sql",include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -3765,7 +3766,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let manifest:MediaManifestV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(manifest.inspection,inspection);
                 assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
-                let dispatch=receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                let single_dispatch=receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
                 let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&physical_id,json!({})).await;
                 assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
@@ -3777,6 +3778,43 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(physical_run).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(counts,(1,0,0));
                 assert!(!files.media_root.join("public").exists());
+
+                // Two exact physical nodes, even with identical inputs,
+                // must get distinct dispatch receipts within one parent.
+                let dag_id=Uuid::new_v4().to_string();
+                let input=json!({"site":media_site,"source":{"content_hash":png_hash,
+                    "byte_length":png.len(),"content":{"kind":"staged"}}});
+                let operation=editorial_core::media_asset::MaterializeMediaAsset::contract().reference;
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&dag_id,
+                    json!({"steps":[step("first",operation.clone(),input.clone(),vec![]),
+                        step("second",operation,input,vec![])]})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&dag_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(receipt.order.len(),2);
+                for instance in ["first","second"] {
+                    let artifact=format!("produced:{instance}:output");
+                    let actual:MediaManifestV1=serde_json::from_slice(
+                        &receipt.artifacts[&artifact.into()].payload).unwrap();
+                    assert_eq!(actual,manifest);
+                }
+                let first_dispatch=&receipt.produced_evidence[&"produced:first:output".into()].dispatch_execution_key;
+                let dispatch=receipt.produced_evidence[&"produced:second:output".into()].dispatch_execution_key.clone();
+                assert_ne!(first_dispatch,&dispatch);
+                assert_ne!(single_dispatch,dispatch);
+                let rows:Vec<(String,String)>=sqlx::query_as(
+                    "SELECT a.instance,r.dispatch_key FROM pipeline.publishing_owner_attempts_v1 a
+                     JOIN pipeline.publishing_owner_results_v1 r USING(run_id,dispatch_key)
+                     WHERE a.run_id=$1 ORDER BY a.instance")
+                    .bind(Uuid::parse_str(&dag_id).unwrap()).fetch_all(&pg.pool).await.unwrap();
+                assert_eq!(rows,vec![("first".into(),first_dispatch.clone()),("second".into(),dispatch.clone())]);
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&dag_id,json!({})).await;
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
+                eprintln!("CI_NATIVE_MEDIA_MULTI_DISPATCH=PASS two_nodes exact_receipts immutable_bytes");
 
                 let denied_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied_id,
@@ -3801,7 +3839,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     json!({"operation":media_write,"input":{"site":media_site,"asset_key":"city-photo",
                         "expected_revision":0,"title":"City photo","source":"CI authored PNG","reason":"Register actual bytes",
                         "rights":{"kind":"owned","evidence":"CI generated fixture"},
-                        "original":{"run_id":physical_id,"dispatch_key":dispatch},"variants":{}}})).await;
+                        "original":{"run_id":dag_id,"dispatch_key":dispatch},"variants":{}}})).await;
                 assert_eq!(accepted["status"],"accepted","{accepted}");
                 let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&library_id));
                 let completed=timeout(Duration::from_secs(90),
