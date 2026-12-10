@@ -2,8 +2,7 @@
 use editorial_core::cms_content::{
     CmsContentApprovedRequestV1, CmsContentApprovedV1, CmsContentCommitV1, CmsContentCompareV1,
     CmsContentComparisonV1, CmsContentFailureV1 as Failure, CmsContentHistoryPageV1,
-    CmsContentHistoryV1,
-    CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewHistoryPageV1,
+    CmsContentHistoryV1, CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewHistoryPageV1,
     CmsContentReviewHistoryV1, CmsContentReviewReceiptV1, CmsContentReviewV1, CmsContentStateV1,
     CmsContentWriteV1, CmsEvidenceFindingV1, CmsEvidenceStateV1, ContentBlockBodyV1,
     ContentEvidenceV1, PageContentV1,
@@ -355,8 +354,7 @@ pub(crate) async fn commit_content(
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db_error)?;
-            patch
-                .materialize(&base, run.tenant_id)?
+            patch.materialize(&base, run.tenant_id)?
         }
     };
     let derived =
@@ -440,8 +438,7 @@ pub(crate) async fn review_content(
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
-    receipt
-        .validate_for(request, dispatch, &sha256(run.input_bytes))?;
+    receipt.validate_for(request, dispatch, &sha256(run.input_bytes))?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(receipt)
 }
@@ -474,7 +471,6 @@ pub(crate) async fn compare_content(
         return Err(Failure::ReceiptInvalid);
     }
     CmsContentComparisonV1::between(request, &state.from_content, &state.to_content)
-        
 }
 
 pub(crate) async fn list_review_history(
