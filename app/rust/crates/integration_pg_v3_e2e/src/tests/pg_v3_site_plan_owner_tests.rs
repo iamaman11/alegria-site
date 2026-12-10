@@ -271,8 +271,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let policy_start="plan_policy_start";
     let vector_owner="plan_vector_owner";
     let graph_owner="plan_graph_owner";
+    let web_owner="plan_web_owner";
+    let raw_owner="plan_raw_owner";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner,graph_owner] {
+        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner,graph_owner,web_owner,raw_owner] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -338,6 +340,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_foreign_pg=pool_for(schema_foreign);
     let policy_start_pg=pool_for(policy_start);
     let vector_owner_pg=pool_for(vector_owner);
+    let web_owner_pg=pool_for(web_owner);
+    let raw_owner_pg=pool_for(raw_owner);
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM site.page_nodes")
         .fetch_one(&reader_pg).await.is_err());
     assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM extracted.rule_candidates")
@@ -591,13 +595,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0003_site_topics_workspace_policy.sql",include_str!("../../../../../db/migrations/20261210_0003_site_topics_workspace_policy.sql")),
         ("20261210_0004_workspace_knowledge_lineage.sql",include_str!("../../../../../db/migrations/20261210_0004_workspace_knowledge_lineage.sql")),
         ("20261210_0005_workspace_vector_dispatch.sql",include_str!("../../../../../db/migrations/20261210_0005_workspace_vector_dispatch.sql")),
+        ("20261210_0006_workspace_raw_source_lineage.sql",include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+        "GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
+             pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {web_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.read_raw_source_capture_v1(uuid,text,text,text,bytea,bytea),
+             pipeline.record_raw_source_registration_v1(uuid,text,text,text,text,text,bytea,bytea,bigint) TO {raw_owner};
+         GRANT USAGE ON SCHEMA raw TO {raw_owner};
+         GRANT INSERT,SELECT ON raw.pages,raw.sections TO {raw_owner};
+         GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO {raw_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -728,7 +740,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -3242,6 +3254,166 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                 }
                 eprintln!("CI_WORKSPACE_VOYAGE_ADMISSION=PASS three_operations exact_topic foreign_denied zero_budget no_provider");
+
+                // SQL-only capability proof: native Web and raw registration
+                // use the installed workspace policy. These identifiers and
+                // snapshot bytes are NOT successful HTTPS or Temporal History.
+                use web_fetch_contracts::{WebFetchRequestV1,WebPageSnapshotV1,WebPublicPageFetchV1};
+                use source_section_contracts::raw_source_registration::{RawSourceCaptureV1,RegisterRawSourceV1};
+                use postgres_store::raw_snapshot_write::{insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime};
+                let mut source_routes=TrustedRouteCatalog::default();
+                for contract in [WebPublicPageFetchV1::contract(),RegisterRawSourceV1::contract()] {
+                    let route=PinnedOwnerRouteV1 {
+                        operation:contract.reference.clone(),owner:contract.owner.clone(),
+                        contract_hash:contract.fingerprint().unwrap(),
+                        workflow_type:operation_protocol::OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                        task_queue:"ci-sql-only-source-owner".into(),build_id:build.clone(),
+                    };
+                    source_routes.register(contract,route).unwrap();
+                }
+                let fetch=WebFetchRequestV1 {
+                    tenant_id:tenant.into(),source_url:"https://example.org/".into(),
+                    allowed_hosts:BTreeSet::from(["example.org".into()]),
+                    max_response_bytes:1024,max_redirects:1,timeout_seconds:5,
+                };
+                let fetch_input=serde_json::to_vec(&fetch).unwrap();
+                let fetch_run=Uuid::new_v4();
+                let fetch_parent=Uuid::new_v4().to_string();
+                let fetch_child=Uuid::new_v4().to_string();
+                let fetch_dispatch=owner_content_hash(fetch_child.as_bytes());
+                let (fetch_plan,_)=operation_protocol::compile_unadmitted_inline_step_v1(
+                    &source_routes,tenant,&fetch_run.to_string(),
+                    &WebPublicPageFetchV1::contract().reference,&fetch_input).unwrap();
+                let fetch_parent_bytes=serde_json::to_vec(&fetch_plan).unwrap();
+                assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                    .bind(fetch_run).bind(workspace).bind("ci-native-principal")
+                    .bind(&fetch_parent_bytes).fetch_one(&policy_start_pg).await.unwrap());
+                type WebDecision=(String,Option<Uuid>,Option<Vec<u8>>);
+                let begin=||sqlx::query_as::<_,WebDecision>(
+                    "SELECT state,send_permit,result FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                    .bind(fetch_run).bind("one_step").bind(tenant).bind("web.public_page.fetch")
+                    .bind(&fetch_parent).bind(&fetch_child).bind(&fetch_dispatch)
+                    .bind(&fetch_parent_bytes).bind(&fetch_input);
+                // Installed workspace permission is not an egress policy.
+                assert!(begin().fetch_one(&web_owner_pg).await.is_err());
+                sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+                    (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
+                     timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+                    VALUES($1::name,$2,'web.public_page.fetch',ARRAY['example.org'],1024,1,5,1,0,1024,5,
+                    clock_timestamp()+interval '10 minutes')")
+                    .bind(web_owner).bind(tenant).execute(&pg.pool).await.unwrap();
+                let first=begin().fetch_one(&web_owner_pg).await.unwrap();
+                assert_eq!(first.0,"started");
+                assert!(first.2.is_none());
+                let nonce=first.1.expect("one permit");
+                assert_eq!(begin().fetch_one(&web_owner_pg).await.unwrap(),("uncertain".into(),None,None));
+                let html="<h1>City</h1><p>City museum fee is 35 EUR</p>";
+                let quote="City museum fee is 35 EUR";
+                let snapshot=WebPageSnapshotV1 {
+                    tenant_id:tenant.into(),snapshot_key:"ci-sql-only".into(),
+                    evidence_key:"ci-sql-only".into(),source_url:fetch.source_url.clone(),
+                    final_url:fetch.source_url.clone(),content_hash:owner_content_hash(html.as_bytes()),
+                    captured_at_utc:"2026-12-04T00:00:00Z".into(),body_bytes:html.len() as u32,
+                    robots_evidence_hash:"a".repeat(64),redirect_chain_hash:"b".repeat(64),
+                };
+                let fixture=serde_json::to_vec(&snapshot).unwrap();
+                let capture_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+                    .bind(&fetch_dispatch).bind(nonce).bind(&fixture).fetch_one(&web_owner_pg).await.unwrap();
+                assert_eq!(begin().fetch_one(&web_owner_pg).await.unwrap(),("confirmed".into(),None,Some(fixture.clone())));
+                let topic_context="topic|ci-native-travel|cities";
+                let foreign_context="topic|furniture-shop|warranty";
+                for target in [workspace,foreign_context,topic_context] {
+                    let locator=RawSourceCaptureV1 {
+                        context_key:target.into(),capture_dispatch_key:fetch_dispatch.clone(),
+                        source_url:fetch.source_url.clone(),content_hash:snapshot.content_hash.clone(),
+                    };
+                    let input=serde_json::to_vec(&locator).unwrap();
+                    let run=Uuid::new_v4();
+                    let parent_run=Uuid::new_v4().to_string();
+                    let child_run=Uuid::new_v4().to_string();
+                    let dispatch=owner_content_hash(child_run.as_bytes());
+                    let (plan,_)=operation_protocol::compile_unadmitted_inline_step_v1(
+                        &source_routes,tenant,&run.to_string(),&RegisterRawSourceV1::contract().reference,&input).unwrap();
+                    let parent=serde_json::to_vec(&plan).unwrap();
+                    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                        .bind(run).bind(workspace).bind("ci-native-principal").bind(&parent)
+                        .fetch_one(&policy_start_pg).await.unwrap());
+                    type Capture=(String,Uuid,String,String,String,Vec<u8>,String,String,String);
+                    let read=sqlx::query_as::<_,Capture>(
+                        "SELECT * FROM pipeline.read_raw_source_capture_v1($1,$2,$3,$4,$5,$6)")
+                        .bind(run).bind("one_step").bind(tenant).bind(&parent_run)
+                        .bind(&parent).bind(&input).fetch_one(&raw_owner_pg).await;
+                    if target!=topic_context {
+                        let error=read.expect_err("workspace or foreign topic cannot own this registration");
+                        assert_eq!(error.as_database_error().and_then(|e|e.code()).as_deref(),Some("AV001"));
+                        let stored:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")
+                            .bind(run).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(stored,0);
+                        continue;
+                    }
+                    let captured=read.unwrap();
+                    assert_eq!(captured.1,fetch_run);
+                    assert_eq!(captured.5,fixture);
+                    assert_eq!(captured.6,capture_sha);
+                    type Registered=(Uuid,i64,Vec<i64>,String);
+                    let record=|page:Option<i64>|sqlx::query_as::<_,Registered>(
+                        "SELECT * FROM pipeline.record_raw_source_registration_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                        .bind(run).bind("one_step").bind(tenant).bind(&parent_run)
+                        .bind(&child_run).bind(&dispatch).bind(&parent).bind(&input).bind(page);
+                    let observation=json!({"capture_dispatch_key":fetch_dispatch,
+                        "capture_sha256":capture_sha,"registration_dispatch_key":dispatch});
+                    let trace=json!({"fixture":"SQL-only, not captured"});
+                    let redirect_chain=vec![fetch.source_url.clone()];
+                    let quote_hash=owner_content_hash(quote.as_bytes());
+                    let sections=[RawSectionWrite{heading_path:"City",heading_level:1,
+                        section_order:0,section_type:"fees",content_md:quote,content_hash:&quote_hash}];
+                    let write=RawSnapshotWrite {
+                        captured_at:RawSnapshotTime::CapturedUtc(&snapshot.captured_at_utc),
+                        source_url:&fetch.source_url,domain:"example.org",dtype:"organic_competitor",
+                        status_code:200,content_type:"text/html",final_url:&snapshot.final_url,
+                        redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
+                        title:"City",meta_desc:"",canonical:"",word_count:3,content:&trace,
+                        raw_html:html,sections:&sections,
+                    };
+                    let mut tx=raw_owner_pg.begin().await.unwrap();
+                    assert!(record(None).fetch_optional(&mut *tx).await.unwrap().is_none());
+                    let inserted=insert_raw_snapshot_in_tx(&mut tx,&write).await.unwrap();
+                    let recorded=record(Some(inserted.page_id)).fetch_one(&mut *tx).await.unwrap();
+                    tx.commit().await.unwrap();
+                    assert_eq!(record(None).fetch_one(&raw_owner_pg).await.unwrap(),recorded);
+                    assert_eq!(recorded.1,inserted.page_id);
+                    assert_eq!(recorded.2,inserted.section_ids);
+                    let stored:(String,String)=sqlx::query_as(
+                        "SELECT r.context_key,b.context_key FROM pipeline.raw_source_registration_receipts_v1 r
+                         JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id WHERE r.run_id=$1")
+                        .bind(run).fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(stored,(topic_context.to_owned(),workspace.to_owned()));
+                    assert!(sqlx::query("UPDATE pipeline.raw_source_registration_receipts_v1 SET context_key=$1 WHERE run_id=$2")
+                        .bind(foreign_context).bind(run).execute(&pg.pool).await.is_err());
+                    let identity=json!({"source_key":snapshot.final_url,
+                        "snapshot_ref":format!("pg-page:{}:{}",inserted.page_id,inserted.content_hash),
+                        "section_id":inserted.section_ids[0].to_string()});
+                    for (target,read_tenant,expected) in [
+                        (topic_context,tenant,true),(workspace,tenant,false),
+                        (foreign_context,tenant,false),(topic_context,"foreign-tenant",false),
+                    ] {
+                        let rows:sqlx::types::Json<Value>=sqlx::query_scalar(
+                            "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,$4,NULL,NULL,2)")
+                            .bind(target).bind(read_tenant).bind(&snapshot.final_url)
+                            .bind(identity["snapshot_ref"].as_str().unwrap()).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(rows.0.as_array().unwrap().len(),if expected {1} else {0});
+                        let observed:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.source_observation_rows_v1($1,$2,$3)")
+                            .bind(target).bind(read_tenant).bind(&snapshot.final_url).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(observed,if expected {1} else {0});
+                        let resolved:sqlx::types::Json<Value>=sqlx::query_scalar(
+                            "SELECT pipeline.resolve_knowledge_source_section_v1($1,$2,$3,$4)")
+                            .bind(target).bind(read_tenant).bind(sqlx::types::Json(json!(scope)))
+                            .bind(sqlx::types::Json(identity.clone())).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(!resolved.0["captured"].is_null(),expected);
+                        if expected {assert_eq!(resolved.0["captured"]["text"],quote);}
+                    }
+                }
+                eprintln!("CI_WORKSPACE_RAW_SOURCE_SQL=PASS one_web_permit exact_target receipt_reuse foreign_denied source_catalog_history_section no_live_capture");
                 let counts:(i64,i64,i64)=sqlx::query_as(
                     "SELECT (SELECT count(*) FROM pipeline.site_architect_execution_policies_v1 WHERE context_key IN ($1,$2)),
                             (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$3),

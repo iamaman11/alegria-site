@@ -369,11 +369,18 @@ The installed start context is the authority for the run, its monetary budget,
 and Temporal History evidence. The concrete site or topic in the typed operation
 is the authority for business storage, receipt lineage and reuse. Do not equate
 them or replace target checks with tenant-wide access. Current workspace migration
-covers metadata and scoped knowledge/source operations; captured raw sources,
-paid vector dispatch scope and remaining effect-owner paths require separate
-exact tests before claiming whole-application workspace acceptance. Existing
-administrative contexts must be adopted through an explicit owned migration,
-not silently claimed by a new site key.
+covers metadata, scoped knowledge/source operations and exact target admission
+for paid vector dispatch. The existing Web owner uses the installed Start policy
+in addition to its independently configured egress policy. A Web capture is
+bound to its original Start authority; raw registration explicitly selects an
+owned site or topic and stores that target in the immutable registration receipt.
+Catalog, observation history, section resolution and source policy use that
+stored target, never a tenant-wide lookup. Reusing an existing Web attempt cannot
+issue a second send permit. Historical registrations retain their exact original
+context. Positive installed Web/Archive/History and paid provider verification,
+downstream vector paths and the remaining effect-owner paths still require
+separate exact tests. Existing administrative contexts must be adopted through
+an explicit owned migration, not silently claimed by a new site key.
 
 Policy is configured by the administrator once per authenticated principal and owned
 context. A function-only Start login calls `authorize_site_architect_local_run_v1`
