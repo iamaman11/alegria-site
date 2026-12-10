@@ -173,7 +173,7 @@ fn db_error(error: sqlx::Error) -> Failure {
             code.as_deref().unwrap_or("unknown")
         );
         return match code.as_deref() {
-            Some("AV001" | "42501") => Failure::AdmissionDenied,
+            Some("AV001" | "42501" | "AV007") => Failure::AdmissionDenied,
             Some("P0002") => Failure::GovernancePending,
             Some("AV005" | "23505") => Failure::RevisionConflict,
             Some("AV003") => Failure::ReceiptInvalid,

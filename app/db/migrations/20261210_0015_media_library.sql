@@ -109,6 +109,7 @@ BEGIN
     THEN RAISE EXCEPTION 'Media library commit shape denied' USING ERRCODE='AV001'; END IF;
     v_expected:=(v_input->>'expected_revision')::bigint;
     v_hash:=encode(public.digest(p_input,'sha256'),'hex');
+    PERFORM pg_advisory_xact_lock(hashtextextended('site-media-admission|'||v_site,0));
     PERFORM pg_advisory_xact_lock(hashtextextended('site-media|'||v_site||'|'||v_key,0));
     SELECT * INTO v_row FROM site.media_library_revisions_v1 WHERE run_id=p_run AND instance=p_instance;
     IF FOUND THEN

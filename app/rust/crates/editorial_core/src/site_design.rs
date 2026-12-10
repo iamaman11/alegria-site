@@ -549,16 +549,6 @@ impl SiteDesignCommitV1 {
             .design
             .validate()
             .map_err(|issue| Failure::Structure { issue })?;
-        // Until media rights are independently admitted, do not persist a
-        // design claiming an arbitrary private font locator.
-        if input
-            .design
-            .fonts
-            .values()
-            .any(|font| matches!(font, DesignFontV2::Asset { .. }))
-        {
-            return Err(Failure::MediaNotAdmitted);
-        }
         Ok(())
     }
 }

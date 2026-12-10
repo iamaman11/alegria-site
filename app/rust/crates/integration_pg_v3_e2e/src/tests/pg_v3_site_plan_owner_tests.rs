@@ -774,6 +774,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0013_authored_cms_revisions.sql",include_str!("../../../../../db/migrations/20261210_0013_authored_cms_revisions.sql")),
         ("20261210_0014_site_design_revisions.sql",include_str!("../../../../../db/migrations/20261210_0014_site_design_revisions.sql")),
         ("20261210_0015_media_library.sql",include_str!("../../../../../db/migrations/20261210_0015_media_library.sql")),
+        ("20261210_0016_media_revision_bindings.sql",include_str!("../../../../../db/migrations/20261210_0016_media_revision_bindings.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -3649,6 +3650,24 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(rows,0);
                 eprintln!("CI_NATIVE_MEDIA_LIBRARY_EMPTY_AND_DENIAL=PASS current history missing_materialization no_revision");
+                let mut missing_font=design.clone();
+                missing_font["fonts"]["body"]=json!({"kind":"asset","storage_key":"unregistered/font.woff2",
+                    "content_hash":"a".repeat(64),"family":"sans_serif"});
+                let denied_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied_id,
+                    json!({"operation":design_write,"input":{"scope":design_scope,"expected_revision":2,
+                        "reason":"Unregistered font","design":missing_font}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&denied_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&denied_id,json!({})).await;
+                assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
+                    "design.site_spec.media_not_admitted","{observed}");
+                let revisions:i64=sqlx::query_scalar("SELECT count(*) FROM site.site_design_revisions_v1 WHERE site_context='site|ci-native-travel'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(revisions,2);
+                eprintln!("CI_NATIVE_DESIGN_MEDIA_DENIAL=PASS unregistered_font no_revision");
 
                 // Independent generic content writes and reads through the
                 // same signed transport, installed workspace and PG owner.

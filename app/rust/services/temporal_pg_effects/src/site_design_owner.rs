@@ -29,6 +29,7 @@ fn db_error(error: sqlx::Error) -> Failure {
             Some("AV005" | "23505") => Failure::RevisionConflict,
             Some("AV003") => Failure::ReceiptInvalid,
             Some("AV004") => Failure::ResultTooLarge,
+            Some("AV007") => Failure::MediaNotAdmitted,
             _ => Failure::PersistenceUnavailable,
         };
     }
