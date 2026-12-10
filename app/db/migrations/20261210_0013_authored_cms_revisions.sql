@@ -1,0 +1,190 @@
+-- Authoring is another origin of the existing canonical CMS revision.
+-- Historical editorial rows retain their brief/draft/blueprint links.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+
+ALTER TABLE site.cms_page_revisions
+    ALTER COLUMN page_draft_key DROP NOT NULL,
+    ALTER COLUMN page_brief_key DROP NOT NULL,
+    ALTER COLUMN blueprint_key DROP NOT NULL,
+    ADD COLUMN authored_schema_revision SMALLINT,
+    ADD COLUMN authored_number BIGINT,
+    ADD COLUMN authored_base_revision_id TEXT,
+    ADD COLUMN authored_principal TEXT,
+    ADD COLUMN authored_run_id UUID REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
+    ADD COLUMN authored_instance TEXT,
+    ADD COLUMN authored_dispatch_key TEXT,
+    ADD COLUMN authored_input_sha256 TEXT,
+    ADD CONSTRAINT cms_revision_page_identity_v1 UNIQUE(page_node_key,revision_id),
+    ADD CONSTRAINT cms_authored_base_page_v1 FOREIGN KEY(page_node_key,authored_base_revision_id)
+        REFERENCES site.cms_page_revisions(page_node_key,revision_id),
+    ADD CONSTRAINT cms_revision_origin_v1 CHECK((
+        (authored_schema_revision IS NULL
+          AND page_draft_key IS NOT NULL AND page_brief_key IS NOT NULL AND blueprint_key IS NOT NULL
+          AND authored_number IS NULL AND authored_base_revision_id IS NULL
+          AND authored_principal IS NULL AND authored_run_id IS NULL AND authored_instance IS NULL
+          AND authored_dispatch_key IS NULL AND authored_input_sha256 IS NULL)
+        OR
+        (authored_schema_revision=1
+          AND page_draft_key IS NULL AND page_brief_key IS NULL AND blueprint_key IS NULL
+          AND authored_number>0
+          AND ((authored_number=1 AND authored_base_revision_id IS NULL)
+            OR (authored_number>1 AND authored_base_revision_id IS NOT NULL))
+          AND authored_base_revision_id IS DISTINCT FROM revision_id
+          AND octet_length(authored_principal) BETWEEN 1 AND 256
+          AND authored_run_id IS NOT NULL
+          AND octet_length(authored_instance) BETWEEN 1 AND 128
+          AND authored_dispatch_key COLLATE "C" ~ '^[0-9a-f]{64}$'
+          AND authored_input_sha256 COLLATE "C" ~ '^[0-9a-f]{64}$'
+          AND jsonb_typeof(body_payload)='object'
+          AND jsonb_typeof(body_payload->'blocks')='array'
+          AND jsonb_typeof(body_payload->'title')='string'
+          AND title=body_payload->>'title'
+          AND meta_description=coalesce(body_payload->>'meta_description','')
+          AND octet_length(revision_reason) BETWEEN 1 AND 2048)
+    ) IS TRUE);
+CREATE UNIQUE INDEX cms_authored_revision_number_v1
+    ON site.cms_page_revisions(page_node_key,authored_number DESC)
+    WHERE authored_schema_revision IS NOT NULL;
+CREATE UNIQUE INDEX cms_authored_dispatch_v1
+    ON site.cms_page_revisions(authored_run_id,authored_instance)
+    WHERE authored_schema_revision IS NOT NULL;
+
+-- Only lifecycle metadata may change after an authored content snapshot
+-- has been saved. A status transition is not a content update.
+CREATE FUNCTION pipeline.guard_authored_cms_revision_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF TG_OP='DELETE' THEN
+        IF OLD.authored_schema_revision IS NOT NULL THEN
+            RAISE EXCEPTION 'authored CMS revision is immutable' USING ERRCODE='AV001';
+        END IF;
+        RETURN OLD;
+    END IF;
+    IF OLD.authored_schema_revision IS DISTINCT FROM NEW.authored_schema_revision
+       OR (OLD.authored_schema_revision IS NOT NULL AND
+         (to_jsonb(OLD)-ARRAY['revision_status','freshness_class','publish_notes','updated_at'])
+         IS DISTINCT FROM
+         (to_jsonb(NEW)-ARRAY['revision_status','freshness_class','publish_notes','updated_at']))
+    THEN RAISE EXCEPTION 'authored CMS revision is immutable' USING ERRCODE='AV001'; END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_authored_cms_revision_v1() FROM PUBLIC;
+CREATE TRIGGER guard_authored_cms_revision_v1
+    BEFORE UPDATE OR DELETE ON site.cms_page_revisions
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_authored_cms_revision_v1();
+
+-- Shared exact page lookup, not a new identity registry.
+CREATE FUNCTION pipeline.authored_cms_page_scope_v1(p_site TEXT,p_page TEXT,p_tenant TEXT)
+RETURNS TABLE(scope_signature TEXT,locale TEXT,context_key TEXT)
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT s.scope_signature,s.locale,s.context_key
+    FROM site.page_nodes n JOIN site.site_scopes s ON s.scope_signature=n.scope_signature
+    JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key AND o.tenant_id=p_tenant
+    JOIN pipeline.tenant_context_ownership so ON so.context_key=p_site AND so.tenant_id=p_tenant
+    WHERE n.page_node_key=p_page AND s.subject_kind='topic' AND 'site|'||s.site_key=p_site
+      AND s.status='active' AND n.lifecycle_state<>'deprecated'
+      AND EXISTS(SELECT 1 FROM site.site_topic_revisions_v1 t
+          WHERE t.site_context=p_site AND t.topic_context=s.context_key)
+      AND EXISTS(SELECT 1 FROM site.site_project_revisions_v1 pr WHERE pr.site_context=p_site)
+$$;
+REVOKE ALL ON FUNCTION pipeline.authored_cms_page_scope_v1(text,text,text) FROM PUBLIC;
+
+-- Internal typed-owner persistence boundary. Not granted or registered until
+-- Rust input/output validation and independent reference checks are wired.
+CREATE FUNCTION pipeline.commit_cms_content_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_body JSONB;v_base TEXT;v_reason TEXT;
+    v_scope RECORD;v_node site.page_nodes%ROWTYPE;v_cms site.cms_pages%ROWTYPE;
+    v_old site.cms_page_revisions%ROWTYPE;v_latest site.cms_page_revisions%ROWTYPE;
+    v_number BIGINT;v_id TEXT;v_hash TEXT;v_actor TEXT;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 393216
+    THEN RAISE EXCEPTION 'CMS content input denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    v_body:=v_input->'content';v_base:=v_input->>'expected_revision_id';v_reason:=v_input->>'reason';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
+       OR jsonb_typeof(v_body) IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_body->'title') IS DISTINCT FROM 'string'
+       OR coalesce(octet_length(v_body->>'title'),0) NOT BETWEEN 1 AND 4096
+       OR jsonb_typeof(v_body->'blocks') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(v_input->'reason') IS DISTINCT FROM 'string'
+       OR coalesce(octet_length(v_reason),0) NOT BETWEEN 1 AND 2048
+       OR NOT coalesce(jsonb_typeof(v_input->'expected_revision_id') IN ('null','string'),FALSE)
+    THEN RAISE EXCEPTION 'CMS content shape denied' USING ERRCODE='AV001'; END IF;
+    IF jsonb_array_length(v_body->'blocks')>128
+    THEN RAISE EXCEPTION 'CMS block limit exceeded' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.commit','postgres_store','postgres.cms.content.commit','cms.content.commit_request');
+    v_hash:=encode(public.digest(p_input,'sha256'),'hex');
+    SELECT policy_principal_id INTO STRICT v_actor FROM pipeline.operation_dag_business_runs_v1
+        WHERE run_id=p_run AND tenant_id=v_tenant;
+    -- The page lock serializes native edits with other page mutations.
+    SELECT * INTO v_node FROM site.page_nodes WHERE page_node_key=v_key FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS page unavailable' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_scope FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant);
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS page scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_old FROM site.cms_page_revisions
+        WHERE authored_run_id=p_run AND authored_instance=p_instance;
+    IF FOUND THEN
+        IF v_old.page_node_key<>v_key OR v_old.authored_input_sha256<>v_hash
+           OR v_old.authored_dispatch_key<>p_dispatch OR v_old.authored_principal<>v_actor
+        THEN RAISE EXCEPTION 'CMS content receipt conflict' USING ERRCODE='AV003'; END IF;
+        RETURN jsonb_build_object('page',v_page,'revision_id',v_old.revision_id,
+            'number',v_old.authored_number,'base_revision_id',v_old.authored_base_revision_id,
+            'principal',v_old.authored_principal,'reason',v_old.revision_reason,
+            'content',v_old.body_payload,'dispatch_key',p_dispatch,'input_sha256',v_hash);
+    END IF;
+    SELECT * INTO v_cms FROM site.cms_pages WHERE page_node_key=v_key FOR UPDATE;
+    IF FOUND AND (v_cms.scope_signature<>v_scope.scope_signature OR v_cms.locale_code<>v_scope.locale)
+    THEN RAISE EXCEPTION 'CMS stored page identity denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_latest FROM site.cms_page_revisions WHERE page_node_key=v_key
+        AND authored_schema_revision=1 ORDER BY authored_number DESC LIMIT 1;
+    IF v_latest.revision_id IS NULL AND (
+        v_cms.current_revision_id IS NOT NULL
+        OR EXISTS(SELECT 1 FROM site.cms_page_revisions WHERE page_node_key=v_key)
+        OR EXISTS(SELECT 1 FROM site.page_drafts WHERE page_node_key=v_key))
+    THEN RAISE EXCEPTION 'explicit legacy CMS adoption required' USING ERRCODE='AV005'; END IF;
+    IF v_latest.revision_id IS DISTINCT FROM v_base
+    THEN RAISE EXCEPTION 'CMS working revision changed' USING ERRCODE='AV005'; END IF;
+    v_number:=coalesce(v_latest.authored_number,0)+1;
+    v_id:='cms-authored-'||encode(public.digest(convert_to(v_key||'|'||p_dispatch,'UTF8'),'sha256'),'hex');
+    INSERT INTO site.cms_page_revisions(
+        revision_id,page_node_key,title,meta_description,h1,body_payload,
+        revision_status,freshness_class,revision_reason,authored_schema_revision,
+        authored_number,authored_base_revision_id,authored_principal,authored_run_id,
+        authored_instance,authored_dispatch_key,authored_input_sha256)
+    VALUES(v_id,v_key,v_body->>'title',coalesce(v_body->>'meta_description',''),
+        v_body->>'title',v_body,'draft','unknown',v_reason,1,
+        v_number,v_base,v_actor,p_run,p_instance,p_dispatch,v_hash);
+    INSERT INTO site.cms_pages(page_node_key,scope_signature,canonical_url_path,locale_code,
+        page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status)
+    VALUES(v_key,v_scope.scope_signature,v_node.canonical_url_path,v_scope.locale,
+        v_node.page_type_key,v_node.dominant_intent,
+        encode(public.digest(convert_to('cms-document|'||v_key,'UTF8'),'sha256'),'hex'),v_id,'draft_ready')
+    ON CONFLICT(page_node_key) DO UPDATE SET
+        current_revision_id=CASE WHEN site.cms_pages.published_at IS NOT NULL
+            THEN site.cms_pages.current_revision_id ELSE EXCLUDED.current_revision_id END,
+        current_status=CASE WHEN site.cms_pages.published_at IS NOT NULL
+            THEN site.cms_pages.current_status ELSE 'draft_ready' END,
+        updated_at=clock_timestamp();
+    UPDATE site.page_nodes SET lifecycle_state='draft_ready',updated_at=clock_timestamp()
+        WHERE page_node_key=v_key AND lifecycle_state<>'published'
+          AND v_cms.published_at IS NULL;
+    RETURN jsonb_build_object('page',v_page,'revision_id',v_id,'number',v_number,
+        'base_revision_id',v_base,'principal',v_actor,'reason',v_reason,'content',v_body,
+        'dispatch_key',p_dispatch,'input_sha256',v_hash);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
+
+COMMIT;
