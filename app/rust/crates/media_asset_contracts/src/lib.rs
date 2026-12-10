@@ -155,6 +155,57 @@ pub struct MediaManifestV1 {
     pub inspection: MediaInspectionV1,
 }
 
+impl MediaInspectionV1 {
+    /// This validates the owner's reported identity, not the physical file.
+    pub fn validate_identity(&self) -> Result<(), Failure> {
+        MediaSourceV1 {
+            content_hash: self.content_hash.clone(),
+            byte_length: self.byte_length,
+            content: MediaContentV1::Staged,
+        }
+        .validate()?;
+        match (self.level, self.format, &self.dimensions) {
+            (MediaInspectionLevelV1::RasterHeader, format, Some(size))
+                if matches!(
+                    format,
+                    MediaFormatV1::Png | MediaFormatV1::Jpeg | MediaFormatV1::Gif | MediaFormatV1::Webp
+                ) && size.width > 0 && size.height > 0 =>
+            {
+                Ok(())
+            }
+            (MediaInspectionLevelV1::SignatureOnly, format, None)
+                if format != MediaFormatV1::Unknown =>
+            {
+                Ok(())
+            }
+            (MediaInspectionLevelV1::Unrecognized, MediaFormatV1::Unknown, None) => Ok(()),
+            _ => Err(Failure::IdentityMismatch),
+        }
+    }
+
+    pub fn storage_key(&self, tenant: &str, context: &str) -> String {
+        format!(
+            "media-assets-v1/{}/{}/{}.{}",
+            owner_content_hash(tenant.as_bytes()),
+            owner_content_hash(context.as_bytes()),
+            self.content_hash,
+            self.format.extension()
+        )
+    }
+}
+
+impl MediaManifestV1 {
+    /// Same identity rule for all consumers; never accept a caller path.
+    /// This is not a substitute for the physical store's byte readback.
+    pub fn validate_identity(&self, tenant: &str, context: &str) -> Result<(), Failure> {
+        self.inspection.validate_identity()?;
+        if self.storage_key != self.inspection.storage_key(tenant, context) {
+            return Err(Failure::InvalidPath);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

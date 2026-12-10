@@ -9,6 +9,7 @@ pub mod editorial_renderer;
 pub mod editorial_wire;
 pub mod generation;
 pub mod media_asset;
+pub mod media_library;
 pub mod operation_owner_schema_json;
 pub mod owner_pure_operations;
 pub mod publishing_contracts;

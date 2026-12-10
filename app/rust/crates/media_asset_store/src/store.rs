@@ -339,16 +339,6 @@ pub fn inspect(
     inspect_reader(source_reader(root, tenant, context, source)?, source)
 }
 
-fn storage_key(tenant: &str, context: &str, inspection: &MediaInspectionV1) -> String {
-    format!(
-        "media-assets-v1/{}/{}/{}.{}",
-        owner_content_hash(tenant.as_bytes()),
-        owner_content_hash(context.as_bytes()),
-        inspection.content_hash,
-        inspection.format.extension()
-    )
-}
-
 fn manifest_reader(
     root: &Path,
     tenant: &str,
@@ -361,9 +351,7 @@ fn manifest_reader(
         content: MediaContentV1::Staged,
     };
     source.validate()?;
-    if manifest.storage_key != storage_key(tenant, context, &manifest.inspection) {
-        return Err(Failure::InvalidPath);
-    }
+    manifest.validate_identity(tenant, context)?;
     let reader = addressed_reader(root, tenant, context, &source, manifest.inspection.format)?;
     Ok((reader, source))
 }
@@ -490,7 +478,7 @@ pub fn materialize(
             inspection.format.extension()
         ));
         let manifest = MediaManifestV1 {
-            storage_key: storage_key(tenant, context, &inspection),
+            storage_key: inspection.storage_key(tenant, context),
             inspection,
         };
         // Same-directory hard link is atomic and never replaces an existing
