@@ -9,6 +9,16 @@ use sha2::{Digest, Sha256};
 use sqlx::{types::Json, PgPool};
 use truth_domain::verified_support_contract::contract;
 
+fn sha256(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(64);
+    for &byte in Sha256::digest(bytes).iter() {
+        result.push(char::from(HEX[usize::from(byte >> 4)]));
+        result.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    result
+}
+
 fn db_error(error: sqlx::Error) -> Failure {
     if let Some(db) = error.as_database_error() {
         let code = db.code();
@@ -114,7 +124,7 @@ pub(crate) async fn commit_design(
         || receipt.summary.reason != request.reason
         || receipt.summary.revision != request.expected_revision + 1
         || receipt.summary.dispatch_key != dispatch
-        || receipt.summary.input_sha256 != format!("{:x}", Sha256::digest(run.input_bytes))
+        || receipt.summary.input_sha256 != sha256(run.input_bytes)
     {
         return Err(Failure::ReceiptInvalid);
     }
