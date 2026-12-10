@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use media_asset_contracts::{MediaFormatV1, MediaManifestV1};
-use operation_protocol::{ArtifactSchema, OwnerResultV1, PortId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -233,64 +232,6 @@ impl MediaAssetDraftV1 {
 pub struct MaterializedMediaV1 {
     pub reference: MaterializedMediaRefV1,
     pub manifest: MediaManifestV1,
-}
-
-/// Internal trusted readback, populated by the owner from its durable receipt
-/// ledger, never decoded from an authored catalogue request.
-pub struct ObservedMediaMaterialization<'a> {
-    pub tenant_id: &'a str,
-    pub context_key: &'a str,
-    pub operation_id: &'a str,
-    pub run_id: &'a str,
-    pub dispatch_key: &'a str,
-    pub result: &'a OwnerResultV1,
-}
-
-impl MaterializedMediaV1 {
-    pub fn from_observed(
-        site: &MediaSiteV1,
-        reference: &MaterializedMediaRefV1,
-        observation: ObservedMediaMaterialization<'_>,
-    ) -> Result<Self, Failure> {
-        if !site.valid_for(observation.tenant_id) || site.context() != observation.context_key {
-            return Err(Failure::ScopeDenied);
-        }
-        if !reference.valid()
-            || observation.operation_id != "media.asset.materialize"
-            || observation.run_id != reference.run_id
-            || observation.dispatch_key != reference.dispatch_key
-            || observation.result.dispatch_execution_key != reference.dispatch_key
-            || observation.result.receipt_bytes.is_empty()
-            || observation.result.outputs.len() != 1
-        {
-            return Err(Failure::ReceiptMismatch);
-        }
-        let output = observation
-            .result
-            .outputs
-            .get(&PortId::from("output"))
-            .ok_or(Failure::ReceiptMismatch)?;
-        if output.schema
-            != (ArtifactSchema {
-                id: "media.asset.manifest".into(),
-                revision: 1,
-            })
-            || output.scope.tenant_id != site.tenant_id
-            || output.scope.run_id != reference.run_id
-            || output.payload.len() > 16_384
-        {
-            return Err(Failure::ReceiptMismatch);
-        }
-        let manifest: MediaManifestV1 =
-            serde_json::from_slice(&output.payload).map_err(|_| Failure::ReceiptMismatch)?;
-        manifest
-            .validate_identity(&site.tenant_id, observation.context_key)
-            .map_err(|_| Failure::ReceiptMismatch)?;
-        Ok(Self {
-            reference: reference.clone(),
-            manifest,
-        })
-    }
 }
 
 /// Immutable metadata revision. Changing rights or bytes does not rewrite
@@ -543,9 +484,8 @@ impl MediaLibraryPageV1 {
 mod tests {
     use super::*;
     use media_asset_contracts::{MediaDimensionsV1, MediaInspectionLevelV1, MediaInspectionV1};
-    use operation_protocol::{AdmittedArtifactV1, RunScope};
-
-    fn observed() -> (MediaSiteV1, MaterializedMediaRefV1, OwnerResultV1) {
+    #[test]
+    fn exact_manifest_and_variant_scope_are_required() {
         let site = MediaSiteV1 {
             tenant_id: "tenant".into(),
             site_key: "catalog".into(),
@@ -564,55 +504,37 @@ mod tests {
                 height: 50,
             }),
         };
-        let manifest = MediaManifestV1 {
-            storage_key: inspection.storage_key(&site.tenant_id, &site.context()),
-            inspection,
+        let original = MaterializedMediaV1 {
+            reference: reference.clone(),
+            manifest: MediaManifestV1 {
+                storage_key: inspection.storage_key(&site.tenant_id, &site.context()),
+                inspection,
+            },
         };
-        let result = OwnerResultV1 {
-            dispatch_execution_key: reference.dispatch_key.clone(),
-            outputs: BTreeMap::from([(
-                PortId::from("output"),
-                AdmittedArtifactV1 {
-                    schema: ArtifactSchema {
-                        id: "media.asset.manifest".into(),
-                        revision: 1,
-                    },
-                    scope: RunScope {
-                        tenant_id: site.tenant_id.clone(),
-                        run_id: reference.run_id.clone(),
-                    },
-                    provenance: "observed fixture".into(),
-                    payload: serde_json::to_vec(&manifest).unwrap(),
-                },
-            )]),
-            receipt_bytes: vec![1],
+        let mut draft = MediaAssetDraftV1 {
+            site,
+            asset_key: "photo".into(),
+            expected_revision: 0,
+            title: "Photo".into(),
+            source: "Fixture".into(),
+            reason: "Register".into(),
+            rights: MediaRightsV1::Owned {
+                evidence: "Fixture".into(),
+            },
+            original: reference,
+            variants: BTreeMap::new(),
         };
-        (site, reference, result)
-    }
-
-    #[test]
-    fn exact_owner_materialization_and_scope_are_required() {
-        let (site, reference, mut result) = observed();
-        let verify = |site: &MediaSiteV1, result: &OwnerResultV1| {
-            MaterializedMediaV1::from_observed(
-                site,
-                &reference,
-                ObservedMediaMaterialization {
-                    tenant_id: "tenant",
-                    context_key: "site|catalog",
-                    operation_id: "media.asset.materialize",
-                    run_id: &reference.run_id,
-                    dispatch_key: &reference.dispatch_key,
-                    result,
-                },
-            )
-        };
-        assert!(verify(&site, &result).is_ok());
-        let mut foreign = site.clone();
-        foreign.site_key = "foreign".into();
-        assert_eq!(verify(&foreign, &result), Err(Failure::ScopeDenied));
-        result.dispatch_execution_key = "c".repeat(64);
-        assert_eq!(verify(&site, &result), Err(Failure::ReceiptMismatch));
+        assert!(MediaAssetRevisionV1::resolve(
+            draft.clone(),
+            original.clone(),
+            BTreeMap::new()
+        )
+        .is_ok());
+        draft.site.site_key = "foreign".into();
+        assert_eq!(
+            MediaAssetRevisionV1::resolve(draft, original, BTreeMap::new()),
+            Err(Failure::ReceiptMismatch)
+        );
     }
 
     #[test]

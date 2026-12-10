@@ -1763,3 +1763,18 @@ mod publishing_effect_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn authored_design_snapshot_roundtrip_uses_the_canonical_wire_shape() {
+    use crate::site_design::SiteDesignV2;
+
+    let bytes = br#"{"colors":{"ink":{"red":0,"green":0,"blue":0},"paper":{"red":255,"green":255,"blue":255}},"fonts":{"body":{"kind":"system","family":"sans_serif"}},"spacing_px":{"space":16},"radius_px":{"none":0},"typography":{"body":{"font":"body","size_px":16,"weight":400,"line_height_percent":150,"foreground":"ink","background":"paper"}},"grid":[{"key":"base","min_width_px":0,"columns":1,"max_content_width_px":720,"gutter":"space","gap":"space"}],"components":{"heading":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"text":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"list":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"table":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"media":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"cards":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"faq":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"quote":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"chart":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"},"call_to_action":{"typography":"body","padding":"space","gap":"space","radius":"none","width":"full","alignment":"start"}},"templates":{"default":{"body_typography":"body","header":true,"navigation":true,"footer":true,"components":{}}},"default_template":"default"}"#;
+    let design: SiteDesignV2 = serde_json::from_slice(bytes).unwrap();
+    design.validate().unwrap();
+    let encoded = serde_json::to_vec(&design).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<SiteDesignV2>(&encoded).unwrap(),
+        design
+    );
+}

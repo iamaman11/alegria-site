@@ -670,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_serialization_and_template_specific_component_selection() {
+    fn template_specific_component_selection() {
         let mut spec = fixture();
         spec.validate().unwrap();
         let body = ContentBlockBodyV1::Heading {
@@ -686,11 +686,6 @@ mod tests {
             .insert(ContentComponentV2::Heading, component);
         spec.templates.insert("landing".into(), landing);
         spec.validate().unwrap();
-        let encoded = serde_json::to_vec(&spec).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<SiteDesignV2>(&encoded).unwrap(),
-            spec
-        );
         assert_eq!(
             spec.component_style(None, &body).unwrap().alignment,
             TextAlignmentV2::Start

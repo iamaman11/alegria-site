@@ -3,6 +3,13 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
+-- A site policy names capabilities, not the number of effects in one run.
+-- Keep the existing per-run dispatch limit and exact effect membership checks.
+ALTER TABLE pipeline.site_architect_execution_policies_v1
+    DROP CONSTRAINT site_architect_execution_policies_v1_allowed_effects_check,
+    ADD CONSTRAINT site_architect_execution_policies_v1_allowed_effects_check
+        CHECK(cardinality(allowed_effects) BETWEEN 1 AND 256);
+
 ALTER TABLE site.cms_page_revisions ADD COLUMN media_bindings JSONB NOT NULL DEFAULT '[]'::jsonb
     CHECK(jsonb_typeof(media_bindings)='array');
 ALTER TABLE site.site_design_revisions_v1 ADD COLUMN media_bindings JSONB NOT NULL DEFAULT '[]'::jsonb
