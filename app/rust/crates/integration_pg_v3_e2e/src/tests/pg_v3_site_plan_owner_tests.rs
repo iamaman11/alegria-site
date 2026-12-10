@@ -3797,7 +3797,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 for instance in ["first","second"] {
                     let artifact=format!("produced:{instance}:output");
                     let actual:MediaManifestV1=serde_json::from_slice(
-                        &receipt.artifacts[&artifact.into()].payload).unwrap();
+                        &receipt.artifacts[&artifact.as_str().into()].payload).unwrap();
                     assert_eq!(actual,manifest);
                 }
                 let first_dispatch=&receipt.produced_evidence[&"produced:first:output".into()].dispatch_execution_key;

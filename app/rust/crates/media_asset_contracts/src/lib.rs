@@ -240,6 +240,95 @@ impl MediaManifestV1 {
     }
 }
 
+/// Explicit, independently reproducible image encoding settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ImageRenditionFormatV1 {
+    WebpLossless,
+    Jpeg { quality: u8 },
+}
+
+impl ImageRenditionFormatV1 {
+    pub fn format(self) -> MediaFormatV1 {
+        match self {
+            Self::WebpLossless => MediaFormatV1::Webp,
+            Self::Jpeg { .. } => MediaFormatV1::Jpeg,
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        match self {
+            Self::WebpLossless => true,
+            Self::Jpeg { quality } => (1..=100).contains(&quality),
+        }
+    }
+}
+
+/// The source is an independently materialized, site-scoped object.
+/// Width and height are bounding dimensions, not stretching instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRenditionRequestV1 {
+    pub site: MediaSiteV1,
+    pub original: MediaManifestV1,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub format: ImageRenditionFormatV1,
+}
+
+impl ImageRenditionRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.site.valid_for(tenant)
+            || !(1..=4096).contains(&self.max_width)
+            || !(1..=4096).contains(&self.max_height)
+            || !self.format.valid()
+        {
+            return Err(Failure::InvalidInput);
+        }
+        self.original.validate_identity(tenant, &self.site.context())
+    }
+}
+
+/// Both exact byte identities are retained; a rendition is not a claim that
+/// the byte count has decreased or the catalogue rights have been approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRenditionV1 {
+    pub request: ImageRenditionRequestV1,
+    pub oriented_original: MediaDimensionsV1,
+    pub rendition: MediaManifestV1,
+}
+
+impl ImageRenditionV1 {
+    pub fn validate_identity(&self, tenant: &str) -> Result<(), Failure> {
+        self.request.validate(tenant)?;
+        let original = self
+            .request
+            .original
+            .inspection
+            .dimensions
+            .as_ref()
+            .ok_or(Failure::IdentityMismatch)?;
+        let size = self
+            .rendition
+            .inspection
+            .dimensions
+            .as_ref()
+            .ok_or(Failure::IdentityMismatch)?;
+        let oriented = &self.oriented_original;
+        if !((oriented.width == original.width && oriented.height == original.height)
+            || (oriented.width == original.height && oriented.height == original.width))
+            || self.rendition.inspection.format != self.request.format.format()
+            || size.width > self.request.max_width.min(oriented.width)
+            || size.height > self.request.max_height.min(oriented.height)
+        {
+            return Err(Failure::IdentityMismatch);
+        }
+        self.rendition
+            .validate_identity(tenant, &self.request.site.context())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
