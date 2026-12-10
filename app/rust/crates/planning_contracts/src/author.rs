@@ -173,26 +173,9 @@ fn text_key(value: &str, max: usize) -> bool {
 }
 
 fn slug(path: &str) -> Result<String, AuthorPlanFailureV1> {
-    if path == "/" {
-        return Ok("home".into());
-    }
-    if path.len() > 512
-        || !path.starts_with('/')
-        || path.contains("//")
-        || path.contains(['?', '#', '\\', '%'])
-        || path.chars().any(|c| c.is_control() || c.is_whitespace())
-        || path
-            .trim_matches('/')
-            .split('/')
-            .any(|part| part.is_empty() || matches!(part, "." | ".."))
-    {
-        return Err(AuthorPlanFailureV1::InvalidPath);
-    }
-    let segment = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    if !text_key(segment, 128) || planning_domain::identity::is_opaque_topic_identifier(segment) {
-        return Err(AuthorPlanFailureV1::InvalidPath);
-    }
-    Ok(segment.into())
+    crate::authored_url_slug(path)
+        .map(str::to_owned)
+        .ok_or(AuthorPlanFailureV1::InvalidPath)
 }
 
 fn parent_key(

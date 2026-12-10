@@ -25,6 +25,36 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Validate a newly authored public path and derive its canonical final segment.
+/// Unicode is allowed; URI delimiters, encoded segments, dot segments, whitespace,
+/// controls and opaque technical slugs are not. Existing published paths are read
+/// separately so historical URLs are not silently rewritten.
+pub(crate) fn authored_url_slug(path: &str) -> Option<&str> {
+    if path == "/" {
+        return Some("home");
+    }
+    if path.len() > 512
+        || !path.starts_with('/')
+        || path.contains("//")
+        || path.contains(['?', '#', '\\', '%'])
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
+        || path
+            .trim_matches('/')
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    let segment = path.trim_end_matches('/').rsplit('/').next()?;
+    if segment.is_empty()
+        || segment.len() > 128
+        || planning_domain::identity::is_opaque_topic_identifier(segment)
+    {
+        return None;
+    }
+    Some(segment)
+}
+
 /// A single planning scope with mutually exclusive subject shapes.
 /// Visa payloads retain their exact historical field names. A topic scope
 /// cannot contain visa fields, even as empty placeholders.

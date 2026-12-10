@@ -27,10 +27,7 @@ fn path(value: &str) -> bool {
 }
 
 fn destination(value: &str) -> bool {
-    path(value)
-        && value.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b'-' | b'_')
-        })
+    crate::authored_url_slug(value).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -228,11 +225,26 @@ mod tests {
         };
         assert!(request.validate("tenant").is_ok());
         assert_eq!(request.validate("foreign"), Err(Failure::AdmissionDenied));
-        for invalid in ["/old", "/../new/", "//new/", "/new?x", "/New/"] {
+        for invalid in [
+            "/old",
+            "/../new/",
+            "//new/",
+            "/new?x",
+            "/new%20path/",
+            "/new path/",
+            "/new\u{00a0}path/",
+            "/0123456789abcdef0123456789abcdef/",
+        ] {
             request.action = PageRouteActionV1::Move {
                 to_path: invalid.into(),
             };
             assert_eq!(request.validate("tenant"), Err(Failure::InvalidInput));
+        }
+        for valid in ["/New/", "/pl/przewodnik-po-paryżu/", "/日本語/", "/"] {
+            request.action = PageRouteActionV1::Move {
+                to_path: valid.into(),
+            };
+            assert!(request.validate("tenant").is_ok(), "{valid}");
         }
         request.action = PageRouteActionV1::Retire;
         assert!(request.validate("tenant").is_ok());

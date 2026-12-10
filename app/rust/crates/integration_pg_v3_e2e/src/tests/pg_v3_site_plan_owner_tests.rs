@@ -3481,7 +3481,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     page:selector.clone(),expected_route_revision:expected,
                     expected_public_path:public_path.into(),expected_content_revision:public_revision.into(),action,
                 };
-                let planned_path="/en/ci-native-travel/paris-guide/";
+                let planned_path="/pl/przewodnik-po-paryżu/";
                 for (case,expected,action,success) in [
                     ("move",0,PageRouteActionV1::Move {to_path:planned_path.into()},true),
                     ("stale",0,PageRouteActionV1::Retire,false),
@@ -3562,7 +3562,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                       FROM site.page_nodes p JOIN site.cms_pages c USING(page_node_key) WHERE p.page_node_key=$1")
                     .bind(route_page).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(actual,(public_path.into(),public_path.into(),public_revision.into(),3));
-                eprintln!("CI_NATIVE_PAGE_ROUTE_PLAN=PASS move cancel retire stale occupied shared_reservation immutable_public_revision exact_history not_delivered");
+                eprintln!("CI_NATIVE_PAGE_ROUTE_PLAN=PASS move cancel retire stale occupied shared_reservation immutable_public_revision exact_history not_delivered multilingual_destination");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();
