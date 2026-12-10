@@ -17,7 +17,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use editorial_core::cms_review_contracts::{CheckCmsReviewDecision, CmsDecisionCheckInputV1};
 use editorial_core::operation_owner_schema_json::{cms_review_owner_schemas, decode_cms_port};
 
-use crate::design_spec::{DesignSpecFailureV1, ValidateDesignSiteSpec};
+use crate::design_spec::ValidateDesignSiteSpec;
 #[cfg(test)]
 use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
@@ -78,7 +78,7 @@ pub fn execute_seo_steps_pure(
         return evaluate::<AuditBrowserQuality>(payload);
     }
     if operation == &ValidateDesignSiteSpec::contract().reference {
-        return evaluate::<ValidateDesignSiteSpec>(payload);
+        return evaluate_infallible::<ValidateDesignSiteSpec>(payload);
     }
     if operation == &ExtractProceduralRules::contract().reference {
         return evaluate_infallible::<ExtractProceduralRules>(payload);
@@ -541,13 +541,12 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
-        owner_schema::<ValidateDesignSiteSpec>(descriptor::<DesignSpecFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("design.site_spec.failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
+        owner_schema::<ValidateDesignSiteSpec>(OwnerDtoDescriptorV3 {
+            schema_id: ArtifactTypeId::from("design.site_spec.failure"),
+            revision: 2,
+            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+            descriptor_bytes: b"false".to_vec(),
+        })?,
         owner_schema::<ExtractProceduralRules>(OwnerDtoDescriptorV3 {
             schema_id: ArtifactTypeId::from("seo_steps.infallible_failure"),
             revision: 1,

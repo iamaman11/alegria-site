@@ -715,6 +715,40 @@ mod tests {
     }
 
     #[test]
+    fn pure_validation_and_commit_share_the_same_structure_check() {
+        use crate::design_spec::{DesignSpecAssessmentV2, ValidateDesignSiteSpec};
+        use operation_protocol::{Operation, OwnerPureOperation};
+
+        let mut design = fixture();
+        assert_eq!(ValidateDesignSiteSpec::contract().reference.revision, 2);
+        assert_eq!(
+            ValidateDesignSiteSpec::evaluate(&design).unwrap(),
+            DesignSpecAssessmentV2::Consistent
+        );
+        design.grid[1].min_width_px = 0;
+        let issue = design.validate().unwrap_err();
+        assert_eq!(
+            ValidateDesignSiteSpec::evaluate(&design).unwrap(),
+            DesignSpecAssessmentV2::NeedsRevision {
+                issue: issue.clone()
+            }
+        );
+        let commit = SiteDesignCommitV1 {
+            scope: SiteDesignScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "site".into(),
+            },
+            expected_revision: 0,
+            reason: "Create".into(),
+            design,
+        };
+        assert_eq!(
+            commit.validate("tenant"),
+            Err(DesignFailureV1::Structure { issue })
+        );
+    }
+
+    #[test]
     fn invalid_color_grid_and_missing_component_are_not_admitted() {
         let mut spec = fixture();
         spec.typography.get_mut("body").unwrap().foreground = "paper".into();

@@ -16,8 +16,34 @@ from unittest.mock import patch
 import audit_operation_inventory as ledger
 from assemble_site_architect_release_catalog import compare_release_audits, previous_release_catalog
 from check_site_architect_action_matrix import (
-    MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, validate,
+    MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, describe_typed_rust_operation, validate,
 )
+
+
+class ExplicitRevisionSourceTests(unittest.TestCase):
+    def test_explicit_revision_matches_exact_operation_ref(self) -> None:
+        source = """
+impl Operation for Example {
+    type Input = ExampleInput;
+    type Output = ExampleOutput;
+    type Failure = ExampleFailure;
+    fn contract() -> OperationContract {
+        OperationContract::pure_single_port(
+            OperationRef { id: "example.validate".into(), revision: 2 },
+            owner(), input(), output(),
+        )
+    }
+}
+"""
+        self.assertEqual("ExampleInput",
+                         describe_typed_rust_operation(source, "example.validate", 2)["input"])
+        for revision in (1, 3):
+            with self.assertRaisesRegex(ValueError, "revision differs"):
+                describe_typed_rust_operation(source, "example.validate", revision)
+        with self.assertRaisesRegex(ValueError, "exact literal versioned"):
+            describe_typed_rust_operation(
+                source.replace('OperationRef { id: "example.validate".into(), revision: 2 }',
+                               '"example.validate"'), "example.validate", 2)
 
 
 class ReleaseCompatibilityTests(unittest.TestCase):
