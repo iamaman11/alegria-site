@@ -117,6 +117,32 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
 
+-- The graph stage reserved site identities for DBA provisioning. Site
+-- Architect now creates them in its own exact policy-admitted transaction.
+-- Retain canonical identities, the restricted definer path, and the ban on
+-- direct table writes. No permission is conferred by a site-key prefix.
+CREATE OR REPLACE FUNCTION pipeline.guard_site_graph_context_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
+BEGIN
+    IF NEW.context_key NOT LIKE 'site|%' THEN RETURN NEW; END IF;
+    IF NEW.context_key COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR NEW.provisioned_by IS DISTINCT FROM session_user
+    THEN RAISE EXCEPTION 'site context identity denied' USING ERRCODE='AV001'; END IF;
+    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=session_user AND (rolsuper OR rolcreaterole))
+    THEN RETURN NEW; END IF;
+    IF current_user=session_user
+       OR current_user IS DISTINCT FROM (SELECT pg_get_userbyid(proowner) FROM pg_proc
+           WHERE oid='pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)'::regprocedure)
+       OR NOT has_function_privilege(session_user,
+           'pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)','EXECUTE')
+       OR has_any_column_privilege(session_user,'pipeline.tenant_context_ownership','INSERT')
+       OR pipeline.current_session_tenant_v1() IS DISTINCT FROM NEW.tenant_id
+    THEN RAISE EXCEPTION 'site context provisioning denied' USING ERRCODE='AV001'; END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_site_graph_context_v1() FROM PUBLIC;
+
 CREATE FUNCTION pipeline.list_site_projects_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER

@@ -714,6 +714,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert!(!access,"direct table access: {table}");
         }
     }
+    for pool in [&schema_writer_pg,&schema_reader_pg,&schema_foreign_pg,&policy_start_pg] {
+        assert!(sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+            .bind("site|unadmitted-direct-insert").bind(tenant).execute(pool).await.is_err());
+        assert!(sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+            .bind("topic|furniture-shop|unadmitted-direct-insert").bind(tenant).execute(pool).await.is_err());
+    }
     eprintln!("CI_KNOWLEDGE_GROUPED_CAPABILITIES=PASS two_logins exact_functions no_direct_tables");
     let workspace="workspace|ci-sites";
     sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
@@ -2447,7 +2453,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0);
         } else {
-        let receipt:OperationDagReceiptV1=completed.expect("independent observation failed").to_value(&PayloadConverter::serde_json());
+        let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("independent observation {case} failed: {error:?}")).to_value(&PayloadConverter::serde_json());
         let output=&receipt.artifacts[&"result".into()];
         assert_eq!(receipt.order,vec!["read".into()]);
         assert_eq!(output.schema,contract.outputs[&"output".into()]);
