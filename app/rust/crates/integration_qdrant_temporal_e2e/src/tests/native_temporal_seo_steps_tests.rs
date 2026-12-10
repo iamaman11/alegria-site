@@ -229,7 +229,21 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ("change".into(), serde_json::to_vec(&change).unwrap()),
         ("lineage".into(), serde_json::to_vec(lineage).unwrap()),
     ]);
-    use seo_steps::design_spec::{DesignSpecAssessmentV1, DesignSpecStatusV1, ValidateDesignSiteSpec};
+    use seo_steps::design_spec::{DesignSpecAssessmentV2, ValidateDesignSiteSpec};
+    let component=serde_json::json!({"typography":"body","padding":"space","gap":"space",
+        "radius":"none","width":"full","alignment":"start"});
+    let components=["heading","text","list","table","media","cards","faq","quote","chart","call_to_action"]
+        .into_iter().map(|kind|(kind.to_string(),component.clone())).collect::<serde_json::Map<_,_>>();
+    let design=serde_json::json!({
+        "colors":{"ink":{"red":0,"green":0,"blue":0},"paper":{"red":255,"green":255,"blue":255}},
+        "fonts":{"body":{"kind":"system","family":"sans_serif"}},
+        "spacing_px":{"space":16},"radius_px":{"none":0},
+        "typography":{"body":{"font":"body","size_px":16,"weight":400,"line_height_percent":150,
+            "foreground":"ink","background":"paper"}},
+        "grid":[{"key":"base","min_width_px":0,"columns":1,"max_content_width_px":720,"gutter":"space","gap":"space"}],
+        "components":components,"templates":{"default":{"body_typography":"body","header":true,
+            "navigation":true,"footer":true,"components":{}}},"default_template":"default"
+    });
     use seo_steps::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, BrowserAssessmentV1, BrowserIssueV1, TechnicalAssessmentV1, TechnicalAuditInputV1, TechnicalIssueV1};
     let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
     let technical = TechnicalAuditInputV1 { url: "https://example.test/guide".into(), html: html.into(), content_hash: owner_content_hash(html.as_bytes()), http_status: None, x_robots_tag: None };
@@ -311,7 +325,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         ),
         seo_steps_native_v2_case(
             ValidateDesignSiteSpec::contract(),
-            br#"{"site_key":"site","revision":"design-1","breakpoints":[{"key":"base","min_width_px":0,"columns":1}],"text_styles":[{"key":"body","font_family":"system-ui","font_size_px":16,"font_weight":400,"foreground":{"red":0,"green":0,"blue":0},"background":{"red":255,"green":255,"blue":255}}],"templates":[{"key":"article","text_style_keys":["body"]}]}"#.to_vec(),
+            serde_json::to_vec(&design).unwrap(),
             &build_id,
         ),
         seo_steps_native_v2_case(AuditTechnicalQuality::contract(), serde_json::to_vec(&technical).unwrap(), &build_id),
@@ -508,11 +522,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 eprintln!("CI_TEMPORAL_PUBLISHING_REBUILD_IMPACT_INDEPENDENT=PASS");
             },
             16 => {
-                let output: DesignSpecAssessmentV1 = serde_json::from_slice(payload).unwrap();
-                assert_eq!(output.status, DesignSpecStatusV1::Consistent);
-                assert_eq!(output.revision, "design-1");
-                assert!(output.contrast[0].passes);
-                assert!(output.issues.is_empty());
+                let output: DesignSpecAssessmentV2 = serde_json::from_slice(payload).unwrap();
+                assert_eq!(output, DesignSpecAssessmentV2::Consistent);
             },
             17 => {
                 let output: TechnicalAssessmentV1 = serde_json::from_slice(payload).unwrap();
