@@ -112,6 +112,8 @@ pub struct SiteProjectListV1 {
     pub tenant_id: String,
     /// Optional exact site key; otherwise discover all sites in the workspace.
     pub site_key: Option<String>,
+    /// None selects current metadata; an exact revision requires a site key.
+    pub revision: Option<u64>,
     pub after: Option<String>,
     pub limit: u16,
 }
@@ -125,6 +127,9 @@ impl SiteProjectListV1 {
             || self.site_key.as_deref().is_some_and(|key| !site_key(key))
             || self.after.as_deref().is_some_and(|key| !site_key(key))
             || (self.site_key.is_some() && self.after.is_some())
+            || self.revision.is_some_and(|revision| {
+                self.site_key.is_none() || !(1..=i64::MAX as u64).contains(&revision)
+            })
         {
             return Err(Failure::InvalidInput);
         }
@@ -149,6 +154,9 @@ impl SiteProjectPageV1 {
                     .site_key
                     .as_ref()
                     .is_some_and(|key| key != &project.site_key)
+                || request
+                    .revision
+                    .is_some_and(|revision| revision != project.revision)
             {
                 return Err(Failure::ReceiptInvalid);
             }
@@ -274,6 +282,8 @@ pub struct SiteTopicListV1 {
     pub tenant_id: String,
     pub site_key: String,
     pub topic_key: Option<String>,
+    /// None selects current metadata; an exact revision requires a topic key.
+    pub revision: Option<u64>,
     pub after: Option<String>,
     pub limit: u16,
 }
@@ -288,6 +298,9 @@ impl SiteTopicListV1 {
             || self.topic_key.as_deref().is_some_and(|key| !site_key(key))
             || self.after.as_deref().is_some_and(|key| !site_key(key))
             || (self.topic_key.is_some() && self.after.is_some())
+            || self.revision.is_some_and(|revision| {
+                self.topic_key.is_none() || !(1..=i64::MAX as u64).contains(&revision)
+            })
         {
             return Err(Failure::InvalidInput);
         }
@@ -317,6 +330,9 @@ impl SiteTopicPageV1 {
                     .topic_key
                     .as_ref()
                     .is_some_and(|key| key != &topic.topic_key)
+                || request
+                    .revision
+                    .is_some_and(|revision| revision != topic.revision)
             {
                 return Err(Failure::ReceiptInvalid);
             }
@@ -368,5 +384,64 @@ impl Operation for ListSiteTopics {
             ("output", "site.topic.list_result"),
             Some("postgres.site.topic.list"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_revision_requires_identity_and_is_not_current() {
+        let project = SiteProjectV1 {
+            site_key: "catalog".into(),
+            revision: 2,
+            title: "Catalog".into(),
+            purpose: "Product guide".into(),
+            locales: vec!["en".into()],
+        };
+        let mut query = SiteProjectListV1 {
+            tenant_id: "tenant".into(),
+            site_key: Some(project.site_key.clone()),
+            revision: Some(1),
+            after: None,
+            limit: 10,
+        };
+        assert!(query.validate("tenant").is_ok());
+        let page = SiteProjectPageV1 {
+            sites: vec![project],
+            next_after: None,
+        };
+        assert!(page.validate_for(&query).is_err());
+        query.site_key = None;
+        assert!(query.validate("tenant").is_err());
+        query.site_key = Some("catalog".into());
+        query.revision = Some(0);
+        assert!(query.validate("tenant").is_err());
+
+        let topic = SiteTopicV1 {
+            site_key: "catalog".into(),
+            topic_key: "support".into(),
+            revision: 2,
+            title: "Support".into(),
+            purpose: "Product help".into(),
+        };
+        let mut query = SiteTopicListV1 {
+            tenant_id: "tenant".into(),
+            site_key: topic.site_key.clone(),
+            topic_key: Some(topic.topic_key.clone()),
+            revision: Some(1),
+            after: None,
+            limit: 10,
+        };
+        assert!(query.validate("tenant").is_ok());
+        let page = SiteTopicPageV1 {
+            site_key: topic.site_key.clone(),
+            topics: vec![topic],
+            next_after: None,
+        };
+        assert!(page.validate_for(&query).is_err());
+        query.topic_key = None;
+        assert!(query.validate("tenant").is_err());
     }
 }

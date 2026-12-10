@@ -273,6 +273,7 @@ CREATE FUNCTION pipeline.list_site_topics_v1(
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_workspace TEXT;v_input JSONB;v_limit INTEGER;v_site TEXT;v_key TEXT;v_after TEXT;
+    v_revision BIGINT;
     v_tenant TEXT:=pipeline.current_session_tenant_v1();v_result JSONB;
 BEGIN
     v_workspace:=pipeline.require_site_project_workspace_v1(
@@ -289,6 +290,14 @@ BEGIN
        OR (v_after IS NOT NULL AND v_after COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$')
        OR (v_key IS NOT NULL AND v_after IS NOT NULL)
     THEN RAISE EXCEPTION 'site topic list denied' USING ERRCODE='AV001'; END IF;
+    IF v_input->>'revision' IS NOT NULL THEN
+        IF v_key IS NULL
+           OR jsonb_typeof(v_input->'revision') IS DISTINCT FROM 'number'
+           OR (v_input->>'revision') !~ '^[0-9]{1,19}$'
+           OR (v_input->>'revision')::numeric NOT BETWEEN 1 AND 9223372036854775807
+        THEN RAISE EXCEPTION 'exact metadata revision denied' USING ERRCODE='AV003'; END IF;
+        v_revision:=(v_input->>'revision')::bigint;
+    END IF;
     v_limit:=(v_input->>'limit')::integer;
     WITH current_topics AS (
         SELECT DISTINCT ON (r.topic_context COLLATE "C") r.topic_context,r.topic
@@ -296,6 +305,7 @@ BEGIN
         JOIN pipeline.tenant_context_ownership o ON o.context_key=r.topic_context AND o.tenant_id=v_tenant
         WHERE r.site_context=v_site
           AND (v_key IS NULL OR r.topic->>'topic_key'=v_key)
+          AND (v_revision IS NULL OR r.revision=v_revision)
           AND (v_after IS NULL OR (r.topic->>'topic_key') COLLATE "C">v_after COLLATE "C")
         ORDER BY r.topic_context COLLATE "C",r.revision DESC
         LIMIT v_limit+1

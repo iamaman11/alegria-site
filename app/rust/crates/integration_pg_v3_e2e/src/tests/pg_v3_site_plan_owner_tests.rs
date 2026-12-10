@@ -2297,13 +2297,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     project_v2.revision=2;
     project_v2.title="Catalog revised".into();
     let project_commit=|p:SiteProjectV1| serde_json::to_vec(&SiteProjectCommitV1 {tenant_id:tenant.into(),expected_revision:p.revision-1,project:p}).unwrap();
-    let project_list=serde_json::to_vec(&SiteProjectListV1 {tenant_id:tenant.into(),site_key:None,after:None,limit:10}).unwrap();
+    let project_list=serde_json::to_vec(&SiteProjectListV1 {tenant_id:tenant.into(),site_key:None,revision:None,after:None,limit:10}).unwrap();
     let new_topic=SiteTopicV1 {site_key:project.site_key.clone(),topic_key:"support".into(),revision:1,title:"Support".into(),purpose:"Product support knowledge".into()};
     let mut new_topic_v2=new_topic.clone();
     new_topic_v2.revision=2;
     new_topic_v2.title="Product support".into();
     let topic_commit=|t:SiteTopicV1| serde_json::to_vec(&SiteTopicCommitV1 {tenant_id:tenant.into(),expected_revision:t.revision-1,topic:t}).unwrap();
-    let topic_list=serde_json::to_vec(&SiteTopicListV1 {tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:None,after:None,limit:10}).unwrap();
+    let topic_list=serde_json::to_vec(&SiteTopicListV1 {tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:None,revision:None,after:None,limit:10}).unwrap();
     let new_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:new_topic.topic_key.clone()};
     let new_schema_read=serde_json::to_vec(&KnowledgeSchemaReadRequestV1 {
         scope:new_scope,schema_key:"support".into(),version:KnowledgeSchemaVersionV1::Current,
@@ -2315,11 +2315,23 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (CommitSiteProject::contract(),project_commit(project.clone()),"project_create"),
         (CommitSiteProject::contract(),project_commit(project_v2.clone()),"project_update"),
         (ListSiteProjects::contract(),project_list.clone(),"project_list"),
+        (ListSiteProjects::contract(),serde_json::to_vec(&SiteProjectListV1 {
+            tenant_id:tenant.into(),site_key:Some(project.site_key.clone()),revision:Some(1),
+            after:None,limit:10}).unwrap(),"project_exact_1"),
+        (ListSiteProjects::contract(),serde_json::to_vec(&SiteProjectListV1 {
+            tenant_id:tenant.into(),site_key:Some(project.site_key.clone()),revision:Some(99),
+            after:None,limit:10}).unwrap(),"project_missing_revision"),
         (CommitSiteProject::contract(),project_commit(project.clone()),"project_conflict"),
         (ListSiteTopics::contract(),topic_list.clone(),"topic_empty"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_create"),
         (CommitSiteTopic::contract(),topic_commit(new_topic_v2.clone()),"topic_update"),
         (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
+        (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
+            tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
+            revision:Some(1),after:None,limit:10}).unwrap(),"topic_exact_1"),
+        (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
+            tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
+            revision:Some(99),after:None,limit:10}).unwrap(),"topic_missing_revision"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_conflict"),
         (ReadKnowledgeSchema::contract(),new_schema_read,"workspace_read_new_topic"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"workspace_read_unowned_topic"),
@@ -2468,7 +2480,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let input:SiteTopicListV1=serde_json::from_slice(&bytes).unwrap();
                 let observed:SiteTopicPageV1=serde_json::from_slice(&output.payload).unwrap();
                 observed.validate_for(&input).unwrap();
-                assert_eq!(observed.topics,if case=="topic_empty" {vec![]} else {vec![new_topic_v2.clone()]});
+                assert_eq!(observed.topics,match case {
+                    "topic_empty"|"topic_missing_revision"=>vec![],
+                    "topic_exact_1"=>vec![new_topic.clone()],
+                    _=>vec![new_topic_v2.clone()],
+                });
                 assert_eq!(postgres_store::site_project::list_site_topics(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
                 assert!(postgres_store::site_project::list_site_topics(&schema_foreign_pg,&input,schema_run(&bytes)).await.is_err());
                 assert!(postgres_store::site_project::list_site_topics(&schema_writer_pg,&input,schema_run(&bytes)).await.is_err());
@@ -2493,7 +2509,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let input:SiteProjectListV1=serde_json::from_slice(&bytes).unwrap();
                 let observed:SiteProjectPageV1=serde_json::from_slice(&output.payload).unwrap();
                 observed.validate_for(&input).unwrap();
-                assert_eq!(observed.sites,if case=="project_empty" {vec![]} else {vec![project_v2.clone()]});
+                assert_eq!(observed.sites,match case {
+                    "project_empty"|"project_missing_revision"=>vec![],
+                    "project_exact_1"=>vec![project.clone()],
+                    _=>vec![project_v2.clone()],
+                });
                 assert_eq!(postgres_store::site_project::list_site_projects(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
                 assert!(postgres_store::site_project::list_site_projects(&schema_foreign_pg,&input,schema_run(&bytes)).await.is_err());
                 assert!(postgres_store::site_project::list_site_projects(&schema_writer_pg,&input,schema_run(&bytes)).await.is_err());
