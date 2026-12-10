@@ -2376,6 +2376,17 @@ jobs:
         with:
           name: rust-e2e-web-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/web_owner
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 'pg_effect_cms_planning'
+        with:
+          name: rust-e2e-seo-steps-pure-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/seo_steps_pure
+      - name: Authenticate exact independent planning owner
+        if: matrix.shard == 'pg_effect_cms_planning'
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind seo_steps_pure --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/seo_steps_pure"
       - name: Authenticate PG and generic and historical parent executables from exact source
         shell: bash
         run: |

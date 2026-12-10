@@ -200,6 +200,24 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         MaterializeGraphProjection,ReadGraphNeighborhood,AnalyzeGraphImpact,
         AnalyzeGraphPageRank,AnalyzeGraphCommunities,AnalyzeGraphSimilarity,DiscoverGraphLinkCandidates,
     };
+    use planning_contracts::author::{AuthorSitePlan,AuthoredIntentV1,AuthoredPageKindV1,
+        PageEditV1,PageReferenceV1,SitePlanEditsV1};
+    let author_bin=parent_bin.with_file_name("temporal_seo_steps_pure");
+    let author_export=Command::new(&author_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(author_export.status.success(),"native pure planning catalog export failed");
+    let author_document:serde_json::Value=serde_json::from_slice(&author_export.stdout).unwrap();
+    let author_contract=AuthorSitePlan::contract();
+    let author_entry=author_document["entries"].as_array().unwrap().iter().find(|entry|
+        entry["contract"]==serde_json::to_value(&author_contract).unwrap()).unwrap();
+    let author_route:PinnedOwnerRouteV1=serde_json::from_value(author_entry["route"].clone()).unwrap();
+    let author_schema:operation_protocol::PinnedOwnerOperationSchemaV3=
+        serde_json::from_value(author_entry["owner_schema"].clone()).unwrap();
+    author_schema.validate(&author_contract).unwrap();
+    assert_eq!(author_route.build_id,build);
+    assert_eq!(author_route.task_queue,"alegria-seo-steps-pure-owner-v1");
+    document["entries"].as_array_mut().unwrap().push(author_entry.clone());
+    observation_routes.push((author_contract,author_route));
     let graph_bin=PathBuf::from(env::var_os("INTEGRATION_GRAPH_OWNER_BIN").unwrap());
     let graph_export=Command::new(&graph_bin).arg("--export-trusted-catalog-v3")
         .env("WORKER_BUILD_ID",&build).output().unwrap();
@@ -952,6 +970,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
         .env("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
         .env("PG_KNOWLEDGE_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()};
+    let _author_process=ChildGuard {child:Command::new(&author_bin)
+        .env("ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1","true")
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -3205,6 +3229,78 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     page.page_node_key=="ci-travel-paris" && page.parent_page_node_key=="ci-travel-cities"));
                 assert_eq!(actual.links.links.len(),2);
                 eprintln!("CI_NATIVE_FIRST_SITE_PLAN=PASS workspace scope pages navigation links exact_receipt no_grant independent_read");
+
+                // One signed native command: read actual state, author a
+                // new branch and move an existing page, then atomically save.
+                // Neither snapshot nor computed change set is supplied by caller.
+                let edits=SitePlanEditsV1 {
+                    pages:vec![
+                        PageEditV1::Create {
+                            key:"destinations".into(),
+                            url_path:"/en/ci-native-travel/destinations/".into(),
+                            parent:None,kind:AuthoredPageKindV1::Section,
+                            intent:AuthoredIntentV1::Informational,menu_group:"destinations".into(),
+                        },
+                        PageEditV1::Move {
+                            page:PageReferenceV1::Existing {page_node_key:"ci-travel-paris".into()},
+                            url_path:"/en/ci-native-travel/destinations/paris/".into(),
+                            parent:Some(PageReferenceV1::Authored {key:"destinations".into()}),
+                            menu_group:"destinations".into(),
+                        },
+                    ],
+                    links:Vec::new(),
+                };
+                let authored_id=Uuid::new_v4().to_string();
+                let payload=json!({"steps":[
+                    step("read",ReadSitePlan::contract().reference,
+                        json!(SitePlanReadV1 {tenant_id:tenant.into(),scope:empty_scope.clone()}),vec![]),
+                    {"id":"author","operation":AuthorSitePlan::contract().reference,
+                        "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
+                            "edits":{"kind":"literal","value":edits}},"after":[]},
+                    {"id":"save","operation":CommitSitePlan::contract().reference,
+                        "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}
+                ]});
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&authored_id,payload).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&authored_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(receipt.order.len(),3);
+                let saved:SitePlanReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"produced:save:receipt".into()].payload).unwrap();
+                assert_eq!(saved.page_count,3);
+                let authored_run=Uuid::parse_str(&authored_id).unwrap();
+                let proof_count:i64=sqlx::query_scalar(
+                    "SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1
+                     WHERE run_id=$1 AND instance='save' AND port='changes'")
+                    .bind(authored_run).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(proof_count,1);
+                let stored:(String,String,i32)=sqlx::query_as(
+                    "SELECT child.canonical_url_path,parent.canonical_url_path,child.hierarchy_depth
+                     FROM site.page_nodes child JOIN site.page_nodes parent
+                     ON child.parent_page_node_key=parent.page_node_key
+                     WHERE child.page_node_key='ci-travel-paris' AND child.scope_signature=$1")
+                    .bind(&first_signature).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(stored,("/en/ci-native-travel/destinations/paris/".into(),
+                    "/en/ci-native-travel/destinations/".into(),2));
+                let navigation:i64=sqlx::query_scalar(
+                    "SELECT count(*) FROM site.navigation_items WHERE scope_signature=$1")
+                    .bind(&first_signature).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(navigation,3);
+                let obsolete:i64=sqlx::query_scalar(
+                    "SELECT count(*) FROM site.link_recommendations WHERE scope_signature=$1
+                     AND ((source_page_key='ci-travel-paris' AND target_page_key='ci-travel-cities')
+                       OR (target_page_key='ci-travel-paris' AND source_page_key='ci-travel-cities'))
+                     AND status='expired'")
+                    .bind(&first_signature).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(obsolete,2);
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&authored_id,json!({})).await;
+                assert_eq!(observed["status"],"observed");
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page move navigation expired_links exact_history");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();
