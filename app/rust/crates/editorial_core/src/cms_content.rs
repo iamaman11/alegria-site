@@ -915,7 +915,9 @@ impl CmsContentStateV1 {
                     && key(revision_id)
                     && title.len() <= 4096
                     && meta_description.len() <= 4096
-                    && markdown.as_ref().is_none_or(|body| body.len() <= 384 * 1024)
+                    && markdown
+                        .as_ref()
+                        .is_none_or(|body| body.len() <= 384 * 1024)
             }
             CmsContentSelectionV1::Authored {
                 receipt,
