@@ -357,6 +357,112 @@ impl SiteDesignV2 {
     }
 }
 
+
+/// Exact site identity and immutable design revisions. A draft design
+/// revision never updates an existing public artifact or its release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignScopeV1 {
+    pub tenant_id: String,
+    pub site_key: String,
+}
+
+impl SiteDesignScopeV1 {
+    pub fn valid_for(&self, tenant: &str) -> bool {
+        !self.tenant_id.is_empty()
+            && self.tenant_id == tenant
+            && self.tenant_id.len() <= 128
+            && self.tenant_id.trim() == self.tenant_id
+            && !self.tenant_id.chars().any(char::is_control)
+            && (1..=64).contains(&self.site_key.len())
+            && self.site_key.as_bytes()[0].is_ascii_alphanumeric()
+            && self.site_key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignCommitV1 {
+    pub scope: SiteDesignScopeV1,
+    /// Zero creates the first version; later writes require an exact base.
+    pub expected_revision: u64,
+    pub reason: String,
+    pub design: SiteDesignV2,
+}
+
+pub fn design_revision_valid(revision: u64) -> bool {
+    (1..=i64::MAX as u64).contains(&revision)
+}
+
+pub fn design_reason_valid(reason: &str) -> bool {
+    (1..=2048).contains(&reason.len())
+        && !reason.trim().is_empty()
+        && !reason.chars().any(char::is_control)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignReadV1 {
+    pub scope: SiteDesignScopeV1,
+    /// None selects the latest authored revision, not the public revision.
+    pub revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignHistoryV1 {
+    pub scope: SiteDesignScopeV1,
+    pub before_revision: Option<u64>,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignRevisionSummaryV1 {
+    pub revision: u64,
+    pub reason: String,
+    pub principal: String,
+    pub dispatch_key: String,
+    pub input_sha256: String,
+}
+
+impl SiteDesignRevisionSummaryV1 {
+    pub fn valid(&self) -> bool {
+        design_revision_valid(self.revision)
+            && design_reason_valid(&self.reason)
+            && (1..=256).contains(&self.principal.len())
+            && !self.principal.chars().any(char::is_control)
+            && hash(&self.dispatch_key)
+            && hash(&self.input_sha256)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignRevisionV1 {
+    pub scope: SiteDesignScopeV1,
+    pub summary: SiteDesignRevisionSummaryV1,
+    pub design: SiteDesignV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignStateV1 {
+    pub scope: SiteDesignScopeV1,
+    pub latest_revision: Option<u64>,
+    pub selected: Option<SiteDesignRevisionV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDesignHistoryPageV1 {
+    pub scope: SiteDesignScopeV1,
+    pub entries: Vec<SiteDesignRevisionSummaryV1>,
+    pub next_before_revision: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,12 +486,28 @@ mod tests {
         };
         SiteDesignV2 {
             colors: BTreeMap::from([
-                ("ink".into(), RgbV1 { red: 0, green: 0, blue: 0 }),
-                ("paper".into(), RgbV1 { red: 255, green: 255, blue: 255 }),
+                (
+                    "ink".into(),
+                    RgbV1 {
+                        red: 0,
+                        green: 0,
+                        blue: 0,
+                    },
+                ),
+                (
+                    "paper".into(),
+                    RgbV1 {
+                        red: 255,
+                        green: 255,
+                        blue: 255,
+                    },
+                ),
             ]),
             fonts: BTreeMap::from([(
                 "body".into(),
-                DesignFontV2::System { family: SystemFontV2::SansSerif },
+                DesignFontV2::System {
+                    family: SystemFontV2::SansSerif,
+                },
             )]),
             spacing_px: BTreeMap::from([("small".into(), 16)]),
             radius_px: BTreeMap::from([("none".into(), 0)]),
@@ -430,18 +552,32 @@ mod tests {
     fn exact_serialization_and_template_specific_component_selection() {
         let mut spec = fixture();
         spec.validate().unwrap();
-        let body = ContentBlockBodyV1::Heading { level: 1, text: "Title".into() };
+        let body = ContentBlockBodyV1::Heading {
+            level: 1,
+            text: "Title".into(),
+        };
         let mut component = spec.component_style(None, &body).unwrap().clone();
         component.alignment = TextAlignmentV2::Center;
         let mut landing = spec.template(None).unwrap().clone();
         landing.navigation = false;
-        landing.components.insert(ContentComponentV2::Heading, component);
+        landing
+            .components
+            .insert(ContentComponentV2::Heading, component);
         spec.templates.insert("landing".into(), landing);
         spec.validate().unwrap();
         let encoded = serde_json::to_vec(&spec).unwrap();
-        assert_eq!(serde_json::from_slice::<SiteDesignV2>(&encoded).unwrap(), spec);
-        assert_eq!(spec.component_style(None, &body).unwrap().alignment, TextAlignmentV2::Start);
-        assert_eq!(spec.component_style(Some("landing"), &body).unwrap().alignment, TextAlignmentV2::Center);
+        assert_eq!(
+            serde_json::from_slice::<SiteDesignV2>(&encoded).unwrap(),
+            spec
+        );
+        assert_eq!(
+            spec.component_style(None, &body).unwrap().alignment,
+            TextAlignmentV2::Start
+        );
+        assert_eq!(
+            spec.component_style(Some("landing"), &body).unwrap().alignment,
+            TextAlignmentV2::Center
+        );
         assert!(spec.component_style(Some("unknown"), &body).is_err());
     }
 
@@ -449,15 +585,30 @@ mod tests {
     fn invalid_color_grid_and_missing_component_are_not_admitted() {
         let mut spec = fixture();
         spec.typography.get_mut("body").unwrap().foreground = "paper".into();
-        assert_eq!(spec.validate().unwrap_err().code, DesignIssueCodeV2::InsufficientContrast);
+        assert_eq!(
+            spec.validate().unwrap_err().code,
+            DesignIssueCodeV2::InsufficientContrast
+        );
         let mut spec = fixture();
         spec.grid[1].min_width_px = 0;
-        assert_eq!(spec.validate().unwrap_err().code, DesignIssueCodeV2::InvalidGrid);
+        assert_eq!(
+            spec.validate().unwrap_err().code,
+            DesignIssueCodeV2::InvalidGrid
+        );
         let mut spec = fixture();
         spec.components.remove(&ContentComponentV2::Table);
-        assert_eq!(spec.validate().unwrap_err().code, DesignIssueCodeV2::MissingComponent);
+        assert_eq!(
+            spec.validate().unwrap_err().code,
+            DesignIssueCodeV2::MissingComponent
+        );
         let mut spec = fixture();
-        spec.components.get_mut(&ContentComponentV2::Media).unwrap().padding = "unknown".into();
-        assert_eq!(spec.validate().unwrap_err().code, DesignIssueCodeV2::UnknownToken);
+        spec.components
+            .get_mut(&ContentComponentV2::Media)
+            .unwrap()
+            .padding = "unknown".into();
+        assert_eq!(
+            spec.validate().unwrap_err().code,
+            DesignIssueCodeV2::UnknownToken
+        );
     }
 }

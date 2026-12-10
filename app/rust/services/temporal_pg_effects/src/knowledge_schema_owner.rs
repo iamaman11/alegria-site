@@ -73,6 +73,11 @@ use super::cms_content_owner::{
     SelectApprovedCmsContent,
 };
 
+use super::site_design_owner::{
+    commit_design, list_design_history, read_design, CommitSiteDesign, DesignFailureV1,
+    ListSiteDesignHistory, ReadSiteDesign,
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Reader,
@@ -84,6 +89,7 @@ enum Access {
 pub(crate) enum InvocationFailure {
     Storage(Failure),
     Content(CmsContentFailureV1),
+    Design(DesignFailureV1),
 }
 
 impl From<Failure> for InvocationFailure {
@@ -98,11 +104,18 @@ impl From<CmsContentFailureV1> for InvocationFailure {
     }
 }
 
+impl From<DesignFailureV1> for InvocationFailure {
+    fn from(failure: DesignFailureV1) -> Self {
+        Self::Design(failure)
+    }
+}
+
 impl std::fmt::Display for InvocationFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(failure) => std::fmt::Display::fmt(failure, formatter),
             Self::Content(failure) => formatter.write_str(&failure.diagnostic_message()),
+            Self::Design(failure) => formatter.write_str(&failure.diagnostic_message()),
         }
     }
 }
@@ -162,6 +175,12 @@ macro_rules! knowledge_operations {
 }
 
 knowledge_operations! {
+    CommitDesign: CommitSiteDesign, Writer,
+        "pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)", "design.site_spec.storage_failure";
+    ReadDesign: ReadSiteDesign, Reader,
+        "pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)", "design.site_spec.storage_failure";
+    DesignHistory: ListSiteDesignHistory, Reader,
+        "pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text)", "design.site_spec.storage_failure";
     CommitContent: CommitCmsContent, Writer,
         "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)", "cms.content.failure";
     ReadContent: ReadCmsContent, Reader,
@@ -497,6 +516,24 @@ impl KnowledgeSchemaOwner {
                 })
             })?;
         match request {
+            Request::CommitDesign(input) => {
+                let output = commit_design(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(design_activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadDesign(input) => {
+                let output = read_design(pool, &input, run)
+                    .await
+                    .map_err(design_activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::DesignHistory(input) => {
+                let output = list_design_history(pool, &input, run)
+                    .await
+                    .map_err(design_activity_failure)?;
+                self.result(invocation, &output)
+            }
             Request::CommitContent(input) => {
                 let output = commit_content(pool, &input, run, &checked.execution_key)
                     .await
@@ -803,6 +840,15 @@ impl KnowledgeSchemaOwner {
                 OwnerPayloadResultError::Integrity(_) => Failure::ReceiptInvalid,
             })
         })
+    }
+}
+
+fn design_activity_failure(failure: DesignFailureV1) -> ActivityError {
+    let message = failure.diagnostic_message();
+    if failure.retryable() {
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
+    } else {
+        super::activity_terminal(&message)
     }
 }
 

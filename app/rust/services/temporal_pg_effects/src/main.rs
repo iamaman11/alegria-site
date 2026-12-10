@@ -45,6 +45,7 @@ use temporalio_sdk::{
 use url::Url;
 
 mod cms_content_owner;
+mod site_design_owner;
 mod cms_review_owner;
 mod function_role;
 mod knowledge_schema_owner;
