@@ -1074,24 +1074,16 @@ mod tests {
             assert_eq!(node.outputs.values().collect::<BTreeSet<_>>().len(), 2);
             assert!(run.plan.allowed_effects.is_empty());
             let preview = PureValidation::from_run(&run, routes.catalog()).unwrap();
-            let wire = serde_json::to_value(preview).unwrap();
-            assert_eq!(wire["execution_started"], false);
-            assert_eq!(wire["owner_validation"], "not_performed");
-            assert_eq!(wire["planned_steps"][0]["owner"], "fixture_owner");
-            assert_eq!(wire["planned_steps"][0]["idempotency"], "pure");
-            assert_eq!(
-                wire["planned_steps"][0]["node"],
-                serde_json::to_value(node).unwrap()
-            );
-            assert_eq!(
-                wire["planned_steps"][0]["input_schemas"],
-                serde_json::to_value(&contract.inputs).unwrap()
-            );
-            assert_eq!(
-                wire["planned_steps"][0]["output_schemas"],
-                serde_json::to_value(&contract.outputs).unwrap()
-            );
-            assert!(wire.get("admitted").is_none());
+            assert!(!preview.execution_started);
+            assert_eq!(preview.owner_validation, "not_performed");
+            assert_eq!(preview.planned_steps.len(), 1);
+            let step = &preview.planned_steps[0];
+            assert_eq!(step.owner.as_str(), "fixture_owner");
+            assert_eq!(step.idempotency, contract.idempotency);
+            assert_eq!(&step.node, node);
+            assert_eq!(step.input_schemas, contract.inputs);
+            assert_eq!(step.output_schemas, contract.outputs);
+            assert_eq!(step.invalidates, contract.invalidates);
             for invalid in [
                 None,
                 Some(BTreeMap::from([("input".into(), b"{}".to_vec())])),
