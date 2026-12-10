@@ -103,11 +103,52 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),37);
-    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    // Independently specify the seven authored-CMS contracts and exact DTO
+    // descriptors. Do not trust the exported worker catalog as its own oracle.
+    use editorial_core::cms_content::{
+        CmsContentWriteV1,CmsContentReceiptV1,CmsContentReadV1,CmsContentStateV1,
+        CmsContentHistoryV1,CmsContentHistoryPageV1,CmsContentReviewV1,CmsContentReviewReceiptV1,
+        CmsContentCompareV1,CmsContentComparisonV1,CmsContentReviewHistoryV1,
+        CmsContentReviewHistoryPageV1,CmsContentApprovedRequestV1,CmsContentApprovedV1,
+    };
+    macro_rules! expected_cms {
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+            struct Expected;
+            impl Operation for Expected {
+                type Input=$input;
+                type Output=$output;
+                type Failure=KnowledgeSchemaFailureV1;
+                fn contract() -> operation_protocol::OperationContract {
+                    truth_domain::verified_support_contract::contract(
+                        concat!("cms.content.",$name),"postgres_store",
+                        &[("input",concat!("cms.content.",$input_schema))],
+                        ("output",concat!("cms.content.",$output_schema)),
+                        Some(concat!("postgres.cms.content.",$name)),
+                    )
+                }
+            }
+            let failure=descriptor::<KnowledgeSchemaFailureV1>(
+                &ArtifactSchema {id:"knowledge.schema_store.failure".into(),revision:1},
+                WireRole::SerializeFailure,
+            ).unwrap();
+            (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
+        }};
+    }
+    let cms_contracts=[
+        expected_cms!("commit","commit_request","receipt",CmsContentWriteV1,CmsContentReceiptV1),
+        expected_cms!("read","read_request","state",CmsContentReadV1,CmsContentStateV1),
+        expected_cms!("history","history_request","history_page",CmsContentHistoryV1,CmsContentHistoryPageV1),
+        expected_cms!("review","review_request","review_receipt",CmsContentReviewV1,CmsContentReviewReceiptV1),
+        expected_cms!("compare","compare_request","comparison",CmsContentCompareV1,CmsContentComparisonV1),
+        expected_cms!("review_history","review_history_request","review_history_page",CmsContentReviewHistoryV1,CmsContentReviewHistoryPageV1),
+        expected_cms!("approved","approved_request","approved_revision",CmsContentApprovedRequestV1,CmsContentApprovedV1),
+    ];
+    let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
-        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
+        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len());
+    for contract in knowledge_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
@@ -195,6 +236,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
+
+    for (contract,schema) in cms_contracts {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap_or_else(||
+            panic!("missing exact CMS contract {:?}",contract.reference));
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
+    eprintln!("CI_NATIVE_CMS_CATALOG=PASS seven_exact_contracts dto_schemas pinned_routes");
 
     let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
     let vector_export=Command::new(&vector_bin).arg("--export-trusted-catalog-v3")
