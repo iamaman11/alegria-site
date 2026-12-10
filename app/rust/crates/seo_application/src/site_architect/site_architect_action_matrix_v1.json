@@ -1010,6 +1010,13 @@
       "operations": [
         "media.library.list@1"
       ]
+    },
+    {
+      "id": "MED-06",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.usage@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1091,6 +1098,7 @@
     "media.library.commit@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.library.read@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.library.list@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
+    "media.library.usage@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.asset.inspect@1": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.materialize@1": "app/rust/crates/editorial_core/src/media_asset.rs",
     "quality.technical.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",

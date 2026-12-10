@@ -77,7 +77,8 @@ use editorial_core::media_library::MediaLibraryFailureV1;
 use editorial_core::site_design::DesignFailureV1;
 
 use super::media_library_owner::{
-    commit_media, list_media, read_media, CommitMediaLibrary, ListMediaLibrary, ReadMediaLibrary,
+    commit_media, list_media, read_media, read_media_usage, CommitMediaLibrary, ListMediaLibrary,
+    ReadMediaLibrary, ReadMediaUsage,
 };
 
 use super::site_design_owner::{
@@ -196,6 +197,8 @@ knowledge_operations! {
         "pipeline.read_media_library_v1(uuid,text,bytea,bytea,text)", "media.library.failure";
     ListMedia: ListMediaLibrary, Reader,
         "pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)", "media.library.failure";
+    MediaUsage: ReadMediaUsage, Reader,
+        "pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)", "media.library.failure";
     CommitDesign: CommitSiteDesign, Writer,
         "pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)", "design.site_spec.storage_failure";
     ReadDesign: ReadSiteDesign, Reader,
@@ -545,6 +548,12 @@ impl KnowledgeSchemaOwner {
             }
             Request::ReadMedia(input) => {
                 let output = read_media(pool, &input, run)
+                    .await
+                    .map_err(media_activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::MediaUsage(input) => {
+                let output = read_media_usage(pool, &input, run)
                     .await
                     .map_err(media_activity_failure)?;
                 self.result(invocation, &output)

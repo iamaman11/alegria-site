@@ -480,6 +480,153 @@ impl MediaLibraryPageV1 {
     }
 }
 
+
+/// Stable revision selector for reverse media lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaUsageKindV1 {
+    Cms,
+    Design,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaUsageCursorV1 {
+    pub kind: MediaUsageKindV1,
+    pub object_key: String,
+    pub revision: u64,
+}
+
+impl MediaUsageCursorV1 {
+    fn valid(&self) -> bool {
+        label(&self.object_key, 128) && revision_valid(self.revision)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaUsageRequestV1 {
+    pub site: MediaSiteV1,
+    pub asset_key: String,
+    pub asset_revision: Option<u64>,
+    pub after: Option<MediaUsageCursorV1>,
+    pub limit: u16,
+}
+
+impl MediaUsageRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.site.valid_for(tenant) {
+            return Err(Failure::ScopeDenied);
+        }
+        if !key(&self.asset_key)
+            || self.asset_revision.is_some_and(|value| !revision_valid(value))
+            || self.after.as_ref().is_some_and(|cursor| !cursor.valid())
+            || !(1..=50).contains(&self.limit)
+        {
+            return Err(Failure::InvalidMetadata);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaUsageBindingV1 {
+    pub asset_key: String,
+    pub revision: u64,
+    pub variant: String,
+    pub storage_key: String,
+    pub content_hash: String,
+    pub font: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaUsageEntryV1 {
+    pub identity: MediaUsageCursorV1,
+    pub cms_revision_id: Option<String>,
+    pub current_authored: bool,
+    /// Stored CMS publication pointer, not independently observed HTTPS state.
+    pub cms_publication_pointer: bool,
+    pub bindings: Vec<MediaUsageBindingV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaUsagePageV1 {
+    pub site: MediaSiteV1,
+    pub asset_key: String,
+    pub asset_revision: Option<u64>,
+    pub entries: Vec<MediaUsageEntryV1>,
+    pub next: Option<MediaUsageCursorV1>,
+}
+
+impl MediaUsagePageV1 {
+    pub fn validate_for(&self, request: &MediaUsageRequestV1) -> Result<(), Failure> {
+        if self.site != request.site
+            || self.asset_key != request.asset_key
+            || self.asset_revision != request.asset_revision
+            || self.entries.len() > usize::from(request.limit)
+        {
+            return Err(Failure::ReceiptMismatch);
+        }
+        let mut previous = request.after.as_ref();
+        for entry in &self.entries {
+            if !entry.identity.valid()
+                || previous.is_some_and(|cursor| cursor >= &entry.identity)
+                || entry.bindings.is_empty()
+                || entry.bindings.len() > 256
+            {
+                return Err(Failure::ReceiptMismatch);
+            }
+            match entry.identity.kind {
+                MediaUsageKindV1::Cms => {
+                    if !entry
+                        .cms_revision_id
+                        .as_ref()
+                        .is_some_and(|value| label(value, 128))
+                    {
+                        return Err(Failure::ReceiptMismatch);
+                    }
+                }
+                MediaUsageKindV1::Design => {
+                    if entry.cms_revision_id.is_some()
+                        || entry.cms_publication_pointer
+                        || entry.identity.object_key != request.site.site_key
+                    {
+                        return Err(Failure::ReceiptMismatch);
+                    }
+                }
+            }
+            for binding in &entry.bindings {
+                if binding.asset_key != request.asset_key
+                    || !revision_valid(binding.revision)
+                    || request
+                        .asset_revision
+                        .is_some_and(|revision| revision != binding.revision)
+                    || !key(&binding.variant)
+                    || !label(&binding.storage_key, 512)
+                    || !digest(&binding.content_hash)
+                    || match entry.identity.kind {
+                        MediaUsageKindV1::Cms => binding.font.is_some(),
+                        MediaUsageKindV1::Design => !binding.font.as_deref().is_some_and(key),
+                    }
+                {
+                    return Err(Failure::ReceiptMismatch);
+                }
+            }
+            previous = Some(&entry.identity);
+        }
+        if self.next.is_some()
+            && (self.entries.len() != usize::from(request.limit)
+                || self.next.as_ref() != previous)
+        {
+            return Err(Failure::ReceiptMismatch);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

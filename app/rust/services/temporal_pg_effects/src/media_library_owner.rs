@@ -1,7 +1,8 @@
 //! Existing PostgreSQL owner persists metadata only; publication owns bytes.
 use editorial_core::media_library::{
     MediaAssetDraftV1, MediaLibraryFailureV1 as Failure, MediaLibraryListV1, MediaLibraryPageV1,
-    MediaLibraryReadV1, MediaLibraryReceiptV1, MediaLibraryStateV1,
+    MediaLibraryReadV1, MediaLibraryReceiptV1, MediaLibraryStateV1, MediaUsagePageV1,
+    MediaUsageRequestV1,
 };
 use operation_protocol::{Operation, OperationContract};
 use postgres_store::knowledge_schema_store::KnowledgeSchemaRun;
@@ -59,6 +60,24 @@ impl Operation for ListMediaLibrary {
             &[("input", "media.library.list_request")],
             ("output", "media.library.page"),
             Some("postgres.media.library.list"),
+        )
+    }
+}
+
+pub(crate) struct ReadMediaUsage;
+
+impl Operation for ReadMediaUsage {
+    type Input = MediaUsageRequestV1;
+    type Output = MediaUsagePageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "media.library.usage",
+            "postgres_store",
+            &[("input", "media.library.usage_request")],
+            ("output", "media.library.usage_page"),
+            Some("postgres.media.library.usage"),
         )
     }
 }
@@ -173,6 +192,26 @@ pub(crate) async fn list_media(
     request.validate(run.tenant_id)?;
     let Json(result): Json<MediaLibraryPageV1> =
         sqlx::query_scalar("SELECT pipeline.list_media_library_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.validate_for(request)?;
+    Ok(result)
+}
+
+pub(crate) async fn read_media_usage(
+    pool: &PgPool,
+    request: &MediaUsageRequestV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<MediaUsagePageV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let Json(result): Json<MediaUsagePageV1> =
+        sqlx::query_scalar("SELECT pipeline.read_media_usage_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)
