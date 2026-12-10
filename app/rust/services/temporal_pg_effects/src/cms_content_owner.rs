@@ -1,7 +1,8 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
     CmsContentApprovedRequestV1, CmsContentApprovedV1, CmsContentCommitV1, CmsContentCompareV1,
-    CmsContentComparisonV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
+    CmsContentComparisonV1, CmsContentFailureV1 as Failure, CmsContentHistoryPageV1,
+    CmsContentHistoryV1,
     CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewHistoryPageV1,
     CmsContentReviewHistoryV1, CmsContentReviewReceiptV1, CmsContentReviewV1, CmsContentStateV1,
     CmsContentWriteV1, CmsEvidenceFindingV1, CmsEvidenceStateV1, ContentBlockBodyV1,
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{types::Json, PgPool};
 use truth_domain::{
     knowledge_model::KnowledgeScopeV1,
-    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
+    knowledge_schema_store::KnowledgeSchemaFailureV1 as StorageFailure,
     operations::FactSourceV1,
     verified_knowledge_read::{
         VerifiedKnowledgeReadV1, VerifiedKnowledgeSelectionV1, VerifiedKnowledgeUseV1,
@@ -150,17 +151,18 @@ impl Operation for SelectApprovedCmsContent {
     }
 }
 
-pub(crate) fn content_failure(error: CmsContentFailureV1) -> Failure {
-    eprintln!("CMS_CONTENT_FAILURE={error}");
+fn storage_failure(error: StorageFailure) -> Failure {
     match error {
-        CmsContentFailureV1::AdmissionDenied => Failure::AdmissionDenied,
-        CmsContentFailureV1::InvalidInput | CmsContentFailureV1::Structure { .. } => {
-            Failure::InvalidInput
-        }
-        CmsContentFailureV1::RevisionConflict => Failure::RevisionConflict,
-        CmsContentFailureV1::ReceiptInvalid => Failure::ReceiptInvalid,
-        CmsContentFailureV1::PersistenceUnavailable => Failure::PersistenceUnavailable,
-        CmsContentFailureV1::OutcomeUnknown => Failure::OutcomeUnknown,
+        StorageFailure::AdmissionDenied => Failure::AdmissionDenied,
+        StorageFailure::InvalidInput => Failure::InvalidInput,
+        StorageFailure::GovernancePending => Failure::GovernancePending,
+        StorageFailure::RevisionConflict => Failure::RevisionConflict,
+        StorageFailure::PersistenceUnavailable => Failure::PersistenceUnavailable,
+        StorageFailure::ReceiptInvalid => Failure::ReceiptInvalid,
+        StorageFailure::OutcomeUnknown => Failure::OutcomeUnknown,
+        StorageFailure::WireInvalid => Failure::WireInvalid,
+        StorageFailure::ResultTooLarge => Failure::ResultTooLarge,
+        StorageFailure::OwnerNotInstalled => Failure::OwnerNotInstalled,
     }
 }
 
@@ -258,8 +260,8 @@ fn verify_evidence(
                         }
                     },
                 };
-                read.validate(tenant)?;
-                let record = verified_record(&read, *state, tenant)?;
+                read.validate(tenant).map_err(storage_failure)?;
+                let record = verified_record(&read, *state, tenant).map_err(storage_failure)?;
                 let bytes =
                     serde_json::to_vec(&record.receipt).map_err(|_| Failure::WireInvalid)?;
                 if current && record.use_state == VerifiedKnowledgeUseV1::Revoked {
@@ -303,7 +305,8 @@ fn verify_evidence(
                     return Err(Failure::InvalidInput);
                 }
                 let section = material
-                    .resolve(&item.scope, &identity, tenant)?
+                    .resolve(&item.scope, &identity, tenant)
+                    .map_err(storage_failure)?
                     .ok_or(Failure::ReceiptInvalid)?;
                 if owner_content_hash(section.text.as_bytes()) != *section_content_hash {
                     return Err(Failure::ReceiptInvalid);
@@ -334,7 +337,7 @@ pub(crate) async fn commit_content(
     run: KnowledgeSchemaRun<'_>,
     dispatch: &str,
 ) -> Result<CmsContentReceiptV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let query = "SELECT pipeline.commit_cms_content_v1($1,$2,$3,$4,$5,$6,$7,$8)";
     let materialized = match request {
@@ -353,8 +356,7 @@ pub(crate) async fn commit_content(
                 .await
                 .map_err(db_error)?;
             patch
-                .materialize(&base, run.tenant_id)
-                .map_err(content_failure)?
+                .materialize(&base, run.tenant_id)?
         }
     };
     let derived =
@@ -373,8 +375,7 @@ pub(crate) async fn commit_content(
         .map_err(db_error)?;
     state
         .receipt
-        .validate_for(&materialized, dispatch, &sha256(run.input_bytes))
-        .map_err(content_failure)?;
+        .validate_for(&materialized, dispatch, &sha256(run.input_bytes))?;
     verify_evidence(&materialized, state.evidence, run.tenant_id, false)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(state.receipt)
@@ -385,7 +386,7 @@ pub(crate) async fn read_content(
     request: &CmsContentReadV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<CmsContentStateV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let result: Json<CmsContentStateV1> =
         sqlx::query_scalar("SELECT pipeline.read_cms_content_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
@@ -396,7 +397,7 @@ pub(crate) async fn read_content(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    result.0.validate_for(request).map_err(content_failure)?;
+    result.0.validate_for(request)?;
     Ok(result.0)
 }
 
@@ -405,7 +406,7 @@ pub(crate) async fn list_content_history(
     request: &CmsContentHistoryV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<CmsContentHistoryPageV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let result: Json<CmsContentHistoryPageV1> =
         sqlx::query_scalar("SELECT pipeline.list_cms_content_history_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
@@ -416,7 +417,7 @@ pub(crate) async fn list_content_history(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    result.0.validate_for(request).map_err(content_failure)?;
+    result.0.validate_for(request)?;
     Ok(result.0)
 }
 
@@ -426,7 +427,7 @@ pub(crate) async fn review_content(
     run: KnowledgeSchemaRun<'_>,
     dispatch: &str,
 ) -> Result<CmsContentReviewReceiptV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let Json(receipt): Json<CmsContentReviewReceiptV1> =
         sqlx::query_scalar("SELECT pipeline.review_cms_content_v1($1,$2,$3,$4,$5,$6)")
@@ -440,8 +441,7 @@ pub(crate) async fn review_content(
             .await
             .map_err(db_error)?;
     receipt
-        .validate_for(request, dispatch, &sha256(run.input_bytes))
-        .map_err(content_failure)?;
+        .validate_for(request, dispatch, &sha256(run.input_bytes))?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(receipt)
 }
@@ -459,7 +459,7 @@ pub(crate) async fn compare_content(
     request: &CmsContentCompareV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<CmsContentComparisonV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let Json(state): Json<ComparisonState> =
         sqlx::query_scalar("SELECT pipeline.read_cms_content_comparison_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
@@ -474,7 +474,7 @@ pub(crate) async fn compare_content(
         return Err(Failure::ReceiptInvalid);
     }
     CmsContentComparisonV1::between(request, &state.from_content, &state.to_content)
-        .map_err(content_failure)
+        
 }
 
 pub(crate) async fn list_review_history(
@@ -482,7 +482,7 @@ pub(crate) async fn list_review_history(
     request: &CmsContentReviewHistoryV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<CmsContentReviewHistoryPageV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let Json(result): Json<CmsContentReviewHistoryPageV1> =
         sqlx::query_scalar("SELECT pipeline.list_cms_content_review_history_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
@@ -493,7 +493,7 @@ pub(crate) async fn list_review_history(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
-    result.validate_for(request).map_err(content_failure)?;
+    result.validate_for(request)?;
     Ok(result)
 }
 
@@ -510,7 +510,7 @@ pub(crate) async fn select_approved_content(
     request: &CmsContentApprovedRequestV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<CmsContentApprovedV1, Failure> {
-    request.validate(run.tenant_id).map_err(content_failure)?;
+    request.validate(run.tenant_id)?;
     let Json(state): Json<ApprovedState> =
         sqlx::query_scalar("SELECT pipeline.select_cms_authored_approved_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
@@ -540,7 +540,7 @@ pub(crate) async fn select_approved_content(
         evidence,
         knowledge_current,
     };
-    result.validate_for(request).map_err(content_failure)?;
+    result.validate_for(request)?;
     Ok(result)
 }
 

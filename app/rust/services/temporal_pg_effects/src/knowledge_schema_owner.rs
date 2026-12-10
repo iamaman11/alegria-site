@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
+use editorial_core::cms_content::CmsContentFailureV1;
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
@@ -66,7 +67,7 @@ use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifie
 use uuid::Uuid;
 
 use super::cms_content_owner::{
-    commit_content, compare_content, content_failure, list_content_history, list_review_history,
+    commit_content, compare_content, list_content_history, list_review_history,
     read_content, review_content, select_approved_content, CommitCmsContent, CompareCmsContent,
     ListCmsContentHistory, ListCmsReviewHistory, ReadCmsContent, ReviewCmsContent,
     SelectApprovedCmsContent,
@@ -78,27 +79,49 @@ enum Access {
     Writer,
 }
 
-// The existing owner exposes one common persistence failure vocabulary.
-trait PgValidationFailure {
-    fn into_pg_failure(self) -> Failure;
+// Preserve the concrete domain failure through the existing invocation boundary.
+#[derive(Debug)]
+pub(crate) enum InvocationFailure {
+    Storage(Failure),
+    Content(CmsContentFailureV1),
 }
 
-impl PgValidationFailure for Failure {
-    fn into_pg_failure(self) -> Failure {
-        self
+impl From<Failure> for InvocationFailure {
+    fn from(failure: Failure) -> Self {
+        Self::Storage(failure)
     }
 }
 
-impl PgValidationFailure for editorial_core::cms_content::CmsContentFailureV1 {
-    fn into_pg_failure(self) -> Failure {
-        content_failure(self)
+impl From<CmsContentFailureV1> for InvocationFailure {
+    fn from(failure: CmsContentFailureV1) -> Self {
+        Self::Content(failure)
     }
+}
+
+impl std::fmt::Display for InvocationFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(failure) => std::fmt::Display::fmt(failure, formatter),
+            Self::Content(failure) => std::fmt::Display::fmt(failure, formatter),
+        }
+    }
+}
+
+impl std::error::Error for InvocationFailure {}
+
+macro_rules! failure_schema_id {
+    () => {
+        "knowledge.schema_store.failure"
+    };
+    ($id:literal) => {
+        $id
+    };
 }
 
 struct Registration {
     contract: fn() -> OperationContract,
     schema: fn() -> Result<PinnedOwnerOperationSchemaV3>,
-    decode: fn(&[u8], &str) -> Result<Request, Failure>,
+    decode: fn(&[u8], &str) -> Result<Request, InvocationFailure>,
     access: Access,
     sql_function: &'static str,
 }
@@ -106,7 +129,7 @@ struct Registration {
 // One row per domain operation. IDs, input/output/failure schema and effect
 // are obtained from its existing Operation implementation, never restated.
 macro_rules! knowledge_operations {
-    ($($variant:ident: $operation:ty, $access:ident, $function:literal;)*) => {
+    ($($variant:ident: $operation:ty, $access:ident, $function:literal $(, $failure_schema:literal)?;)*) => {
         pub(crate) enum Request {
             $($variant(<$operation as Operation>::Input),)*
         }
@@ -115,9 +138,9 @@ macro_rules! knowledge_operations {
             $(Registration {
                 contract: <$operation as Operation>::contract,
                 schema: || {
-                    let failure = descriptor::<Failure>(
+                    let failure = descriptor::<<$operation as Operation>::Failure>(
                         &ArtifactSchema {
-                            id: "knowledge.schema_store.failure".into(),
+                            id: failure_schema_id!($($failure_schema)?).into(),
                             revision: 1,
                         },
                         WireRole::SerializeFailure,
@@ -128,7 +151,7 @@ macro_rules! knowledge_operations {
                     let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
                     let input = <<$operation as Operation>::Input as Deserialize>::deserialize(value)
                         .map_err(|_| Failure::WireInvalid)?;
-                    input.validate(tenant).map_err(PgValidationFailure::into_pg_failure)?;
+                    input.validate(tenant).map_err(InvocationFailure::from)?;
                     Ok(Request::$variant(input))
                 },
                 access: Access::$access,
@@ -140,19 +163,19 @@ macro_rules! knowledge_operations {
 
 knowledge_operations! {
     CommitContent: CommitCmsContent, Writer,
-        "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)";
+        "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)", "cms.content.failure";
     ReadContent: ReadCmsContent, Reader,
-        "pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)";
+        "pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)", "cms.content.failure";
     ContentHistory: ListCmsContentHistory, Reader,
-        "pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)";
+        "pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)", "cms.content.failure";
     ReviewContent: ReviewCmsContent, Writer,
-        "pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)";
+        "pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)", "cms.content.failure";
     CompareContent: CompareCmsContent, Reader,
-        "pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text)";
+        "pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text)", "cms.content.failure";
     ReviewHistory: ListCmsReviewHistory, Reader,
-        "pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text)";
+        "pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text)", "cms.content.failure";
     ApprovedContent: SelectApprovedCmsContent, Reader,
-        "pipeline.select_cms_authored_approved_v1(uuid,text,bytea,bytea,text)";
+        "pipeline.select_cms_authored_approved_v1(uuid,text,bytea,bytea,text)", "cms.content.failure";
     CommitProject: CommitSiteProject, Writer,
         "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
     ListProjects: ListSiteProjects, Reader,
@@ -329,9 +352,13 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
     })?)
 }
 
-fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
+fn decode(
+    operation: &OperationRef,
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<Request, InvocationFailure> {
     if bytes.len() > DAG_MAX_INPUT_BYTES {
-        return Err(Failure::WireInvalid);
+        return Err(Failure::WireInvalid.into());
     }
     let entry = registration(operation).ok_or(Failure::WireInvalid)?;
     (entry.decode)(bytes, tenant)
@@ -349,7 +376,7 @@ pub(crate) fn validate_preflight(
 
 pub(crate) fn prepare_invocation(
     invocation: &OwnerInvocationV1,
-) -> Result<(&[u8], Request), Failure> {
+) -> Result<(&[u8], Request), InvocationFailure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
     let bound = invocation
@@ -438,7 +465,8 @@ impl KnowledgeSchemaOwner {
             super::attest_pg_owner(ctx, &self.client, &self.namespace, invocation, &self.routes)
                 .await
                 .map_err(|_| terminal(Failure::AdmissionDenied))?;
-        let (bytes, request) = prepare_invocation(invocation).map_err(terminal)?;
+        let (bytes, request) = prepare_invocation(invocation)
+            .map_err(|failure| super::activity_terminal(&failure.to_string()))?;
         let checked = &invocation.checked_dispatch;
         let run = KnowledgeSchemaRun {
             run_id: Uuid::parse_str(&checked.scope.run_id)
@@ -472,43 +500,43 @@ impl KnowledgeSchemaOwner {
             Request::CommitContent(input) => {
                 let output = commit_content(pool, &input, run, &checked.execution_key)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::ReadContent(input) => {
                 let output = read_content(pool, &input, run)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::ContentHistory(input) => {
                 let output = list_content_history(pool, &input, run)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::ReviewContent(input) => {
                 let output = review_content(pool, &input, run, &checked.execution_key)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::CompareContent(input) => {
                 let output = compare_content(pool, &input, run)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::ReviewHistory(input) => {
                 let output = list_review_history(pool, &input, run)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::ApprovedContent(input) => {
                 let output = select_approved_content(pool, &input, run)
                     .await
-                    .map_err(activity_failure)?;
+                    .map_err(cms_activity_failure)?;
                 self.result(invocation, &output)
             }
             Request::CommitRoute(input) => {
@@ -778,6 +806,17 @@ impl KnowledgeSchemaOwner {
     }
 }
 
+fn cms_activity_failure(failure: CmsContentFailureV1) -> ActivityError {
+    eprintln!("CMS_CONTENT_FAILURE={failure}");
+    if failure.retryable() {
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+            failure.to_string(),
+        )))
+    } else {
+        super::activity_terminal(&failure.to_string())
+    }
+}
+
 fn terminal(failure: Failure) -> ActivityError {
     super::activity_terminal(&failure.to_string())
 }
@@ -829,6 +868,22 @@ mod tests {
             request.produced_input_ports.clear();
             assert!(validate_preflight(&request).is_err());
         }
+    }
+
+    #[test]
+    fn cms_decode_preserves_structural_diagnostics() {
+        use editorial_core::cms_content::ContentIssueCodeV1;
+        let input = br#"{"page":{"tenant_id":"tenant","site_key":"catalog","page_key":"home"},"expected_revision_id":null,"reason":"Create","content":{"title":"Home","meta_description":null,"blocks":[{"key":"intro","body":{"kind":"text","runs":[{"kind":"text","text":"First"}]},"evidence":[]},{"key":"intro","body":{"kind":"text","runs":[{"kind":"text","text":"Second"}]},"evidence":[]}]}}"#;
+        let failure = match decode(&CommitCmsContent::contract().reference, input, "tenant") {
+            Err(InvocationFailure::Content(CmsContentFailureV1::Structure { issue })) => issue,
+            _ => panic!("expected exact CMS structure failure"),
+        };
+        assert_eq!(failure.code, ContentIssueCodeV1::DuplicateBlock);
+        assert_eq!(failure.block_index, Some(1));
+        let failure = CmsContentFailureV1::Structure { issue: failure };
+        assert!(!failure.retryable());
+        assert!(failure.to_string().contains("DuplicateBlock"));
+        assert!(failure.to_string().contains("Some(1)"));
     }
 
     #[test]

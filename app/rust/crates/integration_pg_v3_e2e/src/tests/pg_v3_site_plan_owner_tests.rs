@@ -107,6 +107,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     // descriptors. Do not trust the exported worker catalog as its own oracle.
     use editorial_core::cms_content::{
         CmsContentWriteV1,CmsContentReceiptV1,CmsContentReadV1,CmsContentStateV1,
+        CmsContentFailureV1,
         CmsContentHistoryV1,CmsContentHistoryPageV1,CmsContentReviewV1,CmsContentReviewReceiptV1,
         CmsContentCompareV1,CmsContentComparisonV1,CmsContentReviewHistoryV1,
         CmsContentReviewHistoryPageV1,CmsContentApprovedRequestV1,CmsContentApprovedV1,
@@ -117,7 +118,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             impl Operation for Expected {
                 type Input=$input;
                 type Output=$output;
-                type Failure=KnowledgeSchemaFailureV1;
+                type Failure=CmsContentFailureV1;
                 fn contract() -> operation_protocol::OperationContract {
                     truth_domain::verified_support_contract::contract(
                         concat!("cms.content.",$name),"postgres_store",
@@ -127,8 +128,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     )
                 }
             }
-            let failure=descriptor::<KnowledgeSchemaFailureV1>(
-                &ArtifactSchema {id:"knowledge.schema_store.failure".into(),revision:1},
+            let failure=descriptor::<CmsContentFailureV1>(
+                &ArtifactSchema {id:"cms.content.failure".into(),revision:1},
                 WireRole::SerializeFailure,
             ).unwrap();
             (Expected::contract(),owner_schema::<Expected>(failure).unwrap())

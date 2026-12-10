@@ -537,11 +537,33 @@ pub enum CmsContentFailureV1 {
     ReceiptInvalid,
     PersistenceUnavailable,
     OutcomeUnknown,
+    GovernancePending,
+    WireInvalid,
+    ResultTooLarge,
+    OwnerNotInstalled,
+}
+
+impl CmsContentFailureV1 {
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::GovernancePending | Self::PersistenceUnavailable)
+    }
 }
 
 impl fmt::Display for CmsContentFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CMS content: {self:?}")
+        f.write_str(match self {
+            Self::AdmissionDenied => "cms.content.admission_denied",
+            Self::InvalidInput => "cms.content.invalid_input",
+            Self::Structure { issue } => return write!(f, "cms.content.structure: {issue}"),
+            Self::RevisionConflict => "cms.content.revision_conflict",
+            Self::ReceiptInvalid => "cms.content.receipt_invalid",
+            Self::PersistenceUnavailable => "cms.content.persistence_unavailable",
+            Self::OutcomeUnknown => "cms.content.outcome_unknown",
+            Self::GovernancePending => "cms.content.governance_pending",
+            Self::WireInvalid => "cms.content.wire_invalid",
+            Self::ResultTooLarge => "cms.content.result_too_large",
+            Self::OwnerNotInstalled => "cms.content.owner_not_installed",
+        })
     }
 }
 
