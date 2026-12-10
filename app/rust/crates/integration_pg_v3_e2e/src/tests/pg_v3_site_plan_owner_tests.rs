@@ -3691,13 +3691,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 // readable by the same signed MCP GetRun, without raw input.
                 let mut invalid_full=json!({"page":page,"expected_revision_id":saved["revision_id"],
                     "reason":"Invalid duplicate","content":saved["content"]});
-                invalid_full["content"]["blocks"][1]["key"]=invalid_full["content"]["blocks"][0]["key"].clone();
+                let duplicate=invalid_full["content"]["blocks"][0].clone();
+                let duplicate_index=invalid_full["content"]["blocks"].as_array().unwrap().len();
+                invalid_full["content"]["blocks"].as_array_mut().unwrap().push(duplicate);
                 let invalid_patch=json!({"page":page,"expected_revision_id":saved["revision_id"],
                     "reason":"Invalid replacement","edits":[{"kind":"replace_block",
                         "block":{"key":saved["content"]["blocks"][0]["key"],
                         "body":{"kind":"text","runs":[{"kind":"text","text":""}]},"evidence":[]}}]});
                 for (input,phase,code,index) in [
-                    (invalid_full,"validation","cms.content.structure.duplicate_block",1),
+                    (invalid_full,"validation","cms.content.structure.duplicate_block",duplicate_index),
                     (invalid_patch,"execution","cms.content.structure.invalid_text",0),
                 ] {
                     let failure_id=Uuid::new_v4().to_string();
@@ -3716,7 +3718,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(failures.len(),1,"{observed}");
                     assert_eq!(failures[0]["operation"],commit_operation);
                     assert_eq!(failures[0]["phase"],phase);
-                    assert_eq!(failures[0]["diagnostic"]["code"],code);
+                    assert_eq!(failures[0]["diagnostic"]["code"],code,"{observed}");
                     assert_eq!(failures[0]["diagnostic"]["item_index"],index);
                     if phase=="validation" {
                         assert_eq!(observed["result"]["execution_children_initiated"],0);

@@ -89,6 +89,9 @@ export default {
                 parent_workflow_run_id: "server-run", history_event_count: 7,
                 validation_children_started: 1, execution_children_started: 0, execution_children_initiated: 0,
                 run_kind: "execution", owner_validation_report: null,
+                failure_observations: [{ instance: "one_step", operation: op,
+                  phase: "validation", event_id: 6,
+                  diagnostic: { code: "semantic.invalid_input", item_index: 0 } }],
                 status: "temporal_failed", receipt: null,
                 history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
               break;
@@ -241,7 +244,13 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
           assert.equal(result.domain_outcome, "not_evaluated");
           assert.equal(result.execution_started, false);
         }
-        if (action === "get_run") assert.equal(result.status, "temporal_failed");
+        if (action === "get_run") {
+          assert.equal(result.status, "temporal_failed");
+          assert.deepEqual(result.failure_observations, [{
+            instance: "one_step", operation, phase: "validation", event_id: 6,
+            diagnostic: { code: "semantic.invalid_input", item_index: 0 },
+          }]);
+        }
         if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
       }
       const large = await call("execute", {
