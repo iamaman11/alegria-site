@@ -23,6 +23,7 @@ pub mod json_budget;
 mod one_step_request_grant_json;
 pub mod one_step_request_grant_v1;
 pub mod owner_dispatch;
+pub mod owner_failure_diagnostic;
 mod owner_schema_json;
 pub mod owner_schema_v3;
 pub mod owner_validation;

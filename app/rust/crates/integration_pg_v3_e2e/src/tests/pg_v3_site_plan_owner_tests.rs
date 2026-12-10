@@ -103,11 +103,53 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),37);
-    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    // Independently specify the seven authored-CMS contracts and exact DTO
+    // descriptors. Do not trust the exported worker catalog as its own oracle.
+    use editorial_core::cms_content::{
+        CmsContentWriteV1,CmsContentReceiptV1,CmsContentReadV1,CmsContentStateV1,
+        CmsContentFailureV1,
+        CmsContentHistoryV1,CmsContentHistoryPageV1,CmsContentReviewV1,CmsContentReviewReceiptV1,
+        CmsContentCompareV1,CmsContentComparisonV1,CmsContentReviewHistoryV1,
+        CmsContentReviewHistoryPageV1,CmsContentApprovedRequestV1,CmsContentApprovedV1,
+    };
+    macro_rules! expected_cms {
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+            struct Expected;
+            impl Operation for Expected {
+                type Input=$input;
+                type Output=$output;
+                type Failure=CmsContentFailureV1;
+                fn contract() -> operation_protocol::OperationContract {
+                    truth_domain::verified_support_contract::contract(
+                        concat!("cms.content.",$name),"postgres_store",
+                        &[("input",concat!("cms.content.",$input_schema))],
+                        ("output",concat!("cms.content.",$output_schema)),
+                        Some(concat!("postgres.cms.content.",$name)),
+                    )
+                }
+            }
+            let failure=descriptor::<CmsContentFailureV1>(
+                &ArtifactSchema {id:"cms.content.failure".into(),revision:1},
+                WireRole::SerializeFailure,
+            ).unwrap();
+            (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
+        }};
+    }
+    let cms_contracts=[
+        expected_cms!("commit","commit_request","receipt",CmsContentWriteV1,CmsContentReceiptV1),
+        expected_cms!("read","read_request","state",CmsContentReadV1,CmsContentStateV1),
+        expected_cms!("history","history_request","history_page",CmsContentHistoryV1,CmsContentHistoryPageV1),
+        expected_cms!("review","review_request","review_receipt",CmsContentReviewV1,CmsContentReviewReceiptV1),
+        expected_cms!("compare","compare_request","comparison",CmsContentCompareV1,CmsContentComparisonV1),
+        expected_cms!("review_history","review_history_request","review_history_page",CmsContentReviewHistoryV1,CmsContentReviewHistoryPageV1),
+        expected_cms!("approved","approved_request","approved_revision",CmsContentApprovedRequestV1,CmsContentApprovedV1),
+    ];
+    let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
-        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
+        CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len());
+    for contract in knowledge_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
@@ -195,6 +237,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
+
+    for (contract,schema) in cms_contracts {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap_or_else(||
+            panic!("missing exact CMS contract {:?}",contract.reference));
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
+    eprintln!("CI_NATIVE_CMS_CATALOG=PASS seven_exact_contracts dto_schemas pinned_routes");
 
     let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
     let vector_export=Command::new(&vector_bin).arg("--export-trusted-catalog-v3")
@@ -631,6 +685,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0010_site_inventory.sql",include_str!("../../../../../db/migrations/20261210_0010_site_inventory.sql")),
         ("20261210_0011_site_url_namespace.sql",include_str!("../../../../../db/migrations/20261210_0011_site_url_namespace.sql")),
         ("20261210_0012_page_route_plan.sql",include_str!("../../../../../db/migrations/20261210_0012_page_route_plan.sql")),
+        ("20261210_0013_authored_cms_revisions.sql",include_str!("../../../../../db/migrations/20261210_0013_authored_cms_revisions.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -639,6 +694,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.select_cms_authored_approved_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_page_route_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -718,6 +780,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)",true),
+        ("pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.select_cms_authored_approved_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_page_route_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
@@ -785,12 +854,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -3349,6 +3418,361 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page url_selector move navigation expired_links exact_history");
 
+                // Independent generic content writes and reads through the
+                // same signed transport, installed workspace and PG owner.
+                let page=json!({"tenant_id":tenant,"site_key":"ci-native-travel","page_key":"ci-travel-cities"});
+                let read_operation=json!({"id":"cms.content.read","revision":1});
+                let commit_operation=json!({"id":"cms.content.commit","revision":1});
+                let mut cms_commit=json!({"page":page,"expected_revision_id":null,
+                    "reason":"First authored content","content":{"title":"Cities","meta_description":null,
+                    "blocks":[{"key":"intro","body":{"kind":"text","runs":[{"kind":"text","text":"City guide"}]},"evidence":[]},
+                        {"key":"navigation","body":{"kind":"call_to_action","label":"Paris","target":{"kind":"page","page_key":"ci-travel-paris"}},"evidence":[]}]}});
+                let first_content_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&first_content_id,
+                    json!({"operation":commit_operation,"input":cms_commit})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&first_content_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let first_content:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(first_content["number"],1);
+                assert_eq!(first_content["content"],cms_commit["content"]);
+                assert_eq!(first_content["principal"],"ci-native-principal");
+                let persisted:(i64,i64)=sqlx::query_as(
+                    "SELECT count(*),count(page_draft_key) FROM site.cms_page_revisions
+                     WHERE page_node_key='ci-travel-cities' AND authored_schema_revision=1")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(persisted,(1,0));
+                cms_commit["expected_revision_id"]=first_content["revision_id"].clone();
+                cms_commit["content"]["title"]=json!("Cities — travel guide");
+                cms_commit["reason"]=json!("Improve title");
+                let second_content_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&second_content_id,
+                    json!({"operation":commit_operation,"input":cms_commit})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&second_content_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let second_content:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(second_content["number"],2);
+                assert_eq!(second_content["base_revision_id"],first_content["revision_id"]);
+                let stale_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
+                    json!({"operation":commit_operation,"input":cms_commit})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&stale_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                for (selection,expected) in [(serde_json::Value::Null,&second_content),
+                    (first_content["revision_id"].clone(),&first_content)] {
+                    let content_read_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&content_read_id,
+                        json!({"operation":read_operation,"input":{"page":page,"revision_id":selection}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&content_read_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let actual:serde_json::Value=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(actual["selection"]["kind"],"authored");
+                    assert_eq!(&actual["selection"]["receipt"],expected);
+                    assert_eq!(actual["latest_authored_revision_id"],second_content["revision_id"]);
+                    assert!(actual["observed_published_revision_id"].is_null());
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&content_read_id,json!({})).await;
+                    assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                }
+                let mut missing_link=cms_commit.clone();
+                missing_link["expected_revision_id"]=second_content["revision_id"].clone();
+                missing_link["content"]["blocks"][1]["body"]["target"]["page_key"]=json!("nonexistent-cms-page");
+                let bad_link_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&bad_link_id,
+                    json!({"operation":commit_operation,"input":missing_link})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&bad_link_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let revision_count:i64=sqlx::query_scalar("SELECT count(*) FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_schema_revision=1")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(revision_count,2);
+                eprintln!("CI_NATIVE_AUTHORED_CMS=PASS generic_content independent_read exact_revision stale_denied unresolved_link_denied no_brief exact_history");
+
+                // Independent metadata history, bounded keyset pagination.
+                let mut before_number=serde_json::Value::Null;
+                for expected in [2,1] {
+                    let history_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&history_id,
+                        json!({"operation":{"id":"cms.content.history","revision":1},
+                            "input":{"page":page,"before_number":before_number,"limit":1}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&history_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let history:serde_json::Value=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(history["entries"].as_array().unwrap().len(),1);
+                    assert_eq!(history["entries"][0]["number"],expected);
+                    assert_eq!(history["legacy_history"],false);
+                    assert!(history["entries"][0].get("content").is_none());
+                    before_number=history["next_before_number"].clone();
+                    if expected==2 {
+                        assert_eq!(before_number,2);
+                    } else {
+                        assert!(before_number.is_null());
+                    }
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&history_id,json!({})).await;
+                    assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                }
+                eprintln!("CI_NATIVE_CMS_HISTORY=PASS newest_first bounded_cursor exact_history no_duplicate_body");
+
+                // Reuse the earlier independent authored-source receipt in this
+                // workspace. The CMS owner must reconstruct its exact fragment.
+                let section=material.section(0).unwrap();
+                let mut sourced_content=cms_commit.clone();
+                sourced_content["expected_revision_id"]=second_content["revision_id"].clone();
+                sourced_content["content"]["blocks"]=json!([{"key":"quote","body":{
+                    "kind":"quote","text":section.text,"source":{
+                        "kind":"source","context_key":format!("topic|{}|{}",scope.site_key,scope.topic_key),
+                        "source_key":section.source.source_key,"snapshot_ref":section.source.snapshot_ref,
+                        "section_id":section.source.section_id,
+                        "section_content_hash":operation_protocol::owner_content_hash(section.text.as_bytes())}},
+                    "evidence":[]}]);
+                let mut invalid_source=sourced_content.clone();
+                invalid_source["content"]["blocks"][0]["body"]["source"]["section_content_hash"]=json!("0".repeat(64));
+                for (input,success) in [(invalid_source,false),(sourced_content,true)] {
+                    let source_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&source_id,
+                        json!({"operation":commit_operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&source_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    assert_eq!(completed.is_ok(),success);
+                    let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.cms_page_revisions
+                        WHERE authored_run_id=$1").bind(Uuid::parse_str(&source_id).unwrap())
+                        .fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(count,if success {1}else{0});
+                    if success {
+                        let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        let saved:serde_json::Value=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(saved["number"],3);
+                        assert_eq!(saved["content"],input["content"]);
+                    }
+                }
+                eprintln!("CI_NATIVE_CMS_SOURCE_REFERENCE=PASS exact_authored_fragment quote wrong_hash_atomic_denial");
+
+                // Review the actual latest authored revision, with the
+                // authenticated workspace principal and no release action.
+                let revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_number=3")
+                    .fetch_one(&pg.pool).await.unwrap();
+                for (action,number,status,success) in [
+                    ("approve",0,"",false),("request",0,"review_required",true),
+                    ("approve",1,"approved",true),("reopen",2,"review_required",true),
+                    ("approve",1,"",false),("approve",3,"approved",true),
+                    ("block",4,"blocked",true),
+                ] {
+                    let review_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&review_id,
+                        json!({"operation":{"id":"cms.content.review","revision":1},"input":{
+                            "page":page,"revision_id":revision,"expected_review_number":number,
+                            "action":action,"reason":"Editorial review test"}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&review_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    assert_eq!(completed.is_ok(),success,"{action} {number}");
+                    if success {
+                        let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        let actual:serde_json::Value=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(actual["status"],status);
+                        assert_eq!(actual["review_number"],number+1);
+                        assert_eq!(actual["principal"],"ci-native-principal");
+                    }
+                    if success && matches!(action,"approve"|"block") {
+                        let select_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&select_id,
+                            json!({"operation":{"id":"cms.content.approved","revision":1},"input":{
+                                "page":page,"revision_id":revision}})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                            operation_dag_parent_workflow_id_v2(&select_id));
+                        let completed=timeout(Duration::from_secs(90),
+                            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                        assert_eq!(completed.is_ok(),action=="approve");
+                        if let Ok(result)=completed {
+                            let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+                            let actual:serde_json::Value=serde_json::from_slice(
+                                &receipt.artifacts[&"result".into()].payload).unwrap();
+                            assert_eq!(actual["revision"]["revision_id"],revision);
+                            assert_eq!(actual["decision"]["review_number"],number+1);
+                            assert_eq!(actual["knowledge_current"],true);
+                            assert_eq!(actual["evidence"][0]["state"],"source_exact");
+                        }
+                    }
+                }
+                let review_state:(String,i64,i64)=sqlx::query_as(
+                    "SELECT r.revision_status,
+                        (SELECT count(*) FROM site.cms_publish_events e WHERE e.revision_id=r.revision_id
+                            AND e.payload_version='cms_authored_review@1'),
+                        (SELECT count(*) FROM site.publish_artifacts p WHERE p.revision_id=r.revision_id)
+                     FROM site.cms_page_revisions r WHERE r.revision_id=$1")
+                    .bind(&revision).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(review_state,("blocked".into(),5,0));
+                eprintln!("CI_NATIVE_CMS_REVIEW=PASS exact_revision request approve reopen stale_sequence block immutable_events no_publish");
+
+                // A fresh user session can open a page by URL without first
+                // enumerating the site or knowing its internal page key.
+                let url_read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&url_read_id,
+                    json!({"operation":read_operation,"input":{"page":{"tenant_id":tenant,
+                        "site_key":"ci-native-travel","url_path":"/en/ci-native-travel/cities"},
+                        "revision_id":null}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&url_read_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let by_url:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(by_url["page"],page);
+                assert_eq!(by_url["url_path"],"/en/ci-native-travel/cities/");
+                assert_eq!(by_url["selection"]["receipt"]["revision_id"],revision);
+                assert_eq!(by_url["selection"]["status"],"blocked");
+                assert_eq!(by_url["selection"]["review_number"],5);
+                eprintln!("CI_NATIVE_CMS_URL_READ=PASS direct_url canonical_identity trailing_slash current_review");
+
+                // Same commit operation, compact typed edits, exact base
+                // and immutable unchanged evidence/block preservation.
+                let patch=json!({"page":page,"expected_revision_id":revision,
+                    "reason":"Improve title only","edits":[{"kind":"set_title","title":"Cities — updated"}]});
+                let patch_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&patch_id,
+                    json!({"operation":commit_operation,"input":patch})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&patch_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let saved:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(saved["number"],4);
+                assert_eq!(saved["content"]["title"],"Cities — updated");
+                assert_eq!(saved["content"]["blocks"],by_url["selection"]["receipt"]["content"]["blocks"]);
+                let stale_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
+                    json!({"operation":commit_operation,"input":patch})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&stale_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                eprintln!("CI_NATIVE_CMS_PATCH=PASS same_commit exact_base preserved_blocks stale_denied");
+
+                // Both owner validation and execution failures must be
+                // readable by the same signed MCP GetRun, without raw input.
+                let mut invalid_full=json!({"page":page,"expected_revision_id":saved["revision_id"],
+                    "reason":"Invalid duplicate","content":saved["content"]});
+                let duplicate=invalid_full["content"]["blocks"][0].clone();
+                let duplicate_index=invalid_full["content"]["blocks"].as_array().unwrap().len();
+                invalid_full["content"]["blocks"].as_array_mut().unwrap().push(duplicate);
+                let invalid_patch=json!({"page":page,"expected_revision_id":saved["revision_id"],
+                    "reason":"Invalid replacement","edits":[{"kind":"replace_block",
+                        "block":{"key":saved["content"]["blocks"][0]["key"],
+                        "body":{"kind":"text","runs":[{"kind":"text","text":""}]},"evidence":[]}}]});
+                for (input,phase,code,index) in [
+                    (invalid_full,"validation","cms.content.structure.duplicate_block",duplicate_index),
+                    (invalid_patch,"execution","cms.content.structure.invalid_text",0),
+                ] {
+                    let failure_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&failure_id,
+                        json!({"operation":commit_operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&failure_id));
+                    assert!(timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&failure_id,json!({})).await;
+                    assert_eq!(observed["status"],"observed","{observed}");
+                    assert_eq!(observed["result"]["status"],"temporal_failed");
+                    assert!(observed["result"]["receipt"].is_null());
+                    let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                    assert_eq!(failures.len(),1,"{observed}");
+                    assert_eq!(failures[0]["operation"],commit_operation);
+                    assert_eq!(failures[0]["phase"],phase);
+                    assert_eq!(failures[0]["diagnostic"]["code"],code,"{observed}");
+                    assert_eq!(failures[0]["diagnostic"]["item_index"],index);
+                    if phase=="validation" {
+                        assert_eq!(observed["result"]["execution_children_initiated"],0);
+                    }
+                }
+                let revision_count:i64=sqlx::query_scalar("SELECT count(*) FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_schema_revision=1")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(revision_count,4);
+                eprintln!("CI_NATIVE_CMS_FAILURE_READBACK=PASS validation execution code block_index no_extra_revision");
+
+                // The old blocked revision and new draft differ only in title.
+                let compare_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&compare_id,
+                    json!({"operation":{"id":"cms.content.compare","revision":1},"input":{
+                        "page":page,"from_revision_id":revision,"to_revision_id":saved["revision_id"]}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&compare_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let comparison:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(comparison["title_changed"],true);
+                assert_eq!(comparison["description_changed"],false);
+                assert_eq!(comparison["changes"],json!([]));
+                // Review history of a previous revision remains independently
+                // readable after a new draft becomes the working revision.
+                let mut cursor=serde_json::Value::Null;
+                for expected in [vec![5,4],vec![3,2],vec![1]] {
+                    let review_history_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&review_history_id,
+                        json!({"operation":{"id":"cms.content.review_history","revision":1},"input":{
+                            "page":page,"revision_id":revision,"before_number":cursor,"limit":2}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&review_history_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let history:serde_json::Value=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    let numbers:Vec<u64>=history["entries"].as_array().unwrap().iter()
+                        .map(|entry|entry["receipt"]["review_number"].as_u64().unwrap()).collect();
+                    assert_eq!(numbers,expected);
+                    cursor=history["next_before_number"].clone();
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&review_history_id,json!({})).await;
+                    assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                }
+                assert!(cursor.is_null());
+                eprintln!("CI_NATIVE_CMS_COMPARE_REVIEW_HISTORY=PASS title_only compact_diff historical_decisions cursor exact_history");
+
+
                 // Second topic and locale of the same site, created through
                 // the same installed workspace and independent owners.
                 let second_scope=PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
@@ -3593,6 +4017,59 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(route_page).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(actual,(public_path.into(),public_path.into(),public_revision.into(),3));
                 eprintln!("CI_NATIVE_PAGE_ROUTE_PLAN=PASS move cancel retire stale occupied shared_reservation immutable_public_revision exact_history not_delivered multilingual_destination");
+
+                // Explicit adoption of the existing published legacy CMS
+                // revision. The public pointer and old row must survive.
+                let legacy_page=json!({"tenant_id":tenant,"site_key":scope.site_key,"page_key":route_page});
+                let legacy_read=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&legacy_read,
+                    json!({"operation":{"id":"cms.content.read","revision":1},"input":{
+                        "page":legacy_page,"revision_id":null}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&legacy_read));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let old:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(old["selection"]["kind"],"legacy");
+                assert_eq!(old["selection"]["revision_id"],public_revision);
+                assert_eq!(old["current_legacy_revision_id"],public_revision);
+                assert_eq!(old["observed_published_revision_id"],public_revision);
+                let mut adoption=json!({"page":legacy_page,"expected_revision_id":null,
+                    "reason":"Explicit authored replacement","content":{"title":"Paris guide",
+                    "meta_description":null,"blocks":[{"key":"intro","body":{
+                        "kind":"text","runs":[{"kind":"text","text":"Updated guide"}]},"evidence":[]}]}});
+                for (base,success) in [(serde_json::Value::Null,false),(json!(public_revision),true)] {
+                    adoption["expected_revision_id"]=base;
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":{"id":"cms.content.commit","revision":1},"input":adoption})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    assert_eq!(completed.is_ok(),success);
+                    if let Ok(result)=completed {
+                        let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+                        let saved:serde_json::Value=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(saved["number"],1);
+                        assert_eq!(saved["base_revision_id"],public_revision);
+                    }
+                }
+                let state:(String,String,i64,i64)=sqlx::query_as(
+                    "SELECT c.current_revision_id,c.current_status,
+                        (SELECT count(*) FROM site.cms_page_revisions r WHERE r.revision_id=$2
+                            AND r.authored_schema_revision IS NULL AND r.revision_status='published'),
+                        (SELECT count(*) FROM site.cms_page_revisions r WHERE r.page_node_key=$1
+                            AND r.authored_number=1 AND r.authored_base_revision_id=$2)
+                     FROM site.cms_pages c WHERE c.page_node_key=$1")
+                    .bind(route_page).bind(public_revision).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(state,(public_revision.into(),"published".into(),1,1));
+                eprintln!("CI_NATIVE_CMS_LEGACY_ADOPTION=PASS explicit_base legacy_preserved public_pointer_unchanged");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();

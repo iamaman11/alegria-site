@@ -919,6 +919,55 @@
       "operations": [
         "site.topic.list@1"
       ]
+    },
+    {
+      "id": "STATE-06",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.commit@1"
+      ]
+    },
+    {
+      "id": "STATE-07",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.read@1"
+      ]
+    },
+    {
+      "id": "STATE-08",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.history@1"
+      ]
+    },
+    {
+      "id": "STATE-09",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.review@1"
+      ]
+    },
+    {
+      "id": "STATE-10",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.compare@1"
+      ]
+    },
+    {
+      "id": "STATE-11",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.review_history@1"
+      ]
+    },
+    {
+      "id": "STATE-12",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.approved@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -977,6 +1026,13 @@
     "cms.review.request@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "cms.review.decision.check@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "cms.review.decision.commit@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
+    "cms.content.commit@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.read@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.history@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.review@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.compare@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.review_history@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.approved@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
     "cms.approved_revision.select@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "publishing.render_candidate@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
     "publishing.artifact.materialize@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",

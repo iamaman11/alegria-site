@@ -1,6 +1,7 @@
 //! Shared typed editorial algorithms and wire boundary, without any effect owner.
 pub mod admission;
 pub mod browser_quality;
+pub mod cms_content;
 pub mod cms_review_contracts;
 pub mod editorial_effect_contracts;
 pub mod editorial_renderer;
