@@ -878,11 +878,36 @@ mod tests {
                     json["$schema"],
                     "https://json-schema.org/draft/2020-12/schema"
                 );
-                assert_eq!(json["type"], "object");
+                if dto.schema_id.as_str() == "design.site_spec.assessment" {
+                    let variants = json["oneOf"].as_array().unwrap();
+                    assert_eq!(variants.len(), 2);
+                    for variant in variants {
+                        assert_eq!(variant["type"], "object");
+                        assert_eq!(variant["additionalProperties"], false);
+                    }
+                    assert!(variants.iter().any(|variant| {
+                        variant["properties"]["status"]["const"] == "consistent"
+                    }));
+                    assert!(variants.iter().any(|variant| {
+                        variant["properties"]["status"]["const"] == "needs_revision"
+                            && variant["required"]
+                                .as_array()
+                                .is_some_and(|required| required.iter().any(|key| key == "issue"))
+                    }));
+                } else {
+                    assert_eq!(json["type"], "object");
+                }
             }
         }
         assert_eq!(
             schemas[&ExtractProceduralRules::contract().reference]
+                .schema
+                .failure
+                .descriptor_bytes,
+            b"false"
+        );
+        assert_eq!(
+            schemas[&ValidateDesignSiteSpec::contract().reference]
                 .schema
                 .failure
                 .descriptor_bytes,
