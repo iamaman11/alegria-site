@@ -352,7 +352,6 @@ impl MediaAssetRevisionV1 {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MediaLibraryReceiptV1 {
@@ -446,9 +445,7 @@ impl MediaLibraryListV1 {
             MediaLibrarySelectionV1::History {
                 asset_key,
                 before_revision,
-            } => {
-                key(asset_key) && before_revision.is_none_or(revision_valid)
-            }
+            } => key(asset_key) && before_revision.is_none_or(revision_valid),
         };
         if !valid || !(1..=50).contains(&self.limit) {
             return Err(Failure::InvalidMetadata);
@@ -526,9 +523,11 @@ impl MediaLibraryPageV1 {
                     }
                     previous = Some(item.revision);
                 }
-                self.entries.last().map(|item| MediaLibraryCursorV1::Before {
-                    revision: item.revision,
-                })
+                self.entries
+                    .last()
+                    .map(|item| MediaLibraryCursorV1::Before {
+                        revision: item.revision,
+                    })
             }
         };
         if self.next.is_some()

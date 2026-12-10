@@ -66,7 +66,10 @@ impl Operation for ListMediaLibrary {
 fn db_error(error: sqlx::Error) -> Failure {
     if let Some(db) = error.as_database_error() {
         let code = db.code();
-        eprintln!("MEDIA_LIBRARY_SQLSTATE={}", code.as_deref().unwrap_or("unknown"));
+        eprintln!(
+            "MEDIA_LIBRARY_SQLSTATE={}",
+            code.as_deref().unwrap_or("unknown")
+        );
         return match code.as_deref() {
             Some("AV001" | "42501") => Failure::ScopeDenied,
             Some("AV005" | "23505") => Failure::RevisionConflict,
@@ -150,7 +153,9 @@ pub(crate) async fn read_media(
         if selected.asset.draft.site != request.site
             || selected.asset.draft.asset_key != request.asset_key
             || Some(selected.asset.revision) != request.revision.or(result.latest_revision)
-            || result.latest_revision.is_none_or(|latest| latest < selected.asset.revision)
+            || result
+                .latest_revision
+                .is_none_or(|latest| latest < selected.asset.revision)
         {
             return Err(Failure::ReceiptMismatch);
         }
