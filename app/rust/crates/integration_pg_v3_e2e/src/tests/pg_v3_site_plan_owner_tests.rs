@@ -643,6 +643,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_page_route_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -725,6 +726,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.commit_page_route_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_page_route_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
@@ -792,12 +794,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -3512,6 +3514,47 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                 }
                 eprintln!("CI_NATIVE_CMS_SOURCE_REFERENCE=PASS exact_authored_fragment quote wrong_hash_atomic_denial");
+
+                // Review the actual latest authored revision, with the
+                // authenticated workspace principal and no release action.
+                let revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_number=3")
+                    .fetch_one(&pg.pool).await.unwrap();
+                for (action,number,status,success) in [
+                    ("approve",0,"",false),("request",0,"review_required",true),
+                    ("approve",1,"approved",true),("reopen",2,"review_required",true),
+                    ("approve",1,"",false),("approve",3,"approved",true),
+                    ("block",4,"blocked",true),
+                ] {
+                    let review_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&review_id,
+                        json!({"operation":{"id":"cms.content.review","revision":1},"input":{
+                            "page":page,"revision_id":revision,"expected_review_number":number,
+                            "action":action,"reason":"Editorial review test"}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&review_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    assert_eq!(completed.is_ok(),success,"{action} {number}");
+                    if success {
+                        let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        let actual:serde_json::Value=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(actual["status"],status);
+                        assert_eq!(actual["review_number"],number+1);
+                        assert_eq!(actual["principal"],"ci-native-principal");
+                    }
+                }
+                let review_state:(String,i64,i64)=sqlx::query_as(
+                    "SELECT r.revision_status,
+                        (SELECT count(*) FROM site.cms_publish_events e WHERE e.revision_id=r.revision_id
+                            AND e.payload_version='cms_authored_review@1'),
+                        (SELECT count(*) FROM site.publish_artifacts p WHERE p.revision_id=r.revision_id)
+                     FROM site.cms_page_revisions r WHERE r.revision_id=$1")
+                    .bind(&revision).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(review_state,("blocked".into(),5,0));
+                eprintln!("CI_NATIVE_CMS_REVIEW=PASS exact_revision request approve reopen stale_sequence block immutable_events no_publish");
 
 
                 // Second topic and locale of the same site, created through

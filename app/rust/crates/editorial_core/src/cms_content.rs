@@ -659,6 +659,7 @@ pub enum CmsContentSelectionV1 {
     },
     Authored {
         status: CmsContentStatusV1,
+        review_number: u64,
         receipt: Box<CmsContentReceiptV1>,
     },
 }
@@ -705,14 +706,19 @@ impl CmsContentStateV1 {
                     && self.latest_authored_revision_id.as_ref() != Some(revision_id)
                     && key(revision_id)
             }
-            CmsContentSelectionV1::Authored { receipt, .. } => {
+            CmsContentSelectionV1::Authored {
+                receipt,
+                review_number,
+                ..
+            } => {
                 let restored = CmsContentCommitV1 {
                     page: self.page.clone(),
                     expected_revision_id: receipt.base_revision_id.clone(),
                     reason: receipt.reason.clone(),
                     content: receipt.content.clone(),
                 };
-                expected == Some(&receipt.revision_id)
+                *review_number <= i64::MAX as u64
+                    && expected == Some(&receipt.revision_id)
                     && self.latest_authored_revision_id.is_some()
                     && restored.validate(&self.page.tenant_id).is_ok()
                     && receipt
@@ -818,9 +824,119 @@ impl CmsContentHistoryPageV1 {
     }
 }
 
+/// An editorial decision on a specific authored revision, not human
+/// publication authorization. The installed policy grants review separately
+/// from content authoring; the owner derives the actual principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CmsContentReviewActionV1 {
+    Request,
+    Approve,
+    Block,
+    Reopen,
+}
+
+impl CmsContentReviewActionV1 {
+    pub fn transition(self, status: CmsContentStatusV1) -> Option<CmsContentStatusV1> {
+        use CmsContentReviewActionV1 as Action;
+        use CmsContentStatusV1 as Status;
+        match (self, status) {
+            (Action::Request, Status::Draft) => Some(Status::ReviewRequired),
+            (Action::Approve, Status::ReviewRequired) => Some(Status::Approved),
+            (Action::Block, Status::ReviewRequired | Status::Approved) => Some(Status::Blocked),
+            (Action::Reopen, Status::Approved | Status::Blocked) => Some(Status::ReviewRequired),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReviewV1 {
+    pub page: CmsContentPageV1,
+    pub revision_id: String,
+    /// Compare-and-set over every review event, including reopen/approve cycles.
+    pub expected_review_number: u64,
+    pub action: CmsContentReviewActionV1,
+    pub reason: String,
+}
+
+impl CmsContentReviewV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if !key(&self.revision_id)
+            || self.expected_review_number >= i64::MAX as u64
+            || !valid_reason(&self.reason)
+        {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReviewReceiptV1 {
+    pub request: CmsContentReviewV1,
+    pub review_number: u64,
+    pub previous_status: CmsContentStatusV1,
+    pub status: CmsContentStatusV1,
+    pub principal: String,
+    pub revision_input_sha256: String,
+    pub dispatch_key: String,
+    pub input_sha256: String,
+}
+
+impl CmsContentReviewReceiptV1 {
+    pub fn validate_for(
+        &self,
+        request: &CmsContentReviewV1,
+        dispatch: &str,
+        input_sha256: &str,
+    ) -> Result<(), CmsContentFailureV1> {
+        request.validate(&request.page.tenant_id)?;
+        if &self.request != request
+            || self.review_number != request.expected_review_number + 1
+            || request.action.transition(self.previous_status) != Some(self.status)
+            || !(1..=256).contains(&self.principal.len())
+            || self.principal.chars().any(char::is_control)
+            || !digest(&self.revision_input_sha256)
+            || !digest(dispatch)
+            || self.dispatch_key != dispatch
+            || !digest(input_sha256)
+            || self.input_sha256 != input_sha256
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_transitions_do_not_publish_or_reapprove_without_reopening() {
+        use CmsContentReviewActionV1 as Action;
+        use CmsContentStatusV1 as Status;
+        assert_eq!(
+            Action::Request.transition(Status::Draft),
+            Some(Status::ReviewRequired)
+        );
+        assert_eq!(
+            Action::Approve.transition(Status::ReviewRequired),
+            Some(Status::Approved)
+        );
+        assert_eq!(Action::Approve.transition(Status::Approved), None);
+        assert_eq!(
+            Action::Reopen.transition(Status::Approved),
+            Some(Status::ReviewRequired)
+        );
+        assert_eq!(Action::Reopen.transition(Status::Published), None);
+    }
 
     fn block(key: &str, body: ContentBlockBodyV1) -> ContentBlockV1 {
         ContentBlockV1 {

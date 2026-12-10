@@ -267,7 +267,7 @@ RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_exact TEXT;
-    v_latest TEXT;v_public TEXT;v_selection JSONB;
+    v_latest TEXT;v_public TEXT;v_selection JSONB;v_review BIGINT;
     v_row site.cms_page_revisions%ROWTYPE;
 BEGIN
     IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 393216
@@ -305,7 +305,11 @@ BEGIN
         ELSIF v_row.authored_schema_revision IS NULL THEN
             v_selection:=jsonb_build_object('kind','legacy','revision_id',v_row.revision_id);
         ELSE
+            SELECT coalesce(max((event_payload->>'review_number')::bigint),0) INTO v_review
+            FROM site.cms_publish_events WHERE revision_id=v_row.revision_id
+                AND payload_version='cms_authored_review@1';
             v_selection:=jsonb_build_object('kind','authored','status',v_row.revision_status,
+                'review_number',v_review,
                 'receipt',jsonb_build_object('page',v_page,'revision_id',v_row.revision_id,
                     'number',v_row.authored_number,'base_revision_id',v_row.authored_base_revision_id,
                     'principal',v_row.authored_principal,'reason',v_row.revision_reason,
@@ -378,5 +382,123 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+
+-- Canonical CMS events are immutable receipts for authored review.
+-- The existing approvals table remains a projection, never a public release permit.
+CREATE FUNCTION pipeline.guard_authored_cms_review_event_v1()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF OLD.payload_version='cms_authored_review@1' THEN
+        RAISE EXCEPTION 'CMS authored review event is immutable' USING ERRCODE='AV001';
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    IF NEW.payload_version='cms_authored_review@1' THEN
+        RAISE EXCEPTION 'CMS review event origin is immutable' USING ERRCODE='AV001';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.guard_authored_cms_review_event_v1() FROM PUBLIC;
+CREATE TRIGGER guard_authored_cms_review_event_v1
+    BEFORE UPDATE OR DELETE ON site.cms_publish_events
+    FOR EACH ROW EXECUTE FUNCTION pipeline.guard_authored_cms_review_event_v1();
+CREATE UNIQUE INDEX cms_authored_review_sequence_v1
+    ON site.cms_publish_events(revision_id,((event_payload->>'review_number')::bigint))
+    WHERE payload_version='cms_authored_review@1';
+
+CREATE FUNCTION pipeline.review_cms_content_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_id TEXT;v_action TEXT;
+    v_expected BIGINT;v_current BIGINT;v_reason TEXT;v_hash TEXT;v_actor TEXT;
+    v_scope RECORD;v_row site.cms_page_revisions%ROWTYPE;v_previous site.cms_publish_events%ROWTYPE;
+    v_status TEXT;v_event TEXT;v_decision TEXT;v_result JSONB;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 16384
+    THEN RAISE EXCEPTION 'CMS review input denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    v_id:=v_input->>'revision_id';v_action:=v_input->>'action';v_reason:=v_input->>'reason';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(v_id),0) NOT BETWEEN 1 AND 128
+       OR coalesce(p_dispatch,'') !~ '^[0-9a-f]{64}$'
+       OR coalesce(v_action,'') NOT IN ('request','approve','block','reopen')
+       OR jsonb_typeof(v_input->'reason') IS DISTINCT FROM 'string'
+       OR coalesce(octet_length(v_reason),0) NOT BETWEEN 1 AND 2048
+       OR jsonb_typeof(v_input->'expected_review_number') IS DISTINCT FROM 'number'
+       OR coalesce(v_input->>'expected_review_number','') !~ '^[0-9]{1,19}$'
+       OR (v_input->>'expected_review_number')::numeric>=9223372036854775807
+    THEN RAISE EXCEPTION 'CMS review shape denied' USING ERRCODE='AV001'; END IF;
+    v_expected:=(v_input->>'expected_review_number')::bigint;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.review','postgres_store','postgres.cms.content.review','cms.content.review_request');
+    v_hash:=encode(public.digest(p_input,'sha256'),'hex');
+    SELECT policy_principal_id INTO STRICT v_actor FROM pipeline.operation_dag_business_runs_v1
+        WHERE run_id=p_run AND tenant_id=v_tenant;
+    PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR UPDATE;
+    SELECT * INTO v_scope FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant);
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS review scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_previous FROM site.cms_publish_events WHERE event_key=p_dispatch;
+    IF FOUND THEN
+        IF v_previous.payload_version<>'cms_authored_review@1'
+           OR v_previous.page_node_key<>v_key OR v_previous.revision_id IS DISTINCT FROM v_id
+           OR v_previous.event_payload->'request' IS DISTINCT FROM v_input
+           OR v_previous.event_payload->>'input_sha256' IS DISTINCT FROM v_hash
+           OR v_previous.event_payload->>'principal' IS DISTINCT FROM v_actor
+        THEN RAISE EXCEPTION 'CMS review receipt conflict' USING ERRCODE='AV003'; END IF;
+        RETURN v_previous.event_payload;
+    END IF;
+    SELECT * INTO v_row FROM site.cms_page_revisions
+        WHERE page_node_key=v_key AND authored_schema_revision=1
+        ORDER BY authored_number DESC LIMIT 1 FOR UPDATE;
+    IF NOT FOUND OR v_row.revision_id<>v_id
+    THEN RAISE EXCEPTION 'CMS review revision stale' USING ERRCODE='AV005'; END IF;
+    SELECT coalesce(max((event_payload->>'review_number')::bigint),0) INTO v_current
+        FROM site.cms_publish_events WHERE revision_id=v_id AND payload_version='cms_authored_review@1';
+    IF v_expected<>v_current THEN RAISE EXCEPTION 'CMS review sequence stale' USING ERRCODE='AV005'; END IF;
+    v_status:=CASE
+        WHEN v_action='request' AND v_row.revision_status='draft' THEN 'review_required'
+        WHEN v_action='approve' AND v_row.revision_status='review_required' THEN 'approved'
+        WHEN v_action='block' AND v_row.revision_status IN ('review_required','approved') THEN 'blocked'
+        WHEN v_action='reopen' AND v_row.revision_status IN ('approved','blocked') THEN 'review_required'
+        ELSE NULL END;
+    IF v_status IS NULL THEN RAISE EXCEPTION 'CMS review transition denied' USING ERRCODE='AV005'; END IF;
+    v_result:=jsonb_build_object('request',v_input,'review_number',v_current+1,
+        'previous_status',v_row.revision_status,'status',v_status,'principal',v_actor,
+        'revision_input_sha256',v_row.authored_input_sha256,'dispatch_key',p_dispatch,'input_sha256',v_hash);
+    v_event:=CASE v_action WHEN 'approve' THEN 'seo_page_approved'
+        WHEN 'block' THEN 'seo_page_publish_blocked' ELSE 'seo_page_review_requested' END;
+    INSERT INTO site.cms_publish_events(event_key,event_type,page_node_key,scope_signature,
+        revision_id,actor_role,causal_step,payload_version,event_payload)
+    VALUES(p_dispatch,v_event,v_key,v_scope.scope_signature,v_id,'authored_editor',
+        'cms.content.review@1','cms_authored_review@1',v_result);
+    IF v_action<>'request' THEN
+        v_decision:=CASE v_action WHEN 'approve' THEN 'approved' WHEN 'block' THEN 'blocked' ELSE 'reopened' END;
+        INSERT INTO site.cms_approval_decisions AS d(decision_key,page_node_key,revision_id,
+            actor_role,decision,reason,decided_at,decision_payload)
+        VALUES(p_dispatch,v_key,v_id,'authored_editor',v_decision,v_reason,clock_timestamp(),
+            jsonb_build_object('review_event',p_dispatch,'principal_id',v_actor,
+                'revision_input_sha256',v_row.authored_input_sha256,'editorial_only',true))
+        ON CONFLICT(revision_id,actor_role,decision) DO UPDATE SET
+            reason=EXCLUDED.reason,decided_at=EXCLUDED.decided_at,decision_payload=EXCLUDED.decision_payload
+        WHERE d.page_node_key=EXCLUDED.page_node_key;
+        IF NOT FOUND THEN RAISE EXCEPTION 'CMS review decision identity conflict' USING ERRCODE='AV003'; END IF;
+    END IF;
+    UPDATE site.cms_page_revisions SET revision_status=v_status,updated_at=clock_timestamp()
+        WHERE revision_id=v_id;
+    UPDATE site.cms_pages SET current_status=v_status,updated_at=clock_timestamp()
+        WHERE page_node_key=v_key AND current_revision_id=v_id AND published_at IS NULL;
+    UPDATE site.page_nodes SET lifecycle_state=v_status,updated_at=clock_timestamp()
+        WHERE page_node_key=v_key AND lifecycle_state<>'published'
+          AND NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE page_node_key=v_key AND published_at IS NOT NULL);
+    RETURN v_result;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
 
 COMMIT;

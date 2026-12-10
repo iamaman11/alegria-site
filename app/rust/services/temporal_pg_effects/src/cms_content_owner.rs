@@ -1,7 +1,8 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
     CmsContentCommitV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
-    CmsContentReadV1, CmsContentReceiptV1, CmsContentStateV1, ContentBlockBodyV1, ContentEvidenceV1,
+    CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewReceiptV1, CmsContentReviewV1,
+    CmsContentStateV1, ContentBlockBodyV1, ContentEvidenceV1,
 };
 use operation_protocol::{owner_content_hash, Operation, OperationContract};
 use postgres_store::knowledge_schema_store::{
@@ -68,6 +69,24 @@ impl Operation for ListCmsContentHistory {
             &[("input", "cms.content.history_request")],
             ("output", "cms.content.history_page"),
             Some("postgres.cms.content.history"),
+        )
+    }
+}
+
+pub(crate) struct ReviewCmsContent;
+
+impl Operation for ReviewCmsContent {
+    type Input = CmsContentReviewV1;
+    type Output = CmsContentReviewReceiptV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "cms.content.review",
+            "postgres_store",
+            &[("input", "cms.content.review_request")],
+            ("output", "cms.content.review_receipt"),
+            Some("postgres.cms.content.review"),
         )
     }
 }
@@ -176,7 +195,8 @@ fn verify_evidence(
                 };
                 read.validate(tenant)?;
                 let record = verified_record(&read, *state, tenant)?;
-                let bytes = serde_json::to_vec(&record.receipt).map_err(|_| Failure::WireInvalid)?;
+                let bytes =
+                    serde_json::to_vec(&record.receipt).map_err(|_| Failure::WireInvalid)?;
                 // Historical confirmation is not current publication eligibility.
                 if record.evidence.is_none() || owner_content_hash(&bytes) != *receipt_hash {
                     return Err(Failure::ReceiptInvalid);
@@ -286,6 +306,32 @@ pub(crate) async fn list_content_history(
             .map_err(db_error)?;
     result.0.validate_for(request).map_err(content_failure)?;
     Ok(result.0)
+}
+
+pub(crate) async fn review_content(
+    pool: &PgPool,
+    request: &CmsContentReviewV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch: &str,
+) -> Result<CmsContentReviewReceiptV1, Failure> {
+    request.validate(run.tenant_id).map_err(content_failure)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let Json(receipt): Json<CmsContentReviewReceiptV1> =
+        sqlx::query_scalar("SELECT pipeline.review_cms_content_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    receipt
+        .validate_for(request, dispatch, &sha256(run.input_bytes))
+        .map_err(content_failure)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(receipt)
 }
 
 #[cfg(test)]
