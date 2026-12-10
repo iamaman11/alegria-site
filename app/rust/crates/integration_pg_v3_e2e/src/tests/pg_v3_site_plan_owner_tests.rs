@@ -3556,6 +3556,28 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(review_state,("blocked".into(),5,0));
                 eprintln!("CI_NATIVE_CMS_REVIEW=PASS exact_revision request approve reopen stale_sequence block immutable_events no_publish");
 
+                // A fresh user session can open a page by URL without first
+                // enumerating the site or knowing its internal page key.
+                let url_read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&url_read_id,
+                    json!({"operation":read_operation,"input":{"page":{"tenant_id":tenant,
+                        "site_key":"ci-native-travel","url_path":"/en/ci-native-travel/cities"},
+                        "revision_id":null}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&url_read_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let by_url:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(by_url["page"],page);
+                assert_eq!(by_url["url_path"],"/en/ci-native-travel/cities/");
+                assert_eq!(by_url["selection"]["receipt"]["revision_id"],revision);
+                assert_eq!(by_url["selection"]["status"],"blocked");
+                assert_eq!(by_url["selection"]["review_number"],5);
+                eprintln!("CI_NATIVE_CMS_URL_READ=PASS direct_url canonical_identity trailing_slash current_review");
+
 
                 // Second topic and locale of the same site, created through
                 // the same installed workspace and independent owners.

@@ -615,10 +615,67 @@ impl CmsContentReceiptV1 {
     }
 }
 
+/// Resolve an existing page by its stable key or current site-relative URL.
+/// The read returns the canonical page identity for all later mutations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentUrlPageV1 {
+    pub tenant_id: String,
+    pub site_key: String,
+    pub url_path: String,
+}
+
+fn content_url_path_valid(path: &str) -> bool {
+    path == "/"
+        || (path.len() <= 512
+            && path.starts_with('/')
+            && !path.contains("//")
+            && !path.contains(['?', '#', '\\', '%'])
+            && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+            && path
+                .trim_matches('/')
+                .split('/')
+                .all(|part| !part.is_empty() && !matches!(part, "." | "..")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CmsContentReadPageV1 {
+    Key(CmsContentPageV1),
+    Url(CmsContentUrlPageV1),
+}
+
+impl CmsContentReadPageV1 {
+    pub fn valid_for(&self, tenant: &str) -> bool {
+        match self {
+            Self::Key(page) => page.valid_for(tenant),
+            Self::Url(page) => {
+                let identity = CmsContentPageV1 {
+                    tenant_id: page.tenant_id.clone(),
+                    site_key: page.site_key.clone(),
+                    page_key: "url".into(),
+                };
+                identity.valid_for(tenant) && content_url_path_valid(&page.url_path)
+            }
+        }
+    }
+
+    fn matches(&self, page: &CmsContentPageV1, url_path: &str) -> bool {
+        match self {
+            Self::Key(expected) => expected == page,
+            Self::Url(expected) => {
+                expected.tenant_id == page.tenant_id
+                    && expected.site_key == page.site_key
+                    && expected.url_path.trim_end_matches('/') == url_path.trim_end_matches('/')
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CmsContentReadV1 {
-    pub page: CmsContentPageV1,
+    pub page: CmsContentReadPageV1,
     /// None selects the latest authored revision, not the public revision.
     pub revision_id: Option<String>,
 }
@@ -668,6 +725,7 @@ pub enum CmsContentSelectionV1 {
 #[serde(deny_unknown_fields)]
 pub struct CmsContentStateV1 {
     pub page: CmsContentPageV1,
+    pub url_path: String,
     pub latest_authored_revision_id: Option<String>,
     /// Observation of persisted CMS publication state, not public HTTPS proof.
     pub observed_published_revision_id: Option<String>,
@@ -680,7 +738,9 @@ impl CmsContentStateV1 {
             .revision_id
             .as_ref()
             .or(self.latest_authored_revision_id.as_ref());
-        if self.page != request.page
+        if !request.page.matches(&self.page, &self.url_path)
+            || !self.page.valid_for(&self.page.tenant_id)
+            || !content_url_path_valid(&self.url_path)
             || self
                 .latest_authored_revision_id
                 .as_ref()
@@ -917,6 +977,37 @@ impl CmsContentReviewReceiptV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_by_url_returns_canonical_identity_and_rejects_foreign_or_invalid_paths() {
+        let page = CmsContentPageV1 {
+            tenant_id: "tenant".into(),
+            site_key: "example".into(),
+            page_key: "page-1".into(),
+        };
+        let request = CmsContentReadV1 {
+            page: CmsContentReadPageV1::Url(CmsContentUrlPageV1 {
+                tenant_id: page.tenant_id.clone(),
+                site_key: page.site_key.clone(),
+                url_path: "/pl/kontakt".into(),
+            }),
+            revision_id: None,
+        };
+        let mut state = CmsContentStateV1 {
+            page,
+            url_path: "/pl/kontakt/".into(),
+            latest_authored_revision_id: None,
+            observed_published_revision_id: None,
+            selection: CmsContentSelectionV1::Empty,
+        };
+        assert!(request.validate("tenant").is_ok());
+        assert!(state.validate_for(&request).is_ok());
+        state.url_path = "/pl/other/".into();
+        assert!(state.validate_for(&request).is_err());
+        assert!(request.validate("foreign").is_err());
+        assert!(!content_url_path_valid("/../kontakt"));
+        assert!(!content_url_path_valid("//example.com"));
+    }
 
     #[test]
     fn review_transitions_do_not_publish_or_reapprove_without_reopening() {
