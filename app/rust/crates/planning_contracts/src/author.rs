@@ -189,9 +189,7 @@ fn slug(path: &str) -> Result<String, AuthorPlanFailureV1> {
         return Err(AuthorPlanFailureV1::InvalidPath);
     }
     let segment = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    if !text_key(segment, 128)
-        || planning_domain::identity::is_opaque_topic_identifier(segment)
-    {
+    if !text_key(segment, 128) || planning_domain::identity::is_opaque_topic_identifier(segment) {
         return Err(AuthorPlanFailureV1::InvalidPath);
     }
     Ok(segment.into())
@@ -313,12 +311,9 @@ impl OwnerPureOperation for AuthorSitePlan {
         use AuthorPlanFailureV1 as F;
         input.edits.validate()?;
         let current = &input.current;
-        let scope = current
-            .scope
-            .signature()
-            .map_err(|_| F::Reconcile {
-                reason: SiteReconcileFailureV1::InvalidScope,
-            })?;
+        let scope = current.scope.signature().map_err(|_| F::Reconcile {
+            reason: SiteReconcileFailureV1::InvalidScope,
+        })?;
         validate_current_snapshot(current, &scope).map_err(|reason| F::Reconcile { reason })?;
         let mut tree = current.tree.clone();
         let mut pages: BTreeMap<_, _> = tree
@@ -390,7 +385,10 @@ impl OwnerPureOperation for AuthorSitePlan {
                     page.canonical_url_path = url_path.clone();
                     page.parent_page_node_key = parent_key(parent, &scope)?;
                     page.hierarchy_depth = 1;
-                    if matches!(page.canonical_url_family.as_str(), "site_root" | "site_child") {
+                    if matches!(
+                        page.canonical_url_family.as_str(),
+                        "site_root" | "site_child"
+                    ) {
                         page.canonical_url_family = if page.parent_page_node_key.is_empty() {
                             "site_root".into()
                         } else {
@@ -421,17 +419,21 @@ impl OwnerPureOperation for AuthorSitePlan {
                 return Err(F::InvalidPath);
             }
             if !page.parent_page_node_key.is_empty()
-                && pages
-                    .get(&page.parent_page_node_key)
-                    .is_none_or(|parent| {
-                        page.lifecycle_state != "deprecated" && parent.lifecycle_state == "deprecated"
-                    })
+                && pages.get(&page.parent_page_node_key).is_none_or(|parent| {
+                    page.lifecycle_state != "deprecated" && parent.lifecycle_state == "deprecated"
+                })
             {
                 return Err(F::InvalidPage);
             }
         }
-        if input.edits.pages.iter().any(|edit| matches!(edit, PageEditV1::Retire { .. }))
-            && pages.values().all(|page| matches!(page.lifecycle_state.as_str(), "deprecated" | "blocked"))
+        if input
+            .edits
+            .pages
+            .iter()
+            .any(|edit| matches!(edit, PageEditV1::Retire { .. }))
+            && pages
+                .values()
+                .all(|page| matches!(page.lifecycle_state.as_str(), "deprecated" | "blocked"))
         {
             // Whole-scope retirement is a separate lifecycle decision. Keep
             // this authoring operation able to resume a normal active plan.
@@ -441,13 +443,19 @@ impl OwnerPureOperation for AuthorSitePlan {
         let obsolete_required = |link: &PlannedLinkV1| {
             link.required
                 && live_link(link)
-                && pages.get(&link.source_key).zip(pages.get(&link.target_key))
+                && pages
+                    .get(&link.source_key)
+                    .zip(pages.get(&link.target_key))
                     .is_some_and(|(source, target)| {
                         source.parent_page_node_key != target.page_node_key
                             && target.parent_page_node_key != source.page_node_key
                     })
         };
-        if links.links.iter().any(|link| obsolete_required(link) && link.status == "applied") {
+        if links
+            .links
+            .iter()
+            .any(|link| obsolete_required(link) && link.status == "applied")
+        {
             return Err(F::ProtectedLink);
         }
         links.links.retain(|link| !obsolete_required(link));
@@ -464,7 +472,10 @@ impl OwnerPureOperation for AuthorSitePlan {
             }
             for key in [&source, &target] {
                 if pages.get(key).is_none_or(|page| {
-                    adding && !planning_domain::link_recommendation::linkable_state(&page.lifecycle_state)
+                    adding
+                        && !planning_domain::link_recommendation::linkable_state(
+                            &page.lifecycle_state,
+                        )
                 }) {
                     return Err(F::UnknownPage);
                 }
@@ -487,7 +498,14 @@ impl OwnerPureOperation for AuthorSitePlan {
                 // structural policy. Explicit author choice is not graph evidence.
                 let key = seo_artifact_key(
                     "link_recommendation",
-                    &[&scope, &source, &target, "contextual", "descriptive", "seo_link_score@1"],
+                    &[
+                        &scope,
+                        &source,
+                        &target,
+                        "contextual",
+                        "descriptive",
+                        "seo_link_score@1",
+                    ],
                 );
                 links.links.retain(|link| link.key != key);
                 links.links.push(PlannedLinkV1 {
@@ -507,9 +525,10 @@ impl OwnerPureOperation for AuthorSitePlan {
             } else {
                 if pages[&source].parent_page_node_key == target
                     || pages[&target].parent_page_node_key == source
-                    || links.links.iter().any(|link| {
-                        matching(link) && (link.required || link.status == "applied")
-                    })
+                    || links
+                        .links
+                        .iter()
+                        .any(|link| matching(link) && (link.required || link.status == "applied"))
                 {
                     return Err(F::ProtectedLink);
                 }
@@ -528,7 +547,6 @@ impl OwnerPureOperation for AuthorSitePlan {
         .map_err(|reason| F::Reconcile { reason })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -605,18 +623,21 @@ mod tests {
         assert!(changes.tree.keyword_clusters.is_empty());
         assert_eq!(changes.links.links.len(), 3);
         assert!(changes.links.links.iter().any(|link| {
-            link.reason == "authored_link" && link.status == "accepted"
+            link.reason == "authored_link"
+                && link.status == "accepted"
                 && link.graph_confidence == 0.0
         }));
-        let prepared = crate::reconcile::prepare_site_plan_write(
-            &changes,
-            &changes.source.current,
-        )
-        .unwrap();
+        let prepared =
+            crate::reconcile::prepare_site_plan_write(&changes, &changes.source.current).unwrap();
         assert_eq!(prepared.ia.page_nodes.len(), 3);
         let scope = changes.source.current.scope.signature().unwrap();
         let key = reference("cities").resolve(&scope).unwrap();
-        let page = changes.tree.page_nodes.iter().find(|p| p.page_node_key == key).unwrap();
+        let page = changes
+            .tree
+            .page_nodes
+            .iter()
+            .find(|p| p.page_node_key == key)
+            .unwrap();
         assert_eq!(page.hierarchy_depth, 2);
     }
 
@@ -639,9 +660,17 @@ mod tests {
             },
         })
         .unwrap();
-        let page = changes.tree.page_nodes.iter().find(|p| p.page_node_key == key).unwrap();
+        let page = changes
+            .tree
+            .page_nodes
+            .iter()
+            .find(|p| p.page_node_key == key)
+            .unwrap();
         assert_eq!(page.canonical_url_path, "/destinations/cities/");
-        assert_eq!(page.parent_page_node_key, reference("trains").resolve(&scope).unwrap());
+        assert_eq!(
+            page.parent_page_node_key,
+            reference("trains").resolve(&scope).unwrap()
+        );
         assert!(changes.links.links.iter().any(|link| {
             link.source_key == key && link.target_key == old_parent && link.status == "expired"
         }));
@@ -656,7 +685,9 @@ mod tests {
         let scope = snapshot.scope.signature().unwrap();
         let key = reference("cities").resolve(&scope).unwrap();
         let edits = SitePlanEditsV1 {
-            pages: vec![PageEditV1::Retire { page: reference("cities") }],
+            pages: vec![PageEditV1::Retire {
+                page: reference("cities"),
+            }],
             links: Vec::new(),
         };
         let changes = AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
@@ -665,30 +696,52 @@ mod tests {
         })
         .unwrap();
         assert_eq!(changes.retired_page_keys, vec![key.clone()]);
-        assert_eq!(changes.tree.page_nodes.iter().find(|page| page.page_node_key == key)
-            .unwrap().lifecycle_state, "deprecated");
+        assert_eq!(
+            changes
+                .tree
+                .page_nodes
+                .iter()
+                .find(|page| page.page_node_key == key)
+                .unwrap()
+                .lifecycle_state,
+            "deprecated"
+        );
         assert!(crate::reconcile::prepare_site_plan_write(&changes, &snapshot).is_ok());
         let mut published = snapshot;
         published.published_page_keys.push(key);
-        assert_eq!(AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
-            current: published, edits,
-        }), Err(AuthorPlanFailureV1::ProtectedPage));
+        assert_eq!(
+            AuthorSitePlan::evaluate(&AuthorSitePlanInputV1 {
+                current: published,
+                edits,
+            }),
+            Err(AuthorPlanFailureV1::ProtectedPage)
+        );
     }
 
     #[test]
     fn rejects_url_collisions_and_invalid_hierarchy() {
         let edits = |pages| AuthorSitePlanInputV1 {
             current: current(),
-            edits: SitePlanEditsV1 { pages, links: Vec::new() },
+            edits: SitePlanEditsV1 {
+                pages,
+                links: Vec::new(),
+            },
         };
-        assert_eq!(AuthorSitePlan::evaluate(&edits(vec![
-            create("a", "/same/", None), create("b", "/same", None),
-        ])), Err(AuthorPlanFailureV1::InvalidPath));
+        assert_eq!(
+            AuthorSitePlan::evaluate(&edits(vec![
+                create("a", "/same/", None),
+                create("b", "/same", None),
+            ])),
+            Err(AuthorPlanFailureV1::InvalidPath)
+        );
         assert!(AuthorSitePlan::evaluate(&edits(vec![
-            create("a", "/a/", Some("b")), create("b", "/b/", Some("a")),
-        ])).is_err());
-        assert_eq!(AuthorSitePlan::evaluate(&edits(vec![
-            create("a", "/../invalid/", None),
-        ])), Err(AuthorPlanFailureV1::InvalidPath));
+            create("a", "/a/", Some("b")),
+            create("b", "/b/", Some("a")),
+        ]))
+        .is_err());
+        assert_eq!(
+            AuthorSitePlan::evaluate(&edits(vec![create("a", "/../invalid/", None),])),
+            Err(AuthorPlanFailureV1::InvalidPath)
+        );
     }
 }

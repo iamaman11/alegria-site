@@ -409,7 +409,9 @@ impl OwnerPureOperation for ReconcileSite {
                 matches!(
                     page.lifecycle_state.as_str(),
                     "candidate" | "planned" | "blocked" | "stale" | "needs_rebuild"
-                ) && (desired.get(*key).is_some_and(|next| next.lifecycle_state == "deprecated")
+                ) && (desired
+                    .get(*key)
+                    .is_some_and(|next| next.lifecycle_state == "deprecated")
                     || (!desired.is_empty()
                         && !desired.contains_key(*key)
                         && (planning_domain::identity::is_opaque_topic_identifier(
