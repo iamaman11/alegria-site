@@ -1,0 +1,197 @@
+//! Independent site metadata; identity is registered by the existing PG owner.
+use operation_protocol::{Operation, OperationContract};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use truth_domain::{
+    knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
+    site_scope::TopicContextIdentity,
+    verified_support_contract::contract,
+};
+
+fn site_key(value: &str) -> bool {
+    TopicContextIdentity::new(value, "identity").is_ok()
+}
+
+fn tenant_key(value: &str, tenant: &str) -> bool {
+    !value.is_empty()
+        && value == tenant
+        && value.len() <= 128
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn label(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteProjectV1 {
+    pub site_key: String,
+    pub revision: u64,
+    pub title: String,
+    pub purpose: String,
+    pub locales: Vec<String>,
+}
+
+impl SiteProjectV1 {
+    fn valid(&self) -> bool {
+        site_key(&self.site_key)
+            && (1..=i64::MAX as u64).contains(&self.revision)
+            && label(&self.title, 256)
+            && label(&self.purpose, 2048)
+            && (1..=16).contains(&self.locales.len())
+            && self.locales.iter().all(|locale| {
+                (1..=64).contains(&locale.len())
+                    && locale.split('-').all(|part| {
+                        !part.is_empty()
+                            && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    })
+                    && locale == &locale.to_ascii_lowercase()
+            })
+            && self.locales.iter().collect::<BTreeSet<_>>().len() == self.locales.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteProjectCommitV1 {
+    pub tenant_id: String,
+    /// Zero creates a new site; later writes compare the exact revision.
+    pub expected_revision: u64,
+    pub project: SiteProjectV1,
+}
+
+impl SiteProjectCommitV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !tenant_key(&self.tenant_id, tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !self.project.valid()
+            || self.expected_revision.checked_add(1) != Some(self.project.revision)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteProjectReceiptV1 {
+    pub project: SiteProjectV1,
+    pub dispatch_key: String,
+    pub previous_revision: u64,
+}
+
+impl SiteProjectReceiptV1 {
+    pub fn validate_for(&self, request: &SiteProjectCommitV1, dispatch: &str) -> Result<(), Failure> {
+        if self.project != request.project
+            || self.previous_revision != request.expected_revision
+            || self.dispatch_key != dispatch
+            || dispatch.len() != 64
+            || !dispatch.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteProjectListV1 {
+    pub tenant_id: String,
+    /// Optional exact site key; otherwise discover all sites in the workspace.
+    pub site_key: Option<String>,
+    pub after: Option<String>,
+    pub limit: u16,
+}
+
+impl SiteProjectListV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !tenant_key(&self.tenant_id, tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !(1..=50).contains(&self.limit)
+            || self.site_key.as_deref().is_some_and(|key| !site_key(key))
+            || self.after.as_deref().is_some_and(|key| !site_key(key))
+            || (self.site_key.is_some() && self.after.is_some())
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteProjectPageV1 {
+    pub sites: Vec<SiteProjectV1>,
+    pub next_after: Option<String>,
+}
+
+impl SiteProjectPageV1 {
+    pub fn validate_for(&self, request: &SiteProjectListV1) -> Result<(), Failure> {
+        let mut previous = request.after.as_deref();
+        for project in &self.sites {
+            if !project.valid()
+                || previous.is_some_and(|key| key >= project.site_key.as_str())
+                || request.site_key.as_ref().is_some_and(|key| key != &project.site_key)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            previous = Some(&project.site_key);
+        }
+        if self.sites.len() > usize::from(request.limit)
+            || self.next_after.as_deref().is_some_and(|key| {
+                self.sites.len() != usize::from(request.limit)
+                    || Some(key) != previous
+                    || request.site_key.is_some()
+            })
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct CommitSiteProject;
+
+impl Operation for CommitSiteProject {
+    type Input = SiteProjectCommitV1;
+    type Output = SiteProjectReceiptV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "site.project.commit",
+            "postgres_store",
+            &[("input", "site.project.commit_request")],
+            ("output", "site.project.commit_receipt"),
+            Some("postgres.site.project.commit"),
+        )
+    }
+}
+
+pub struct ListSiteProjects;
+
+impl Operation for ListSiteProjects {
+    type Input = SiteProjectListV1;
+    type Output = SiteProjectPageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "site.project.list",
+            "postgres_store",
+            &[("input", "site.project.list_request")],
+            ("output", "site.project.list_result"),
+            Some("postgres.site.project.list"),
+        )
+    }
+}

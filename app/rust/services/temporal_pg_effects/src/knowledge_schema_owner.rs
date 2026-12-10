@@ -9,7 +9,9 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects};
 use postgres_store::{
+    site_project::{commit_site_project, list_site_projects},
     knowledge_graph::{
         compare_saved_graph_revisions, prepare_knowledge_graph, prepare_page_inventory,
         prepare_site_graph, prepare_topic_graph, CompareGraphRevisions, PrepareKnowledgeGraph,
@@ -105,6 +107,10 @@ macro_rules! knowledge_operations {
 }
 
 knowledge_operations! {
+    CommitProject: CommitSiteProject, Writer,
+        "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
+    ListProjects: ListSiteProjects, Reader,
+        "pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)";
     Commit: CommitKnowledgeSchema, Writer,
         "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)";
     Read: ReadKnowledgeSchema, Reader,
@@ -405,6 +411,18 @@ impl KnowledgeSchemaOwner {
                 })
             })?;
         match request {
+            Request::CommitProject(input) => {
+                let output = commit_site_project(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ListProjects(input) => {
+                let output = list_site_projects(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
             Request::Commit(input) => {
                 // Check the exact projected result before a durable mutation.
                 let expected = KnowledgeSchemaCommitReceiptV1 {

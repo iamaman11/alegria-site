@@ -18,6 +18,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         SiteReconcileInputV1, SiteSnapshotV1,
     };
     use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
+    use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects, SiteProjectCommitV1, SiteProjectListV1, SiteProjectV1, SiteProjectReceiptV1, SiteProjectPageV1};
     use truth_domain::observation_contract::{
         CandidateStatusV1, EvidenceKindV1, EvidenceStateV1, KnowledgeEvidencePageV1,
         KnowledgeEvidenceQueryV1, ObservationFailureV1, ObservationPageV1, ObservationScopeV1,
@@ -99,8 +100,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),29);
-    for contract in [CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),31);
+    for contract in [CommitSiteProject::contract(),ListSiteProjects::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
@@ -109,7 +110,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
             &ArtifactSchema {id:"knowledge.schema_store.failure".into(),revision:1}, WireRole::SerializeFailure
         ).unwrap();
-        let schema=if contract.reference==CommitKnowledgeSchema::contract().reference {
+        let schema=if contract.reference==CommitSiteProject::contract().reference {
+            owner_schema::<CommitSiteProject>(failure).unwrap()
+        } else if contract.reference==ListSiteProjects::contract().reference {
+            owner_schema::<ListSiteProjects>(failure).unwrap()
+        } else if contract.reference==CommitKnowledgeSchema::contract().reference {
             owner_schema::<CommitKnowledgeSchema>(failure).unwrap()
         } else if contract.reference==ReadKnowledgeSchema::contract().reference {
             owner_schema::<ReadKnowledgeSchema>(failure).unwrap()
@@ -578,13 +583,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261209_0002_knowledge_graph_history.sql",include_str!("../../../../../db/migrations/20261209_0002_knowledge_graph_history.sql")),
         ("20261209_0003_published_graph_evidence.sql",include_str!("../../../../../db/migrations/20261209_0003_published_graph_evidence.sql")),
         ("20261210_0001_site_state_business_identity.sql",include_str!("../../../../../db/migrations/20261210_0001_site_state_business_identity.sql")),
+        ("20261210_0002_site_projects.sql",include_str!("../../../../../db/migrations/20261210_0002_site_projects.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+        "GRANT EXECUTE ON FUNCTION pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
@@ -642,6 +650,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     // Prove the two grouped logins retain exact, mutually exclusive
     // function capabilities. Neither gets direct table access.
     for (signature,write) in [
+        ("pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
@@ -696,6 +706,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }
     }
     eprintln!("CI_KNOWLEDGE_GROUPED_CAPABILITIES=PASS two_logins exact_functions no_direct_tables");
+    let workspace="workspace|ci-sites";
+    sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+        .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+        (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list'],524288,5,600,0)")
+        .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
@@ -2266,9 +2283,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let schema_commit=|schema:KnowledgeSchemaV1| serde_json::to_vec(&KnowledgeSchemaCommitRequestV1 {
         expected_revision:schema.revision-1,schema,
     }).unwrap();
+    let project=SiteProjectV1 {site_key:"ci-new-catalog".into(),revision:1,title:"Catalog".into(),purpose:"Independent product catalog".into(),locales:vec!["en".into()]};
+    let mut project_v2=project.clone();
+    project_v2.revision=2;
+    project_v2.title="Catalog revised".into();
+    let project_commit=|p:SiteProjectV1| serde_json::to_vec(&SiteProjectCommitV1 {tenant_id:tenant.into(),expected_revision:p.revision-1,project:p}).unwrap();
+    let project_list=serde_json::to_vec(&SiteProjectListV1 {tenant_id:tenant.into(),site_key:None,after:None,limit:10}).unwrap();
     eprintln!("CI_SITE_PLAN_PHASE_BEGIN=scoped_reads_and_schema");
     Box::pin(async {
     for (contract,bytes,case) in [
+        (ListSiteProjects::contract(),project_list.clone(),"project_empty"),
+        (CommitSiteProject::contract(),project_commit(project.clone()),"project_create"),
+        (CommitSiteProject::contract(),project_commit(project_v2.clone()),"project_update"),
+        (ListSiteProjects::contract(),project_list.clone(),"project_list"),
+        (CommitSiteProject::contract(),project_commit(project.clone()),"project_conflict"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(Some("read-a".into()))).unwrap(),"site_second"),
         (ReadSiteState::contract(),serde_json::to_vec(&SiteStateRequestV1 {
@@ -2285,8 +2313,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_2"),
         (CommitKnowledgeSchema::contract(),schema_commit(schema_v1.clone()),"schema_conflict"),
     ] {
+        let is_project=case.starts_with("project_");
         let is_schema=case.starts_with("schema_");
-        let context=if case=="site_topic" || is_schema {topic.context_key()} else {context};
+        let context=if is_project {workspace} else if case=="site_topic" || is_schema {topic.context_key()} else {context};
         let run_id=Uuid::new_v4();
         let run_scope=RunScope {tenant_id:tenant.into(),run_id:run_id.to_string()};
         let input_schema=contract.inputs[&"input".into()].clone();
@@ -2362,10 +2391,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
-        assert_eq!(scheduled_temporal_activities(&history),vec![if is_schema {
+        assert_eq!(scheduled_temporal_activities(&history),vec![if is_schema || is_project {
             "execute_knowledge_schema_owner_v1".to_string()
         } else { "read_scoped_observation_owner_v1".to_string() }]);
-        if case=="schema_conflict" {
+        if case=="project_conflict" {
+            assert!(completed.is_err(),"stale site revision must fail");
+            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
+        } else if case=="schema_conflict" {
             assert!(completed.is_err(),"stale schema must fail");
             assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1")
@@ -2381,7 +2413,32 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             run_id,instance:"read",parent_run:&parent_run,plan_hash:run.plan.hash.as_str(),
             parent_start:parent_bytes,input_bytes,
         };
-        if is_schema {
+        if is_project {
+            let schema_run=|input_bytes| postgres_store::knowledge_schema_store::KnowledgeSchemaRun {
+                run_id,instance:"read",parent_run:&parent_run,parent_start:parent_bytes,input_bytes,tenant_id:tenant,
+            };
+            if case=="project_create" || case=="project_update" {
+                let input:SiteProjectCommitV1=serde_json::from_slice(&bytes).unwrap();
+                let observed:SiteProjectReceiptV1=serde_json::from_slice(&output.payload).unwrap();
+                let dispatch=&receipt.owner_results[&"read".into()].dispatch_execution_key;
+                observed.validate_for(&input,dispatch).unwrap();
+                let repeated=postgres_store::site_project::commit_site_project(&schema_writer_pg,&input,schema_run(&bytes),dispatch).await.unwrap();
+                assert_eq!(observed,repeated);
+                assert!(postgres_store::site_project::commit_site_project(&schema_reader_pg,&input,schema_run(&bytes),dispatch).await.is_err());
+                assert!(postgres_store::site_project::commit_site_project(&schema_writer_pg,&input,schema_run(b"{}"),dispatch).await.is_err());
+                let owner:String=sqlx::query_scalar("SELECT tenant_id FROM pipeline.tenant_context_ownership WHERE context_key='site|ci-new-catalog'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(owner,tenant);
+            } else {
+                let input:SiteProjectListV1=serde_json::from_slice(&bytes).unwrap();
+                let observed:SiteProjectPageV1=serde_json::from_slice(&output.payload).unwrap();
+                observed.validate_for(&input).unwrap();
+                assert_eq!(observed.sites,if case=="project_empty" {vec![]} else {vec![project_v2.clone()]});
+                assert_eq!(postgres_store::site_project::list_site_projects(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
+                assert!(postgres_store::site_project::list_site_projects(&schema_foreign_pg,&input,schema_run(&bytes)).await.is_err());
+                assert!(postgres_store::site_project::list_site_projects(&schema_writer_pg,&input,schema_run(&bytes)).await.is_err());
+            }
+        } else if is_schema {
             let schema_run=|input_bytes| postgres_store::knowledge_schema_store::KnowledgeSchemaRun {
                 run_id,instance:"read",parent_run:&parent_run,parent_start:parent_bytes,input_bytes,tenant_id:tenant,
             };
@@ -2487,13 +2544,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let approval_count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(approval_count,0);
-            if case!="schema_conflict" {
+            if case!="schema_conflict" && case!="project_conflict" {
                 let bound:String=sqlx::query_scalar("SELECT parent_workflow_run_id FROM pipeline.operation_dag_run_governance_v2 WHERE canonical_run_id=$1")
                     .bind(run_id).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(bound,parent_run);
             }
         }
-        if is_schema {
+        if is_project {
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+            gate_a_pg_evidence(&contract.reference,if case=="project_conflict" {
+                "native_effect_refused_execution_replay"
+            } else if case=="project_create" || case=="project_update" {
+                "sql_receipt_readback_and_execution_replay"
+            } else {"native_read_scope_and_execution_replay"});
+            eprintln!("CI_SITE_PROJECT=PASS case={case} no_approval_no_grant");
+        } else if is_schema {
             eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA=PASS case={case} no_approval_no_grant");
             // Emit only the canonical evidence vocabulary, after both SDK
             // replays and all independent SQL/History assertions succeeded.

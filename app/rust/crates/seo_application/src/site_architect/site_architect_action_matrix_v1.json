@@ -886,6 +886,20 @@
       "operations": [
         "graph.revisions.compare@1"
       ]
+    },
+    {
+      "id": "STATE-02",
+      "decision": "KEEP",
+      "operations": [
+        "site.project.commit@1"
+      ]
+    },
+    {
+      "id": "STATE-03",
+      "decision": "KEEP",
+      "operations": [
+        "site.project.list@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1018,7 +1032,9 @@
     "graph.links.discover@1": "app/rust/crates/projection_contracts/src/graph.rs",
     "graph.topic.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
     "graph.site.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
-    "graph.revisions.compare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs"
+    "graph.revisions.compare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "site.project.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
+    "site.project.list@1": "app/rust/crates/planning_contracts/src/site_project.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

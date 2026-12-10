@@ -1,0 +1,51 @@
+//! Site metadata on the existing restricted PostgreSQL owner.
+use crate::knowledge_schema_store::{db_error, KnowledgeSchemaRun};
+use planning_contracts::site_project::{
+    SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
+};
+use sqlx::{types::Json, PgPool};
+use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+
+pub async fn commit_site_project(
+    pool: &PgPool,
+    request: &SiteProjectCommitV1,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch: &str,
+) -> Result<SiteProjectReceiptV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let receipt: Json<SiteProjectReceiptV1> =
+        sqlx::query_scalar("SELECT pipeline.commit_site_project_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    receipt.0.validate_for(request, dispatch)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(receipt.0)
+}
+
+pub async fn list_site_projects(
+    pool: &PgPool,
+    request: &SiteProjectListV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SiteProjectPageV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let result: Json<SiteProjectPageV1> =
+        sqlx::query_scalar("SELECT pipeline.list_site_projects_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.0.validate_for(request)?;
+    Ok(result.0)
+}
