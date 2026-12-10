@@ -1255,7 +1255,11 @@ impl CmsContentReviewHistoryPageV1 {
         let mut newer_status = None;
         for entry in &self.entries {
             let receipt = &entry.receipt;
-            receipt.validate_for(&receipt.request, &receipt.dispatch_key, &receipt.input_sha256)?;
+            receipt.validate_for(
+                &receipt.request,
+                &receipt.dispatch_key,
+                &receipt.input_sha256,
+            )?;
             if receipt.request.page != self.page
                 || receipt.request.revision_id != self.revision_id
                 || receipt.revision_input_sha256 != self.revision_input_sha256
