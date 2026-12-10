@@ -1,10 +1,11 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
-    CmsContentCommitV1, CmsContentCompareV1, CmsContentComparisonV1, CmsContentFailureV1,
+    CmsContentApprovedRequestV1, CmsContentApprovedV1, CmsContentCommitV1, CmsContentCompareV1,
+    CmsContentComparisonV1, CmsContentFailureV1,
     CmsContentHistoryPageV1, CmsContentHistoryV1, CmsContentReadV1, CmsContentReceiptV1,
     CmsContentReviewHistoryPageV1, CmsContentReviewHistoryV1, CmsContentReviewReceiptV1,
     CmsContentReviewV1, CmsContentStateV1, CmsContentWriteV1, ContentBlockBodyV1,
-    ContentEvidenceV1, PageContentV1,
+    CmsEvidenceFindingV1, CmsEvidenceStateV1, ContentEvidenceV1, PageContentV1,
 };
 use operation_protocol::{owner_content_hash, Operation, OperationContract};
 use postgres_store::knowledge_schema_store::{
@@ -17,7 +18,9 @@ use truth_domain::{
     knowledge_model::KnowledgeScopeV1,
     knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
     operations::FactSourceV1,
-    verified_knowledge_read::{VerifiedKnowledgeReadV1, VerifiedKnowledgeSelectionV1},
+    verified_knowledge_read::{
+        VerifiedKnowledgeReadV1, VerifiedKnowledgeSelectionV1, VerifiedKnowledgeUseV1,
+    },
     verified_support_contract::contract,
 };
 
@@ -129,6 +132,24 @@ impl Operation for ListCmsReviewHistory {
     }
 }
 
+pub(crate) struct SelectApprovedCmsContent;
+
+impl Operation for SelectApprovedCmsContent {
+    type Input = CmsContentApprovedRequestV1;
+    type Output = CmsContentApprovedV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "cms.content.approved",
+            "postgres_store",
+            &[("input", "cms.content.approved_request")],
+            ("output", "cms.content.approved_revision"),
+            Some("postgres.cms.content.approved"),
+        )
+    }
+}
+
 pub(crate) fn content_failure(error: CmsContentFailureV1) -> Failure {
     eprintln!("CMS_CONTENT_FAILURE={error}");
     match error {
@@ -201,8 +222,10 @@ fn verify_evidence(
     request: &CmsContentCommitV1,
     resolved: Vec<ResolvedEvidence>,
     tenant: &str,
-) -> Result<(), Failure> {
+    current: bool,
+) -> Result<Vec<CmsEvidenceFindingV1>, Failure> {
     let mut expected = request.content.evidence_references();
+    let mut findings = Vec::with_capacity(resolved.len());
     if expected.len() != resolved.len() {
         return Err(Failure::ReceiptInvalid);
     }
@@ -214,7 +237,7 @@ fn verify_evidence(
             return Err(Failure::ReceiptInvalid);
         }
         let context = format!("topic|{}|{}", item.scope.site_key, item.scope.topic_key);
-        match (&item.reference, item.material) {
+        let finding = match (&item.reference, item.material) {
             (
                 ContentEvidenceV1::Knowledge {
                     context_key,
@@ -227,17 +250,38 @@ fn verify_evidence(
                 let read = VerifiedKnowledgeReadV1 {
                     scope: item.scope,
                     claim_key: claim_key.clone(),
-                    selection: VerifiedKnowledgeSelectionV1::Exact {
-                        revision: *revision,
+                    selection: if current {
+                        VerifiedKnowledgeSelectionV1::Current
+                    } else {
+                        VerifiedKnowledgeSelectionV1::Exact {
+                            revision: *revision,
+                        }
                     },
                 };
                 read.validate(tenant)?;
                 let record = verified_record(&read, *state, tenant)?;
                 let bytes =
                     serde_json::to_vec(&record.receipt).map_err(|_| Failure::WireInvalid)?;
-                // Historical confirmation is not current publication eligibility.
-                if record.evidence.is_none() || owner_content_hash(&bytes) != *receipt_hash {
-                    return Err(Failure::ReceiptInvalid);
+                if current && record.use_state == VerifiedKnowledgeUseV1::Revoked {
+                    CmsEvidenceStateV1::KnowledgeRevoked
+                } else if current && record.receipt.commit.revision != *revision {
+                    CmsEvidenceStateV1::KnowledgeSuperseded
+                } else {
+                    if record.evidence.is_none() || owner_content_hash(&bytes) != *receipt_hash {
+                        return Err(Failure::ReceiptInvalid);
+                    }
+                    match (current, record.use_state) {
+                        (false, VerifiedKnowledgeUseV1::Historical) => {
+                            CmsEvidenceStateV1::KnowledgeHistorical
+                        }
+                        (true, VerifiedKnowledgeUseV1::CurrentEligible) => {
+                            CmsEvidenceStateV1::KnowledgeCurrent
+                        }
+                        (true, VerifiedKnowledgeUseV1::CurrentHeld) => {
+                            CmsEvidenceStateV1::KnowledgeHeld
+                        }
+                        _ => return Err(Failure::ReceiptInvalid),
+                    }
                 }
             }
             (
@@ -271,11 +315,17 @@ fn verify_evidence(
                         }
                     }
                 }
+                CmsEvidenceStateV1::SourceExact
             }
             _ => return Err(Failure::ReceiptInvalid),
-        }
+        };
+        findings.push(CmsEvidenceFindingV1 {
+            reference: item.reference,
+            state: finding,
+        });
     }
-    Ok(())
+    findings.sort_by(|left, right| left.reference.cmp(&right.reference));
+    Ok(findings)
 }
 
 pub(crate) async fn commit_content(
@@ -325,7 +375,7 @@ pub(crate) async fn commit_content(
         .receipt
         .validate_for(&materialized, dispatch, &sha256(run.input_bytes))
         .map_err(content_failure)?;
-    verify_evidence(&materialized, state.evidence, run.tenant_id)?;
+    verify_evidence(&materialized, state.evidence, run.tenant_id, false)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(state.receipt)
 }
@@ -443,6 +493,53 @@ pub(crate) async fn list_review_history(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
+    result.validate_for(request).map_err(content_failure)?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovedState {
+    revision: CmsContentReceiptV1,
+    decision: CmsContentReviewReceiptV1,
+    evidence: Vec<ResolvedEvidence>,
+}
+
+pub(crate) async fn select_approved_content(
+    pool: &PgPool,
+    request: &CmsContentApprovedRequestV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<CmsContentApprovedV1, Failure> {
+    request.validate(run.tenant_id).map_err(content_failure)?;
+    let Json(state): Json<ApprovedState> =
+        sqlx::query_scalar("SELECT pipeline.select_cms_authored_approved_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    let restored = CmsContentCommitV1 {
+        page: state.revision.page.clone(),
+        expected_revision_id: state.revision.base_revision_id.clone(),
+        reason: state.revision.reason.clone(),
+        content: state.revision.content.clone(),
+    };
+    let evidence = verify_evidence(&restored, state.evidence, run.tenant_id, true)?;
+    let knowledge_current = evidence.iter().all(|finding| {
+        matches!(
+            finding.state,
+            CmsEvidenceStateV1::KnowledgeCurrent | CmsEvidenceStateV1::SourceExact
+        )
+    });
+    let result = CmsContentApprovedV1 {
+        revision: state.revision,
+        decision: state.decision,
+        evidence,
+        knowledge_current,
+    };
     result.validate_for(request).map_err(content_failure)?;
     Ok(result)
 }

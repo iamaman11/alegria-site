@@ -1283,6 +1283,117 @@ impl CmsContentReviewHistoryPageV1 {
     }
 }
 
+/// Select the latest editorially approved authored revision and independently
+/// assess its knowledge dependencies. This is not a public release permit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentApprovedRequestV1 {
+    pub page: CmsContentPageV1,
+    pub revision_id: String,
+}
+
+impl CmsContentApprovedRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if !key(&self.revision_id) {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CmsEvidenceStateV1 {
+    KnowledgeHistorical,
+    KnowledgeCurrent,
+    KnowledgeSuperseded,
+    KnowledgeHeld,
+    KnowledgeRevoked,
+    SourceExact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsEvidenceFindingV1 {
+    pub reference: ContentEvidenceV1,
+    pub state: CmsEvidenceStateV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentApprovedV1 {
+    pub revision: CmsContentReceiptV1,
+    pub decision: CmsContentReviewReceiptV1,
+    pub evidence: Vec<CmsEvidenceFindingV1>,
+    /// Current knowledge eligibility only, not source reproduction rights,
+    /// media admission, site quality, human release permission or delivery.
+    pub knowledge_current: bool,
+}
+
+impl CmsContentApprovedV1 {
+    pub fn validate_for(
+        &self,
+        request: &CmsContentApprovedRequestV1,
+    ) -> Result<(), CmsContentFailureV1> {
+        request.validate(&request.page.tenant_id)?;
+        let revision = &self.revision;
+        let restored = CmsContentCommitV1 {
+            page: revision.page.clone(),
+            expected_revision_id: revision.base_revision_id.clone(),
+            reason: revision.reason.clone(),
+            content: revision.content.clone(),
+        };
+        restored.validate(&request.page.tenant_id)?;
+        revision.validate_for(&restored, &revision.dispatch_key, &revision.input_sha256)?;
+        let decision = &self.decision;
+        decision.validate_for(
+            &decision.request,
+            &decision.dispatch_key,
+            &decision.input_sha256,
+        )?;
+        let mut refs = revision.content.evidence_references();
+        if revision.page != request.page
+            || revision.revision_id != request.revision_id
+            || decision.request.page != request.page
+            || decision.request.revision_id != request.revision_id
+            || decision.request.action != CmsContentReviewActionV1::Approve
+            || decision.status != CmsContentStatusV1::Approved
+            || decision.revision_input_sha256 != revision.input_sha256
+            || self.evidence.len() != refs.len()
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        for item in &self.evidence {
+            let compatible = match &item.reference {
+                ContentEvidenceV1::Source { .. } => item.state == CmsEvidenceStateV1::SourceExact,
+                ContentEvidenceV1::Knowledge { .. } => matches!(
+                    item.state,
+                    CmsEvidenceStateV1::KnowledgeCurrent
+                        | CmsEvidenceStateV1::KnowledgeSuperseded
+                        | CmsEvidenceStateV1::KnowledgeHeld
+                        | CmsEvidenceStateV1::KnowledgeRevoked
+                ),
+            };
+            if !compatible || !refs.remove(&item.reference) {
+                return Err(CmsContentFailureV1::ReceiptInvalid);
+            }
+        }
+        let current = self.evidence.iter().all(|finding| {
+            matches!(
+                finding.state,
+                CmsEvidenceStateV1::KnowledgeCurrent | CmsEvidenceStateV1::SourceExact
+            )
+        });
+        if current != self.knowledge_current {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

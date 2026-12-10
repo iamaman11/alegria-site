@@ -93,7 +93,7 @@ REVOKE ALL ON FUNCTION pipeline.authored_cms_page_scope_v1(text,text,text) FROM 
 
 -- Material is transient in the owner transaction, never another CMS registry.
 CREATE FUNCTION pipeline.resolve_cms_content_evidence_v1(
-    v_body JSONB,v_site TEXT,v_tenant TEXT)
+    v_body JSONB,v_site TEXT,v_tenant TEXT,v_current BOOLEAN)
 RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE v_ref JSONB;v_context TEXT;v_scope JSONB;v_material JSONB;
     v_result JSONB:='[]'::jsonb;v_count INTEGER:=0;
@@ -122,7 +122,8 @@ BEGIN
                OR (v_ref->>'revision')::numeric>9223372036854775807
             THEN RAISE EXCEPTION 'CMS knowledge revision invalid' USING ERRCODE='AV001'; END IF;
             v_material:=pipeline.resolve_verified_knowledge_read_v1(v_context,v_tenant,
-                v_ref->>'claim_key','exact',(v_ref->>'revision')::bigint);
+                v_ref->>'claim_key',CASE WHEN v_current THEN 'current' ELSE 'exact' END,
+                (v_ref->>'revision')::bigint);
         ELSIF v_ref->>'kind'='source' THEN
             -- Author-supplied snapshots also require their original admitted
             -- import receipt, not just a row with a matching key.
@@ -149,7 +150,7 @@ BEGIN
     RETURN v_result;
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.resolve_cms_content_evidence_v1(jsonb,text,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.resolve_cms_content_evidence_v1(jsonb,text,text,boolean) FROM PUBLIC;
 
 -- Typed owner validates the exact reconstructed evidence before committing its transaction.
 CREATE FUNCTION pipeline.commit_cms_content_v1(
@@ -227,7 +228,7 @@ BEGIN
             'number',v_old.authored_number,'base_revision_id',v_old.authored_base_revision_id,
             'principal',v_old.authored_principal,'reason',v_old.revision_reason,
             'content',v_old.body_payload,'dispatch_key',p_dispatch,'input_sha256',v_hash),
-            'evidence',pipeline.resolve_cms_content_evidence_v1(v_old.body_payload,v_site,v_tenant));
+            'evidence',pipeline.resolve_cms_content_evidence_v1(v_old.body_payload,v_site,v_tenant,FALSE));
     END IF;
     SELECT * INTO v_cms FROM site.cms_pages WHERE page_node_key=v_key FOR UPDATE;
     IF FOUND AND (v_cms.scope_signature<>v_scope.scope_signature OR v_cms.locale_code<>v_scope.locale)
@@ -246,7 +247,7 @@ BEGIN
     IF jsonb_path_exists(v_body,'$.blocks[*].body ? (@.kind == "media")')
        OR jsonb_path_exists(v_body,'$.blocks[*].body.cards[*].media ? (@ != null)')
     THEN RAISE EXCEPTION 'CMS media resolution not installed' USING ERRCODE='AV001'; END IF;
-    v_evidence:=pipeline.resolve_cms_content_evidence_v1(v_body,v_site,v_tenant);
+    v_evidence:=pipeline.resolve_cms_content_evidence_v1(v_body,v_site,v_tenant,FALSE);
     IF EXISTS(
         SELECT 1 FROM jsonb_path_query(v_body,'lax $.blocks[*].body.** ? (@.kind == "page")') target
         WHERE NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(
@@ -630,5 +631,58 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+
+-- Observe the exact latest approved revision and its current knowledge state.
+-- Never create a release artifact or mutate editorial/public pointers here.
+CREATE FUNCTION pipeline.select_cms_authored_approved_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_id TEXT;
+    v_row site.cms_page_revisions%ROWTYPE;v_event site.cms_publish_events%ROWTYPE;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 16384
+    THEN RAISE EXCEPTION 'CMS approved selector denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    v_id:=v_input->>'revision_id';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(v_id),0) NOT BETWEEN 1 AND 128
+    THEN RAISE EXCEPTION 'CMS approved selector shape denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.approved','postgres_store','postgres.cms.content.approved','cms.content.approved_request');
+    PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
+    IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
+    THEN RAISE EXCEPTION 'CMS approved scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_row FROM site.cms_page_revisions
+        WHERE page_node_key=v_key AND authored_schema_revision=1
+        ORDER BY authored_number DESC LIMIT 1;
+    IF NOT FOUND OR v_row.revision_id<>v_id OR v_row.revision_status<>'approved'
+    THEN RAISE EXCEPTION 'CMS exact working revision not approved' USING ERRCODE='AV005'; END IF;
+    SELECT * INTO v_event FROM site.cms_publish_events
+        WHERE page_node_key=v_key AND revision_id=v_id AND payload_version='cms_authored_review@1'
+        ORDER BY (event_payload->>'review_number')::bigint DESC LIMIT 1;
+    IF NOT FOUND OR v_event.event_payload#>>'{request,action}' IS DISTINCT FROM 'approve'
+       OR v_event.event_payload->>'status' IS DISTINCT FROM 'approved'
+       OR v_event.event_payload->>'revision_input_sha256' IS DISTINCT FROM v_row.authored_input_sha256
+       OR NOT EXISTS(SELECT 1 FROM site.cms_approval_decisions d
+          WHERE d.page_node_key=v_key AND d.revision_id=v_id AND d.actor_role='authored_editor'
+            AND d.decision='approved' AND d.decision_payload->>'review_event'=v_event.event_key
+            AND d.decision_payload->>'principal_id'=v_event.event_payload->>'principal'
+            AND d.decision_payload->>'revision_input_sha256'=v_row.authored_input_sha256)
+    THEN RAISE EXCEPTION 'CMS approval receipt invalid' USING ERRCODE='AV003'; END IF;
+    RETURN jsonb_build_object('revision',jsonb_build_object('page',v_page,'revision_id',v_id,
+        'number',v_row.authored_number,'base_revision_id',v_row.authored_base_revision_id,
+        'principal',v_row.authored_principal,'reason',v_row.revision_reason,'content',v_row.body_payload,
+        'dispatch_key',v_row.authored_dispatch_key,'input_sha256',v_row.authored_input_sha256),
+        'decision',v_event.event_payload,
+        'evidence',pipeline.resolve_cms_content_evidence_v1(v_row.body_payload,v_site,v_tenant,TRUE));
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.select_cms_authored_approved_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
 
 COMMIT;
