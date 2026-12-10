@@ -543,4 +543,92 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
 
+-- Both read operations use the existing function-only reader and canonical
+-- page scope. No comparison snapshot or review-history table is created.
+CREATE FUNCTION pipeline.read_cms_content_comparison_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;
+    v_from site.cms_page_revisions%ROWTYPE;v_to site.cms_page_revisions%ROWTYPE;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 16384
+    THEN RAISE EXCEPTION 'CMS comparison input denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(v_input->>'from_revision_id'),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(v_input->>'to_revision_id'),0) NOT BETWEEN 1 AND 128
+    THEN RAISE EXCEPTION 'CMS comparison selector denied' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.compare','postgres_store','postgres.cms.content.compare','cms.content.compare_request');
+    PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
+    IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
+    THEN RAISE EXCEPTION 'CMS comparison scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO v_from FROM site.cms_page_revisions WHERE page_node_key=v_key
+        AND revision_id=v_input->>'from_revision_id' AND authored_schema_revision=1;
+    SELECT * INTO v_to FROM site.cms_page_revisions WHERE page_node_key=v_key
+        AND revision_id=v_input->>'to_revision_id' AND authored_schema_revision=1;
+    IF v_from.revision_id IS NULL OR v_to.revision_id IS NULL
+    THEN RAISE EXCEPTION 'CMS comparison revision unavailable' USING ERRCODE='AV005'; END IF;
+    RETURN jsonb_build_object('request',v_input,'from_content',v_from.body_payload,'to_content',v_to.body_payload);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+
+CREATE FUNCTION pipeline.list_cms_content_review_history_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_id TEXT;v_hash TEXT;
+    v_before BIGINT;v_limit INTEGER;v_entries JSONB;v_next BIGINT;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 16384
+    THEN RAISE EXCEPTION 'CMS review history input denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    v_id:=v_input->>'revision_id';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR coalesce(octet_length(v_id),0) NOT BETWEEN 1 AND 128
+       OR coalesce(v_input->>'limit','') !~ '^[0-9]{1,2}$'
+       OR (v_input->>'limit')::integer NOT BETWEEN 1 AND 50
+       OR (v_input->>'before_number' IS NOT NULL AND (
+           v_input->>'before_number' !~ '^[1-9][0-9]{0,18}$'
+           OR (v_input->>'before_number')::numeric>9223372036854775807))
+    THEN RAISE EXCEPTION 'CMS review history selector denied' USING ERRCODE='AV001'; END IF;
+    v_before:=(v_input->>'before_number')::bigint;v_limit:=(v_input->>'limit')::integer;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.review_history','postgres_store','postgres.cms.content.review_history','cms.content.review_history_request');
+    PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
+    IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
+    THEN RAISE EXCEPTION 'CMS review history scope denied' USING ERRCODE='AV001'; END IF;
+    SELECT authored_input_sha256 INTO v_hash FROM site.cms_page_revisions
+        WHERE page_node_key=v_key AND revision_id=v_id AND authored_schema_revision=1;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CMS review history revision unavailable' USING ERRCODE='AV005'; END IF;
+    WITH selected AS (
+        SELECT event_payload,occurred_at,(event_payload->>'review_number')::bigint AS n
+        FROM site.cms_publish_events WHERE page_node_key=v_key AND revision_id=v_id
+          AND payload_version='cms_authored_review@1'
+          AND (v_before IS NULL OR (event_payload->>'review_number')::bigint<v_before)
+        ORDER BY n DESC LIMIT v_limit+1
+    ), visible AS (SELECT * FROM selected ORDER BY n DESC LIMIT v_limit)
+    SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('receipt',event_payload,
+        'occurred_at_utc_seconds',floor(extract(epoch FROM occurred_at))::bigint) ORDER BY n DESC)
+        FROM visible),'[]'::jsonb),
+        CASE WHEN (SELECT count(*) FROM selected)>v_limit THEN (SELECT min(n) FROM visible) END
+    INTO v_entries,v_next;
+    RETURN jsonb_build_object('page',v_page,'revision_id',v_id,'revision_input_sha256',v_hash,
+        'entries',v_entries,'next_before_number',v_next);
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+
 COMMIT;

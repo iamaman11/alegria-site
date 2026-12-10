@@ -1103,6 +1103,182 @@ impl CmsContentReviewReceiptV1 {
     }
 }
 
+/// Compare two exact immutable snapshots of the same page. Indices are
+/// zero-based positions; a shift may be caused by an insertion or deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentCompareV1 {
+    pub page: CmsContentPageV1,
+    pub from_revision_id: String,
+    pub to_revision_id: String,
+}
+
+impl CmsContentCompareV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if !key(&self.from_revision_id) || !key(&self.to_revision_id) {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentBlockChangeV1 {
+    pub block_key: String,
+    pub from_index: Option<usize>,
+    pub to_index: Option<usize>,
+    pub body_changed: bool,
+    pub evidence_changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentComparisonV1 {
+    pub request: CmsContentCompareV1,
+    pub title_changed: bool,
+    pub description_changed: bool,
+    pub changes: Vec<CmsContentBlockChangeV1>,
+}
+
+impl CmsContentComparisonV1 {
+    pub fn between(
+        request: &CmsContentCompareV1,
+        from: &PageContentV1,
+        to: &PageContentV1,
+    ) -> Result<Self, CmsContentFailureV1> {
+        request.validate(&request.page.tenant_id)?;
+        for content in [from, to] {
+            content
+                .validate_structure()
+                .map_err(|issue| CmsContentFailureV1::Structure { issue })?;
+        }
+        let keys: BTreeSet<_> = from
+            .blocks
+            .iter()
+            .chain(&to.blocks)
+            .map(|block| &block.key)
+            .collect();
+        let mut changes = Vec::new();
+        for key in keys {
+            let before = from.blocks.iter().position(|block| &block.key == key);
+            let after = to.blocks.iter().position(|block| &block.key == key);
+            let (body_changed, evidence_changed) = match (before, after) {
+                (Some(i), Some(j)) => {
+                    let old = &from.blocks[i];
+                    let new = &to.blocks[j];
+                    (old.body != new.body, old.evidence != new.evidence)
+                }
+                _ => (false, false),
+            };
+            if before != after || body_changed || evidence_changed {
+                changes.push(CmsContentBlockChangeV1 {
+                    block_key: key.clone(),
+                    from_index: before,
+                    to_index: after,
+                    body_changed,
+                    evidence_changed,
+                });
+            }
+        }
+        Ok(Self {
+            request: request.clone(),
+            title_changed: from.title != to.title,
+            description_changed: from.meta_description != to.meta_description,
+            changes,
+        })
+    }
+}
+
+/// Read the immutable editorial decision receipts, newest first. The cursor
+/// is an exclusive review number within one exact content revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReviewHistoryV1 {
+    pub page: CmsContentPageV1,
+    pub revision_id: String,
+    pub before_number: Option<u64>,
+    pub limit: u16,
+}
+
+impl CmsContentReviewHistoryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if !key(&self.revision_id)
+            || !(1..=50).contains(&self.limit)
+            || self
+                .before_number
+                .is_some_and(|number| number == 0 || number > i64::MAX as u64)
+        {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReviewHistoryEntryV1 {
+    pub receipt: CmsContentReviewReceiptV1,
+    pub occurred_at_utc_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentReviewHistoryPageV1 {
+    pub page: CmsContentPageV1,
+    pub revision_id: String,
+    pub revision_input_sha256: String,
+    pub entries: Vec<CmsContentReviewHistoryEntryV1>,
+    pub next_before_number: Option<u64>,
+}
+
+impl CmsContentReviewHistoryPageV1 {
+    pub fn validate_for(
+        &self,
+        request: &CmsContentReviewHistoryV1,
+    ) -> Result<(), CmsContentFailureV1> {
+        request.validate(&request.page.tenant_id)?;
+        if self.page != request.page
+            || self.revision_id != request.revision_id
+            || !digest(&self.revision_input_sha256)
+            || self.entries.len() > usize::from(request.limit)
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        let mut previous = request.before_number;
+        let mut newer_status = None;
+        for entry in &self.entries {
+            let receipt = &entry.receipt;
+            receipt.validate_for(&receipt.request, &receipt.dispatch_key, &receipt.input_sha256)?;
+            if receipt.request.page != self.page
+                || receipt.request.revision_id != self.revision_id
+                || receipt.revision_input_sha256 != self.revision_input_sha256
+                || previous.is_some_and(|number| number <= receipt.review_number)
+                || newer_status.is_some_and(|status| status != receipt.status)
+            {
+                return Err(CmsContentFailureV1::ReceiptInvalid);
+            }
+            previous = Some(receipt.review_number);
+            newer_status = Some(receipt.previous_status);
+        }
+        if self.next_before_number.is_some()
+            && (self.entries.len() != usize::from(request.limit)
+                || self.entries.last().map(|entry| entry.receipt.review_number)
+                    != self.next_before_number
+                || self.next_before_number == Some(1))
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1172,6 +1348,48 @@ mod tests {
             meta_description: None,
             blocks,
         }
+    }
+
+    #[test]
+    fn comparison_reports_changed_body_and_positions_without_copying_content() {
+        let first = block(
+            "intro",
+            ContentBlockBodyV1::Heading {
+                level: 2,
+                text: "Intro".into(),
+            },
+        );
+        let other = block(
+            "other",
+            ContentBlockBodyV1::Heading {
+                level: 2,
+                text: "Other".into(),
+            },
+        );
+        let before = document(vec![first.clone(), other.clone()]);
+        let mut after = document(vec![other, first]);
+        after.title = "Updated".into();
+        after.blocks[1].body = ContentBlockBodyV1::Heading {
+            level: 2,
+            text: "Changed".into(),
+        };
+        let request = CmsContentCompareV1 {
+            page: CmsContentPageV1 {
+                tenant_id: "tenant".into(),
+                site_key: "example".into(),
+                page_key: "page".into(),
+            },
+            from_revision_id: "revision-1".into(),
+            to_revision_id: "revision-2".into(),
+        };
+        let comparison = CmsContentComparisonV1::between(&request, &before, &after).unwrap();
+        assert!(comparison.title_changed);
+        assert_eq!(comparison.changes.len(), 2);
+        assert_eq!(comparison.changes[0].block_key, "intro");
+        assert_eq!(comparison.changes[0].from_index, Some(0));
+        assert_eq!(comparison.changes[0].to_index, Some(1));
+        assert!(comparison.changes[0].body_changed);
+        assert!(!comparison.changes[1].body_changed);
     }
 
     #[test]

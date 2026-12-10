@@ -1,8 +1,10 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
-    CmsContentCommitV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
-    CmsContentReadV1, CmsContentReceiptV1, CmsContentReviewReceiptV1, CmsContentReviewV1,
-    CmsContentStateV1, CmsContentWriteV1, ContentBlockBodyV1, ContentEvidenceV1, PageContentV1,
+    CmsContentCommitV1, CmsContentCompareV1, CmsContentComparisonV1, CmsContentFailureV1,
+    CmsContentHistoryPageV1, CmsContentHistoryV1, CmsContentReadV1, CmsContentReceiptV1,
+    CmsContentReviewHistoryPageV1, CmsContentReviewHistoryV1, CmsContentReviewReceiptV1,
+    CmsContentReviewV1, CmsContentStateV1, CmsContentWriteV1, ContentBlockBodyV1,
+    ContentEvidenceV1, PageContentV1,
 };
 use operation_protocol::{owner_content_hash, Operation, OperationContract};
 use postgres_store::knowledge_schema_store::{
@@ -87,6 +89,42 @@ impl Operation for ReviewCmsContent {
             &[("input", "cms.content.review_request")],
             ("output", "cms.content.review_receipt"),
             Some("postgres.cms.content.review"),
+        )
+    }
+}
+
+pub(crate) struct CompareCmsContent;
+
+impl Operation for CompareCmsContent {
+    type Input = CmsContentCompareV1;
+    type Output = CmsContentComparisonV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "cms.content.compare",
+            "postgres_store",
+            &[("input", "cms.content.compare_request")],
+            ("output", "cms.content.comparison"),
+            Some("postgres.cms.content.compare"),
+        )
+    }
+}
+
+pub(crate) struct ListCmsReviewHistory;
+
+impl Operation for ListCmsReviewHistory {
+    type Input = CmsContentReviewHistoryV1;
+    type Output = CmsContentReviewHistoryPageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "cms.content.review_history",
+            "postgres_store",
+            &[("input", "cms.content.review_history_request")],
+            ("output", "cms.content.review_history_page"),
+            Some("postgres.cms.content.review_history"),
         )
     }
 }
@@ -356,6 +394,57 @@ pub(crate) async fn review_content(
         .map_err(content_failure)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
     Ok(receipt)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComparisonState {
+    request: CmsContentCompareV1,
+    from_content: PageContentV1,
+    to_content: PageContentV1,
+}
+
+pub(crate) async fn compare_content(
+    pool: &PgPool,
+    request: &CmsContentCompareV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<CmsContentComparisonV1, Failure> {
+    request.validate(run.tenant_id).map_err(content_failure)?;
+    let Json(state): Json<ComparisonState> =
+        sqlx::query_scalar("SELECT pipeline.read_cms_content_comparison_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    if &state.request != request {
+        return Err(Failure::ReceiptInvalid);
+    }
+    CmsContentComparisonV1::between(request, &state.from_content, &state.to_content)
+        .map_err(content_failure)
+}
+
+pub(crate) async fn list_review_history(
+    pool: &PgPool,
+    request: &CmsContentReviewHistoryV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<CmsContentReviewHistoryPageV1, Failure> {
+    request.validate(run.tenant_id).map_err(content_failure)?;
+    let Json(result): Json<CmsContentReviewHistoryPageV1> =
+        sqlx::query_scalar("SELECT pipeline.list_cms_content_review_history_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.validate_for(request).map_err(content_failure)?;
+    Ok(result)
 }
 
 #[cfg(test)]

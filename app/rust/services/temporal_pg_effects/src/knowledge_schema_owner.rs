@@ -66,8 +66,9 @@ use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifie
 use uuid::Uuid;
 
 use super::cms_content_owner::{
-    commit_content, content_failure, list_content_history, read_content, review_content,
-    CommitCmsContent, ListCmsContentHistory, ReadCmsContent, ReviewCmsContent,
+    commit_content, compare_content, content_failure, list_content_history, list_review_history,
+    read_content, review_content, CommitCmsContent, CompareCmsContent, ListCmsContentHistory,
+    ListCmsReviewHistory, ReadCmsContent, ReviewCmsContent,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +146,10 @@ knowledge_operations! {
         "pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)";
     ReviewContent: ReviewCmsContent, Writer,
         "pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)";
+    CompareContent: CompareCmsContent, Reader,
+        "pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text)";
+    ReviewHistory: ListCmsReviewHistory, Reader,
+        "pipeline.list_cms_content_review_history_v1(uuid,text,bytea,bytea,text)";
     CommitProject: CommitSiteProject, Writer,
         "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
     ListProjects: ListSiteProjects, Reader,
@@ -481,6 +486,18 @@ impl KnowledgeSchemaOwner {
             }
             Request::ReviewContent(input) => {
                 let output = review_content(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::CompareContent(input) => {
+                let output = compare_content(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReviewHistory(input) => {
+                let output = list_review_history(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)
