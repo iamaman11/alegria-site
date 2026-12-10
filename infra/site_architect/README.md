@@ -616,6 +616,15 @@ Pathological JSON escape expansion, a smaller installed policy source
 budget or a large compound DAG may still be rejected. No truncation.
 
 The same installed orchestrator also accepts a bounded, typed DAG recipe.
+Structural `validate` returns `planned_steps`: the exact compiled node identity,
+operation, owner, input bindings (External or Produced), output artifact IDs,
+ordering constraints, permitted effects, typed input/output schemas, invalidated
+artifact types and declared idempotency policy. This is an explanation of the
+compiled plan, not actual execution order, owner validation, effect admission or
+provider/runtime evidence. It is derived from the existing installed catalog and
+plan, not a second registry; raw input and output DTO bytes are not echoed.
+Use `get_operation` for full pinned owner schemas and `get_run` for observed
+Temporal History and receipts.
 The native GetOperation response derives `structural_port_compatibility` from
 the installed route contracts: exact schema ID and revision matches for
 each input and output, including empty match lists. Schema-only declarations
