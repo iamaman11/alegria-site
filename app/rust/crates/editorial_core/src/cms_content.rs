@@ -1,0 +1,614 @@
+//! Canonical authored page content. Pure structural validation only:
+//! references do not attest existence, scope, freshness or publication authority.
+
+use std::{collections::BTreeSet, fmt};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+pub const MAX_CONTENT_TEXT_BYTES: usize = 128 * 1024;
+pub const MAX_CONTENT_BLOCKS: usize = 128;
+const MAX_COLLECTION: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ContentLinkV1 {
+    Page { page_key: String },
+    External { url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InlineContentV1 {
+    Text { text: String },
+    Strong { text: String },
+    Emphasis { text: String },
+    Link { text: String, target: ContentLinkV1 },
+}
+
+/// Exact references to existing authoritative records, not caller assertions
+/// of verification. The CMS owner must resolve these under the page scope.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ContentEvidenceV1 {
+    Knowledge {
+        context_key: String,
+        claim_key: String,
+        revision: u64,
+        receipt_hash: String,
+    },
+    Source {
+        context_key: String,
+        source_key: String,
+        snapshot_ref: String,
+        section_id: String,
+        section_content_hash: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentMediaV1 {
+    pub storage_key: String,
+    pub content_hash: String,
+    /// Empty alt is intentional only for decorative media.
+    pub alt: String,
+    pub decorative: bool,
+    pub caption: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentCardV1 {
+    pub title: String,
+    pub description: String,
+    pub target: ContentLinkV1,
+    pub media: Option<ContentMediaV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentQuestionV1 {
+    pub question: String,
+    pub answer: Vec<InlineContentV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentTableColumnV1 {
+    pub label: String,
+    pub unit: Option<String>,
+}
+
+/// Exact fixed-scale integers avoid floating-point rounding in authored
+/// chart snapshots. Layout and visualization style belong to Design.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentChartSeriesV1 {
+    pub label: String,
+    pub unit: Option<String>,
+    pub decimal_places: u8,
+    pub values: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ContentBlockBodyV1 {
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Text {
+        runs: Vec<InlineContentV1>,
+    },
+    List {
+        ordered: bool,
+        items: Vec<Vec<InlineContentV1>>,
+    },
+    Table {
+        columns: Vec<ContentTableColumnV1>,
+        rows: Vec<Vec<String>>,
+    },
+    Media {
+        media: ContentMediaV1,
+    },
+    Cards {
+        cards: Vec<ContentCardV1>,
+    },
+    Faq {
+        items: Vec<ContentQuestionV1>,
+    },
+    Quote {
+        text: String,
+        source: ContentEvidenceV1,
+    },
+    Chart {
+        categories: Vec<String>,
+        series: Vec<ContentChartSeriesV1>,
+    },
+    CallToAction {
+        label: String,
+        target: ContentLinkV1,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentBlockV1 {
+    pub key: String,
+    pub body: ContentBlockBodyV1,
+    #[serde(default)]
+    pub evidence: Vec<ContentEvidenceV1>,
+}
+
+/// Full authored snapshot. Page identity, locale, revision and actor are
+/// owned by the persisted CMS envelope, not duplicated in the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PageContentV1 {
+    pub title: String,
+    pub meta_description: Option<String>,
+    pub blocks: Vec<ContentBlockV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentIssueCodeV1 {
+    InvalidText,
+    InvalidKey,
+    DuplicateBlock,
+    InvalidHeading,
+    InvalidLink,
+    InvalidReference,
+    DuplicateEvidence,
+    InvalidMedia,
+    InvalidTable,
+    InvalidChart,
+    CollectionLimit,
+    TextBudgetExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentValidationIssueV1 {
+    /// None denotes a document-level field or aggregate budget.
+    pub block_index: Option<usize>,
+    pub code: ContentIssueCodeV1,
+}
+
+impl fmt::Display for ContentValidationIssueV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "content {:?} at block {:?}", self.code, self.block_index)
+    }
+}
+
+impl std::error::Error for ContentValidationIssueV1 {}
+
+type Code = ContentIssueCodeV1;
+type Checked = Result<(), Code>;
+
+fn key(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value.trim() == value
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Default)]
+struct ContentBudget(usize);
+
+impl ContentBudget {
+    fn text(&mut self, value: &str, max: usize, allow_empty: bool) -> Checked {
+        if value.len() > max
+            || (!allow_empty && value.trim().is_empty())
+            || value
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(Code::InvalidText);
+        }
+        self.0 = self
+            .0
+            .checked_add(value.len())
+            .ok_or(Code::TextBudgetExceeded)?;
+        if self.0 > MAX_CONTENT_TEXT_BYTES {
+            return Err(Code::TextBudgetExceeded);
+        }
+        Ok(())
+    }
+
+    fn key(&mut self, value: &str) -> Checked {
+        if !key(value) {
+            return Err(Code::InvalidKey);
+        }
+        self.text(value, 128, false)
+    }
+
+    fn optional_text(&mut self, value: &Option<String>, max: usize) -> Checked {
+        if let Some(value) = value {
+            self.text(value, max, false)?;
+        }
+        Ok(())
+    }
+}
+
+fn bounded(len: usize) -> Checked {
+    if len == 0 || len > MAX_COLLECTION {
+        return Err(Code::CollectionLimit);
+    }
+    Ok(())
+}
+
+impl ContentLinkV1 {
+    fn validate(&self, budget: &mut ContentBudget) -> Checked {
+        match self {
+            Self::Page { page_key } => budget.key(page_key),
+            Self::External { url } => {
+                budget.text(url, 2048, false)?;
+                let parsed = Url::parse(url).map_err(|_| Code::InvalidLink)?;
+                if !matches!(parsed.scheme(), "https" | "http")
+                    || parsed.host_str().is_none()
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                    || url.chars().any(char::is_whitespace)
+                {
+                    return Err(Code::InvalidLink);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn validate_runs(runs: &[InlineContentV1], budget: &mut ContentBudget) -> Checked {
+    bounded(runs.len())?;
+    for run in runs {
+        match run {
+            InlineContentV1::Text { text }
+            | InlineContentV1::Strong { text }
+            | InlineContentV1::Emphasis { text } => budget.text(text, 16384, false)?,
+            InlineContentV1::Link { text, target } => {
+                budget.text(text, 4096, false)?;
+                target.validate(budget)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl ContentEvidenceV1 {
+    fn validate(&self, budget: &mut ContentBudget) -> Checked {
+        match self {
+            Self::Knowledge {
+                context_key,
+                claim_key,
+                revision,
+                receipt_hash,
+            } => {
+                budget.text(context_key, 512, false)?;
+                budget.key(claim_key)?;
+                if *revision == 0 || !digest(receipt_hash) {
+                    return Err(Code::InvalidReference);
+                }
+                budget.text(receipt_hash, 64, false)?;
+            }
+            Self::Source {
+                context_key,
+                source_key,
+                snapshot_ref,
+                section_id,
+                section_content_hash,
+            } => {
+                budget.text(context_key, 512, false)?;
+                budget.key(source_key)?;
+                budget.key(snapshot_ref)?;
+                budget.key(section_id)?;
+                if !digest(section_content_hash) {
+                    return Err(Code::InvalidReference);
+                }
+                budget.text(section_content_hash, 64, false)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ContentMediaV1 {
+    fn validate(&self, budget: &mut ContentBudget) -> Checked {
+        budget.text(&self.storage_key, 512, false)?;
+        if !digest(&self.content_hash)
+            || (self.decorative && !self.alt.is_empty())
+            || (!self.decorative && self.alt.trim().is_empty())
+        {
+            return Err(Code::InvalidMedia);
+        }
+        budget.text(&self.content_hash, 64, false)?;
+        budget.text(&self.alt, 2048, self.decorative)?;
+        budget.optional_text(&self.caption, 4096)
+    }
+}
+
+impl ContentBlockBodyV1 {
+    fn validate(&self, budget: &mut ContentBudget) -> Checked {
+        match self {
+            Self::Heading { level, text } => {
+                if !(1..=6).contains(level) {
+                    return Err(Code::InvalidHeading);
+                }
+                budget.text(text, 4096, false)?;
+            }
+            Self::Text { runs } => validate_runs(runs, budget)?,
+            Self::List { items, .. } => {
+                bounded(items.len())?;
+                for item in items {
+                    validate_runs(item, budget)?;
+                }
+            }
+            Self::Table { columns, rows } => {
+                bounded(columns.len())?;
+                bounded(rows.len())?;
+                if columns.len() > 32 || rows.iter().any(|row| row.len() != columns.len()) {
+                    return Err(Code::InvalidTable);
+                }
+                for column in columns {
+                    budget.text(&column.label, 512, false)?;
+                    budget.optional_text(&column.unit, 128)?;
+                }
+                for row in rows {
+                    for cell in row {
+                        budget.text(cell, 4096, true)?;
+                    }
+                }
+            }
+            Self::Media { media } => media.validate(budget)?,
+            Self::Cards { cards } => {
+                bounded(cards.len())?;
+                for card in cards {
+                    budget.text(&card.title, 4096, false)?;
+                    budget.text(&card.description, 8192, false)?;
+                    card.target.validate(budget)?;
+                    if let Some(media) = &card.media {
+                        media.validate(budget)?;
+                    }
+                }
+            }
+            Self::Faq { items } => {
+                bounded(items.len())?;
+                for item in items {
+                    budget.text(&item.question, 4096, false)?;
+                    validate_runs(&item.answer, budget)?;
+                }
+            }
+            Self::Quote { text, source } => {
+                budget.text(text, 16384, false)?;
+                if !matches!(source, ContentEvidenceV1::Source { .. }) {
+                    return Err(Code::InvalidReference);
+                }
+                source.validate(budget)?;
+            }
+            Self::Chart { categories, series } => {
+                bounded(categories.len())?;
+                bounded(series.len())?;
+                if series.len() > 16 {
+                    return Err(Code::InvalidChart);
+                }
+                for category in categories {
+                    budget.text(category, 512, false)?;
+                }
+                for data in series {
+                    if data.decimal_places > 9 || data.values.len() != categories.len() {
+                        return Err(Code::InvalidChart);
+                    }
+                    budget.text(&data.label, 512, false)?;
+                    budget.optional_text(&data.unit, 128)?;
+                }
+            }
+            Self::CallToAction { label, target } => {
+                budget.text(label, 512, false)?;
+                target.validate(budget)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PageContentV1 {
+    /// No required editorial roles, topic-specific templates, claims, provider
+    /// calls or mandatory block sequence. Publication quality is separate.
+    pub fn validate_structure(&self) -> Result<(), ContentValidationIssueV1> {
+        let document_issue = |code| ContentValidationIssueV1 {
+            block_index: None,
+            code,
+        };
+        let mut budget = ContentBudget::default();
+        budget.text(&self.title, 4096, false).map_err(document_issue)?;
+        budget
+            .optional_text(&self.meta_description, 4096)
+            .map_err(document_issue)?;
+        if self.blocks.len() > MAX_CONTENT_BLOCKS {
+            return Err(document_issue(Code::CollectionLimit));
+        }
+        let mut keys = BTreeSet::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            let issue = |code| ContentValidationIssueV1 {
+                block_index: Some(index),
+                code,
+            };
+            budget.key(&block.key).map_err(issue)?;
+            if !keys.insert(&block.key) {
+                return Err(issue(Code::DuplicateBlock));
+            }
+            block.body.validate(&mut budget).map_err(issue)?;
+            if block.evidence.len() > MAX_COLLECTION {
+                return Err(issue(Code::CollectionLimit));
+            }
+            let mut evidence = BTreeSet::new();
+            for reference in &block.evidence {
+                reference.validate(&mut budget).map_err(issue)?;
+                if !evidence.insert(reference) {
+                    return Err(issue(Code::DuplicateEvidence));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(key: &str, body: ContentBlockBodyV1) -> ContentBlockV1 {
+        ContentBlockV1 {
+            key: key.into(),
+            body,
+            evidence: Vec::new(),
+        }
+    }
+
+    fn document(blocks: Vec<ContentBlockV1>) -> PageContentV1 {
+        PageContentV1 {
+            title: "Meble – 家具".into(),
+            meta_description: None,
+            blocks,
+        }
+    }
+
+    #[test]
+    fn contact_and_catalog_have_no_required_article_roles() {
+        let contact = document(vec![block(
+            "contact",
+            ContentBlockBodyV1::Text {
+                runs: vec![InlineContentV1::Text {
+                    text: "Contact us in Warsaw.".into(),
+                }],
+            },
+        )]);
+        assert!(contact.validate_structure().is_ok());
+        let catalog = document(vec![
+            block(
+                "catalog",
+                ContentBlockBodyV1::Cards {
+                    cards: vec![ContentCardV1 {
+                        title: "Oak table".into(),
+                        description: "Solid oak".into(),
+                        target: ContentLinkV1::Page {
+                            page_key: "oak-table".into(),
+                        },
+                        media: None,
+                    }],
+                },
+            ),
+            block(
+                "request",
+                ContentBlockBodyV1::CallToAction {
+                    label: "Contact".into(),
+                    target: ContentLinkV1::Page {
+                        page_key: "contact".into(),
+                    },
+                },
+            ),
+        ]);
+        assert!(catalog.validate_structure().is_ok());
+        assert!(document(Vec::new()).validate_structure().is_ok());
+    }
+
+    #[test]
+    fn invalid_links_duplicate_keys_and_ragged_tables_are_rejected() {
+        let valid = block(
+            "title",
+            ContentBlockBodyV1::Heading {
+                level: 2,
+                text: "Documents".into(),
+            },
+        );
+        let duplicate = document(vec![valid.clone(), valid]);
+        assert_eq!(
+            duplicate.validate_structure().unwrap_err(),
+            ContentValidationIssueV1 {
+                block_index: Some(1),
+                code: Code::DuplicateBlock,
+            }
+        );
+        let link = document(vec![block(
+            "unsafe",
+            ContentBlockBodyV1::CallToAction {
+                label: "Open".into(),
+                target: ContentLinkV1::External {
+                    url: "javascript:alert(1)".into(),
+                },
+            },
+        )]);
+        assert_eq!(link.validate_structure().unwrap_err().code, Code::InvalidLink);
+        let table = document(vec![block(
+            "table",
+            ContentBlockBodyV1::Table {
+                columns: vec![ContentTableColumnV1 {
+                    label: "Days".into(),
+                    unit: None,
+                }],
+                rows: vec![vec!["5".into(), "6".into()]],
+            },
+        )]);
+        assert_eq!(table.validate_structure().unwrap_err().code, Code::InvalidTable);
+    }
+
+    #[test]
+    fn exact_chart_data_and_media_require_consistent_structure() {
+        let chart = document(vec![block(
+            "chart",
+            ContentBlockBodyV1::Chart {
+                categories: vec!["2025".into(), "2026".into()],
+                series: vec![ContentChartSeriesV1 {
+                    label: "Value".into(),
+                    unit: Some("PLN".into()),
+                    decimal_places: 2,
+                    values: vec![1250, 1300],
+                }],
+            },
+        )]);
+        assert!(chart.validate_structure().is_ok());
+        let media = document(vec![block(
+            "photo",
+            ContentBlockBodyV1::Media {
+                media: ContentMediaV1 {
+                    storage_key: "assets/photo".into(),
+                    content_hash: "a".repeat(64),
+                    alt: String::new(),
+                    decorative: false,
+                    caption: None,
+                },
+            },
+        )]);
+        assert_eq!(media.validate_structure().unwrap_err().code, Code::InvalidMedia);
+    }
+
+    #[test]
+    fn aggregate_text_budget_does_not_depend_on_block_count() {
+        let large = document(
+            (0..9)
+                .map(|index| {
+                    block(
+                        &format!("p{index}"),
+                        ContentBlockBodyV1::Text {
+                            runs: vec![InlineContentV1::Text {
+                                text: "x".repeat(16384),
+                            }],
+                        },
+                    )
+                })
+                .collect(),
+        );
+        assert_eq!(
+            large.validate_structure().unwrap_err().code,
+            Code::TextBudgetExceeded
+        );
+    }
+}
