@@ -168,8 +168,12 @@ impl MediaInspectionV1 {
             (MediaInspectionLevelV1::RasterHeader, format, Some(size))
                 if matches!(
                     format,
-                    MediaFormatV1::Png | MediaFormatV1::Jpeg | MediaFormatV1::Gif | MediaFormatV1::Webp
-                ) && size.width > 0 && size.height > 0 =>
+                    MediaFormatV1::Png
+                        | MediaFormatV1::Jpeg
+                        | MediaFormatV1::Gif
+                        | MediaFormatV1::Webp
+                ) && size.width > 0
+                    && size.height > 0 =>
             {
                 Ok(())
             }

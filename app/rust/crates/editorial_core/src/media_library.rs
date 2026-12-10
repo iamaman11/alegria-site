@@ -179,7 +179,10 @@ impl MediaAssetDraftV1 {
             || !label(&self.source, 2048)
             || !label(&self.reason, 2048)
             || self.variants.len() > 16
-            || self.variants.keys().any(|name| !key(name) || name == "original")
+            || self
+                .variants
+                .keys()
+                .any(|name| !key(name) || name == "original")
         {
             return Err(Failure::InvalidMetadata);
         }
