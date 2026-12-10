@@ -933,6 +933,13 @@
       "operations": [
         "cms.content.read@1"
       ]
+    },
+    {
+      "id": "STATE-08",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.history@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -993,6 +1000,7 @@
     "cms.review.decision.commit@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "cms.content.commit@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
     "cms.content.read@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
+    "cms.content.history@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner.rs",
     "cms.approved_revision.select@1": "app/rust/crates/editorial_core/src/cms_review_contracts.rs",
     "publishing.render_candidate@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",
     "publishing.artifact.materialize@1": "app/rust/crates/editorial_core/src/publishing_contracts.rs",

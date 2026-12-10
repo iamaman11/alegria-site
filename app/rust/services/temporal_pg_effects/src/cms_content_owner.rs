@@ -1,7 +1,7 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
-    CmsContentCommitV1, CmsContentFailureV1, CmsContentReadV1, CmsContentReceiptV1,
-    CmsContentStateV1,
+    CmsContentCommitV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
+    CmsContentReadV1, CmsContentReceiptV1, CmsContentStateV1,
 };
 use operation_protocol::{Operation, OperationContract};
 use postgres_store::knowledge_schema_store::KnowledgeSchemaRun;
@@ -44,6 +44,24 @@ impl Operation for ReadCmsContent {
             &[("input", "cms.content.read_request")],
             ("output", "cms.content.state"),
             Some("postgres.cms.content.read"),
+        )
+    }
+}
+
+pub(crate) struct ListCmsContentHistory;
+
+impl Operation for ListCmsContentHistory {
+    type Input = CmsContentHistoryV1;
+    type Output = CmsContentHistoryPageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "cms.content.history",
+            "postgres_store",
+            &[("input", "cms.content.history_request")],
+            ("output", "cms.content.history_page"),
+            Some("postgres.cms.content.history"),
         )
     }
 }
@@ -129,6 +147,26 @@ pub(crate) async fn read_content(
     request.validate(run.tenant_id).map_err(content_failure)?;
     let result: Json<CmsContentStateV1> =
         sqlx::query_scalar("SELECT pipeline.read_cms_content_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.0.validate_for(request).map_err(content_failure)?;
+    Ok(result.0)
+}
+
+pub(crate) async fn list_content_history(
+    pool: &PgPool,
+    request: &CmsContentHistoryV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<CmsContentHistoryPageV1, Failure> {
+    request.validate(run.tenant_id).map_err(content_failure)?;
+    let result: Json<CmsContentHistoryPageV1> =
+        sqlx::query_scalar("SELECT pipeline.list_cms_content_history_v1($1,$2,$3,$4,$5)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)

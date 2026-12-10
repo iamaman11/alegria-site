@@ -265,4 +265,59 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
 
+-- Compact keyset history on the same immutable snapshots. No new history table.
+CREATE FUNCTION pipeline.list_cms_content_history_v1(
+    p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
+    v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;
+    v_before BIGINT;v_limit INTEGER;v_entries JSONB;v_next BIGINT;
+BEGIN
+    IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 393216
+    THEN RAISE EXCEPTION 'CMS history input denied' USING ERRCODE='AV001'; END IF;
+    v_input:=convert_from(p_input,'UTF8')::jsonb;
+    v_page:=v_input->'page';v_site:='site|'||(v_page->>'site_key');v_key:=v_page->>'page_key';
+    IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
+       OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+       OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
+       OR jsonb_typeof(v_input->'limit') IS DISTINCT FROM 'number'
+       OR coalesce(v_input->>'limit','') !~ '^[0-9]{1,2}$'
+       OR (v_input->>'limit')::integer NOT BETWEEN 1 AND 50
+       OR (v_input->>'before_number' IS NOT NULL AND (
+           jsonb_typeof(v_input->'before_number') IS DISTINCT FROM 'number'
+           OR v_input->>'before_number' !~ '^[1-9][0-9]{0,18}$'
+           OR (v_input->>'before_number')::numeric>9223372036854775807))
+    THEN RAISE EXCEPTION 'CMS history selector denied' USING ERRCODE='AV001'; END IF;
+    v_before:=(v_input->>'before_number')::bigint;v_limit:=(v_input->>'limit')::integer;
+    PERFORM pipeline.require_site_architect_single_external_v1(
+        p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
+        'cms.content.history','postgres_store','postgres.cms.content.history','cms.content.history_request');
+    PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
+    IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
+    THEN RAISE EXCEPTION 'CMS history page scope denied' USING ERRCODE='AV001'; END IF;
+    WITH selected AS (
+        SELECT r.*,row_number() OVER (ORDER BY authored_number DESC) AS position
+        FROM site.cms_page_revisions r
+        WHERE page_node_key=v_key AND authored_schema_revision=1
+          AND (v_before IS NULL OR authored_number<v_before)
+        ORDER BY authored_number DESC LIMIT v_limit+1
+    )
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'revision_id',revision_id,'number',authored_number,
+        'base_revision_id',authored_base_revision_id,'principal',authored_principal,
+        'reason',revision_reason,'title',title,'status',revision_status,
+        'created_at_utc_seconds',floor(extract(epoch FROM created_at))::bigint,
+        'dispatch_key',authored_dispatch_key,'input_sha256',authored_input_sha256)
+        ORDER BY authored_number DESC) FILTER (WHERE position<=v_limit),'[]'::jsonb),
+        CASE WHEN count(*)>v_limit THEN min(authored_number) FILTER (WHERE position<=v_limit) END
+    INTO v_entries,v_next FROM selected;
+    RETURN jsonb_build_object('page',v_page,'entries',v_entries,'next_before_number',v_next,
+        'legacy_history',EXISTS(SELECT 1 FROM site.cms_page_revisions
+            WHERE page_node_key=v_key AND authored_schema_revision IS NULL)
+            OR EXISTS(SELECT 1 FROM site.page_drafts WHERE page_node_key=v_key));
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+
 COMMIT;

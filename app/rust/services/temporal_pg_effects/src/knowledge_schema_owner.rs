@@ -66,7 +66,8 @@ use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifie
 use uuid::Uuid;
 
 use super::cms_content_owner::{
-    commit_content, content_failure, read_content, CommitCmsContent, ReadCmsContent,
+    commit_content, content_failure, list_content_history, read_content, CommitCmsContent,
+    ListCmsContentHistory, ReadCmsContent,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,8 @@ knowledge_operations! {
         "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text)";
     ReadContent: ReadCmsContent, Reader,
         "pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)";
+    ContentHistory: ListCmsContentHistory, Reader,
+        "pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)";
     CommitProject: CommitSiteProject, Writer,
         "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
     ListProjects: ListSiteProjects, Reader,
@@ -464,6 +467,12 @@ impl KnowledgeSchemaOwner {
             }
             Request::ReadContent(input) => {
                 let output = read_content(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ContentHistory(input) => {
+                let output = list_content_history(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
                 self.result(invocation, &output)

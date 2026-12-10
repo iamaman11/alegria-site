@@ -708,6 +708,97 @@ impl CmsContentStateV1 {
     }
 }
 
+/// Compact authored history, newest first. An exclusive cursor is stable
+/// under concurrent appends. Status is observed at read time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentHistoryV1 {
+    pub page: CmsContentPageV1,
+    pub before_number: Option<u64>,
+    pub limit: u16,
+}
+
+impl CmsContentHistoryV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        if !self.page.valid_for(tenant) {
+            return Err(CmsContentFailureV1::AdmissionDenied);
+        }
+        if !(1..=50).contains(&self.limit)
+            || self
+                .before_number
+                .is_some_and(|number| number == 0 || number > i64::MAX as u64)
+        {
+            return Err(CmsContentFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentHistoryEntryV1 {
+    pub revision_id: String,
+    pub number: u64,
+    pub base_revision_id: Option<String>,
+    pub principal: String,
+    pub reason: String,
+    pub title: String,
+    pub status: CmsContentStatusV1,
+    pub created_at_utc_seconds: u64,
+    pub dispatch_key: String,
+    pub input_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CmsContentHistoryPageV1 {
+    pub page: CmsContentPageV1,
+    pub entries: Vec<CmsContentHistoryEntryV1>,
+    pub next_before_number: Option<u64>,
+    /// Historical editorial data exists but is not represented as authored blocks.
+    pub legacy_history: bool,
+}
+
+impl CmsContentHistoryPageV1 {
+    pub fn validate_for(&self, request: &CmsContentHistoryV1) -> Result<(), CmsContentFailureV1> {
+        request.validate(&request.page.tenant_id)?;
+        if self.page != request.page || self.entries.len() > usize::from(request.limit) {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        let mut previous = request.before_number;
+        let mut ids = BTreeSet::new();
+        for entry in &self.entries {
+            if entry.number == 0
+                || entry.number > i64::MAX as u64
+                || previous.is_some_and(|number| number <= entry.number)
+                || !key(&entry.revision_id)
+                || !ids.insert(&entry.revision_id)
+                || (entry.number == 1) != entry.base_revision_id.is_none()
+                || entry.base_revision_id.as_ref().is_some_and(|id| !key(id))
+                || entry.base_revision_id.as_ref() == Some(&entry.revision_id)
+                || !(1..=256).contains(&entry.principal.len())
+                || entry.principal.chars().any(char::is_control)
+                || !valid_reason(&entry.reason)
+                || entry.title.trim().is_empty()
+                || entry.title.len() > 4096
+                || !digest(&entry.dispatch_key)
+                || !digest(&entry.input_sha256)
+            {
+                return Err(CmsContentFailureV1::ReceiptInvalid);
+            }
+            previous = Some(entry.number);
+        }
+        if self.next_before_number.is_some()
+            && (self.entries.len() != usize::from(request.limit)
+                || self.entries.last().map(|entry| entry.number) != self.next_before_number
+                || self.next_before_number == Some(1))
+        {
+            return Err(CmsContentFailureV1::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
