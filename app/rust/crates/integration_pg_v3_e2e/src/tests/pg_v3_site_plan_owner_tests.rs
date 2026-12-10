@@ -720,7 +720,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -2960,6 +2960,121 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 eprintln!("CI_NATIVE_LARGE_AUTHORED_SOURCE=PASS 262144_utf8_bytes signed_http temporal postgresql exact_history");
             }
             eprintln!("CI_NATIVE_INSTALLED_POLICY_HTTP=PASS cli_history shared_signed_start duplicate_no_grant");
+            // New native session with a single workspace authority. No DBA
+            // creates the site/topic or grants their individual permissions.
+            drop(http);
+            {
+                use truth_domain::authored_source::{
+                    AuthoredSourceImportV1, AuthoredSourceOriginV1, AuthoredSourceReceiptV1,
+                    DeclaredMaterialPermissionV1,
+                };
+                use truth_domain::source_catalog::{
+                    SourceCatalogReadV1, SourceCatalogSelectionV1, SourceCatalogReadResultV1,
+                };
+                let mut workspace_http=ChildGuard {child:native_command()
+                    .arg("--serve-native-mcp")
+                    .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT",workspace)
+                    .env("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP","true")
+                    .env("SITE_ARCHITECT_NATIVE_MCP_ISSUER",issuer)
+                    .env("SITE_ARCHITECT_NATIVE_MCP_RESOURCE",resource)
+                    .env("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE",&files.native_key)
+                    .env("SITE_ARCHITECT_NATIVE_MCP_BIND","127.0.0.1:0")
+                    .stdout(Stdio::piped()).spawn().unwrap()};
+                let stdout=workspace_http.child.stdout.take().unwrap();
+                let line=timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move || {
+                    let mut line=String::new();
+                    std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+                    line
+                })).await.unwrap().unwrap();
+                let address:std::net::SocketAddr=line.trim_end()
+                    .strip_prefix("NATIVE_MCP_LISTENING=").unwrap().parse().unwrap();
+                assert!(address.ip().is_loopback());
+
+                let site=SiteProjectV1 {site_key:"ci-native-travel".into(),revision:1,
+                    title:"Travel guide".into(),purpose:"Independent city guides".into(),
+                    locales:vec!["en".into()]};
+                let subject_topic=SiteTopicV1 {site_key:site.site_key.clone(),topic_key:"cities".into(),
+                    revision:1,title:"Cities".into(),purpose:"City guide sources".into()};
+                let scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:site.site_key.clone(),
+                    topic_key:subject_topic.topic_key.clone()};
+                let mut schema=schema_v1.clone();
+                schema.scope=scope.clone();
+                schema.schema_key="cities".into();
+                schema.entity_types=vec!["city".into()];
+                schema.predicates[0].key="name".into();
+                schema.predicates[0].subject_type="city".into();
+                let material=AuthoredSourceImportV1 {
+                    scope:scope.clone(),origin:AuthoredSourceOriginV1::SuppliedDocument,
+                    origin_reference:"workspace-city-guide".into(),
+                    permission:DeclaredMaterialPermissionV1::InternalResearch,
+                    observed_at_utc_seconds:123,text:"The example guide contains a city name.".into(),
+                };
+                let project_input=SiteProjectCommitV1 {tenant_id:tenant.into(),expected_revision:0,project:site.clone()};
+                let topic_input=SiteTopicCommitV1 {tenant_id:tenant.into(),expected_revision:0,topic:subject_topic};
+                let schema_input=KnowledgeSchemaCommitRequestV1 {expected_revision:0,schema:schema.clone()};
+                let read_input=KnowledgeSchemaReadRequestV1 {scope:scope.clone(),schema_key:schema.schema_key.clone(),
+                    version:KnowledgeSchemaVersionV1::Current};
+                let dag_id=Uuid::new_v4().to_string();
+                let step=|id:&str,operation:operation_protocol::OperationRef,input:Value,after:Vec<&str>| {
+                    json!({"id":id,"operation":operation,"inputs":{"input":{"kind":"literal","value":input}},"after":after})
+                };
+                let payload=json!({"steps":[
+                    step("site",CommitSiteProject::contract().reference,json!(project_input),vec![]),
+                    step("topic",CommitSiteTopic::contract().reference,json!(topic_input),vec!["site"]),
+                    step("schema",CommitKnowledgeSchema::contract().reference,json!(schema_input),vec!["topic"]),
+                    step("source",ImportAuthoredSource::contract().reference,json!(&material),vec!["topic"]),
+                    step("read",ReadKnowledgeSchema::contract().reference,json!(read_input),vec!["schema"])
+                ]});
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&dag_id,payload).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&dag_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(receipt.order.len(),5);
+                let actual:KnowledgeSchemaReadResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
+                assert_eq!(actual,KnowledgeSchemaReadResultV1::Found {schema});
+                let actual:AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"produced:source:output".into()].payload).unwrap();
+                assert_eq!(actual.source,material.summary());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&dag_id,json!({})).await;
+                assert_eq!(observed["status"],"observed");
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+
+                // Fresh independent catalog read, no manual scope hash.
+                let catalog_id=Uuid::new_v4().to_string();
+                let catalog=SourceCatalogReadV1 {scope:scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {
+                    source_key:None,filter:None,after:None,limit:10}};
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&catalog_id,
+                    json!({"operation":ReadSourceCatalog::contract().reference,"input":catalog})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&catalog_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let actual:SourceCatalogReadResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                let SourceCatalogReadResultV1::Listed {sources,next_after}=actual else {
+                    panic!("expected newly imported source");
+                };
+                assert_eq!(sources.len(),1);
+                assert_eq!(sources[0].reference.source_key,format!("authored:{}",material.source_key()));
+                assert_eq!(sources[0].reference.snapshot_ref,material.snapshot_key());
+                assert_eq!(sources[0].observation_count,1);
+                assert_eq!(next_after,None);
+                let counts:(i64,i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.site_architect_execution_policies_v1 WHERE context_key IN ($1,$2)),
+                            (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$3),
+                            (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$3)")
+                    .bind("site|ci-native-travel").bind("topic|ci-native-travel|cities")
+                    .bind(Uuid::parse_str(&dag_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts,(0,0,0));
+                eprintln!("CI_NATIVE_SITE_WORKSPACE=PASS second_site topic schema source signed_dag independent_catalog no_subject_grants");
+            }
         }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");
         eprintln!("CI_INSTALLED_POLICY_KNOWLEDGE_SCHEMA_DAG=PASS repeated_commit_and_read exact_node_replay no_approval_no_grant");

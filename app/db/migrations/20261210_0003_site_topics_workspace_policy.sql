@@ -311,4 +311,114 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
+-- Authored sources have their own exact immutable topic receipt. A workspace
+-- Start must not hide that source from later independent reads. Captured raw
+-- source receipts do not yet have equivalent target lineage; keep their
+-- existing exact-context predicate unchanged until their own migration.
+CREATE OR REPLACE FUNCTION pipeline.source_catalog_rows_v1(
+    v_context TEXT,v_tenant TEXT,v_source TEXT,v_snapshot TEXT,
+    v_after_source TEXT,v_after_snapshot TEXT,v_limit INTEGER,v_filter JSONB DEFAULT '{}'::jsonb)
+RETURNS JSONB LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(jsonb_agg(q.doc ORDER BY q.source_key COLLATE "C",q.snapshot_ref COLLATE "C"),'[]'::jsonb)
+    FROM (
+        SELECT all_sources.source_key,all_sources.snapshot_ref,all_sources.doc
+        FROM (
+            SELECT 'authored:'||a.source_key AS source_key,a.snapshot_key AS snapshot_ref,
+                jsonb_build_object('kind','authored','summary',a.summary,
+                    'latest_observed_at_utc_seconds',observations.latest_observed,
+                    'observation_count',observations.observation_count,
+                    'recorded_at_utc_seconds',floor(extract(epoch FROM a.recorded_at))::bigint) AS doc
+            FROM kb.authored_source_snapshots_v1 a
+            JOIN LATERAL (
+                SELECT max(r.observed_at_utc_seconds) AS latest_observed,
+                    count(DISTINCT r.observed_at_utc_seconds) AS observation_count
+                FROM pipeline.authored_source_receipts_v1 r
+                JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+                WHERE r.context_key=a.context_key AND r.source_key=a.source_key
+                    AND r.snapshot_key=a.snapshot_key AND b.tenant_id=v_tenant
+                    AND pipeline.site_architect_policy_context_matches_v1(
+                        b.context_key,r.context_key,v_tenant)
+            ) observations ON observations.observation_count>0
+            WHERE a.context_key=v_context AND a.summary#>>'{scope,tenant_id}'=v_tenant
+              AND (v_filter->>'origin' IS NULL OR a.summary->>'origin'=v_filter->>'origin')
+              AND (v_filter->>'observed_from_utc_seconds' IS NULL OR
+                  (a.summary->>'observed_at_utc_seconds')::numeric >= (v_filter->>'observed_from_utc_seconds')::numeric)
+              AND (v_filter->>'observed_to_utc_seconds' IS NULL OR
+                  (a.summary->>'observed_at_utc_seconds')::numeric <= (v_filter->>'observed_to_utc_seconds')::numeric)
+              AND (v_filter->>'query' IS NULL OR
+                  strpos(lower(a.material->>'text'),lower(v_filter->>'query'))>0 OR
+                  strpos(lower(a.summary->>'origin_reference'),lower(v_filter->>'query'))>0)
+            UNION ALL
+            SELECT p.final_url,format('pg-page:%s:%s',p.id,p.content_hash),
+                jsonb_build_object('kind','captured','source_key',p.final_url,
+                    'snapshot_ref',format('pg-page:%s:%s',p.id,p.content_hash),
+                    'requested_url',p.url,'redirect_chain',p.redirect_chain,
+                    'content_type',p.content_type,'content_hash',p.content_hash,
+                    'observed_at_utc_seconds',floor(extract(epoch FROM p.snapshot_at))::bigint,
+                    'recorded_at_utc_seconds',floor(extract(epoch FROM r.recorded_at))::bigint,
+                    'section_ids',to_jsonb(r.section_ids))
+            FROM raw.pages p
+            JOIN pipeline.raw_source_registration_receipts_v1 r ON r.page_id=p.id
+            JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+            WHERE p.tenant_id=v_tenant AND r.tenant_id=v_tenant
+              AND b.tenant_id=v_tenant AND b.context_key=v_context
+              AND (v_filter->>'origin' IS NULL OR v_filter->>'origin'='captured')
+              AND (v_filter->>'observed_from_utc_seconds' IS NULL OR
+                  floor(extract(epoch FROM p.snapshot_at)) >= (v_filter->>'observed_from_utc_seconds')::numeric)
+              AND (v_filter->>'observed_to_utc_seconds' IS NULL OR
+                  floor(extract(epoch FROM p.snapshot_at)) <= (v_filter->>'observed_to_utc_seconds')::numeric)
+              AND (v_filter->>'query' IS NULL OR
+                  strpos(lower(p.final_url),lower(v_filter->>'query'))>0 OR
+                  strpos(lower(p.url),lower(v_filter->>'query'))>0 OR
+                  EXISTS(SELECT 1 FROM raw.sections s WHERE s.page_id=p.id
+                      AND s.tenant_id=v_tenant AND s.id=ANY(r.section_ids)
+                      AND strpos(lower(s.content_md),lower(v_filter->>'query'))>0))
+              AND r.final_url=p.final_url AND p.final_url LIKE 'https://%'
+              AND p.source_observation->>'capture_dispatch_key'=r.capture_dispatch_key
+              AND p.source_observation->>'capture_sha256'=r.capture_sha256
+              AND p.source_observation->>'registration_dispatch_key'=r.dispatch_key
+        ) all_sources
+        WHERE (v_source IS NULL OR all_sources.source_key=v_source)
+          AND (v_snapshot IS NULL OR all_sources.snapshot_ref=v_snapshot)
+          AND (v_after_source IS NULL OR
+              (all_sources.source_key COLLATE "C",all_sources.snapshot_ref COLLATE "C")>
+              (v_after_source COLLATE "C",v_after_snapshot COLLATE "C"))
+        ORDER BY all_sources.source_key COLLATE "C",all_sources.snapshot_ref COLLATE "C"
+        LIMIT v_limit
+    ) q
+$$;
+REVOKE ALL ON FUNCTION pipeline.source_catalog_rows_v1(TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,INTEGER,JSONB) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION pipeline.source_observation_rows_v1(
+    v_context TEXT,v_tenant TEXT,v_source TEXT)
+RETURNS TABLE(snapshot_ref TEXT,observed_at BIGINT,recorded_at BIGINT)
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+            SELECT r.snapshot_key AS snapshot_ref,r.observed_at_utc_seconds AS observed_at,
+                floor(extract(epoch FROM min(r.recorded_at)))::bigint AS recorded_at
+            FROM pipeline.authored_source_receipts_v1 r
+            JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+            JOIN kb.authored_source_snapshots_v1 a ON a.context_key=r.context_key
+                AND a.source_key=r.source_key AND a.snapshot_key=r.snapshot_key
+            WHERE r.context_key=v_context AND b.tenant_id=v_tenant
+              AND pipeline.site_architect_policy_context_matches_v1(
+                  b.context_key,r.context_key,v_tenant)
+              AND a.summary#>>'{scope,tenant_id}'=v_tenant AND 'authored:'||r.source_key=v_source
+            GROUP BY r.snapshot_key,r.observed_at_utc_seconds
+            UNION ALL
+            SELECT format('pg-page:%s:%s',p.id,p.content_hash),
+                floor(extract(epoch FROM p.snapshot_at))::bigint,
+                floor(extract(epoch FROM r.recorded_at))::bigint
+            FROM raw.pages p
+            JOIN pipeline.raw_source_registration_receipts_v1 r ON r.page_id=p.id
+            JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+            WHERE p.tenant_id=v_tenant AND r.tenant_id=v_tenant
+              AND b.tenant_id=v_tenant AND b.context_key=v_context
+              AND r.final_url=p.final_url AND p.final_url=v_source AND p.final_url LIKE 'https://%'
+              AND p.source_observation->>'capture_dispatch_key'=r.capture_dispatch_key
+              AND p.source_observation->>'capture_sha256'=r.capture_sha256
+              AND p.source_observation->>'registration_dispatch_key'=r.dispatch_key
+
+$$;
+REVOKE ALL ON FUNCTION pipeline.source_observation_rows_v1(TEXT,TEXT,TEXT) FROM PUBLIC;
+
 COMMIT;
