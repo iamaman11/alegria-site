@@ -989,6 +989,27 @@
       "operations": [
         "design.site_spec.history@1"
       ]
+    },
+    {
+      "id": "MED-03",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.commit@1"
+      ]
+    },
+    {
+      "id": "MED-04",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.read@1"
+      ]
+    },
+    {
+      "id": "MED-05",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.list@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1067,6 +1088,9 @@
     "design.site_spec.commit@1": "app/rust/services/temporal_pg_effects/src/site_design_owner.rs",
     "design.site_spec.read@1": "app/rust/services/temporal_pg_effects/src/site_design_owner.rs",
     "design.site_spec.history@1": "app/rust/services/temporal_pg_effects/src/site_design_owner.rs",
+    "media.library.commit@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
+    "media.library.read@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
+    "media.library.list@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.asset.inspect@1": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.materialize@1": "app/rust/crates/editorial_core/src/media_asset.rs",
     "quality.technical.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",

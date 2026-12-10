@@ -156,6 +156,11 @@ pub enum MediaLibraryFailureV1 {
     InvalidMaterializationReference,
     ReceiptMismatch,
     UnsupportedVariant,
+    RevisionConflict,
+    PersistenceUnavailable,
+    OutcomeUnknown,
+    GovernancePending,
+    ResultTooLarge,
 }
 
 impl std::fmt::Display for MediaLibraryFailureV1 {
@@ -165,6 +170,33 @@ impl std::fmt::Display for MediaLibraryFailureV1 {
 }
 
 impl std::error::Error for MediaLibraryFailureV1 {}
+
+impl MediaLibraryFailureV1 {
+    pub fn retryable(self) -> bool {
+        matches!(self, Self::GovernancePending | Self::PersistenceUnavailable)
+    }
+
+    pub fn diagnostic_message(self) -> String {
+        let code = match self {
+            Self::ScopeDenied => "scope_denied",
+            Self::InvalidMetadata => "invalid_metadata",
+            Self::InvalidRights => "invalid_rights",
+            Self::InvalidMaterializationReference => "invalid_materialization_reference",
+            Self::ReceiptMismatch => "receipt_mismatch",
+            Self::UnsupportedVariant => "unsupported_variant",
+            Self::RevisionConflict => "revision_conflict",
+            Self::PersistenceUnavailable => "persistence_unavailable",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::GovernancePending => "governance_pending",
+            Self::ResultTooLarge => "result_too_large",
+        };
+        operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1 {
+            code: format!("media.library.{code}"),
+            item_index: None,
+        }
+        .temporal_message()
+    }
+}
 
 use MediaLibraryFailureV1 as Failure;
 
@@ -317,6 +349,195 @@ impl MediaAssetRevisionV1 {
             original,
             variants,
         })
+    }
+}
+
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaLibraryReceiptV1 {
+    pub asset: MediaAssetRevisionV1,
+    pub principal: String,
+    pub dispatch_key: String,
+    pub input_sha256: String,
+}
+
+impl MediaLibraryReceiptV1 {
+    pub fn validate(&self) -> Result<(), Failure> {
+        if !label(&self.principal, 256)
+            || !digest(&self.dispatch_key)
+            || !digest(&self.input_sha256)
+            || MediaAssetRevisionV1::resolve(
+                self.asset.draft.clone(),
+                self.asset.original.clone(),
+                self.asset.variants.clone(),
+            )? != self.asset
+        {
+            return Err(Failure::ReceiptMismatch);
+        }
+        Ok(())
+    }
+}
+
+fn revision_valid(value: u64) -> bool {
+    (1..=i64::MAX as u64).contains(&value)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaLibraryReadV1 {
+    pub site: MediaSiteV1,
+    pub asset_key: String,
+    pub revision: Option<u64>,
+}
+
+impl MediaLibraryReadV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.site.valid_for(tenant) {
+            return Err(Failure::ScopeDenied);
+        }
+        if !key(&self.asset_key) || self.revision.is_some_and(|value| !revision_valid(value)) {
+            return Err(Failure::InvalidMetadata);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaLibraryStateV1 {
+    pub site: MediaSiteV1,
+    pub asset_key: String,
+    pub latest_revision: Option<u64>,
+    pub selected: Option<MediaLibraryReceiptV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MediaLibrarySelectionV1 {
+    Current {
+        query: Option<String>,
+        after: Option<String>,
+    },
+    History {
+        asset_key: String,
+        before_revision: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaLibraryListV1 {
+    pub site: MediaSiteV1,
+    pub selection: MediaLibrarySelectionV1,
+    pub limit: u16,
+}
+
+impl MediaLibraryListV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.site.valid_for(tenant) {
+            return Err(Failure::ScopeDenied);
+        }
+        let valid = match &self.selection {
+            MediaLibrarySelectionV1::Current { query, after } => {
+                query.as_ref().is_none_or(|value| label(value, 128))
+                    && after.as_deref().is_none_or(key)
+            }
+            MediaLibrarySelectionV1::History {
+                asset_key,
+                before_revision,
+            } => {
+                key(asset_key)
+                    && before_revision.is_none_or(revision_valid)
+            }
+        };
+        if !valid || !(1..=50).contains(&self.limit) {
+            return Err(Failure::InvalidMetadata);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaLibrarySummaryV1 {
+    pub asset_key: String,
+    pub revision: u64,
+    pub title: String,
+    pub format: MediaFormatV1,
+    pub content_hash: String,
+    pub reason: String,
+    pub rights: MediaRightsV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MediaLibraryCursorV1 {
+    After { asset_key: String },
+    Before { revision: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaLibraryPageV1 {
+    pub site: MediaSiteV1,
+    pub entries: Vec<MediaLibrarySummaryV1>,
+    pub next: Option<MediaLibraryCursorV1>,
+}
+
+impl MediaLibraryPageV1 {
+    pub fn validate_for(&self, request: &MediaLibraryListV1) -> Result<(), Failure> {
+        if self.site != request.site || self.entries.len() > usize::from(request.limit) {
+            return Err(Failure::ReceiptMismatch);
+        }
+        for item in &self.entries {
+            if !key(&item.asset_key)
+                || !revision_valid(item.revision)
+                || !label(&item.title, 256)
+                || !label(&item.reason, 2048)
+                || !digest(&item.content_hash)
+                || !item.rights.valid()
+            {
+                return Err(Failure::ReceiptMismatch);
+            }
+        }
+        let last = match &request.selection {
+            MediaLibrarySelectionV1::Current { after, .. } => {
+                let mut previous = after.as_deref();
+                for item in &self.entries {
+                    if previous.is_some_and(|value| value >= item.asset_key.as_str()) {
+                        return Err(Failure::ReceiptMismatch);
+                    }
+                    previous = Some(&item.asset_key);
+                }
+                self.entries.last().map(|item| MediaLibraryCursorV1::After {
+                    asset_key: item.asset_key.clone(),
+                })
+            }
+            MediaLibrarySelectionV1::History {
+                asset_key,
+                before_revision,
+            } => {
+                let mut previous = *before_revision;
+                for item in &self.entries {
+                    if &item.asset_key != asset_key
+                        || previous.is_some_and(|value| value <= item.revision)
+                    {
+                        return Err(Failure::ReceiptMismatch);
+                    }
+                    previous = Some(item.revision);
+                }
+                self.entries.last().map(|item| MediaLibraryCursorV1::Before {
+                    revision: item.revision,
+                })
+            }
+        };
+        if self.next.is_some()
+            && (self.entries.len() != usize::from(request.limit) || self.next != last)
+        {
+            return Err(Failure::ReceiptMismatch);
+        }
+        Ok(())
     }
 }
 

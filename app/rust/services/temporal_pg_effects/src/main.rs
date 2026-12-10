@@ -49,6 +49,7 @@ mod cms_review_owner;
 mod function_role;
 mod knowledge_schema_owner;
 mod manual_editorial_owner;
+mod media_library_owner;
 mod monitoring_owner;
 mod operator;
 mod operator_business_run_v1;
