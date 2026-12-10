@@ -589,6 +589,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0001_site_state_business_identity.sql",include_str!("../../../../../db/migrations/20261210_0001_site_state_business_identity.sql")),
         ("20261210_0002_site_projects.sql",include_str!("../../../../../db/migrations/20261210_0002_site_projects.sql")),
         ("20261210_0003_site_topics_workspace_policy.sql",include_str!("../../../../../db/migrations/20261210_0003_site_topics_workspace_policy.sql")),
+        ("20261210_0004_workspace_knowledge_lineage.sql",include_str!("../../../../../db/migrations/20261210_0004_workspace_knowledge_lineage.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -726,7 +727,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -3092,6 +3093,52 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(sources[0].reference.snapshot_ref,material.snapshot_key());
                 assert_eq!(sources[0].observation_count,1);
                 assert_eq!(next_after,None);
+                // The recorded expert/author remains the authenticated
+                // workspace principal, not the site key or the SQL login.
+                use truth_domain::research_questions::{
+                    ResearchQuestionCommitV1, ResearchQuestionCommitResultV1,
+                    ResearchQuestionStateV1, ResearchQuestionQueryV1,
+                    ResearchQuestionViewV1, ResearchQuestionPageV1,
+                };
+                let question=ResearchQuestionCommitV1 {
+                    scope:scope.clone(),question_key:"city-reference".into(),
+                    expected_revision:0,revision:1,question:"Which reference identifies the city?".into(),
+                    state:ResearchQuestionStateV1::Open,reason:"Research the newly supplied guide".into(),
+                };
+                let question_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&question_id,
+                    json!({"operation":CommitResearchQuestion::contract().reference,"input":question.clone()})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&question_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let result:ResearchQuestionCommitResultV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                let ResearchQuestionCommitResultV1::Recorded {record}=result else {
+                    panic!("expected new workspace question");
+                };
+                assert_eq!(record.commit,question);
+                assert_eq!(record.recorded_by,"ci-native-principal");
+                let query_id=Uuid::new_v4().to_string();
+                let query=ResearchQuestionQueryV1 {
+                    scope:scope.clone(),question_key:Some(question.question_key.clone()),
+                    view:ResearchQuestionViewV1::History,after:None,limit:10,
+                };
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&query_id,
+                    json!({"operation":QueryResearchQuestions::contract().reference,"input":query})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&query_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let result:ResearchQuestionPageV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result.records,vec![record]);
+                assert_eq!(result.next_after,None);
+                eprintln!("CI_NATIVE_WORKSPACE_RESEARCH=PASS authenticated_principal exact_saved_revision");
                 let counts:(i64,i64,i64)=sqlx::query_as(
                     "SELECT (SELECT count(*) FROM pipeline.site_architect_execution_policies_v1 WHERE context_key IN ($1,$2)),
                             (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$3),
