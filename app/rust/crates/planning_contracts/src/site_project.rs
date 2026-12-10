@@ -202,3 +202,176 @@ impl Operation for ListSiteProjects {
         )
     }
 }
+
+// A topic is a subject of knowledge, independent of the site's page tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTopicV1 {
+    pub site_key: String,
+    pub topic_key: String,
+    pub revision: u64,
+    pub title: String,
+    pub purpose: String,
+}
+
+impl SiteTopicV1 {
+    fn valid(&self) -> bool {
+        TopicContextIdentity::new(&self.site_key, &self.topic_key).is_ok()
+            && (1..=i64::MAX as u64).contains(&self.revision)
+            && label(&self.title, 256)
+            && label(&self.purpose, 2048)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTopicCommitV1 {
+    pub tenant_id: String,
+    pub expected_revision: u64,
+    pub topic: SiteTopicV1,
+}
+
+impl SiteTopicCommitV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !tenant_key(&self.tenant_id, tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !self.topic.valid()
+            || self.expected_revision.checked_add(1) != Some(self.topic.revision)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTopicReceiptV1 {
+    pub topic: SiteTopicV1,
+    pub dispatch_key: String,
+    pub previous_revision: u64,
+}
+
+impl SiteTopicReceiptV1 {
+    pub fn validate_for(
+        &self,
+        request: &SiteTopicCommitV1,
+        dispatch: &str,
+    ) -> Result<(), Failure> {
+        if self.topic != request.topic
+            || self.previous_revision != request.expected_revision
+            || self.dispatch_key != dispatch
+            || dispatch.len() != 64
+            || !dispatch
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTopicListV1 {
+    pub tenant_id: String,
+    pub site_key: String,
+    pub topic_key: Option<String>,
+    pub after: Option<String>,
+    pub limit: u16,
+}
+
+impl SiteTopicListV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !tenant_key(&self.tenant_id, tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !site_key(&self.site_key)
+            || !(1..=50).contains(&self.limit)
+            || self.topic_key.as_deref().is_some_and(|key| !site_key(key))
+            || self.after.as_deref().is_some_and(|key| !site_key(key))
+            || (self.topic_key.is_some() && self.after.is_some())
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTopicPageV1 {
+    pub site_key: String,
+    pub topics: Vec<SiteTopicV1>,
+    pub next_after: Option<String>,
+}
+
+impl SiteTopicPageV1 {
+    pub fn validate_for(&self, request: &SiteTopicListV1) -> Result<(), Failure> {
+        if self.site_key != request.site_key {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut previous = request.after.as_deref();
+        for topic in &self.topics {
+            if !topic.valid()
+                || topic.site_key != request.site_key
+                || previous.is_some_and(|key| key >= topic.topic_key.as_str())
+                || request
+                    .topic_key
+                    .as_ref()
+                    .is_some_and(|key| key != &topic.topic_key)
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            previous = Some(&topic.topic_key);
+        }
+        if self.topics.len() > usize::from(request.limit)
+            || self.next_after.as_deref().is_some_and(|key| {
+                self.topics.len() != usize::from(request.limit)
+                    || Some(key) != previous
+                    || request.topic_key.is_some()
+            })
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct CommitSiteTopic;
+
+impl Operation for CommitSiteTopic {
+    type Input = SiteTopicCommitV1;
+    type Output = SiteTopicReceiptV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "site.topic.commit",
+            "postgres_store",
+            &[("input", "site.topic.commit_request")],
+            ("output", "site.topic.commit_receipt"),
+            Some("postgres.site.topic.commit"),
+        )
+    }
+}
+
+pub struct ListSiteTopics;
+
+impl Operation for ListSiteTopics {
+    type Input = SiteTopicListV1;
+    type Output = SiteTopicPageV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        contract(
+            "site.topic.list",
+            "postgres_store",
+            &[("input", "site.topic.list_request")],
+            ("output", "site.topic.list_result"),
+            Some("postgres.site.topic.list"),
+        )
+    }
+}
