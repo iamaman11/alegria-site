@@ -480,9 +480,10 @@ impl MediaLibraryPageV1 {
     }
 }
 
-
 /// Stable revision selector for reverse media lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaUsageKindV1 {
     Cms,
@@ -519,7 +520,9 @@ impl MediaUsageRequestV1 {
             return Err(Failure::ScopeDenied);
         }
         if !key(&self.asset_key)
-            || self.asset_revision.is_some_and(|value| !revision_valid(value))
+            || self
+                .asset_revision
+                .is_some_and(|value| !revision_valid(value))
             || self.after.as_ref().is_some_and(|cursor| !cursor.valid())
             || !(1..=50).contains(&self.limit)
         {
@@ -618,8 +621,7 @@ impl MediaUsagePageV1 {
             previous = Some(&entry.identity);
         }
         if self.next.is_some()
-            && (self.entries.len() != usize::from(request.limit)
-                || self.next.as_ref() != previous)
+            && (self.entries.len() != usize::from(request.limit) || self.next.as_ref() != previous)
         {
             return Err(Failure::ReceiptMismatch);
         }
@@ -671,12 +673,9 @@ mod tests {
             original: reference,
             variants: BTreeMap::new(),
         };
-        assert!(MediaAssetRevisionV1::resolve(
-            draft.clone(),
-            original.clone(),
-            BTreeMap::new()
-        )
-        .is_ok());
+        assert!(
+            MediaAssetRevisionV1::resolve(draft.clone(), original.clone(), BTreeMap::new()).is_ok()
+        );
         draft.site.site_key = "foreign".into();
         assert_eq!(
             MediaAssetRevisionV1::resolve(draft, original, BTreeMap::new()),
