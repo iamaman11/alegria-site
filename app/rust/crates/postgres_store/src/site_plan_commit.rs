@@ -165,9 +165,8 @@ pub async fn commit_site_plan(
     })
 }
 
-/// Exact admitted External input and the original sealed parent Start bytes.
-/// The SQL capability binds both to existing tenant/business governance;
-/// the future native Activity must obtain them from actual server History.
+/// Exact admitted External or History-attested Produced input and sealed Start.
+/// The SQL capability binds both to installed policy and the exact subject.
 pub async fn commit_site_plan_typed(
     pool: &PgPool,
     run_id: Uuid,
@@ -198,10 +197,8 @@ pub async fn commit_site_plan_typed(
         Option<i32>,
         Option<i32>,
         Option<Vec<String>>,
-        String,
-        String,
     );
-    let (receipt_id, changes_sha256, pages, links, retired, diagnostics, source_hash, command_hash): StagedReceipt =
+    let (receipt_id, changes_sha256, pages, links, retired, diagnostics): StagedReceipt =
         sqlx::query_as("SELECT * FROM pipeline.prepare_site_plan_commit_v1($1,$2,$3,$4,$5,$6,$7)")
             .bind(run_id)
             .bind(instance)
@@ -213,13 +210,6 @@ pub async fn commit_site_plan_typed(
             .fetch_one(&mut *tx)
             .await
             .map_err(SitePlanCommitError::from_sqlx)?;
-    // The independently approved protocol hashes use BLAKE3. Verify both
-    // inside this transaction, before either canonical writes or replay.
-    if source_hash != operation_protocol::owner_content_hash(changes_bytes)
-        || command_hash != operation_protocol::owner_content_hash(b"{}")
-    {
-        return Err(Failure::ScopeDenied.into());
-    }
     if let (Some(pages), Some(links), Some(retired), Some(diagnostics)) =
         (pages, links, retired, diagnostics)
     {

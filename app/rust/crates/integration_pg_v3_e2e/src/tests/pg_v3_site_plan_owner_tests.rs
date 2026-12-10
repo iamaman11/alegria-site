@@ -1,4 +1,4 @@
-// Actual native one-node Start, independent SQL authorities and exact server
+// Actual native installed-policy Start, independent SQL authorities and exact server
 // History. No legacy SEO runtime, no provider calls, and no fabricated result.
 #[tokio::test]
 #[serial]
@@ -601,13 +601,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0006_workspace_raw_source_lineage.sql",include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql")),
         ("20261210_0007_site_plan_snapshot_projection.sql",include_str!("../../../../../db/migrations/20261210_0007_site_plan_snapshot_projection.sql")),
         ("20261210_0008_site_plan_read.sql",include_str!("../../../../../db/migrations/20261210_0008_site_plan_read.sql")),
+        ("20261210_0009_site_plan_installed_policy.sql",include_str!("../../../../../db/migrations/20261210_0009_site_plan_installed_policy.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
+        "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
              pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {web_owner};
@@ -748,12 +750,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -971,7 +973,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     eprintln!("CI_SITE_PLAN_PHASE_BEGIN=site_plan_commit");
     Box::pin(async {
     for case in 0..5 {
-        // 0/1/2: visa success, stale, ungranted.
+        // 0/1/2: visa success, stale, missing installed Start.
         // 3: topic success. 4: same topic bytes under the wrong visa context.
         let (context, signature, changes_bytes) = if case >= 3 {
             (if case == 3 { topic.context_key() } else { context },
@@ -1014,46 +1016,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             plan,
         };
         let parent = operation_dag_parent_workflow_id_v2(&run_id.to_string());
-        sqlx::query(
-            "INSERT INTO pipeline.operation_dag_business_runs_v1
-             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-             VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')"
-        ).bind(run_id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent)
-            .execute(&business_pg).await.unwrap();
-        // Exact user-approved change set. The third case has real
-        // governance but no grant, and must never mutate the canonical plan.
-        let request_id=Uuid::new_v4();
-        let event_id=Uuid::new_v4();
-        let nonce=Uuid::new_v4();
+        let start_bytes=serde_json::to_vec(&run).unwrap();
         if case!=2 {
-            let expected=serde_json::to_string(&operation_protocol::SiteArchitectExpectedStartV1 {
-                schema_revision: operation_protocol::SITE_ARCHITECT_START_PREFLIGHT_SCHEMA_REVISION_V1,
-                plan_hash: run.plan.hash.clone(),
-                command_hashes: BTreeMap::from([("commit".into(),operation_protocol::owner_content_hash(b"{}"))]),
-                source_payload_hashes: BTreeMap::from([("source".into(),operation_protocol::owner_content_hash(&changes_bytes))]),
-            }).unwrap();
-            for (query,pool) in [
-                ("INSERT INTO pipeline.operation_dag_one_step_request_approvals_v1
-                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
-                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
-                  VALUES ($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '5 minutes')",&approval_pg),
-                ("INSERT INTO pipeline.operation_dag_one_step_request_grants_v1
-                  (authorization_event_id,request_id,run_id,tenant_id,principal_id,policy_id,
-                   context_key,operation_id,operation_revision,parent_workflow_id,plan_hash,expected_start,limits,expires_at)
-                  VALUES ($1,$2,$3,$4,'ci-planning-principal','ci-plan-v1',$5,$6,1,$7,$8,$9::jsonb,$10::jsonb,clock_timestamp()+interval '4 minutes')",&issuer_pg),
-            ] {
-                sqlx::query(query).bind(event_id).bind(request_id).bind(run_id).bind(tenant)
-                    .bind(context).bind(contract.reference.id.as_str()).bind(&parent)
-                    .bind(run.plan.hash.as_str()).bind(&expected).bind(&limits)
-                    .execute(pool).await.unwrap();
-            }
             assert!(sqlx::query_scalar::<_,bool>(
-                "SELECT pipeline.reserve_operation_dag_one_step_request_v1($1,$2,$3,'ci-planning-principal','ci-plan-v1',$4,$5,$6)")
-                .bind(request_id).bind(run_id).bind(tenant).bind(context)
-                .bind(run.plan.hash.as_str()).bind(nonce).fetch_one(&start_pg).await.unwrap());
-            assert!(sqlx::query_scalar::<_,bool>(
-                "SELECT pipeline.mark_operation_dag_one_step_start_unknown_v1($1,$2)")
-                .bind(request_id).bind(nonce).fetch_one(&start_pg).await.unwrap());
+                "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,'ci-native-principal',$3)")
+                .bind(run_id).bind(context).bind(&start_bytes)
+                .fetch_one(&policy_start_pg).await.unwrap());
         }
         let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
@@ -1070,21 +1038,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(payloads.len(),1);
         let bytes=&payloads[0].data;
         assert_eq!(*bytes,serde_json::to_vec(&run).unwrap());
-        let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(bytes).fetch_one(&pg.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-            (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
-             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-            .bind(&parent_run).bind(run_id).bind(tenant).bind(context).bind(&parent)
-            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
-            .bind(run.plan.hash.as_str()).bind(&sha).execute(&governance_pg).await.unwrap();
-        if case!=2 {
-            assert!(sqlx::query_scalar::<_,bool>(
-                "SELECT pipeline.confirm_operation_dag_one_step_start_v1($1,$2,$3,$4)")
-                .bind(request_id).bind(nonce).bind(&parent_run).bind(&sha)
-                .fetch_one(&start_pg).await.unwrap());
-        }
         eprintln!("CI_SITE_PLAN_CASE={case} run={run_id}");
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.unwrap_or_else(|_| {
@@ -1132,7 +1085,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert_eq!(before,after);
             gate_a_pg_child_readback(&client, &contract.reference, &receipt).await;
         } else {
-            assert!(result.is_err(),"stale or ungranted change set must fail");
+            assert!(result.is_err(),"stale or unadmitted change set must fail");
             if case==1 {
                 assert!(std::str::from_utf8(&history).unwrap().contains("StaleSnapshot"));
             }
@@ -3166,6 +3119,92 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert!(timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
                 eprintln!("CI_NATIVE_EMPTY_SITE_PLAN=PASS owned_empty no_provision foreign_topic_denied exact_history");
+
+                // Author a first real plan using the observed empty snapshot.
+                // No DBA scope provisioning or request-specific grant.
+                let first_signature=empty_scope.signature().unwrap();
+                let mut first_tree=empty.tree.clone();
+                first_tree.page_nodes=[
+                    ("ci-travel-cities","cities","/en/ci-native-travel/cities/","","hub_page",1,"topic_silo"),
+                    ("ci-travel-paris","paris","/en/ci-native-travel/cities/paris/","ci-travel-cities","detail_page",2,"topic_leaf"),
+                ].into_iter().map(|(key,slug,path,parent,kind,depth,family)| PlannedPageV1 {
+                    page_node_key:key.into(),scope_signature:first_signature.clone(),
+                    keyword_cluster_key:String::new(),blueprint_key:String::new(),
+                    page_type_key:kind.into(),dominant_intent:"informational".into(),
+                    canonical_slug:slug.into(),canonical_url_path:path.into(),
+                    lifecycle_state:"planned".into(),parent_page_node_key:parent.into(),
+                    hierarchy_depth:depth,menu_group:"topic:cities".into(),
+                    breadcrumb_policy:"path_segments".into(),canonical_url_family:family.into(),
+                }).collect();
+                let first_changes=ReconcileSite::evaluate(&SiteReconcileInputV1 {
+                    tree:first_tree,links:LinkPlanOutputV1 {links:Vec::new()},current:empty,
+                }).unwrap();
+                // Failure after initial scope creation must roll back
+                // the scope, canonical rows, navigation and staged receipt.
+                sqlx::raw_sql("ALTER TABLE system.sync_outbox ADD CONSTRAINT ci_first_plan_fault
+                    CHECK(aggregate_type<>'link_recommendation') NOT VALID")
+                    .execute(&pg.pool).await.unwrap();
+                let fault_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&fault_id,
+                    json!({"operation":CommitSitePlan::contract().reference,"input":&first_changes})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&fault_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let residue:(i64,i64,i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM site.site_scopes WHERE scope_signature=$1),
+                        (SELECT count(*) FROM site.page_nodes WHERE scope_signature=$1),
+                        (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE run_id=$2),
+                        (SELECT count(*) FROM system.sync_outbox WHERE run_id=$3)")
+                    .bind(&first_signature).bind(Uuid::parse_str(&fault_id).unwrap()).bind(&fault_id)
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(residue,(0,0,0,0));
+                sqlx::raw_sql("ALTER TABLE system.sync_outbox DROP CONSTRAINT ci_first_plan_fault")
+                    .execute(&pg.pool).await.unwrap();
+                eprintln!("CI_NATIVE_FIRST_SITE_PLAN_ATOMIC=PASS no_scope_page_receipt_outbox_after_failure");
+                let first_id=Uuid::new_v4().to_string();
+                let first_commit=json!({"operation":CommitSitePlan::contract().reference,"input":first_changes});
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&first_id,first_commit).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&first_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let saved:SitePlanReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!((saved.page_count,saved.link_count),(2,2));
+                assert_eq!(saved.scope_signature,first_signature);
+                let actual:(String,String,i32,i64,i64)=sqlx::query_as(
+                    "SELECT s.context_key,r.context_key,s.page_count,
+                     (SELECT count(*) FROM site.navigation_items i WHERE i.scope_signature=s.scope_signature),
+                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 g WHERE g.run_id=r.run_id)
+                     FROM site.site_scopes s JOIN pipeline.site_plan_commit_receipts_v1 r USING(scope_signature)
+                     WHERE r.run_id=$1")
+                    .bind(Uuid::parse_str(&first_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(actual,("topic|ci-native-travel|cities".into(),"topic|ci-native-travel|cities".into(),2,2,0));
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&first_id,json!({})).await;
+                assert_eq!(observed["status"],"observed");
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                let read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
+                    json!({"operation":ReadSitePlan::contract().reference,
+                        "input":SitePlanReadV1 {tenant_id:tenant.into(),scope:empty_scope.clone()}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&read_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let actual:SiteSnapshotV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(actual.tree.page_nodes.len(),2);
+                assert!(actual.tree.page_nodes.iter().any(|page|
+                    page.page_node_key=="ci-travel-paris" && page.parent_page_node_key=="ci-travel-cities"));
+                assert_eq!(actual.links.links.len(),2);
+                eprintln!("CI_NATIVE_FIRST_SITE_PLAN=PASS workspace scope pages navigation links exact_receipt no_grant independent_read");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();

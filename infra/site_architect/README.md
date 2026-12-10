@@ -1144,3 +1144,29 @@ built and source-authenticated graph binary against disposable Neo4j,
 without linking a graph driver into the PG harness. The fixture exercises
 saved projection/read/impact and a four-operation composition with actual
 History replay. This is CI acceptance, not proof of installed readiness.
+
+### Site plan commit under installed policy (stage 5 cutover)
+
+`planning.site_plan.commit@1` uses its existing typed `changes` port, the
+existing restricted planning writer and the same atomic canonical transaction.
+The compiled owner declares LocalPolicyV1. The input may be External or a
+Produced result with the independently attested Temporal History proof; the
+existing technical History login records proof for the actual port. No
+one-step plan grant, manual topic scope provisioning or second writer.
+
+Apply `20261210_0009_site_plan_installed_policy.sql` before starting the new
+worker. The old prepare function is replaced (its six result columns are the
+receipt fields; legacy grant hashes are removed). Re-establish EXECUTE on
+`pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text)`
+for the existing restricted planning writer only; retain its existing finish
+and snapshot capabilities and restricted table grants. The installed policy
+must allow `postgres.site_plan.commit`. The technical History role needs its
+existing Produced-input recording function, not planning table grants. Stop
+old in-flight plan commits before applying the cutover. Historical receipts
+remain unchanged and do not provide authorization for a new effect.
+
+The first nonempty plan for an owned registered topic and declared locale
+creates the exact scope inside the page/link/navigation transaction. Read
+never provisions. Failure or stale snapshot leaves no partial initial scope.
+Independent readback returns the same projection. New CI acceptance must prove
+this behavior, including the actual signed native MCP first-write scenario.
