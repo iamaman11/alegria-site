@@ -181,7 +181,7 @@ impl PublishingOwnerAdapter {
         if checked.operation.id.as_str() == "media.asset.materialize" {
             if let PublishingOwnerDecision::Confirmed(result) = &decision {
                 use seo_steps::publishing_operations::media_asset::{
-                    MediaManifestV1, MediaMaterializeRequestV1,
+                    MediaManifestV1, SiteMediaSourceV2,
                 };
                 let output = result
                     .outputs
@@ -189,13 +189,15 @@ impl PublishingOwnerAdapter {
                     .ok_or(F::ContentMismatch)?;
                 let manifest: MediaManifestV1 =
                     serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
-                let request: MediaMaterializeRequestV1 = serde_json::from_slice(
+                let request: SiteMediaSourceV2 = serde_json::from_slice(
                     sources
                         .get(&PortId::from("input"))
                         .ok_or(F::ContentMismatch)?,
                 )
                 .map_err(|_| F::ContentMismatch)?;
-                if manifest.inspection.content_hash != request.source.content_hash
+                if request.site.context() != readback_context
+                    || !request.site.valid_for(&checked.scope.tenant_id)
+                    || manifest.inspection.content_hash != request.source.content_hash
                     || manifest.inspection.byte_length != request.source.byte_length
                 {
                     return Err(F::ContentMismatch.into());

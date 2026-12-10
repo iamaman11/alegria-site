@@ -419,6 +419,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
         include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
+        include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
+        include_str!("../../../../../db/migrations/20261206_0007_browser_live_egress_authority.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -777,6 +779,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0015_media_library.sql",include_str!("../../../../../db/migrations/20261210_0015_media_library.sql")),
         ("20261210_0016_media_revision_bindings.sql",include_str!("../../../../../db/migrations/20261210_0016_media_revision_bindings.sql")),
         ("20261210_0017_media_usage.sql",include_str!("../../../../../db/migrations/20261210_0017_media_usage.sql")),
+        ("20261211_0001_site_media_installed_policy.sql",include_str!("../../../../../db/migrations/20261211_0001_site_media_installed_policy.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));

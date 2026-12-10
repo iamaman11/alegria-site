@@ -1215,6 +1215,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2",
  "url",
  "web_fetch_contracts",
 ]

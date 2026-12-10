@@ -76,14 +76,44 @@ impl MediaSourceV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MediaInspectRequestV1 {
+pub struct MediaSiteV1 {
+    pub tenant_id: String,
+    pub site_key: String,
+}
+
+impl MediaSiteV1 {
+    pub fn valid_for(&self, tenant: &str) -> bool {
+        self.tenant_id == tenant
+            && (1..=128).contains(&tenant.len())
+            && tenant.trim() == tenant
+            && !tenant.chars().any(char::is_control)
+            && (1..=64).contains(&self.site_key.len())
+            && self.site_key.as_bytes()[0].is_ascii_alphanumeric()
+            && self.site_key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
+    }
+
+    pub fn context(&self) -> String {
+        format!("site|{}", self.site_key)
+    }
+}
+
+/// Both physical operations use the same explicit site-scoped source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteMediaSourceV2 {
+    pub site: MediaSiteV1,
     pub source: MediaSourceV1,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MediaMaterializeRequestV1 {
-    pub source: MediaSourceV1,
+impl SiteMediaSourceV2 {
+    pub fn validate(&self) -> Result<(), Failure> {
+        if !self.site.valid_for(&self.site.tenant_id) {
+            return Err(Failure::InvalidInput);
+        }
+        self.source.validate()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

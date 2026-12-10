@@ -1217,7 +1217,7 @@ pub fn publishing_effect_owner_schemas(
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
     use crate::cms_review_contracts::CmsApprovedRevisionV1;
     use crate::media_asset::{
-        InspectMediaAsset, MaterializeMediaAsset, MediaInspectRequestV1, MediaMaterializeRequestV1,
+        InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2,
     };
     use crate::publishing_contracts::*;
     fn schema<O: Operation>(
@@ -1291,11 +1291,11 @@ pub fn publishing_effect_owner_schemas(
         ]))?,
         schema::<InspectMediaAsset>(BTreeMap::from([port::<
             InspectMediaAsset,
-            MediaInspectRequestV1,
+            SiteMediaSourceV2,
         >("input")?]))?,
         schema::<MaterializeMediaAsset>(BTreeMap::from([port::<
             MaterializeMediaAsset,
-            MediaMaterializeRequestV1,
+            SiteMediaSourceV2,
         >("input")?]))?,
         schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
             ObserveBrowserQuality,
@@ -1318,8 +1318,8 @@ pub enum PreparedPublishingEffectV1 {
     Deliver(Box<crate::publishing_contracts::ReleaseDeliverInputV1>),
     Verify(Box<crate::publishing_contracts::ReleaseVerifyInputV1>),
     Rollback(Box<crate::publishing_contracts::ReleaseRollbackInputV1>),
-    InspectMedia(Box<crate::media_asset::MediaInspectRequestV1>),
-    MaterializeMedia(Box<crate::media_asset::MediaMaterializeRequestV1>),
+    InspectMedia(Box<crate::media_asset::SiteMediaSourceV2>),
+    MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     ObserveBrowser(Box<crate::browser_quality::BrowserObserveRequestV1>),
 }
 
@@ -1329,7 +1329,7 @@ pub fn prepare_publishing_effect(
 ) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
     use crate::media_asset::{
-        InspectMediaAsset, MaterializeMediaAsset, MediaInspectRequestV1, MediaMaterializeRequestV1,
+        InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2,
     };
     use crate::publishing_contracts::*;
     use PreparedPublishingEffectV1 as Prepared;
@@ -1356,13 +1356,13 @@ pub fn prepare_publishing_effect(
         return Ok(Prepared::ObserveBrowser(Box::new(input)));
     }
     if operation == &InspectMediaAsset::contract().reference && inputs.len() == 1 {
-        let input: MediaInspectRequestV1 = decode(inputs, "input")?;
-        input.source.validate()?;
+        let input: SiteMediaSourceV2 = decode(inputs, "input")?;
+        input.validate()?;
         return Ok(Prepared::InspectMedia(Box::new(input)));
     }
     if operation == &MaterializeMediaAsset::contract().reference && inputs.len() == 1 {
-        let input: MediaMaterializeRequestV1 = decode(inputs, "input")?;
-        input.source.validate()?;
+        let input: SiteMediaSourceV2 = decode(inputs, "input")?;
+        input.validate()?;
         return Ok(Prepared::MaterializeMedia(Box::new(input)));
     }
     if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
@@ -1516,8 +1516,24 @@ pub struct PublishingStartAuthorityV1 {
     pub operation_id: String,
     pub source_payload_hashes: BTreeMap<String, String>,
     pub command_hash: String,
+    /// The installed site-media policy independently compares exact Start
+    /// bytes and uses PostgreSQL SHA-256, not the legacy grant's BLAKE3.
+    #[serde(default)]
+    pub site_media: bool,
     #[serde(default)]
     pub browser_egress: Option<crate::browser_quality::BrowserEgressAuthorityV1>,
+}
+
+fn site_media_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(64);
+    for &byte in Sha256::digest(bytes).iter() {
+        result.push(char::from(HEX[usize::from(byte >> 4)]));
+        result.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    result
 }
 
 impl PublishingStartAuthorityV1 {
@@ -1527,13 +1543,33 @@ impl PublishingStartAuthorityV1 {
     ) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
         use crate::publishing_contracts::PublishingFailureV1 as F;
         let checked = &invocation.checked_dispatch;
+        let prepared = prepare_publishing_effect_invocation(invocation)?;
+        let media_site = match &prepared {
+            PreparedPublishingEffectV1::InspectMedia(input)
+            | PreparedPublishingEffectV1::MaterializeMedia(input) => Some(&input.site),
+            _ => None,
+        };
+        if self.site_media != media_site.is_some()
+            || media_site.is_some_and(|site| {
+                !site.valid_for(&checked.scope.tenant_id) || site.context() != self.context_key
+            })
+        {
+            return Err(F::AuthorityMissing);
+        }
+        let hash = |bytes: &[u8]| {
+            if self.site_media {
+                site_media_sha256(bytes)
+            } else {
+                operation_protocol::owner_content_hash(bytes)
+            }
+        };
         let actual: BTreeMap<_, _> = invocation
             .bound_inputs
             .values()
             .map(|bound| {
                 (
                     bound.artifact_id.as_str().to_owned(),
-                    operation_protocol::owner_content_hash(&bound.artifact.payload),
+                    hash(&bound.artifact.payload),
                 )
             })
             .collect();
@@ -1545,12 +1581,10 @@ impl PublishingStartAuthorityV1 {
             || (self.browser_egress.is_some() && self.operation_id != "quality.browser.observe")
             || actual.len() != invocation.bound_inputs.len()
             || self.source_payload_hashes != actual
-            || self.command_hash
-                != operation_protocol::owner_content_hash(&invocation.command_bytes)
+            || self.command_hash != hash(&invocation.command_bytes)
         {
             return Err(F::AuthorityMissing);
         }
-        prepare_publishing_effect_invocation(invocation)?;
         Ok(())
     }
 }

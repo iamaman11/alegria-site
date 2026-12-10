@@ -2,6 +2,7 @@
 //! Only observed publication-owner results may supply a materialized object.
 use std::collections::BTreeMap;
 
+pub use media_asset_contracts::MediaSiteV1;
 use media_asset_contracts::{MediaFormatV1, MediaManifestV1};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,23 +36,6 @@ fn run_id(value: &str) -> bool {
             }
         })
         && value != "00000000-0000-0000-0000-000000000000"
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MediaSiteV1 {
-    pub tenant_id: String,
-    pub site_key: String,
-}
-
-impl MediaSiteV1 {
-    pub fn valid_for(&self, tenant: &str) -> bool {
-        self.tenant_id == tenant && label(tenant, 128) && key(&self.site_key)
-    }
-
-    pub fn context(&self) -> String {
-        format!("site|{}", self.site_key)
-    }
 }
 
 /// Authored rights statement. An owner's assertion is not external legal
