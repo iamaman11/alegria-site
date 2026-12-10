@@ -9,6 +9,7 @@ use url::Url;
 
 pub const MAX_CONTENT_TEXT_BYTES: usize = 128 * 1024;
 pub const MAX_CONTENT_BLOCKS: usize = 128;
+pub const MAX_CONTENT_EVIDENCE: usize = 16;
 const MAX_COLLECTION: usize = 128;
 const MAX_CONTENT_ITEMS: usize = 8192;
 
@@ -304,7 +305,7 @@ impl ContentEvidenceV1 {
             } => {
                 budget.text(context_key, 512, false)?;
                 budget.key(claim_key)?;
-                if *revision == 0 || !digest(receipt_hash) {
+                if *revision == 0 || *revision > i64::MAX as u64 || !digest(receipt_hash) {
                     return Err(Code::InvalidReference);
                 }
                 budget.text(receipt_hash, 64, false)?;
@@ -317,9 +318,12 @@ impl ContentEvidenceV1 {
                 section_content_hash,
             } => {
                 budget.text(context_key, 512, false)?;
-                budget.key(source_key)?;
-                budget.key(snapshot_ref)?;
-                budget.key(section_id)?;
+                for (value, limit) in [(source_key, 4096), (snapshot_ref, 512), (section_id, 512)] {
+                    if value.trim() != value || value.chars().any(char::is_control) {
+                        return Err(Code::InvalidReference);
+                    }
+                    budget.text(value, limit, false)?;
+                }
                 if !digest(section_content_hash) {
                     return Err(Code::InvalidReference);
                 }
@@ -430,6 +434,19 @@ impl ContentBlockBodyV1 {
 }
 
 impl PageContentV1 {
+    /// Unique exact references, including standalone quote sources.
+    pub fn evidence_references(&self) -> BTreeSet<&ContentEvidenceV1> {
+        self.blocks
+            .iter()
+            .flat_map(|block| {
+                block.evidence.iter().chain(match &block.body {
+                    ContentBlockBodyV1::Quote { source, .. } => Some(source),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
     /// No required editorial roles, topic-specific templates, claims, provider
     /// calls or mandatory block sequence. Publication quality is separate.
     pub fn validate_structure(&self) -> Result<(), ContentValidationIssueV1> {
@@ -444,7 +461,9 @@ impl PageContentV1 {
         budget
             .optional_text(&self.meta_description, 4096)
             .map_err(document_issue)?;
-        if self.blocks.len() > MAX_CONTENT_BLOCKS {
+        if self.blocks.len() > MAX_CONTENT_BLOCKS
+            || self.evidence_references().len() > MAX_CONTENT_EVIDENCE
+        {
             return Err(document_issue(Code::CollectionLimit));
         }
         let mut keys = BTreeSet::new();

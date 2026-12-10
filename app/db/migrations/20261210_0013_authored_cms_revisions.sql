@@ -91,8 +91,67 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
 $$;
 REVOKE ALL ON FUNCTION pipeline.authored_cms_page_scope_v1(text,text,text) FROM PUBLIC;
 
--- Typed-owner persistence boundary. Unsupported reference categories fail
--- closed until exact scoped resolution is implemented in this stage.
+-- Material is transient in the owner transaction, never another CMS registry.
+CREATE FUNCTION pipeline.resolve_cms_content_evidence_v1(
+    v_body JSONB,v_site TEXT,v_tenant TEXT)
+RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE v_ref JSONB;v_context TEXT;v_scope JSONB;v_material JSONB;
+    v_result JSONB:='[]'::jsonb;v_count INTEGER:=0;
+BEGIN
+    FOR v_ref IN
+        SELECT DISTINCT ref FROM (
+            SELECT e.ref FROM jsonb_array_elements(v_body->'blocks') b
+                CROSS JOIN LATERAL jsonb_array_elements(coalesce(b->'evidence','[]'::jsonb)) e(ref)
+            UNION ALL
+            SELECT b#>'{body,source}' FROM jsonb_array_elements(v_body->'blocks') b
+                WHERE b#>>'{body,kind}'='quote'
+        ) refs
+    LOOP
+        v_count:=v_count+1;
+        IF v_count>16 THEN RAISE EXCEPTION 'CMS evidence limit exceeded' USING ERRCODE='AV004'; END IF;
+        v_context:=v_ref->>'context_key';
+        SELECT jsonb_build_object('tenant_id',v_tenant,'site_key',split_part(t.site_context,'|',2),
+            'topic_key',split_part(t.topic_context,'|',3)) INTO v_scope
+        FROM site.site_topic_revisions_v1 t
+        JOIN pipeline.tenant_context_ownership o ON o.context_key=t.topic_context AND o.tenant_id=v_tenant
+        WHERE t.site_context=v_site AND t.topic_context=v_context
+        ORDER BY t.revision DESC LIMIT 1;
+        IF v_scope IS NULL THEN RAISE EXCEPTION 'CMS evidence outside registered site' USING ERRCODE='AV001'; END IF;
+        IF v_ref->>'kind'='knowledge' THEN
+            IF coalesce(v_ref->>'revision','') !~ '^[1-9][0-9]{0,18}$'
+               OR (v_ref->>'revision')::numeric>9223372036854775807
+            THEN RAISE EXCEPTION 'CMS knowledge revision invalid' USING ERRCODE='AV001'; END IF;
+            v_material:=pipeline.resolve_verified_knowledge_read_v1(v_context,v_tenant,
+                v_ref->>'claim_key','exact',(v_ref->>'revision')::bigint);
+        ELSIF v_ref->>'kind'='source' THEN
+            -- Author-supplied snapshots also require their original admitted
+            -- import receipt, not just a row with a matching key.
+            IF v_ref->>'source_key' LIKE 'authored:%' AND NOT EXISTS(
+                SELECT 1 FROM pipeline.authored_source_receipts_v1 r
+                JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=r.run_id
+                WHERE r.context_key=v_context AND b.tenant_id=v_tenant
+                  AND r.source_key=substring(v_ref->>'source_key' FROM 10)
+                  AND r.snapshot_key=v_ref->>'snapshot_ref'
+                  AND pipeline.site_architect_policy_context_matches_v1(b.context_key,r.context_key,v_tenant))
+            THEN RAISE EXCEPTION 'CMS source import lineage unavailable' USING ERRCODE='AV001'; END IF;
+            v_material:=pipeline.resolve_knowledge_source_section_v1(v_context,v_tenant,v_scope,
+                jsonb_build_object('source_key',v_ref->>'source_key',
+                    'snapshot_ref',v_ref->>'snapshot_ref','section_id',v_ref->>'section_id'));
+        ELSE RAISE EXCEPTION 'CMS evidence kind denied' USING ERRCODE='AV001';
+        END IF;
+        IF v_material IS NULL THEN RAISE EXCEPTION 'CMS evidence unavailable' USING ERRCODE='AV001'; END IF;
+        v_result:=v_result||jsonb_build_array(jsonb_build_object(
+            'reference',v_ref,'scope',v_scope,'material',jsonb_build_object(v_ref->>'kind',v_material)));
+        IF octet_length(v_result::text)>8388608 THEN
+            RAISE EXCEPTION 'CMS evidence material budget exceeded' USING ERRCODE='AV004';
+        END IF;
+    END LOOP;
+    RETURN v_result;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.resolve_cms_content_evidence_v1(jsonb,text,text) FROM PUBLIC;
+
+-- Typed owner validates the exact reconstructed evidence before committing its transaction.
 CREATE FUNCTION pipeline.commit_cms_content_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
@@ -101,7 +160,7 @@ DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_body JSONB;v_base TEXT;v_reason TEXT;
     v_scope RECORD;v_node site.page_nodes%ROWTYPE;v_cms site.cms_pages%ROWTYPE;
     v_old site.cms_page_revisions%ROWTYPE;v_latest site.cms_page_revisions%ROWTYPE;
-    v_number BIGINT;v_id TEXT;v_hash TEXT;v_actor TEXT;
+    v_number BIGINT;v_id TEXT;v_hash TEXT;v_actor TEXT;v_evidence JSONB;
 BEGIN
     IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 393216
     THEN RAISE EXCEPTION 'CMS content input denied' USING ERRCODE='AV001'; END IF;
@@ -140,10 +199,11 @@ BEGIN
         IF v_old.page_node_key<>v_key OR v_old.authored_input_sha256<>v_hash
            OR v_old.authored_dispatch_key<>p_dispatch OR v_old.authored_principal<>v_actor
         THEN RAISE EXCEPTION 'CMS content receipt conflict' USING ERRCODE='AV003'; END IF;
-        RETURN jsonb_build_object('page',v_page,'revision_id',v_old.revision_id,
+        RETURN jsonb_build_object('receipt',jsonb_build_object('page',v_page,'revision_id',v_old.revision_id,
             'number',v_old.authored_number,'base_revision_id',v_old.authored_base_revision_id,
             'principal',v_old.authored_principal,'reason',v_old.revision_reason,
-            'content',v_old.body_payload,'dispatch_key',p_dispatch,'input_sha256',v_hash);
+            'content',v_old.body_payload,'dispatch_key',p_dispatch,'input_sha256',v_hash),
+            'evidence',pipeline.resolve_cms_content_evidence_v1(v_old.body_payload,v_site,v_tenant));
     END IF;
     SELECT * INTO v_cms FROM site.cms_pages WHERE page_node_key=v_key FOR UPDATE;
     IF FOUND AND (v_cms.scope_signature<>v_scope.scope_signature OR v_cms.locale_code<>v_scope.locale)
@@ -158,12 +218,11 @@ BEGIN
     IF v_latest.revision_id IS DISTINCT FROM v_base
     THEN RAISE EXCEPTION 'CMS working revision changed' USING ERRCODE='AV005'; END IF;
     -- Native page links resolve against actual registered pages in this site.
-    -- Do not accept unresolved evidence or media as if it were authenticated.
-    -- Those reference types require their own exact owner-backed resolution.
-    IF jsonb_path_exists(v_body,'$.blocks[*].evidence[*]')
-       OR jsonb_path_exists(v_body,'$.blocks[*].body ? (@.kind == "quote" || @.kind == "media")')
+    -- Media owner validation is not yet installed.
+    IF jsonb_path_exists(v_body,'$.blocks[*].body ? (@.kind == "media")')
        OR jsonb_path_exists(v_body,'$.blocks[*].body.cards[*].media ? (@ != null)')
-    THEN RAISE EXCEPTION 'CMS evidence/media resolution not installed' USING ERRCODE='AV001'; END IF;
+    THEN RAISE EXCEPTION 'CMS media resolution not installed' USING ERRCODE='AV001'; END IF;
+    v_evidence:=pipeline.resolve_cms_content_evidence_v1(v_body,v_site,v_tenant);
     IF EXISTS(
         SELECT 1 FROM jsonb_path_query(v_body,'lax $.blocks[*].body.** ? (@.kind == "page")') target
         WHERE NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(
@@ -193,9 +252,9 @@ BEGIN
     UPDATE site.page_nodes SET lifecycle_state='draft_ready',updated_at=clock_timestamp()
         WHERE page_node_key=v_key AND lifecycle_state<>'published'
           AND v_cms.published_at IS NULL;
-    RETURN jsonb_build_object('page',v_page,'revision_id',v_id,'number',v_number,
+    RETURN jsonb_build_object('receipt',jsonb_build_object('page',v_page,'revision_id',v_id,'number',v_number,
         'base_revision_id',v_base,'principal',v_actor,'reason',v_reason,'content',v_body,
-        'dispatch_key',p_dispatch,'input_sha256',v_hash);
+        'dispatch_key',p_dispatch,'input_sha256',v_hash),'evidence',v_evidence);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text) FROM PUBLIC;

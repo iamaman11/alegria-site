@@ -1312,7 +1312,7 @@ pub async fn commit_verified_knowledge(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct VerifiedReadState {
+pub struct VerifiedReadState {
     receipt: VerifiedKnowledgeReceiptV1,
     latest_revision: u64,
     superseded_by_revision: Option<u64>,
@@ -1366,7 +1366,7 @@ pub(super) fn verified_graph_record(
     verified_record(&request, state, tenant)
 }
 
-fn verified_record(
+pub fn verified_record(
     request: &VerifiedKnowledgeReadV1,
     state: VerifiedReadState,
     tenant: &str,
@@ -1615,11 +1615,31 @@ pub async fn query_research_questions(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FragmentMaterial {
+pub struct FragmentMaterial {
     authored: Option<AuthoredSourceImportV1>,
     captured: Option<EvidenceSectionV1>,
     captured_hash: Option<String>,
     observed_at_utc_seconds: Option<u64>,
+}
+
+impl FragmentMaterial {
+    /// Resolve the exact stored fragment using the same rules as expert evidence.
+    pub fn resolve(
+        &self,
+        scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
+        identity: &truth_domain::operations::FactSourceV1,
+        tenant: &str,
+    ) -> Result<Option<EvidenceSectionV1>, Failure> {
+        resolve_section(
+            scope,
+            identity,
+            self.authored.as_ref(),
+            self.captured.as_ref(),
+            self.captured_hash.as_deref(),
+            self.observed_at_utc_seconds,
+            tenant,
+        )
+    }
 }
 
 #[derive(Deserialize)]

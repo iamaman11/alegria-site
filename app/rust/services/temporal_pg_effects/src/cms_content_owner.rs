@@ -1,14 +1,20 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 use editorial_core::cms_content::{
     CmsContentCommitV1, CmsContentFailureV1, CmsContentHistoryPageV1, CmsContentHistoryV1,
-    CmsContentReadV1, CmsContentReceiptV1, CmsContentStateV1,
+    CmsContentReadV1, CmsContentReceiptV1, CmsContentStateV1, ContentBlockBodyV1, ContentEvidenceV1,
 };
-use operation_protocol::{Operation, OperationContract};
-use postgres_store::knowledge_schema_store::KnowledgeSchemaRun;
+use operation_protocol::{owner_content_hash, Operation, OperationContract};
+use postgres_store::knowledge_schema_store::{
+    verified_record, FragmentMaterial, KnowledgeSchemaRun, VerifiedReadState,
+};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{types::Json, PgPool};
 use truth_domain::{
+    knowledge_model::KnowledgeScopeV1,
     knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
+    operations::FactSourceV1,
+    verified_knowledge_read::{VerifiedKnowledgeReadV1, VerifiedKnowledgeSelectionV1},
     verified_support_contract::contract,
 };
 
@@ -112,6 +118,108 @@ fn sha256(bytes: &[u8]) -> String {
     result
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EvidenceMaterial {
+    Knowledge(Box<VerifiedReadState>),
+    Source(Box<FragmentMaterial>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolvedEvidence {
+    reference: ContentEvidenceV1,
+    scope: KnowledgeScopeV1,
+    material: EvidenceMaterial,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitState {
+    receipt: CmsContentReceiptV1,
+    evidence: Vec<ResolvedEvidence>,
+}
+
+fn verify_evidence(
+    request: &CmsContentCommitV1,
+    resolved: Vec<ResolvedEvidence>,
+    tenant: &str,
+) -> Result<(), Failure> {
+    let mut expected = request.content.evidence_references();
+    if expected.len() != resolved.len() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    for item in resolved {
+        if !expected.remove(&item.reference)
+            || !item.scope.valid_for(tenant)
+            || item.scope.site_key != request.page.site_key
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let context = format!("topic|{}|{}", item.scope.site_key, item.scope.topic_key);
+        match (&item.reference, item.material) {
+            (
+                ContentEvidenceV1::Knowledge {
+                    context_key,
+                    claim_key,
+                    revision,
+                    receipt_hash,
+                },
+                EvidenceMaterial::Knowledge(state),
+            ) if *context_key == context => {
+                let read = VerifiedKnowledgeReadV1 {
+                    scope: item.scope,
+                    claim_key: claim_key.clone(),
+                    selection: VerifiedKnowledgeSelectionV1::Exact {
+                        revision: *revision,
+                    },
+                };
+                read.validate(tenant)?;
+                let record = verified_record(&read, *state, tenant)?;
+                let bytes = serde_json::to_vec(&record.receipt).map_err(|_| Failure::WireInvalid)?;
+                // Historical confirmation is not current publication eligibility.
+                if record.evidence.is_none() || owner_content_hash(&bytes) != *receipt_hash {
+                    return Err(Failure::ReceiptInvalid);
+                }
+            }
+            (
+                ContentEvidenceV1::Source {
+                    context_key,
+                    source_key,
+                    snapshot_ref,
+                    section_id,
+                    section_content_hash,
+                },
+                EvidenceMaterial::Source(material),
+            ) if *context_key == context => {
+                let identity = FactSourceV1 {
+                    source_key: source_key.clone(),
+                    snapshot_ref: snapshot_ref.clone(),
+                    section_id: section_id.clone(),
+                };
+                if !identity.reference_valid() {
+                    return Err(Failure::InvalidInput);
+                }
+                let section = material
+                    .resolve(&item.scope, &identity, tenant)?
+                    .ok_or(Failure::ReceiptInvalid)?;
+                if owner_content_hash(section.text.as_bytes()) != *section_content_hash {
+                    return Err(Failure::ReceiptInvalid);
+                }
+                for block in &request.content.blocks {
+                    if let ContentBlockBodyV1::Quote { text, source } = &block.body {
+                        if source == &item.reference && !section.text.contains(text.as_str()) {
+                            return Err(Failure::ReceiptInvalid);
+                        }
+                    }
+                }
+            }
+            _ => return Err(Failure::ReceiptInvalid),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn commit_content(
     pool: &PgPool,
     request: &CmsContentCommitV1,
@@ -120,7 +228,7 @@ pub(crate) async fn commit_content(
 ) -> Result<CmsContentReceiptV1, Failure> {
     request.validate(run.tenant_id).map_err(content_failure)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let receipt: Json<CmsContentReceiptV1> =
+    let Json(state): Json<CommitState> =
         sqlx::query_scalar("SELECT pipeline.commit_cms_content_v1($1,$2,$3,$4,$5,$6)")
             .bind(run.run_id)
             .bind(run.parent_run)
@@ -131,12 +239,13 @@ pub(crate) async fn commit_content(
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
-    receipt
-        .0
+    state
+        .receipt
         .validate_for(request, dispatch, &sha256(run.input_bytes))
         .map_err(content_failure)?;
+    verify_evidence(request, state.evidence, run.tenant_id)?;
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
-    Ok(receipt.0)
+    Ok(state.receipt)
 }
 
 pub(crate) async fn read_content(

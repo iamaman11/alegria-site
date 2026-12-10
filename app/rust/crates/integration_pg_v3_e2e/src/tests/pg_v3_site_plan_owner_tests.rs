@@ -3475,6 +3475,44 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }
                 eprintln!("CI_NATIVE_CMS_HISTORY=PASS newest_first bounded_cursor exact_history no_duplicate_body");
 
+                // Reuse the earlier independent authored-source receipt in this
+                // workspace. The CMS owner must reconstruct its exact fragment.
+                let section=material.section(0).unwrap();
+                let mut sourced_content=cms_commit.clone();
+                sourced_content["expected_revision_id"]=second_content["revision_id"].clone();
+                sourced_content["content"]["blocks"]=json!([{"key":"quote","body":{
+                    "kind":"quote","text":section.text,"source":{
+                        "kind":"source","context_key":format!("topic|{}|{}",scope.site_key,scope.topic_key),
+                        "source_key":section.source.source_key,"snapshot_ref":section.source.snapshot_ref,
+                        "section_id":section.source.section_id,
+                        "section_content_hash":operation_protocol::owner_content_hash(section.text.as_bytes())}},
+                    "evidence":[]}]);
+                let mut invalid_source=sourced_content.clone();
+                invalid_source["content"]["blocks"][0]["body"]["source"]["section_content_hash"]=json!("0".repeat(64));
+                for (input,success) in [(invalid_source,false),(sourced_content,true)] {
+                    let source_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&source_id,
+                        json!({"operation":commit_operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&source_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    assert_eq!(completed.is_ok(),success);
+                    let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.cms_page_revisions
+                        WHERE authored_run_id=$1").bind(Uuid::parse_str(&source_id).unwrap())
+                        .fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(count,if success {1}else{0});
+                    if success {
+                        let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        let saved:serde_json::Value=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(saved["number"],3);
+                        assert_eq!(saved["content"],input["content"]);
+                    }
+                }
+                eprintln!("CI_NATIVE_CMS_SOURCE_REFERENCE=PASS exact_authored_fragment quote wrong_hash_atomic_denial");
+
 
                 // Second topic and locale of the same site, created through
                 // the same installed workspace and independent owners.
