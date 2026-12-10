@@ -102,7 +102,7 @@ impl std::fmt::Display for InvocationFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(failure) => std::fmt::Display::fmt(failure, formatter),
-            Self::Content(failure) => std::fmt::Display::fmt(failure, formatter),
+            Self::Content(failure) => formatter.write_str(&failure.diagnostic_message()),
         }
     }
 }
@@ -808,12 +808,11 @@ impl KnowledgeSchemaOwner {
 
 fn cms_activity_failure(failure: CmsContentFailureV1) -> ActivityError {
     eprintln!("CMS_CONTENT_FAILURE={failure}");
+    let message = failure.diagnostic_message();
     if failure.retryable() {
-        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            failure.to_string(),
-        )))
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
     } else {
-        super::activity_terminal(&failure.to_string())
+        super::activity_terminal(&message)
     }
 }
 

@@ -3687,6 +3687,47 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
                 eprintln!("CI_NATIVE_CMS_PATCH=PASS same_commit exact_base preserved_blocks stale_denied");
 
+                // Both owner validation and execution failures must be
+                // readable by the same signed MCP GetRun, without raw input.
+                let mut invalid_full=json!({"page":page,"expected_revision_id":saved["revision_id"],
+                    "reason":"Invalid duplicate","content":saved["content"]});
+                invalid_full["content"]["blocks"][1]["key"]=invalid_full["content"]["blocks"][0]["key"].clone();
+                let invalid_patch=json!({"page":page,"expected_revision_id":saved["revision_id"],
+                    "reason":"Invalid replacement","edits":[{"kind":"replace_block",
+                        "block":{"key":saved["content"]["blocks"][0]["key"],
+                        "body":{"kind":"text","runs":[{"kind":"text","text":""}]},"evidence":[]}}]});
+                for (input,phase,code,index) in [
+                    (invalid_full,"validation","cms.content.structure.duplicate_block",1),
+                    (invalid_patch,"execution","cms.content.structure.invalid_text",0),
+                ] {
+                    let failure_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&failure_id,
+                        json!({"operation":commit_operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&failure_id));
+                    assert!(timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&failure_id,json!({})).await;
+                    assert_eq!(observed["status"],"observed","{observed}");
+                    assert_eq!(observed["result"]["status"],"temporal_failed");
+                    assert!(observed["result"]["receipt"].is_null());
+                    let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                    assert_eq!(failures.len(),1,"{observed}");
+                    assert_eq!(failures[0]["operation"],commit_operation);
+                    assert_eq!(failures[0]["phase"],phase);
+                    assert_eq!(failures[0]["diagnostic"]["code"],code);
+                    assert_eq!(failures[0]["diagnostic"]["item_index"],index);
+                    if phase=="validation" {
+                        assert_eq!(observed["result"]["execution_children_initiated"],0);
+                    }
+                }
+                let revision_count:i64=sqlx::query_scalar("SELECT count(*) FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_schema_revision=1")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(revision_count,4);
+                eprintln!("CI_NATIVE_CMS_FAILURE_READBACK=PASS validation execution code block_index no_extra_revision");
+
                 // The old blocked revision and new draft differ only in title.
                 let compare_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&compare_id,

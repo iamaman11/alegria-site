@@ -544,6 +544,36 @@ pub enum CmsContentFailureV1 {
 }
 
 impl CmsContentFailureV1 {
+    /// Only stable codes and the structural block index cross the diagnostic
+    /// boundary. No authored content, URLs or evidence bytes are included.
+    pub fn diagnostic_message(&self) -> String {
+        use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+        let (code, item_index) = match self {
+            Self::Structure { issue } => {
+                let code = match issue.code {
+                    ContentIssueCodeV1::InvalidText => "invalid_text",
+                    ContentIssueCodeV1::InvalidKey => "invalid_key",
+                    ContentIssueCodeV1::DuplicateBlock => "duplicate_block",
+                    ContentIssueCodeV1::InvalidHeading => "invalid_heading",
+                    ContentIssueCodeV1::InvalidLink => "invalid_link",
+                    ContentIssueCodeV1::InvalidReference => "invalid_reference",
+                    ContentIssueCodeV1::DuplicateEvidence => "duplicate_evidence",
+                    ContentIssueCodeV1::InvalidMedia => "invalid_media",
+                    ContentIssueCodeV1::InvalidTable => "invalid_table",
+                    ContentIssueCodeV1::InvalidChart => "invalid_chart",
+                    ContentIssueCodeV1::CollectionLimit => "collection_limit",
+                    ContentIssueCodeV1::TextBudgetExceeded => "text_budget_exceeded",
+                };
+                (
+                    format!("cms.content.structure.{code}"),
+                    issue.block_index.and_then(|index| u32::try_from(index).ok()),
+                )
+            }
+            failure => (failure.to_string(), None),
+        };
+        OwnerFailureDiagnosticV1 { code, item_index }.temporal_message()
+    }
+
     pub fn retryable(&self) -> bool {
         matches!(self, Self::GovernancePending | Self::PersistenceUnavailable)
     }

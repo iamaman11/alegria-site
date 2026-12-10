@@ -133,6 +133,14 @@ const observedRunResultSchema = z.object({
   execution_children_initiated: z.number().int().nonnegative(),
   run_kind: z.enum(["execution", "owner_validation"]),
   owner_validation_report: ownerValidationReport.nullable(),
+  failure_observations: z.array(z.strictObject({
+    instance: z.string().min(1), operation: operationRefSchema,
+    phase: z.enum(["validation", "execution"]), event_id: z.number().int().positive(),
+    diagnostic: z.strictObject({
+      code: z.string().max(96).regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/),
+      item_index: z.number().int().min(0).max(65535).nullable(),
+    }).nullable(),
+  })).max(128),
   history_receipt_plan_consistency_verified: z.boolean(),
   owner_receipt_independently_verified: z.literal(false),
   receipt: z.record(z.string(), z.json()).nullable(),
@@ -208,7 +216,8 @@ function nativeResultMatchesAction(
       if (!parsed.success || parsed.data.request_id !== requestId) return false;
       const completed = parsed.data.status === "completed_history_observed_owner_unverified";
       const validationCompleted = parsed.data.status === "completed_owner_validation_observed";
-      return parsed.data.history_receipt_plan_consistency_verified === completed
+      return (parsed.data.status === "temporal_failed" || parsed.data.failure_observations.length === 0)
+        && parsed.data.history_receipt_plan_consistency_verified === completed
         && (parsed.data.receipt !== null) === completed
         && (parsed.data.owner_validation_report !== null) === validationCompleted
         && (parsed.data.run_kind === "execution"

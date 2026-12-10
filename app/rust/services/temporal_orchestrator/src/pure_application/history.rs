@@ -7,13 +7,14 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use futures_util::StreamExt;
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, owner_content_hash, ArtifactSchema, ExecutionPlan,
-    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, OwnerValidationReportV1,
+    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash, ArtifactSchema, ExecutionPlan,
+    OperationDagReceiptV1, OperationDagRunV6, OperationInstanceId, OperationRef, OwnerInvocationV1, OwnerValidationReportV1,
     OwnerValidationRequestV1, OwnerValidationResultV1, PlanHash, PortId,
     TemporalExecutionIdentityV4, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
-    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_VALIDATION_CHILD_TYPE_V1,
+    OPERATION_DAG_RUN_SCHEMA_REVISION_V6, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
     OWNER_VALIDATION_PARENT_TYPE_V1,
 };
 use prost::Message;
@@ -24,6 +25,7 @@ use temporalio_client::{
 };
 use temporalio_common::protos::temporal::api::{
     common::v1::Payloads,
+    failure::v1::Failure,
     history::v1::{history_event::Attributes, HistoryEvent},
 };
 use tokio::time::timeout;
@@ -67,6 +69,7 @@ pub(crate) struct PureRunObservation {
     owner_receipt_independently_verified: bool,
     receipt: Option<OperationDagReceiptV1>,
     owner_validation_report: Option<OwnerValidationReportV1>,
+    failure_observations: Vec<ObservedChildFailure>,
     run_kind: &'static str,
 }
 
@@ -385,6 +388,126 @@ fn read_owner_validation_report(
 }
 
 /// Observe the exact server run only; never retry or promote owner evidence.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FailurePhase {
+    Validation,
+    Execution,
+}
+
+/// Observed server failure, not an assertion about whether an effect occurred.
+#[derive(Serialize)]
+struct ObservedChildFailure {
+    instance: OperationInstanceId,
+    operation: OperationRef,
+    phase: FailurePhase,
+    event_id: i64,
+    diagnostic: Option<OwnerFailureDiagnosticV1>,
+}
+
+fn public_failure(mut failure: Option<&Failure>) -> Option<OwnerFailureDiagnosticV1> {
+    // SDK child/activity wrappers may carry the application failure as a cause.
+    // Never return their message, stack, raw details or encoded attributes.
+    for _ in 0..16 {
+        let current = failure?;
+        if let Some(diagnostic) = OwnerFailureDiagnosticV1::from_temporal_message(&current.message) {
+            return Some(diagnostic);
+        }
+        failure = current.cause.as_deref();
+    }
+    None
+}
+
+fn observe_child_failures(
+    run: &OperationDagRunV6,
+    parent: &TemporalExecutionIdentityV4,
+    events: &[HistoryEvent],
+) -> Result<Vec<ObservedChildFailure>> {
+    let by_id: BTreeMap<_, _> = events.iter().map(|event| (event.event_id, event)).collect();
+    let mut failures = Vec::new();
+    for event in events {
+        let Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(failed)) =
+            &event.attributes
+        else {
+            continue;
+        };
+        let init = by_id.get(&failed.initiated_event_id).context("missing failed Child initiation")?;
+        let start = by_id.get(&failed.started_event_id).context("missing failed Child start")?;
+        let Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(init_attrs)) =
+            &init.attributes
+        else {
+            anyhow::bail!("failed Child initiation differs from History")
+        };
+        let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(start_attrs)) =
+            &start.attributes
+        else {
+            anyhow::bail!("failed Child start differs from History")
+        };
+        ensure!(
+            init.event_id < start.event_id
+                && start.event_id < event.event_id
+                && start_attrs.initiated_event_id == init.event_id
+                && start_attrs.workflow_execution == failed.workflow_execution
+                && failed.workflow_execution.as_ref().is_some_and(|identity| {
+                    identity.workflow_id == init_attrs.workflow_id && !identity.run_id.is_empty()
+                }),
+            "failed Child identity differs from History"
+        );
+        let kind = init_attrs.workflow_type.as_ref().map(|kind| kind.name.as_str());
+        let (instance, operation, phase) = match kind {
+            Some(OWNER_VALIDATION_CHILD_TYPE_V1) => {
+                let request: OwnerValidationRequestV1 =
+                    decode_validation_payload(init_attrs.input.as_ref(), MAX_PARENT_START_BYTES)?;
+                request.verify_against_run(run)?;
+                ensure!(
+                    &request.parent == parent
+                        && init_attrs.workflow_id
+                            == operation_protocol::owner_validation_child_workflow_id_v1(
+                                parent, &request.plan_hash, &request.instance,
+                            ),
+                    "failed validation Child differs from sealed plan"
+                );
+                (request.instance, request.operation, FailurePhase::Validation)
+            }
+            Some(OWNER_OPERATION_CHILD_TYPE_V1) => {
+                let invocation: OwnerInvocationV1 =
+                    decode_validation_payload(init_attrs.input.as_ref(), MAX_HISTORY_BYTES)?;
+                let checked = invocation.checked_dispatch;
+                ensure!(
+                    &invocation.parent == parent
+                        && checked.scope == run.plan.scope
+                        && checked.plan_hash == run.plan.hash
+                        && operation_protocol::checked_execution_key(&checked, &checked.input_hash)?
+                            == checked.execution_key
+                        && init_attrs.workflow_id == owner_child_workflow_id_v2(&checked.execution_key)
+                        && run.plan.nodes.iter().any(|node| {
+                            node.instance == checked.instance && node.operation == checked.operation
+                        }),
+                    "failed execution Child differs from sealed plan"
+                );
+                (checked.instance, checked.operation, FailurePhase::Execution)
+            }
+            _ => continue,
+        };
+        ensure!(
+            run.pinned_routes.iter().any(|route| {
+                route.operation == operation
+                    && init_attrs.task_queue.as_ref().is_some_and(|queue| queue.name == route.task_queue)
+            }),
+            "failed Child queue differs from sealed route"
+        );
+        failures.push(ObservedChildFailure {
+            instance,
+            operation,
+            phase,
+            event_id: event.event_id,
+            diagnostic: public_failure(failed.failure.as_ref()),
+        });
+        ensure!(failures.len() <= operation_protocol::DAG_MAX_NODES * 2, "too many failed Children");
+    }
+    Ok(failures)
+}
+
 pub(crate) async fn observe(
     client: Client,
     config: &TemporalConfig,
@@ -524,6 +647,18 @@ pub(crate) async fn observe(
     } else {
         None
     };
+    let failure_observations = if state == PureRunStatus::TemporalFailed {
+        observe_child_failures(
+            &run,
+            &TemporalExecutionIdentityV4 {
+                workflow_id: workflow_id.clone(),
+                run_id: server_run_id.clone(),
+            },
+            &events,
+        )?
+    } else {
+        Vec::new()
+    };
     Ok(PureRunObservation {
         status: state,
         request_id: request_id.to_owned(),
@@ -538,6 +673,7 @@ pub(crate) async fn observe(
         owner_receipt_independently_verified: false,
         receipt,
         owner_validation_report,
+        failure_observations,
         run_kind: if validation_only {
             "owner_validation"
         } else {
@@ -776,6 +912,30 @@ mod tests {
         let counts = count_child_history(&[init.clone(), started.clone()]).unwrap();
         assert_eq!(counts.execution_started, 1);
         assert!(count_child_history(&[init, started.clone(), started]).is_err());
+    }
+
+    #[test]
+    fn failure_readback_does_not_expose_raw_provider_messages() {
+        let failure = Failure {
+            message: "provider secret should not escape".into(),
+            cause: Some(Box::new(Failure {
+                message: "alegria.owner.failure.v1:fixture.invalid_item:1".into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert_eq!(
+            public_failure(Some(&failure)),
+            Some(OwnerFailureDiagnosticV1 {
+                code: "fixture.invalid_item".into(),
+                item_index: Some(1),
+            })
+        );
+        assert!(public_failure(Some(&Failure {
+            message: "provider secret should not escape".into(),
+            ..Default::default()
+        }))
+        .is_none());
     }
 
     #[test]

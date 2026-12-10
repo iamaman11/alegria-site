@@ -61,7 +61,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async ({ request_id, steps }) => invoke("execute_dag", request_id, { steps }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Read the exact Temporal parent History and observed status by request UUID, including progress and observed receipt. Owner receipt is not independently verified. Never starts or retries.",
+    description: "Read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. Never starts or retries.",
     inputSchema: nativePayloadSchemas.get_run.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ request_id }) => invoke("get_run", request_id, {}));
