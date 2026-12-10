@@ -3148,7 +3148,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     ComputeEmbeddings,EmbeddingRequestV1,EmbeddingCorpusV1,EmbeddingTextV1,
                     EmbeddingProfileV1,EmbeddingModelV1,EmbeddingDimensionV1,EmbeddingModeV1,
                 };
-                use truth_domain::vector_rerank::{Rerank, RerankRequestV1,RerankModelV1,RerankDocumentV1};
+                use truth_domain::vector_rerank::{RerankDocuments,RerankRequestV1,RerankModelV1,RerankDocumentV1};
                 use truth_domain::vector_multimodal::{
                     ComputeMultimodal,MultimodalContentV1,MultimodalItemV1,MultimodalModelV1,
                     MultimodalProfileV1,MultimodalRequestV1,
@@ -3176,7 +3176,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 };
                 for (contract,body,case) in [
                     (ComputeEmbeddings::contract(),json!(embedding),"embedding"),
-                    (Rerank::contract(),json!(rank),"rerank"),
+                    (RerankDocuments::contract(),json!(rank),"rerank"),
                     (ComputeMultimodal::contract(),json!(multimodal),"multimodal"),
                 ] {
                     let entry=vector_document["entries"].as_array().unwrap().iter().find(|e|
