@@ -62,7 +62,9 @@ pub struct TypographyV2 {
     pub background: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentComponentV2 {
     Heading,
@@ -358,7 +360,6 @@ impl SiteDesignV2 {
     }
 }
 
-
 /// Exact site identity and immutable design revisions. A draft design
 /// revision never updates an existing public artifact or its release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -536,15 +537,26 @@ impl SiteDesignCommitV1 {
         if !input.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !input.expected_revision.checked_add(1).is_some_and(design_revision_valid)
+        if !input
+            .expected_revision
+            .checked_add(1)
+            .is_some_and(design_revision_valid)
             || !design_reason_valid(&input.reason)
         {
             return Err(Failure::InvalidInput);
         }
-        input.design.validate().map_err(|issue| Failure::Structure { issue })?;
+        input
+            .design
+            .validate()
+            .map_err(|issue| Failure::Structure { issue })?;
         // Until media rights are independently admitted, do not persist a
         // design claiming an arbitrary private font locator.
-        if input.design.fonts.values().any(|font| matches!(font, DesignFontV2::Asset { .. })) {
+        if input
+            .design
+            .fonts
+            .values()
+            .any(|font| matches!(font, DesignFontV2::Asset { .. }))
+        {
             return Err(Failure::MediaNotAdmitted);
         }
         Ok(())
@@ -556,7 +568,10 @@ impl SiteDesignReadV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if self.revision.is_some_and(|revision| !design_revision_valid(revision)) {
+        if self
+            .revision
+            .is_some_and(|revision| !design_revision_valid(revision))
+        {
             return Err(Failure::InvalidInput);
         }
         Ok(())
@@ -569,7 +584,9 @@ impl SiteDesignHistoryV1 {
             return Err(Failure::AdmissionDenied);
         }
         if !(1..=50).contains(&self.limit)
-            || self.before_revision.is_some_and(|revision| !design_revision_valid(revision))
+            || self
+                .before_revision
+                .is_some_and(|revision| !design_revision_valid(revision))
         {
             return Err(Failure::InvalidInput);
         }
@@ -689,7 +706,9 @@ mod tests {
             TextAlignmentV2::Start
         );
         assert_eq!(
-            spec.component_style(Some("landing"), &body).unwrap().alignment,
+            spec.component_style(Some("landing"), &body)
+                .unwrap()
+                .alignment,
             TextAlignmentV2::Center
         );
         assert!(spec.component_style(Some("unknown"), &body).is_err());

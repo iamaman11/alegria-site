@@ -139,7 +139,9 @@ pub(crate) async fn read_design(
             .await
             .map_err(db_error)?;
     if result.scope != request.scope
-        || result.latest_revision.is_some_and(|revision| !design_revision_valid(revision))
+        || result
+            .latest_revision
+            .is_some_and(|revision| !design_revision_valid(revision))
     {
         return Err(Failure::ReceiptInvalid);
     }
@@ -147,7 +149,9 @@ pub(crate) async fn read_design(
         validate_revision(selected)?;
         if selected.scope != result.scope
             || Some(selected.summary.revision) != request.revision.or(result.latest_revision)
-            || result.latest_revision.is_none_or(|latest| latest < selected.summary.revision)
+            || result
+                .latest_revision
+                .is_none_or(|latest| latest < selected.summary.revision)
         {
             return Err(Failure::ReceiptInvalid);
         }
