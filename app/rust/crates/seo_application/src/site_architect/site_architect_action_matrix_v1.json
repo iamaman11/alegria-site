@@ -244,10 +244,9 @@
     },
     {
       "id": "PL-04",
-      "decision": "SPLIT",
+      "decision": "KEEP",
       "operations": [
-        "planning.ia.build@1",
-        "planning.site_plan.author@1"
+        "planning.ia.build@1"
       ]
     },
     {
@@ -262,6 +261,7 @@
       "decision": "SPLIT",
       "operations": [
         "planning.site_plan.read@1",
+        "planning.site_plan.author@1",
         "planning.site_reconcile@1",
         "planning.site_plan.commit@1"
       ]
