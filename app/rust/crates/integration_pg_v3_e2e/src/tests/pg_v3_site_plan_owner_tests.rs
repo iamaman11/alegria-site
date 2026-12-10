@@ -624,6 +624,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0008_site_plan_read.sql",include_str!("../../../../../db/migrations/20261210_0008_site_plan_read.sql")),
         ("20261210_0009_site_plan_installed_policy.sql",include_str!("../../../../../db/migrations/20261210_0009_site_plan_installed_policy.sql")),
         ("20261210_0010_site_inventory.sql",include_str!("../../../../../db/migrations/20261210_0010_site_inventory.sql")),
+        ("20261210_0011_site_url_namespace.sql",include_str!("../../../../../db/migrations/20261210_0011_site_url_namespace.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -3402,6 +3403,44 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(accepted["status"],"rejected","{accepted}");
                 }
                 eprintln!("CI_NATIVE_SITE_INVENTORY=PASS two_topics two_locales cursor filter scope_denied exact_history");
+
+                // The second topic and locale cannot reserve an existing
+                // path from the first topic, even with a slash alias.
+                let conflicting_edits=SitePlanEditsV1 {pages:vec![PageEditV1::Create {
+                    key:"collision".into(),
+                    url_path:"/en/ci-native-travel/destinations/paris".into(),
+                    parent:None,kind:AuthoredPageKindV1::Section,
+                    intent:AuthoredIntentV1::Informational,menu_group:"transport".into(),
+                }],links:Vec::new()};
+                let conflict_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&conflict_id,
+                    json!({"steps":[
+                        step("read",ReadSitePlan::contract().reference,
+                            json!(SitePlanReadV1 {tenant_id:tenant.into(),scope:second_scope.clone()}),vec![]),
+                        {"id":"author","operation":AuthorSitePlan::contract().reference,
+                            "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
+                                "edits":{"kind":"literal","value":conflicting_edits}},"after":[]},
+                        {"id":"save","operation":CommitSitePlan::contract().reference,
+                            "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}
+                    ]})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&conflict_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                assert!(std::str::from_utf8(&history).unwrap().contains("UrlConflict"));
+                let counts:(i64,i64,i64)=sqlx::query_as(
+                    "SELECT
+                     (SELECT count(*) FROM site.page_nodes p JOIN site.site_scopes s USING(scope_signature)
+                        WHERE s.site_key=$1),
+                     (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE run_id=$2),
+                     (SELECT count(*) FROM system.sync_outbox WHERE run_id=$3)")
+                    .bind(&scope.site_key).bind(Uuid::parse_str(&conflict_id).unwrap()).bind(&conflict_id)
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts,(4,0,0));
+                eprintln!("CI_NATIVE_SITE_URL_NAMESPACE=PASS cross_topic cross_locale slash_alias typed_conflict atomic_no_residue");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();

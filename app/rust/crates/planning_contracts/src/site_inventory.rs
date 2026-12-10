@@ -4,8 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use truth_domain::{
     knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
-    observation_contract::ObservationPageV1,
-    site_scope::TopicContextIdentity,
+    observation_contract::ObservationPageV1, site_scope::TopicContextIdentity,
     verified_support_contract::contract,
 };
 
@@ -42,8 +41,11 @@ impl SiteInventoryRequestV1 {
         {
             return Err(Failure::AdmissionDenied);
         }
-        if TopicContextIdentity::new(&self.site_key, self.topic_key.as_deref().unwrap_or("inventory"))
-            .is_err()
+        if TopicContextIdentity::new(
+            &self.site_key,
+            self.topic_key.as_deref().unwrap_or("inventory"),
+        )
+        .is_err()
             || self.market.as_deref().is_some_and(|v| !selector(v))
             || self.locale.as_deref().is_some_and(|v| !selector(v))
             || !self.page.valid()
@@ -88,10 +90,21 @@ impl SiteInventoryPageV1 {
             )
             || self.pages.iter().any(|row| {
                 row.scope.site_key != request.site_key
-                    || PlanningScopeV1::Topic(row.scope.clone()).normalized().is_err()
-                    || request.topic_key.as_ref().is_some_and(|v| v != &row.scope.topic_key)
-                    || request.market.as_ref().is_some_and(|v| v != &row.scope.market)
-                    || request.locale.as_ref().is_some_and(|v| v != &row.scope.locale)
+                    || PlanningScopeV1::Topic(row.scope.clone())
+                        .normalized()
+                        .is_err()
+                    || request
+                        .topic_key
+                        .as_ref()
+                        .is_some_and(|v| v != &row.scope.topic_key)
+                    || request
+                        .market
+                        .as_ref()
+                        .is_some_and(|v| v != &row.scope.market)
+                    || request
+                        .locale
+                        .as_ref()
+                        .is_some_and(|v| v != &row.scope.locale)
                     || !row.url_path.starts_with('/')
                     || row.url_path.starts_with("//")
                     || row.hierarchy_depth == 0

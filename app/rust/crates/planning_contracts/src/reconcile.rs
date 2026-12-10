@@ -107,7 +107,7 @@ fn validate_tree(tree: &IaBuildOutputV1, scope: &str) -> Result<(), SiteReconcil
             || page.canonical_url_path.starts_with("//")
             || page.canonical_url_path.contains(['?', '#', '\\'])
             || !keys.insert(page.page_node_key.as_str())
-            || !paths.insert(page.canonical_url_path.as_str())
+            || !paths.insert(page.canonical_url_path.trim_end_matches('/'))
             || (!page.blueprint_key.is_empty() && !blueprints.contains(page.blueprint_key.as_str()))
             || (!page.keyword_cluster_key.is_empty()
                 && !cluster_keys.contains(page.keyword_cluster_key.as_str()))

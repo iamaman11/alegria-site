@@ -1041,6 +1041,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         include_str!("../../../../../db/migrations/20261210_0007_site_plan_snapshot_projection.sql"),
         include_str!("../../../../../db/migrations/20261210_0008_site_plan_read.sql"),
         include_str!("../../../../../db/migrations/20261210_0009_site_plan_installed_policy.sql"),
+        include_str!("../../../../../db/migrations/20261210_0011_site_url_namespace.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }

@@ -121,8 +121,12 @@ pub enum SitePlanCommitError {
 
 impl SitePlanCommitError {
     fn from_sqlx(error: sqlx::Error) -> Self {
-        if matches!(&error, sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001")) {
-            return Failure::ScopeDenied.into();
+        if let sqlx::Error::Database(db) = &error {
+            match db.code().as_deref() {
+                Some("AV001") => return Failure::ScopeDenied.into(),
+                Some("AV006") => return Failure::UrlConflict.into(),
+                _ => {}
+            }
         }
         Self::Database(classify_sqlx(error))
     }

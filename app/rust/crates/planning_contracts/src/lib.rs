@@ -301,6 +301,7 @@ pub enum SitePlanCommitFailureV1 {
     InvalidChanges,
     StaleSnapshot,
     ScopeDenied,
+    UrlConflict,
     PublishedIdentityChanged,
     PersistenceUnavailable,
 }
