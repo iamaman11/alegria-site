@@ -1004,6 +1004,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         include_str!("../../../../../db/migrations/20261207_0005_site_scope_subject_identity.sql"),
         include_str!("../../../../../db/migrations/20261207_0006_keyword_cluster_identity.sql"),
         include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql"),
+        include_str!("../../../../../db/migrations/20261210_0007_site_plan_snapshot_projection.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -1047,6 +1048,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
              pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text),
              pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[]) TO {writer},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
          GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
          GRANT SELECT ON site.site_scopes,site.keyword_clusters,site.cms_pages TO {writer};
          GRANT INSERT ON site.keyword_clusters TO {writer};

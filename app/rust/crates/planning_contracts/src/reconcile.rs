@@ -190,6 +190,30 @@ fn validate_links(
     Ok(())
 }
 
+/// Read and reconcile must agree on the exact current planning inventory.
+pub(crate) fn validate_current_snapshot(
+    snapshot: &SiteSnapshotV1,
+    scope: &str,
+) -> Result<(), SiteReconcileFailureV1> {
+    validate_tree(&snapshot.tree, scope)?;
+    validate_links(&snapshot.links, &snapshot.tree, scope)?;
+    let pages: BTreeSet<_> = snapshot
+        .tree
+        .page_nodes
+        .iter()
+        .map(|page| page.page_node_key.as_str())
+        .collect();
+    let mut published = BTreeSet::new();
+    if snapshot
+        .published_page_keys
+        .iter()
+        .any(|key| !pages.contains(key.as_str()) || !published.insert(key.as_str()))
+    {
+        return Err(SiteReconcileFailureV1::InvalidSnapshot);
+    }
+    Ok(())
+}
+
 fn wire_page(page: &PlannedPageV1) -> PageNodeState {
     PageNodeState {
         page_node_key: page.page_node_key.clone(),
@@ -255,9 +279,8 @@ impl OwnerPureOperation for ReconcileSite {
             .signature()
             .map_err(|_| F::InvalidScope)?;
         validate_tree(&input.tree, &scope)?;
-        validate_tree(&input.current.tree, &scope)?;
         validate_links(&input.links, &input.tree, &scope)?;
-        validate_links(&input.current.links, &input.current.tree, &scope)?;
+        validate_current_snapshot(&input.current, &scope)?;
         // Preserve the actual inventory; a missing desired cluster is not
         // authority to delete it. Existing cluster identity cannot be rebound.
         let mut clusters: BTreeMap<_, OpportunityKeywordClusterV1> = input
@@ -289,15 +312,12 @@ impl OwnerPureOperation for ReconcileSite {
             .iter()
             .map(|page| (page.page_node_key.as_str(), page))
             .collect();
-        let mut published = BTreeSet::new();
-        if input
+        let published: BTreeSet<_> = input
             .current
             .published_page_keys
             .iter()
-            .any(|key| !prior.contains_key(key.as_str()) || !published.insert(key.as_str()))
-        {
-            return Err(F::InvalidSnapshot);
-        }
+            .map(String::as_str)
+            .collect();
         let protected = |key: &str, page: &PlannedPageV1| {
             published.contains(key)
                 || matches!(

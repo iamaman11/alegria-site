@@ -200,6 +200,8 @@ impl SitePlanOwner {
                  'pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text)','EXECUTE')
              AND has_function_privilege(current_user,
                  'pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[])','EXECUTE')
+             AND has_function_privilege(current_user,
+                 'pipeline.site_plan_snapshot_rows_v1(text)','EXECUTE')
              AND NOT has_column_privilege(current_user,'site.site_scopes','context_key','UPDATE')
              AND NOT has_column_privilege(current_user,'site.site_scopes','context_key','INSERT')
              AND has_table_privilege(current_user,'site.keyword_clusters','SELECT')

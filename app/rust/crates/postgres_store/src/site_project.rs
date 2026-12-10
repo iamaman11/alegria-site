@@ -1,5 +1,6 @@
 //! Site metadata on the existing restricted PostgreSQL owner.
 use crate::knowledge_schema_store::{db_error, KnowledgeSchemaRun};
+use planning_contracts::{site_plan_read::SitePlanReadV1, SiteSnapshotV1};
 use planning_contracts::site_project::{
     SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
     SiteTopicCommitV1, SiteTopicListV1, SiteTopicPageV1, SiteTopicReceiptV1,
@@ -91,5 +92,25 @@ pub async fn list_site_topics(
             .await
             .map_err(db_error)?;
     result.0.validate_for(request)?;
+    Ok(result.0)
+}
+
+pub async fn read_site_plan(
+    pool: &PgPool,
+    request: &SitePlanReadV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SiteSnapshotV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let result: Json<SiteSnapshotV1> =
+        sqlx::query_scalar("SELECT pipeline.read_site_plan_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    request.validate_snapshot(&result.0)?;
     Ok(result.0)
 }

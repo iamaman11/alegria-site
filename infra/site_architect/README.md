@@ -118,6 +118,7 @@ The owner declaration is the source of the required SQL function sets:
 
 **Reader:**
 
+- `pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
 - `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
 - `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
@@ -364,6 +365,18 @@ The list operations accept an exact business key and optional saved revision;
 otherwise they return current metadata. No separate site or topic grant is
 required by this model. Existing exact-context starts retain their scope while
 the remaining owners are migrated.
+
+`planning.site_plan.read` returns the complete current planning snapshot for
+an exact topic/market/locale (or a saved visa scope) using the existing
+`planning.site_snapshot` port, directly compatible with `planning.site_reconcile`.
+A registered topic with a declared locale and no plan returns empty inventory;
+reading never creates a scope. This is not a site-wide aggregate or historical
+plan reader. The PG writer and reader use the same canonical projection.
+Provision EXECUTE on the non-definer `pipeline.site_plan_snapshot_rows_v1(text)`
+only to the existing plan writer in addition to its current table rights;
+the restricted reader receives only `pipeline.read_site_plan_v1`, not the
+projection helper. First-plan persistence under installed workspace authority
+and site-wide discovery remain separate functional gaps.
 
 The installed start context is the authority for the run, its monetary budget,
 and Temporal History evidence. The concrete site or topic in the typed operation

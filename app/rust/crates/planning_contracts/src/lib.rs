@@ -7,6 +7,7 @@ pub mod monitoring;
 pub mod operation_owner_schema_json;
 pub mod reconcile;
 pub mod scope;
+pub mod site_plan_read;
 pub mod site_project;
 pub mod site_state;
 

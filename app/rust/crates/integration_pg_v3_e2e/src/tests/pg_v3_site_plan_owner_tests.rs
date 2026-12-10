@@ -18,6 +18,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         SiteReconcileInputV1, SiteSnapshotV1,
     };
     use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
+    use planning_contracts::site_plan_read::{ReadSitePlan,SitePlanReadV1};
     use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects, SiteProjectCommitV1, SiteProjectListV1, SiteProjectV1, SiteProjectReceiptV1, SiteProjectPageV1, CommitSiteTopic, ListSiteTopics, SiteTopicCommitV1, SiteTopicListV1, SiteTopicV1, SiteTopicReceiptV1, SiteTopicPageV1};
     use truth_domain::observation_contract::{
         CandidateStatusV1, EvidenceKindV1, EvidenceStateV1, KnowledgeEvidencePageV1,
@@ -100,8 +101,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),33);
-    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),34);
+    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
@@ -118,6 +119,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<CommitSiteProject>(failure).unwrap()
         } else if contract.reference==ListSiteProjects::contract().reference {
             owner_schema::<ListSiteProjects>(failure).unwrap()
+        } else if contract.reference==ReadSitePlan::contract().reference {
+            owner_schema::<ReadSitePlan>(failure).unwrap()
         } else if contract.reference==CommitKnowledgeSchema::contract().reference {
             owner_schema::<CommitKnowledgeSchema>(failure).unwrap()
         } else if contract.reference==ReadKnowledgeSchema::contract().reference {
@@ -596,13 +599,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0004_workspace_knowledge_lineage.sql",include_str!("../../../../../db/migrations/20261210_0004_workspace_knowledge_lineage.sql")),
         ("20261210_0005_workspace_vector_dispatch.sql",include_str!("../../../../../db/migrations/20261210_0005_workspace_vector_dispatch.sql")),
         ("20261210_0006_workspace_raw_source_lineage.sql",include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql")),
+        ("20261210_0007_site_plan_snapshot_projection.sql",include_str!("../../../../../db/migrations/20261210_0007_site_plan_snapshot_projection.sql")),
+        ("20261210_0008_site_plan_read.sql",include_str!("../../../../../db/migrations/20261210_0008_site_plan_read.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
+        "GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
              pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {web_owner};
          GRANT EXECUTE ON FUNCTION pipeline.read_raw_source_capture_v1(uuid,text,text,text,bytea,bytea),
              pipeline.record_raw_source_registration_v1(uuid,text,text,text,text,text,bytea,bytea,bigint) TO {raw_owner};
@@ -675,6 +682,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
@@ -740,12 +748,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -2999,6 +3007,39 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 eprintln!("CI_NATIVE_LARGE_AUTHORED_SOURCE=PASS 262144_utf8_bytes signed_http temporal postgresql exact_history");
             }
+            // Independently observe the exact populated plan from the same
+            // canonical projection that the writer uses for stale detection.
+            let plan_request=SitePlanReadV1 {tenant_id:tenant.into(),scope:topic_scope.clone()};
+            let plan_id=Uuid::new_v4().to_string();
+            let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&plan_id,
+                json!({"operation":ReadSitePlan::contract().reference,"input":plan_request})).await;
+            assert_eq!(accepted["status"],"accepted","{accepted}");
+            let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                operation_dag_parent_workflow_id_v2(&plan_id));
+            let completed=timeout(Duration::from_secs(90),
+                handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let saved:SiteSnapshotV1=serde_json::from_slice(
+                &receipt.artifacts[&"result".into()].payload).unwrap();
+            let canonical:sqlx::types::Json<SiteSnapshotV1>=sqlx::query_scalar(
+                "SELECT pipeline.site_plan_snapshot_rows_v1($1)")
+                .bind(&topic_signature).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(saved,canonical.0);
+            assert_eq!(saved.tree.page_nodes.len(),2);
+            assert_eq!(saved.tree.keyword_clusters.len(),1);
+            assert_eq!(saved.links.links.len(),2);
+            assert!(saved.tree.page_nodes.iter().any(|page|
+                page.page_node_key=="ci-topic-care" && page.parent_page_node_key=="ci-topic-root"));
+            assert!(ReconcileSite::evaluate(&SiteReconcileInputV1 {
+                tree:saved.tree.clone(),links:saved.links.clone(),current:saved,
+            }).is_ok());
+            let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&plan_id,json!({})).await;
+            assert_eq!(observed["status"],"observed");
+            assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+            assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+            assert!(sqlx::query_scalar::<_,Value>("SELECT pipeline.site_plan_snapshot_rows_v1($1)")
+                .bind(&topic_signature).fetch_one(&schema_reader_pg).await.is_err());
+            eprintln!("CI_NATIVE_SITE_PLAN_READ=PASS exact_snapshot clusters pages links history reconcile_input");
             eprintln!("CI_NATIVE_INSTALLED_POLICY_HTTP=PASS cli_history shared_signed_start duplicate_no_grant");
             // New native session with a single workspace authority. No DBA
             // creates the site/topic or grants their individual permissions.
@@ -3083,6 +3124,48 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["status"],"observed");
                 assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+
+                // A fresh site/topic has an observable empty planning
+                // inventory without a DBA-created planning scope.
+                let empty_scope=PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
+                    market:"global".into(),locale:"en".into(),
+                    site_key:site.site_key.clone(),topic_key:subject_topic.topic_key.clone(),
+                    raw_scope_tuple:None,scope_signature:None,
+                });
+                let plan_request=SitePlanReadV1 {tenant_id:tenant.into(),scope:empty_scope.clone()};
+                let empty_plan_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&empty_plan_id,
+                    json!({"operation":ReadSitePlan::contract().reference,"input":plan_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&empty_plan_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let empty:SiteSnapshotV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(empty.scope.signature().unwrap(),empty_scope.signature().unwrap());
+                assert!(empty.tree.page_nodes.is_empty() && empty.tree.page_blueprints.is_empty()
+                    && empty.tree.keyword_clusters.is_empty() && empty.tree.cannibalization_conflicts.is_empty()
+                    && empty.links.links.is_empty() && empty.published_page_keys.is_empty());
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.site_scopes WHERE scope_signature=$1")
+                    .bind(empty_scope.signature().unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(count,0,"read must not provision a planning scope");
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&empty_plan_id,json!({})).await;
+                assert_eq!(observed["status"],"observed");
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                // Same tenant, different site and no workspace ownership:
+                // the admitted plan read must refuse before returning data.
+                let foreign_read=SitePlanReadV1 {tenant_id:tenant.into(),scope:topic_scope.clone()};
+                let denied_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied_id,
+                    json!({"operation":ReadSitePlan::contract().reference,"input":foreign_read})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&denied_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                eprintln!("CI_NATIVE_EMPTY_SITE_PLAN=PASS owned_empty no_provision foreign_topic_denied exact_history");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();
