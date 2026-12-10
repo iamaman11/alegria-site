@@ -520,7 +520,8 @@ impl CmsContentPageV1 {
 #[serde(deny_unknown_fields)]
 pub struct CmsContentCommitV1 {
     pub page: CmsContentPageV1,
-    /// None is allowed only for a first authored revision of an empty page.
+    /// None only for an empty page. For explicit legacy adoption, use the
+    /// observed current legacy revision and supply a complete typed snapshot.
     pub expected_revision_id: Option<String>,
     pub reason: String,
     pub content: PageContentV1,
@@ -730,7 +731,7 @@ impl CmsContentReceiptV1 {
             || !key(&self.revision_id)
             || self.base_revision_id.as_ref() == Some(&self.revision_id)
             || self.number == 0
-            || (self.number == 1) != self.base_revision_id.is_none()
+            || (self.number > 1 && self.base_revision_id.is_none())
             || !(1..=256).contains(&self.principal.len())
             || self.principal.chars().any(char::is_control)
             || !digest(dispatch)
@@ -842,6 +843,11 @@ pub enum CmsContentSelectionV1 {
     LegacyHistory,
     Legacy {
         revision_id: String,
+        status: CmsContentStatusV1,
+        title: String,
+        meta_description: String,
+        /// Actual saved Markdown, if present in the legacy revision.
+        markdown: Option<String>,
     },
     Authored {
         status: CmsContentStatusV1,
@@ -856,6 +862,8 @@ pub struct CmsContentStateV1 {
     pub page: CmsContentPageV1,
     pub url_path: String,
     pub latest_authored_revision_id: Option<String>,
+    /// Existing CMS pointer before adoption; never an inferred draft version.
+    pub current_legacy_revision_id: Option<String>,
     /// Observation of persisted CMS publication state, not public HTTPS proof.
     pub observed_published_revision_id: Option<String>,
     pub selection: CmsContentSelectionV1,
@@ -866,12 +874,17 @@ impl CmsContentStateV1 {
         let expected = request
             .revision_id
             .as_ref()
-            .or(self.latest_authored_revision_id.as_ref());
+            .or(self.latest_authored_revision_id.as_ref())
+            .or(self.current_legacy_revision_id.as_ref());
         if !request.page.matches(&self.page, &self.url_path)
             || !self.page.valid_for(&self.page.tenant_id)
             || !content_url_path_valid(&self.url_path)
             || self
                 .latest_authored_revision_id
+                .as_ref()
+                .is_some_and(|id| !key(id))
+            || self
+                .current_legacy_revision_id
                 .as_ref()
                 .is_some_and(|id| !key(id))
             || self
@@ -890,10 +903,19 @@ impl CmsContentStateV1 {
                     && request.revision_id != self.latest_authored_revision_id
             }
             CmsContentSelectionV1::LegacyHistory => expected.is_none(),
-            CmsContentSelectionV1::Legacy { revision_id } => {
-                request.revision_id.as_ref() == Some(revision_id)
+            CmsContentSelectionV1::Legacy {
+                revision_id,
+                title,
+                meta_description,
+                markdown,
+                ..
+            } => {
+                expected == Some(revision_id)
                     && self.latest_authored_revision_id.as_ref() != Some(revision_id)
                     && key(revision_id)
+                    && title.len() <= 4096
+                    && meta_description.len() <= 4096
+                    && markdown.as_ref().is_none_or(|body| body.len() <= 384 * 1024)
             }
             CmsContentSelectionV1::Authored {
                 receipt,
@@ -987,7 +1009,7 @@ impl CmsContentHistoryPageV1 {
                 || previous.is_some_and(|number| number <= entry.number)
                 || !key(&entry.revision_id)
                 || !ids.insert(&entry.revision_id)
-                || (entry.number == 1) != entry.base_revision_id.is_none()
+                || (entry.number > 1 && entry.base_revision_id.is_none())
                 || entry.base_revision_id.as_ref().is_some_and(|id| !key(id))
                 || entry.base_revision_id.as_ref() == Some(&entry.revision_id)
                 || !(1..=256).contains(&entry.principal.len())
@@ -1417,6 +1439,7 @@ mod tests {
             page,
             url_path: "/pl/kontakt/".into(),
             latest_authored_revision_id: None,
+            current_legacy_revision_id: None,
             observed_published_revision_id: None,
             selection: CmsContentSelectionV1::Empty,
         };

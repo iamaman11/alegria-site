@@ -3921,6 +3921,59 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(actual,(public_path.into(),public_path.into(),public_revision.into(),3));
                 eprintln!("CI_NATIVE_PAGE_ROUTE_PLAN=PASS move cancel retire stale occupied shared_reservation immutable_public_revision exact_history not_delivered multilingual_destination");
 
+                // Explicit adoption of the existing published legacy CMS
+                // revision. The public pointer and old row must survive.
+                let legacy_page=json!({"tenant_id":tenant,"site_key":scope.site_key,"page_key":route_page});
+                let legacy_read=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&legacy_read,
+                    json!({"operation":{"id":"cms.content.read","revision":1},"input":{
+                        "page":legacy_page,"revision_id":null}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&legacy_read));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let old:serde_json::Value=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(old["selection"]["kind"],"legacy");
+                assert_eq!(old["selection"]["revision_id"],public_revision);
+                assert_eq!(old["current_legacy_revision_id"],public_revision);
+                assert_eq!(old["observed_published_revision_id"],public_revision);
+                let mut adoption=json!({"page":legacy_page,"expected_revision_id":null,
+                    "reason":"Explicit authored replacement","content":{"title":"Paris guide",
+                    "meta_description":null,"blocks":[{"key":"intro","body":{
+                        "kind":"text","runs":[{"kind":"text","text":"Updated guide"}]},"evidence":[]}]}});
+                for (base,success) in [(serde_json::Value::Null,false),(json!(public_revision),true)] {
+                    adoption["expected_revision_id"]=base;
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":{"id":"cms.content.commit","revision":1},"input":adoption})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    assert_eq!(completed.is_ok(),success);
+                    if let Ok(result)=completed {
+                        let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+                        let saved:serde_json::Value=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(saved["number"],1);
+                        assert_eq!(saved["base_revision_id"],public_revision);
+                    }
+                }
+                let state:(String,String,i64,i64)=sqlx::query_as(
+                    "SELECT c.current_revision_id,c.current_status,
+                        (SELECT count(*) FROM site.cms_page_revisions r WHERE r.revision_id=$2
+                            AND r.authored_schema_revision IS NULL AND r.revision_status='published'),
+                        (SELECT count(*) FROM site.cms_page_revisions r WHERE r.page_node_key=$1
+                            AND r.authored_number=1 AND r.authored_base_revision_id=$2)
+                     FROM site.cms_pages c WHERE c.page_node_key=$1")
+                    .bind(route_page).bind(public_revision).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(state,(public_revision.into(),"published".into(),1,1));
+                eprintln!("CI_NATIVE_CMS_LEGACY_ADOPTION=PASS explicit_base legacy_preserved public_pointer_unchanged");
+
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();
                 let catalog=SourceCatalogReadV1 {scope:scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {

@@ -28,8 +28,7 @@ ALTER TABLE site.cms_page_revisions
         (authored_schema_revision=1
           AND page_draft_key IS NULL AND page_brief_key IS NULL AND blueprint_key IS NULL
           AND authored_number>0
-          AND ((authored_number=1 AND authored_base_revision_id IS NULL)
-            OR (authored_number>1 AND authored_base_revision_id IS NOT NULL))
+          AND (authored_number=1 OR authored_base_revision_id IS NOT NULL)
           AND authored_base_revision_id IS DISTINCT FROM revision_id
           AND octet_length(authored_principal) BETWEEN 1 AND 256
           AND authored_run_id IS NOT NULL
@@ -239,9 +238,19 @@ BEGIN
         v_cms.current_revision_id IS NOT NULL
         OR EXISTS(SELECT 1 FROM site.cms_page_revisions WHERE page_node_key=v_key)
         OR EXISTS(SELECT 1 FROM site.page_drafts WHERE page_node_key=v_key))
-    THEN RAISE EXCEPTION 'explicit legacy CMS adoption required' USING ERRCODE='AV005'; END IF;
-    IF v_latest.revision_id IS DISTINCT FROM v_base
-    THEN RAISE EXCEPTION 'CMS working revision changed' USING ERRCODE='AV005'; END IF;
+    THEN
+        -- Explicit replacement of the actual existing CMS revision, not an
+        -- automatic Markdown conversion or inferred approval. Keep the
+        -- old row, its draft/brief links and any public pointer unchanged.
+        IF NOT (v_input ? 'content') OR v_base IS NULL
+           OR v_cms.current_revision_id IS DISTINCT FROM v_base
+        THEN RAISE EXCEPTION 'explicit legacy CMS adoption required' USING ERRCODE='AV005'; END IF;
+        PERFORM 1 FROM site.cms_page_revisions WHERE page_node_key=v_key
+            AND revision_id=v_base AND authored_schema_revision IS NULL FOR SHARE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'legacy CMS revision unavailable' USING ERRCODE='AV005'; END IF;
+    ELSIF v_latest.revision_id IS DISTINCT FROM v_base THEN
+        RAISE EXCEPTION 'CMS working revision changed' USING ERRCODE='AV005';
+    END IF;
     -- Native page links resolve against actual registered pages in this site.
     -- Media owner validation is not yet installed.
     IF jsonb_path_exists(v_body,'$.blocks[*].body ? (@.kind == "media")')
@@ -292,7 +301,7 @@ RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_exact TEXT;
-    v_latest TEXT;v_public TEXT;v_selection JSONB;v_review BIGINT;
+    v_latest TEXT;v_legacy TEXT;v_public TEXT;v_selection JSONB;v_review BIGINT;
     v_path TEXT;v_current_path TEXT;v_matches BIGINT;
     v_row site.cms_page_revisions%ROWTYPE;
 BEGIN
@@ -340,13 +349,23 @@ BEGIN
             AND r.revision_id=c.current_revision_id
         WHERE c.page_node_key=v_key AND c.published_at IS NOT NULL
             AND r.revision_status='published';
-    IF v_exact IS NOT NULL OR v_latest IS NOT NULL THEN
+    SELECT c.current_revision_id INTO v_legacy FROM site.cms_pages c
+        JOIN site.cms_page_revisions r ON r.page_node_key=c.page_node_key
+            AND r.revision_id=c.current_revision_id
+        WHERE c.page_node_key=v_key AND r.authored_schema_revision IS NULL;
+    IF coalesce(v_exact,v_latest,v_legacy) IS NOT NULL THEN
         SELECT * INTO v_row FROM site.cms_page_revisions
-            WHERE page_node_key=v_key AND revision_id=coalesce(v_exact,v_latest);
+            WHERE page_node_key=v_key AND revision_id=coalesce(v_exact,v_latest,v_legacy);
         IF NOT FOUND THEN
             v_selection:=jsonb_build_object('kind','missing');
         ELSIF v_row.authored_schema_revision IS NULL THEN
-            v_selection:=jsonb_build_object('kind','legacy','revision_id',v_row.revision_id);
+            IF octet_length(v_row.title)>4096 OR octet_length(v_row.meta_description)>4096
+               OR octet_length(coalesce(v_row.body_payload->>'markdown',''))>393216
+            THEN RAISE EXCEPTION 'legacy CMS content exceeds read budget' USING ERRCODE='AV004'; END IF;
+            v_selection:=jsonb_build_object('kind','legacy','revision_id',v_row.revision_id,
+                'status',v_row.revision_status,'title',v_row.title,'meta_description',v_row.meta_description,
+                'markdown',CASE WHEN jsonb_typeof(v_row.body_payload->'markdown')='string'
+                    THEN v_row.body_payload->>'markdown' ELSE NULL END);
         ELSE
             SELECT coalesce(max((event_payload->>'review_number')::bigint),0) INTO v_review
             FROM site.cms_publish_events WHERE revision_id=v_row.revision_id
@@ -366,7 +385,7 @@ BEGIN
         v_selection:=jsonb_build_object('kind','empty');
     END IF;
     RETURN jsonb_build_object('page',v_page,'url_path',v_current_path,'latest_authored_revision_id',v_latest,
-        'observed_published_revision_id',v_public,'selection',v_selection);
+        'current_legacy_revision_id',v_legacy,'observed_published_revision_id',v_public,'selection',v_selection);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
