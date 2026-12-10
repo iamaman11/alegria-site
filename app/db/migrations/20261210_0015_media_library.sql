@@ -158,15 +158,15 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
 
-CREATE FUNCTION pipeline.media_library_summary_v1(r site.media_library_revisions_v1)
+CREATE FUNCTION pipeline.media_library_summary_v1(p_key TEXT,p_revision BIGINT,p_receipt JSONB)
 RETURNS JSONB LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
-    SELECT jsonb_build_object('asset_key',r.asset_key,'revision',r.revision,
-        'title',r.receipt#>'{asset,draft,title}','reason',r.receipt#>'{asset,draft,reason}',
-        'rights',r.receipt#>'{asset,draft,rights}',
-        'format',r.receipt#>'{asset,original,manifest,inspection,format}',
-        'content_hash',r.receipt#>'{asset,original,manifest,inspection,content_hash}')
+    SELECT jsonb_build_object('asset_key',p_key,'revision',p_revision,
+        'title',p_receipt#>'{asset,draft,title}','reason',p_receipt#>'{asset,draft,reason}',
+        'rights',p_receipt#>'{asset,draft,rights}',
+        'format',p_receipt#>'{asset,original,manifest,inspection,format}',
+        'content_hash',p_receipt#>'{asset,original,manifest,inspection,content_hash}')
 $$;
-REVOKE ALL ON FUNCTION pipeline.media_library_summary_v1(site.media_library_revisions_v1) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.media_library_summary_v1(text,bigint,jsonb) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.list_media_library_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
@@ -197,7 +197,7 @@ BEGIN
                 OR strpos(lower(receipt#>>'{asset,draft,title}'),lower(v_query))>0
             ORDER BY asset_key COLLATE "C" LIMIT v_limit+1
         ), visible AS (SELECT * FROM selected ORDER BY asset_key COLLATE "C" LIMIT v_limit)
-        SELECT coalesce((SELECT jsonb_agg(pipeline.media_library_summary_v1(r) ORDER BY asset_key COLLATE "C") FROM visible r),'[]'::jsonb),
+        SELECT coalesce((SELECT jsonb_agg(pipeline.media_library_summary_v1(r.asset_key,r.revision,r.receipt) ORDER BY asset_key COLLATE "C") FROM visible r),'[]'::jsonb),
             CASE WHEN (SELECT count(*) FROM selected)>v_limit THEN
                 jsonb_build_object('kind','after','asset_key',(SELECT max(asset_key COLLATE "C") FROM visible)) END
         INTO v_entries,v_next;
@@ -214,7 +214,7 @@ BEGIN
             WHERE r.site_context=v_site AND r.asset_key=v_key AND (v_before IS NULL OR r.revision<v_before)
             ORDER BY revision DESC LIMIT v_limit+1
         ), visible AS (SELECT * FROM selected ORDER BY revision DESC LIMIT v_limit)
-        SELECT coalesce((SELECT jsonb_agg(pipeline.media_library_summary_v1(r) ORDER BY revision DESC) FROM visible r),'[]'::jsonb),
+        SELECT coalesce((SELECT jsonb_agg(pipeline.media_library_summary_v1(r.asset_key,r.revision,r.receipt) ORDER BY revision DESC) FROM visible r),'[]'::jsonb),
             CASE WHEN (SELECT count(*) FROM selected)>v_limit THEN
                 jsonb_build_object('kind','before','revision',(SELECT min(revision) FROM visible)) END
         INTO v_entries,v_next;

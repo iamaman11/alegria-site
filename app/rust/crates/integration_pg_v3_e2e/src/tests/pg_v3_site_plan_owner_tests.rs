@@ -414,8 +414,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
         include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
         include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0016_native_publishing_owner.sql"),
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
+        include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -3600,6 +3602,53 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(count,2);
                 eprintln!("CI_NATIVE_SITE_DESIGN=PASS exact_revisions independent_reads bounded_history stale_denied");
+
+                // No fabricated publication receipt. An empty catalogue is an
+                // observed state, while an unconfirmed file must fail closed.
+                let media_site=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
+                let media_read=json!({"id":"media.library.read","revision":1});
+                let media_list=json!({"id":"media.library.list","revision":1});
+                let media_write=json!({"id":"media.library.commit","revision":1});
+                let media_read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&media_read_id,
+                    json!({"operation":media_read,"input":{"site":media_site,"asset_key":"unregistered","revision":null}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&media_read_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let state:MediaLibraryStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert!(state.latest_revision.is_none() && state.selected.is_none());
+                for selection in [json!({"kind":"current","query":"unregistered","after":null}),
+                    json!({"kind":"history","asset_key":"unregistered","before_revision":null})] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":media_list,"input":{"site":media_site,"selection":selection,"limit":10}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let result:MediaLibraryPageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert!(result.entries.is_empty() && result.next.is_none());
+                }
+                let media_missing_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&media_missing_id,
+                    json!({"operation":media_write,"input":{"site":media_site,"asset_key":"unregistered",
+                        "expected_revision":0,"title":"Missing asset","source":"Test","reason":"Test rejection",
+                        "rights":{"kind":"unknown","reason":"No rights asserted"},
+                        "original":{"run_id":Uuid::new_v4().to_string(),"dispatch_key":"a".repeat(64)},"variants":{}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&media_missing_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&media_missing_id,json!({})).await;
+                assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
+                    "media.library.invalid_materialization_reference","{observed}");
+                let rows:i64=sqlx::query_scalar("SELECT count(*) FROM site.media_library_revisions_v1 WHERE site_context='site|ci-native-travel'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(rows,0);
+                eprintln!("CI_NATIVE_MEDIA_LIBRARY_EMPTY_AND_DENIAL=PASS current history missing_materialization no_revision");
 
                 // Independent generic content writes and reads through the
                 // same signed transport, installed workspace and PG owner.

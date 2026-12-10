@@ -447,8 +447,7 @@ impl MediaLibraryListV1 {
                 asset_key,
                 before_revision,
             } => {
-                key(asset_key)
-                    && before_revision.is_none_or(revision_valid)
+                key(asset_key) && before_revision.is_none_or(revision_valid)
             }
         };
         if !valid || !(1..=50).contains(&self.limit) {
