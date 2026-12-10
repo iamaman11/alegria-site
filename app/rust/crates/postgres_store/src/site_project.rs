@@ -1,5 +1,6 @@
 //! Site metadata on the existing restricted PostgreSQL owner.
 use crate::knowledge_schema_store::{db_error, KnowledgeSchemaRun};
+use planning_contracts::site_inventory::{SiteInventoryPageV1, SiteInventoryRequestV1};
 use planning_contracts::site_project::{
     SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
     SiteTopicCommitV1, SiteTopicListV1, SiteTopicPageV1, SiteTopicReceiptV1,
@@ -112,5 +113,25 @@ pub async fn read_site_plan(
             .await
             .map_err(db_error)?;
     request.validate_snapshot(&result.0)?;
+    Ok(result.0)
+}
+
+pub async fn read_site_inventory(
+    pool: &PgPool,
+    request: &SiteInventoryRequestV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<SiteInventoryPageV1, Failure> {
+    request.validate(run.tenant_id)?;
+    let result: Json<SiteInventoryPageV1> =
+        sqlx::query_scalar("SELECT pipeline.read_site_inventory_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.0.validate_for(request)?;
     Ok(result.0)
 }

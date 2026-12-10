@@ -9,6 +9,7 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use planning_contracts::site_inventory::ReadSiteInventory;
 use planning_contracts::site_plan_read::ReadSitePlan;
 use planning_contracts::site_project::{
     CommitSiteProject, CommitSiteTopic, ListSiteProjects, ListSiteTopics,
@@ -30,7 +31,7 @@ use postgres_store::{
     },
     site_project::{
         commit_site_project, commit_site_topic, list_site_projects, list_site_topics,
-        read_site_plan,
+        read_site_inventory, read_site_plan,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -123,6 +124,8 @@ knowledge_operations! {
         "pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)";
     ReadPlan: ReadSitePlan, Reader,
         "pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)";
+    ReadInventory: ReadSiteInventory, Reader,
+        "pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)";
     Commit: CommitKnowledgeSchema, Writer,
         "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)";
     Read: ReadKnowledgeSchema, Reader,
@@ -423,6 +426,12 @@ impl KnowledgeSchemaOwner {
                 })
             })?;
         match request {
+            Request::ReadInventory(input) => {
+                let output = read_site_inventory(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
             Request::ReadPlan(input) => {
                 let output = read_site_plan(pool, &input, run)
                     .await

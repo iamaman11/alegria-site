@@ -18,6 +18,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         SiteReconcileInputV1, SiteSnapshotV1,
     };
     use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
+    use planning_contracts::site_inventory::{ReadSiteInventory,SiteInventoryRequestV1,SiteInventoryPageV1};
     use planning_contracts::site_plan_read::{ReadSitePlan,SitePlanReadV1};
     use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects, SiteProjectCommitV1, SiteProjectListV1, SiteProjectV1, SiteProjectReceiptV1, SiteProjectPageV1, CommitSiteTopic, ListSiteTopics, SiteTopicCommitV1, SiteTopicListV1, SiteTopicV1, SiteTopicReceiptV1, SiteTopicPageV1};
     use truth_domain::observation_contract::{
@@ -101,8 +102,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),34);
-    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),35);
+    for contract in [CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()] {
@@ -119,6 +120,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<CommitSiteProject>(failure).unwrap()
         } else if contract.reference==ListSiteProjects::contract().reference {
             owner_schema::<ListSiteProjects>(failure).unwrap()
+        } else if contract.reference==ReadSiteInventory::contract().reference {
+            owner_schema::<ReadSiteInventory>(failure).unwrap()
         } else if contract.reference==ReadSitePlan::contract().reference {
             owner_schema::<ReadSitePlan>(failure).unwrap()
         } else if contract.reference==CommitKnowledgeSchema::contract().reference {
@@ -620,6 +623,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0007_site_plan_snapshot_projection.sql",include_str!("../../../../../db/migrations/20261210_0007_site_plan_snapshot_projection.sql")),
         ("20261210_0008_site_plan_read.sql",include_str!("../../../../../db/migrations/20261210_0008_site_plan_read.sql")),
         ("20261210_0009_site_plan_installed_policy.sql",include_str!("../../../../../db/migrations/20261210_0009_site_plan_installed_policy.sql")),
+        ("20261210_0010_site_inventory.sql",include_str!("../../../../../db/migrations/20261210_0010_site_inventory.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -628,6 +632,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
              pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {web_owner};
@@ -703,6 +708,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
@@ -768,12 +774,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -3050,7 +3056,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
 
                 let site=SiteProjectV1 {site_key:"ci-native-travel".into(),revision:1,
                     title:"Travel guide".into(),purpose:"Independent city guides".into(),
-                    locales:vec!["en".into()]};
+                    locales:vec!["en".into(),"pl".into()]};
                 let subject_topic=SiteTopicV1 {site_key:site.site_key.clone(),topic_key:"cities".into(),
                     revision:1,title:"Cities".into(),purpose:"City guide sources".into()};
                 let scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:site.site_key.clone(),
@@ -3301,6 +3307,101 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page move navigation expired_links exact_history");
+
+                // Second topic and locale of the same site, created through
+                // the same installed workspace and independent owners.
+                let second_scope=PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
+                    site_key:scope.site_key.clone(),topic_key:"transport".into(),
+                    market:"global".into(),locale:"pl".into(),
+                    raw_scope_tuple:None,scope_signature:None,
+                });
+                let second_topic=SiteTopicCommitV1 {tenant_id:tenant.into(),expected_revision:0,
+                    topic:SiteTopicV1 {site_key:scope.site_key.clone(),topic_key:"transport".into(),
+                        revision:1,title:"Transport".into(),purpose:"Rail travel".into()}};
+                let second_edits=SitePlanEditsV1 {pages:vec![PageEditV1::Create {
+                    key:"rail".into(),url_path:"/pl/pociagi/".into(),parent:None,
+                    kind:AuthoredPageKindV1::Section,intent:AuthoredIntentV1::Informational,
+                    menu_group:"transport".into()}],links:Vec::new()};
+                let second_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&second_id,
+                    json!({"steps":[
+                        step("topic",CommitSiteTopic::contract().reference,json!(second_topic),vec![]),
+                        step("read",ReadSitePlan::contract().reference,
+                            json!(SitePlanReadV1 {tenant_id:tenant.into(),scope:second_scope.clone()}),vec!["topic"]),
+                        {"id":"author","operation":AuthorSitePlan::contract().reference,
+                            "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
+                                "edits":{"kind":"literal","value":second_edits}},"after":[]},
+                        {"id":"save","operation":CommitSitePlan::contract().reference,
+                            "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}
+                    ]})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&second_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(receipt.order.len(),4);
+                let mut inventory=SiteInventoryRequestV1 {tenant_id:tenant.into(),
+                    site_key:scope.site_key.clone(),topic_key:None,market:None,locale:None,
+                    page:ObservationPageV1 {after:None,limit:2}};
+                let mut rows=Vec::new();
+                for pass in 0..3 {
+                    let inventory_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&inventory_id,
+                        json!({"operation":ReadSiteInventory::contract().reference,"input":&inventory})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&inventory_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let result:SiteInventoryPageV1=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    result.validate_for(&inventory).unwrap();
+                    if pass==0 {
+                        assert_eq!(result.pages.len(),2);
+                        assert!(result.next_after.is_some());
+                        rows.extend(result.pages);
+                        inventory.page.after=result.next_after;
+                    } else if pass==1 {
+                        assert_eq!(result.pages.len(),2);
+                        assert!(result.next_after.is_none());
+                        rows.extend(result.pages);
+                        inventory.page.after=None;
+                        inventory.locale=Some("pl".into());
+                        inventory.topic_key=Some("transport".into());
+                    } else {
+                        assert_eq!(result.pages.len(),1);
+                        assert_eq!(result.pages[0].url_path,"/pl/pociagi/");
+                        assert_eq!(result.pages[0].scope.topic_key,"transport");
+                        assert!(result.next_after.is_none());
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&inventory_id,json!({})).await;
+                        assert_eq!(observed["status"],"observed");
+                        assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                        assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                    }
+                }
+                assert_eq!(rows.len(),4);
+                assert_eq!(rows.iter().filter(|row|row.scope.locale=="en").count(),3);
+                assert_eq!(rows.iter().filter(|row|row.scope.topic_key=="transport").count(),1);
+                assert!(rows.iter().any(|row|row.page_key=="ci-travel-paris"
+                    && row.url_path=="/en/ci-native-travel/destinations/paris/"
+                    && row.parent_page_key.is_some() && row.hierarchy_depth==2));
+                inventory.site_key="unregistered-site".into();
+                inventory.topic_key=None;
+                inventory.locale=None;
+                let denied_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied_id,
+                    json!({"operation":ReadSiteInventory::contract().reference,"input":&inventory})).await;
+                if accepted["status"]=="accepted" {
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&denied_id));
+                    assert!(timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                } else {
+                    assert_eq!(accepted["status"],"rejected","{accepted}");
+                }
+                eprintln!("CI_NATIVE_SITE_INVENTORY=PASS two_topics two_locales cursor filter scope_denied exact_history");
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();
