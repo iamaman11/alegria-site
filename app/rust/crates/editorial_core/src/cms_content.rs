@@ -489,9 +489,10 @@ impl CmsContentPageV1 {
             && key(tenant)
             && (1..=64).contains(&self.site_key.len())
             && self.site_key.as_bytes()[0].is_ascii_alphanumeric()
-            && self.site_key.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
-            })
+            && self
+                .site_key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
             && key(&self.page_key)
     }
 }

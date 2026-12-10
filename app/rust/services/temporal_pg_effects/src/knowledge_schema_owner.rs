@@ -65,10 +65,31 @@ use truth_domain::vector_sources::{PrepareSourceEmbeddings, ReviewSourceSearch};
 use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 use uuid::Uuid;
 
+use super::cms_content_owner::{
+    commit_content, content_failure, read_content, CommitCmsContent, ReadCmsContent,
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Reader,
     Writer,
+}
+
+// The existing owner exposes one common persistence failure vocabulary.
+trait PgValidationFailure {
+    fn into_pg_failure(self) -> Failure;
+}
+
+impl PgValidationFailure for Failure {
+    fn into_pg_failure(self) -> Failure {
+        self
+    }
+}
+
+impl PgValidationFailure for editorial_core::cms_content::CmsContentFailureV1 {
+    fn into_pg_failure(self) -> Failure {
+        content_failure(self)
+    }
 }
 
 struct Registration {
@@ -104,7 +125,7 @@ macro_rules! knowledge_operations {
                     let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
                     let input = <<$operation as Operation>::Input as Deserialize>::deserialize(value)
                         .map_err(|_| Failure::WireInvalid)?;
-                    input.validate(tenant)?;
+                    input.validate(tenant).map_err(PgValidationFailure::into_pg_failure)?;
                     Ok(Request::$variant(input))
                 },
                 access: Access::$access,
@@ -115,6 +136,10 @@ macro_rules! knowledge_operations {
 }
 
 knowledge_operations! {
+    CommitContent: CommitCmsContent, Writer,
+        "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text)";
+    ReadContent: ReadCmsContent, Reader,
+        "pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)";
     CommitProject: CommitSiteProject, Writer,
         "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
     ListProjects: ListSiteProjects, Reader,
@@ -431,6 +456,18 @@ impl KnowledgeSchemaOwner {
                 })
             })?;
         match request {
+            Request::CommitContent(input) => {
+                let output = commit_content(pool, &input, run, &checked.execution_key)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
+            Request::ReadContent(input) => {
+                let output = read_content(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
+                self.result(invocation, &output)
+            }
             Request::CommitRoute(input) => {
                 let output = commit_page_route(pool, &input, run, &checked.execution_key)
                     .await

@@ -5724,6 +5724,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2",
  "source_html",
  "source_section_contracts",
  "sqlx",

@@ -91,8 +91,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
 $$;
 REVOKE ALL ON FUNCTION pipeline.authored_cms_page_scope_v1(text,text,text) FROM PUBLIC;
 
--- Internal typed-owner persistence boundary. Not granted or registered until
--- Rust input/output validation and independent reference checks are wired.
+-- Typed-owner persistence boundary. Unsupported reference categories fail
+-- closed until exact scoped resolution is implemented in this stage.
 CREATE FUNCTION pipeline.commit_cms_content_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_dispatch TEXT,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
@@ -118,7 +118,8 @@ BEGIN
        OR jsonb_typeof(v_body->'blocks') IS DISTINCT FROM 'array'
        OR jsonb_typeof(v_input->'reason') IS DISTINCT FROM 'string'
        OR coalesce(octet_length(v_reason),0) NOT BETWEEN 1 AND 2048
-       OR NOT coalesce(jsonb_typeof(v_input->'expected_revision_id') IN ('null','string'),FALSE)
+       OR (v_input ? 'expected_revision_id'
+           AND NOT coalesce(jsonb_typeof(v_input->'expected_revision_id') IN ('null','string'),FALSE))
     THEN RAISE EXCEPTION 'CMS content shape denied' USING ERRCODE='AV001'; END IF;
     IF jsonb_array_length(v_body->'blocks')>128
     THEN RAISE EXCEPTION 'CMS block limit exceeded' USING ERRCODE='AV001'; END IF;
@@ -156,6 +157,18 @@ BEGIN
     THEN RAISE EXCEPTION 'explicit legacy CMS adoption required' USING ERRCODE='AV005'; END IF;
     IF v_latest.revision_id IS DISTINCT FROM v_base
     THEN RAISE EXCEPTION 'CMS working revision changed' USING ERRCODE='AV005'; END IF;
+    -- Native page links resolve against actual registered pages in this site.
+    -- Do not accept unresolved evidence or media as if it were authenticated.
+    -- Those reference types require their own exact owner-backed resolution.
+    IF jsonb_path_exists(v_body,'$.blocks[*].evidence[*]')
+       OR jsonb_path_exists(v_body,'$.blocks[*].body ? (@.kind == "quote" || @.kind == "media")')
+       OR jsonb_path_exists(v_body,'$.blocks[*].body.cards[*].media ? (@ != null)')
+    THEN RAISE EXCEPTION 'CMS evidence/media resolution not installed' USING ERRCODE='AV001'; END IF;
+    IF EXISTS(
+        SELECT 1 FROM jsonb_path_query(v_body,'lax $.blocks[*].body.** ? (@.kind == "page")') target
+        WHERE NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(
+            v_site,target->>'page_key',v_tenant))
+    ) THEN RAISE EXCEPTION 'CMS linked page outside owned site or unavailable' USING ERRCODE='AV001'; END IF;
     v_number:=coalesce(v_latest.authored_number,0)+1;
     v_id:='cms-authored-'||encode(public.digest(convert_to(v_key||'|'||p_dispatch,'UTF8'),'sha256'),'hex');
     INSERT INTO site.cms_page_revisions(
@@ -206,7 +219,8 @@ BEGIN
     IF v_page->>'tenant_id' IS DISTINCT FROM v_tenant
        OR coalesce(v_site,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
        OR coalesce(octet_length(v_key),0) NOT BETWEEN 1 AND 128
-       OR NOT coalesce(jsonb_typeof(v_input->'revision_id') IN ('null','string'),FALSE)
+       OR (v_input ? 'revision_id'
+           AND NOT coalesce(jsonb_typeof(v_input->'revision_id') IN ('null','string'),FALSE))
        OR (v_exact IS NOT NULL AND octet_length(v_exact) NOT BETWEEN 1 AND 128)
     THEN RAISE EXCEPTION 'CMS content selector denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v1(
