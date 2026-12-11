@@ -3302,6 +3302,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .strip_prefix("NATIVE_MCP_LISTENING=").unwrap().parse().unwrap();
                 assert!(address.ip().is_loopback());
 
+                use editorial_core::astro_snapshot::AstroSiteSnapshotV1;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=planning");
+                let (scope,material,step,first_signature)=Box::pin(async {
                 let site=SiteProjectV1 {site_key:"ci-native-travel".into(),revision:1,
                     title:"Travel guide".into(),purpose:"Independent city guides".into(),
                     locales:vec!["en".into(),"pl".into()]};
@@ -3585,7 +3588,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page url_selector move navigation expired_links exact_history");
-
+                (scope,material,step,first_signature)
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=planning");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=design_and_media");
+                let (versions,library,rendition,variant_bytes,dag_id,media_site)=Box::pin(async {
                 // A design belongs to the site, not a topic or one page.
                 // All reads and writes use independent native Start/History.
                 let design_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
@@ -3939,7 +3946,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let saved:MediaLibraryStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(saved.selected.as_ref(),Some(&library));
                 eprintln!("CI_NATIVE_MEDIA_LIBRARY_PHYSICAL=PASS exact_receipt independent_read no_grant");
-
+                (versions,library,rendition,variant_bytes,dag_id,media_site)
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=design_and_media");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=authored_content");
+                let (page,read_operation,commit_operation,second_content,sql,preflight_sql)=Box::pin(async {
                 // Independent generic content writes and reads through the
                 // same signed transport, installed workspace and PG owner.
                 let page=json!({"tenant_id":tenant,"site_key":"ci-native-travel","page_key":"ci-travel-cities"});
@@ -4007,7 +4018,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
 
                 // One private, exact source snapshot, using actual previously
                 // authored rows. No publication or new mutable CMS copy.
-                use editorial_core::astro_snapshot::AstroSiteSnapshotV1;
                 let selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
                 let sql="SELECT pipeline.read_astro_snapshot_v1($1,$2,$3,$4)";
                 let sqlx::types::Json(snapshot):sqlx::types::Json<AstroSiteSnapshotV1>=sqlx::query_scalar(sql)
@@ -4154,7 +4164,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                 }
                 eprintln!("CI_NATIVE_CMS_SOURCE_REFERENCE=PASS exact_authored_fragment quote wrong_hash_atomic_denial");
-
+                (page,read_operation,commit_operation,second_content,sql,preflight_sql)
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=authored_content");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=release_review");
+                let revision=Box::pin(async {
                 // Review the actual latest authored revision, with the
                 // authenticated workspace principal and no release action.
                 let revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
@@ -4537,7 +4551,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(review_state,("blocked".into(),5,0));
                 eprintln!("CI_NATIVE_ASTRO_RELEASE_PREFLIGHT=PASS exact_snapshot approved_latest revoked_decision modified_route denied_restricted_login");
                 eprintln!("CI_NATIVE_CMS_REVIEW=PASS exact_revision request approve reopen stale_sequence block immutable_events no_publish");
-
+                revision
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=release_review");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=content_history");
+                Box::pin(async {
                 // A fresh user session can open a page by URL without first
                 // enumerating the site or knowing its internal page key.
                 let url_read_id=Uuid::new_v4().to_string();
@@ -4672,8 +4690,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }
                 assert!(cursor.is_null());
                 eprintln!("CI_NATIVE_CMS_COMPARE_REVIEW_HISTORY=PASS title_only compact_diff historical_decisions cursor exact_history");
-
-
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=content_history");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=route_and_legacy_adoption");
+                let adopted_revision=Box::pin(async {
                 // Second topic and locale of the same site, created through
                 // the same installed workspace and independent owners.
                 let second_scope=PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
@@ -4975,7 +4995,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(route_page).bind(public_revision).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(state,(public_revision.into(),"published".into(),1,1));
                 eprintln!("CI_NATIVE_CMS_LEGACY_ADOPTION=PASS explicit_base legacy_preserved public_pointer_unchanged");
-
+                adopted_revision
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=route_and_legacy_adoption");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=private_preview");
+                Box::pin(async {
                 // Preview the exact authored replacement only after preserving
                 // and verifying the independent published legacy revision.
                 use editorial_core::astro_snapshot::{BuildPrivateAstroPreview,PrivateAstroCandidateV1};
@@ -5126,8 +5150,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(result.request_failure_count,0);
                 }
                 eprintln!("CI_NATIVE_ASTRO_MCP_BROWSER=PASS exact_candidate native_browser two_viewports physical_resources");
-
-
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=private_preview");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=research_and_source");
+                Box::pin(async {
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();
                 let catalog=SourceCatalogReadV1 {scope:scope.clone(),selection:SourceCatalogSelectionV1::ListSnapshots {
@@ -5466,6 +5492,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(Uuid::parse_str(&dag_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(counts,(0,0,0));
                 eprintln!("CI_NATIVE_SITE_WORKSPACE=PASS second_site topic schema source signed_dag independent_catalog no_subject_grants");
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=research_and_source");
             }
         }
         eprintln!("CI_NATIVE_INSTALLED_POLICY_START=PASS cli exact_history duplicate_refused foreign_scope_refused");

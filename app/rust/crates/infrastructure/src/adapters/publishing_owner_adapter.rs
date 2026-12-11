@@ -156,7 +156,7 @@ impl PublishingOwnerAdapter {
         &self,
         tenant: &str,
         context: &str,
-        scope: &editorial_core::site_design::SiteDesignScopeV1,
+        scope: &seo_steps::publishing_operations::SiteDesignScopeV1,
     ) -> Result<&AstroPublicationDestination, PublishingOwnerError> {
         self.destinations
             .iter()

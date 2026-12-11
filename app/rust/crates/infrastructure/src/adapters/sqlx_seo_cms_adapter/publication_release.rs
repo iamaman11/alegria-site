@@ -1000,14 +1000,14 @@ pub async fn deliver_native_publishing_release(
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AstroPublicationDestination {
-    pub(crate) scope: editorial_core::site_design::SiteDesignScopeV1,
+    pub(crate) scope: seo_steps::publishing_operations::SiteDesignScopeV1,
     pub(crate) origin: String,
 }
 
 #[cfg(unix)]
 impl AstroPublicationDestination {
     pub(crate) fn matches(&self, tenant: &str, context: &str,
-        scope: &editorial_core::site_design::SiteDesignScopeV1) -> bool {
+        scope: &seo_steps::publishing_operations::SiteDesignScopeV1) -> bool {
         &self.scope == scope && scope.valid_for(tenant)
             && context == format!("site|{}", scope.site_key)
     }

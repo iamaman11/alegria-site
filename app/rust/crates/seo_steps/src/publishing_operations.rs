@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use editorial_core::astro_snapshot;
+pub use editorial_core::site_design::SiteDesignScopeV1;
 pub use editorial_core::browser_quality;
 pub use editorial_core::cms_review_contracts::{CmsApprovedRevisionV1, CmsRevisionIdentityV1};
 pub use editorial_core::media_asset;
