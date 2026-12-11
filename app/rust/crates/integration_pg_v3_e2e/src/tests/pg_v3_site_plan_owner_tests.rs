@@ -1218,7 +1218,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("DATABASE_URL",&pg.database_url)
         .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
         .env("SEO_STATIC_BASE_URL","https://example.test")
-        .env("SEO_STATIC_SITE_DESTINATIONS_JSON",json!([
+        .env("SEO_STATIC_SITE_DESTINATIONS_JSON",serde_json::json!([
             {"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
                 "origin":"https://alegria-seo-ci-travel.alegria-site.workers.dev"},
             {"scope":{"tenant_id":tenant,"site_key":"ci-native-catalog"},
