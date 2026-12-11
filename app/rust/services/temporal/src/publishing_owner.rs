@@ -99,7 +99,9 @@ fn build_catalog(build: &str) -> Result<Catalog> {
                 route: route(&contract, build)?,
                 owner_schema: schemas[&contract.reference].clone(),
                 native_effect_admission: match contract.reference.id.as_str() {
-                    "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
+                    "media.asset.inspect"
+                    | "media.asset.materialize"
+                    | "media.asset.rendition"
                     | "publishing.preview.build" => {
                         Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1)
                     }
@@ -210,7 +212,13 @@ impl PublishingActivities {
         };
         let output = self
             .adapter
-            .execute(run, &authority, &checked.operation, &checked.execution_key, prepared)
+            .execute(
+                run,
+                &authority,
+                &checked.operation,
+                &checked.execution_key,
+                prepared,
+            )
             .await
             .map_err(adapter_error)?;
         let (port, payload) = output.encode(&checked.operation).map_err(terminal)?;
@@ -451,10 +459,10 @@ mod tests {
         for contract in contracts {
             use trusted_owner_catalog::NativeEffectAdmissionV1;
             let expected = match contract.reference.id.as_str() {
-                "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
-                    | "publishing.preview.build" => {
-                    Some(NativeEffectAdmissionV1::LocalPolicyV1)
-                }
+                "media.asset.inspect"
+                | "media.asset.materialize"
+                | "media.asset.rendition"
+                | "publishing.preview.build" => Some(NativeEffectAdmissionV1::LocalPolicyV1),
                 _ => None,
             };
             let entry = exported

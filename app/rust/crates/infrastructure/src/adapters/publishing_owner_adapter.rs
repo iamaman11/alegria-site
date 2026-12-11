@@ -286,13 +286,16 @@ impl PublishingOwnerAdapter {
                 let candidate: PrivateAstroCandidateV1 =
                     serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
                 let request: AstroBuildRequestV1 = serde_json::from_slice(
-                    sources.get(&PortId::from("input")).ok_or(F::ContentMismatch)?,
+                    sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?,
                 )
                 .map_err(|_| F::ContentMismatch)?;
                 if candidate.selection != request {
                     return Err(F::ContentMismatch.into());
                 }
-                let work = super::astro_build_adapter::private_work(&self.root, &checked.execution_key)?;
+                let work =
+                    super::astro_build_adapter::private_work(&self.root, &checked.execution_key)?;
                 let tenant = checked.scope.tenant_id.clone();
                 tokio::task::spawn_blocking(move || {
                     super::astro_build_adapter::verify_private_candidate(&work, &tenant, &candidate)
@@ -317,7 +320,9 @@ impl PublishingOwnerAdapter {
         }
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroPreview(request) = &prepared {
-            use super::astro_build_adapter::{build_private_candidate, private_work, InstalledAstroBuilder};
+            use super::astro_build_adapter::{
+                build_private_candidate, private_work, InstalledAstroBuilder,
+            };
             let work = private_work(&self.root, dispatch)?;
             let builder = InstalledAstroBuilder {
                 node: PathBuf::from(

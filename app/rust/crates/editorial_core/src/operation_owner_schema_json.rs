@@ -1302,9 +1302,12 @@ pub fn publishing_effect_owner_schemas(
             RenderImageRendition,
             ImageRenditionRequestV1,
         >("input")?]))?,
-        schema::<crate::astro_snapshot::BuildPrivateAstroPreview>(BTreeMap::from([
-            port::<crate::astro_snapshot::BuildPrivateAstroPreview, crate::astro_snapshot::AstroBuildRequestV1>("input")?,
-        ]))?,
+        schema::<crate::astro_snapshot::BuildPrivateAstroPreview>(BTreeMap::from([port::<
+            crate::astro_snapshot::BuildPrivateAstroPreview,
+            crate::astro_snapshot::AstroBuildRequestV1,
+        >(
+            "input"
+        )?]))?,
         schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
             ObserveBrowserQuality,
             BrowserObserveRequestV1,
