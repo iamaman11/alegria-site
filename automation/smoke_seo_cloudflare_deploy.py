@@ -14,7 +14,7 @@ import subprocess
 
 from deploy_seo_static_cloudflare import (
     CLOUD_CONFIG, EXPECTED_ACCOUNT, EXPECTED_ORIGIN, main, preflight,
-    prepare_public_assets, run_cf_deploy, validate_release, verify_with_retry,
+    prepare_public_assets, run_cf_deploy, static_worker_name, validate_release, verify_with_retry,
 )
 
 
@@ -124,7 +124,8 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         )
         config = (CLOUD_CONFIG / "cloudflare.config.ts").read_text(encoding="utf-8")
         self.assertIn(f'accountId: "{EXPECTED_ACCOUNT}"', config)
-        self.assertIn('name: "alegria-seo-staging"', config)
+        self.assertIn("name: workerName", config)
+        self.assertIn("ALEGRIA_CF_WORKER_NAME", config)
         self.assertIn("workersDev: true", config)
         self.assertNotIn("domains:", config)
         self.assertNotIn("seo-staging.alegria.by", config)
@@ -277,6 +278,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                 source = Path(kwargs["env"]["ALEGRIA_CF_PUBLIC_DIR"])
                 self.assertTrue((source / "index.html").is_file())
                 self.assertFalse((source / "alegria-static-manifest.json").exists())
+                self.assertEqual(kwargs["env"]["ALEGRIA_CF_WORKER_NAME"], "alegria-seo-staging")
                 if argv[1] == "build":
                     output = config / ".cloudflare/output/v0"
                     output.mkdir(parents=True)
@@ -286,7 +288,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
 
             with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
                 with mock.patch("deploy_seo_static_cloudflare.subprocess.run", side_effect=invoke):
-                    self.assertTrue(run_cf_deploy(Path("/usr/bin/cf"), self.release))
+                    self.assertTrue(run_cf_deploy(Path("/usr/bin/cf"), self.release, origin=EXPECTED_ORIGIN))
         self.assertEqual(
             [argv[1:] for argv in commands],
             [["build"], ["deploy", "--prebuilt", "--mode", "production"]],
@@ -316,7 +318,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
 
             with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
                 with mock.patch("deploy_seo_static_cloudflare.subprocess.run", side_effect=invoke):
-                    self.assertTrue(run_cf_deploy(Path("/usr/bin/cf"), self.release))
+                    self.assertTrue(run_cf_deploy(Path("/usr/bin/cf"), self.release, origin=EXPECTED_ORIGIN))
         self.assertEqual([argv[1] for argv in commands], ["build", "deploy"])
 
     def test_nonempty_vite_entry_blocks_upload(self) -> None:
@@ -339,7 +341,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
 
             with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
                 with mock.patch("deploy_seo_static_cloudflare.subprocess.run", side_effect=invoke):
-                    self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release))
+                    self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release, origin=EXPECTED_ORIGIN))
         self.assertEqual(len(commands), 1)
 
     def test_stale_build_asset_blocks_public_deployment(self) -> None:
@@ -362,7 +364,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
 
             with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
                 with mock.patch("deploy_seo_static_cloudflare.subprocess.run", side_effect=invoke):
-                    self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release))
+                    self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release, origin=EXPECTED_ORIGIN))
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0][1], "build")
 
@@ -375,7 +377,8 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         argv = [str(self.release), "--release-root", str(self.root),
                 "--deploy", "--upload-only"]
         with mock.patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": EXPECTED_ACCOUNT,
-                                          "CLOUDFLARE_API_TOKEN": "fixture"}):
+                                          "CLOUDFLARE_API_TOKEN": "fixture",
+                                          "SEO_STATIC_BASE_URL": EXPECTED_ORIGIN}):
             with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", cf.parents[2]):
                 for uploaded in (True, False):
                     with self.subTest(uploaded=uploaded):
@@ -383,8 +386,48 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                                         return_value=uploaded) as upload:
                             with mock.patch("deploy_seo_static_cloudflare.verify_with_retry") as readback:
                                 self.assertEqual(main(argv), 0 if uploaded else 1)
-                                upload.assert_called_once_with(cf, self.release)
+                                upload.assert_called_once_with(cf, self.release, origin=EXPECTED_ORIGIN)
                                 readback.assert_not_called()
+
+    def test_native_destination_is_explicit_and_never_uses_foreign_worker(self) -> None:
+        second = "https://alegria-seo-second-site.alegria-site.workers.dev"
+        self.assertEqual(static_worker_name(second), "alegria-seo-second-site")
+        for invalid in ("", "http://alegria-seo-second-site.alegria-site.workers.dev",
+                        "https://site-architect-mcp.alegria-site.workers.dev",
+                        "https://alegria-seo-second-site.other.workers.dev",
+                        second + "/", second + ":443", second + "?x=1",
+                        "https://alegria-seo--invalid.alegria-site.workers.dev"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    static_worker_name(invalid)
+
+        cf = Path(self.temp.name) / "cf" / "node_modules" / ".bin" / "cf"
+        cf.parent.mkdir(parents=True)
+        cf.touch()
+        argv = [str(self.release), "--release-root", str(self.root),
+                "--deploy", "--upload-only"]
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": EXPECTED_ACCOUNT,
+                                          "CLOUDFLARE_API_TOKEN": "fixture",
+                                          "SEO_STATIC_BASE_URL": second}):
+            with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", cf.parents[2]):
+                with mock.patch("deploy_seo_static_cloudflare.run_cf_deploy", return_value=True) as upload:
+                    # An admitted artifact for the first origin cannot be
+                    # uploaded to the second installed destination.
+                    self.assertEqual(main(argv), 1)
+                    upload.assert_not_called()
+                    for name in ("index.html", "sitemap.xml"):
+                        path = self.release / name
+                        path.write_text(path.read_text(encoding="utf-8").replace(EXPECTED_ORIGIN, second),
+                                        encoding="utf-8")
+                    self.manifest["base_url"] = second
+                    self.persist_manifest()
+                    self.bind_astro_documents()
+                    self.assertEqual(main(argv), 0)
+                    upload.assert_called_once_with(cf, self.release, origin=second)
+                    upload.reset_mock()
+                    del os.environ["SEO_STATIC_BASE_URL"]
+                    self.assertEqual(main(argv), 1)
+                    upload.assert_not_called()
 
     def test_native_upload_only_rejects_combined_effect_arguments(self) -> None:
         base = [str(self.release), "--release-root", str(self.root), "--upload-only"]
@@ -421,7 +464,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                     "deploy_seo_static_cloudflare.subprocess.run",
                     return_value=subprocess.CompletedProcess(["cf", "build"], 1),
                 ) as runner:
-                    self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release))
+                    self.assertFalse(run_cf_deploy(Path("/usr/bin/cf"), self.release, origin=EXPECTED_ORIGIN))
                     runner.assert_called_once()
 
 

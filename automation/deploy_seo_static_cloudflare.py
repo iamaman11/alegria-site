@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,21 @@ ROOT = Path(__file__).resolve().parents[1]
 CLOUD_CONFIG = ROOT / "infra" / "cloudflare" / "seo-static"
 EXPECTED_ACCOUNT = "78e5fcb3762c1473113d51838556da74"
 EXPECTED_ORIGIN = "https://alegria-seo-staging.alegria-site.workers.dev"
+# Static sites have their own Worker namespace, separate from the MCP
+# resource Worker and every other account. An installed origin, not caller
+# HTML or a deployment argument, determines the exact native destination.
+STATIC_WORKER = re.compile(r"alegria-seo-[a-z0-9](?:[a-z0-9-]{0,49}[a-z0-9])?")
+
+
+def static_worker_name(origin: str) -> str:
+    prefix = "https://"
+    suffix = ".alegria-site.workers.dev"
+    if not origin.startswith(prefix) or not origin.endswith(suffix):
+        raise ValueError("origin must belong to the dedicated static Worker namespace")
+    name = origin[len(prefix):-len(suffix)]
+    if not STATIC_WORKER.fullmatch(name) or len(name) > 63:
+        raise ValueError("origin must identify one valid dedicated static Worker")
+    return name
 
 
 def validate_release(directory: Path, *, root: Path, expected_origin: str) -> Path:
@@ -43,8 +59,9 @@ def validate_release(directory: Path, *, root: Path, expected_origin: str) -> Pa
         raise ValueError("release is missing a regular manifest file")
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     origin = str(manifest.get("base_url", "")).rstrip("/")
+    static_worker_name(expected_origin)
     if validate_origin(origin) or origin != expected_origin:
-        raise ValueError("release origin must match the dedicated SEO staging hostname")
+        raise ValueError("release origin must match the installed static Worker destination")
     pages = manifest.get("pages")
     if not isinstance(pages, list) or not pages or manifest.get("page_count") != len(pages):
         raise ValueError("release manifest must contain non-empty, matching page_count")
@@ -96,14 +113,19 @@ def prepare_public_assets(release: Path, destination: Path) -> Path:
     return destination
 
 
-def run_cf_deploy(cf_binary: Path, release: Path) -> bool:
-    """Native cf build + prebuilt deploy; never deploy a raw directory argument."""
+def run_cf_deploy(cf_binary: Path, release: Path, *, origin: str) -> bool:
+    """Native cf build + prebuilt deploy to exactly the installed origin."""
+    name = static_worker_name(origin)
+    manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("base_url") != origin:
+        raise ValueError("deployment origin differs from immutable release")
     with tempfile.TemporaryDirectory(prefix="alegria-cloudflare-assets-") as directory:
         print("SEO_CLOUDFLARE_STAGE=prepare_assets", flush=True)
         public = prepare_public_assets(release, Path(directory) / "public")
         env = os.environ.copy()
         env["CI"] = "1"
         env["ALEGRIA_CF_PUBLIC_DIR"] = str(public)
+        env["ALEGRIA_CF_WORKER_NAME"] = name
         print("SEO_CLOUDFLARE_STAGE=build", flush=True)
         built = subprocess.run(
             [str(cf_binary), "build"], cwd=CLOUD_CONFIG, env=env, check=False
@@ -187,12 +209,16 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         print("SEO_CLOUDFLARE_STAGE=preflight", flush=True)
-        release = validate_release(args.release, root=args.release_root, expected_origin=EXPECTED_ORIGIN)
+        # The native upload path has no staging fallback. The installed
+        # owner is bound to this exact public origin before reservation.
+        origin = os.environ.get("SEO_STATIC_BASE_URL", "") if args.upload_only else EXPECTED_ORIGIN
+        static_worker_name(origin)
+        release = validate_release(args.release, root=args.release_root, expected_origin=origin)
         preflight(release)
         previous = None
         if args.previous_release is not None:
             previous = validate_release(
-                args.previous_release, root=args.release_root, expected_origin=EXPECTED_ORIGIN
+                args.previous_release, root=args.release_root, expected_origin=origin
             )
             preflight(previous)
 
@@ -219,19 +245,19 @@ def main(argv: list[str] | None = None) -> int:
         # Neither an ambiguous upload nor a readback failure can cause a
         # second deployment here. The owner retains its durable reservation.
         if args.upload_only:
-            if not run_cf_deploy(cf, release):
+            if not run_cf_deploy(cf, release, origin=origin):
                 raise RuntimeError("Cloudflare CLI deployment returned non-zero")
             print("SEO_CLOUDFLARE_DEPLOY: UPLOAD_ACKNOWLEDGED")
             return 0
 
         try:
-            if not run_cf_deploy(cf, release):
+            if not run_cf_deploy(cf, release, origin=origin):
                 raise RuntimeError("Cloudflare CLI deployment returned non-zero")
             report = verify_with_retry(release)
         except Exception:
             if previous is not None:
                 print("SEO_CLOUDFLARE_STAGE=rollback", flush=True)
-                if not run_cf_deploy(cf, previous):
+                if not run_cf_deploy(cf, previous, origin=origin):
                     raise RuntimeError("Cloudflare rollback failed; manual recovery required")
                 verify_with_retry(previous)
             else:

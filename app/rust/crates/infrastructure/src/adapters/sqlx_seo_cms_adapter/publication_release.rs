@@ -2213,6 +2213,49 @@ impl PublicReleaseDelivery for CloudflareStaticDelivery {
     }
 }
 
+/// The native transport is restricted to the dedicated static Worker
+/// namespace, never the MCP Worker or another account. Resolve the name
+/// from the exact installed origin, not from caller content.
+#[cfg(unix)]
+fn native_static_worker_name(origin: &str) -> Result<&str, String> {
+    let name = origin.strip_prefix("https://")
+        .and_then(|value| value.strip_suffix(".alegria-site.workers.dev"))
+        .ok_or("origin must belong to the dedicated static Worker namespace")?;
+    let slug = name.strip_prefix("alegria-seo-")
+        .ok_or("origin must identify a dedicated static Worker")?;
+    if slug.is_empty() || name.len() > 63
+        || !slug.as_bytes()[0].is_ascii_alphanumeric()
+        || !slug.as_bytes()[slug.len()-1].is_ascii_alphanumeric()
+        || !slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("invalid static Worker name".into());
+    }
+    Ok(name)
+}
+
+#[cfg(unix)]
+fn require_native_static_destination() -> Result<(), String> {
+    require_cloudflare_publication_backend()?;
+    let origin = std::env::var("SEO_STATIC_BASE_URL")
+        .map_err(|_| "native static origin must be explicitly installed")?;
+    native_static_worker_name(&origin)?;
+    if std::env::var("CLOUDFLARE_ACCOUNT_ID").ok().as_deref()
+        != Some("78e5fcb3762c1473113d51838556da74")
+    {
+        return Err("native static deployment requires the dedicated account".into());
+    }
+    // Fail before reservation or local activation if the actual installed
+    // provider CLI is missing. The command itself rechecks its destination.
+    let script = std::env::var("SEO_STATIC_DEPLOY_SCRIPT")
+        .unwrap_or_else(|_| "/app/automation/deploy_seo_static_cloudflare.py".into());
+    let source = ReleasePath::new(&script).parent().and_then(ReleasePath::parent)
+        .ok_or("invalid installed deployment script locator")?;
+    if !source.join("infra/cloudflare/seo-static/node_modules/.bin/cf").is_file() {
+        return Err("pinned native Cloudflare CLI missing".into());
+    }
+    Ok(())
+}
+
 /// Native independent Publishing binding. Upload acknowledgement is not
 /// HTTPS proof. Never delegate an implicit rollback to the provider adapter.
 #[cfg(unix)]
@@ -2222,7 +2265,10 @@ pub struct NativeCloudflareStaticDelivery;
 #[async_trait::async_trait]
 impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
     fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
-        CloudflareStaticDelivery.preflight()
+        require_native_static_destination().map_err(|detail| ReleaseDeliveryError {
+            stage: ReleaseDeliveryStage::Preflight,
+            detail,
+        })
     }
 
     fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
@@ -2978,6 +3024,27 @@ mod publication_release_tests {
         assert_eq!(decoded.subject, journal.subject);
         assert!(decoded.page_identity().is_err());
         assert!(!native_journal_matches(&decoded, &release, &key, "site|one", &"b".repeat(64)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_static_destination_requires_exact_dedicated_worker_namespace() {
+        for name in ["alegria-seo-staging", "alegria-seo-second-site"] {
+            let origin = format!("https://{name}.alegria-site.workers.dev");
+            assert_eq!(native_static_worker_name(&origin).unwrap(), name);
+        }
+        for origin in [
+            "",
+            "http://alegria-seo-staging.alegria-site.workers.dev",
+            "https://site-architect-mcp.alegria-site.workers.dev",
+            "https://alegria-seo-staging.other.workers.dev",
+            "https://alegria-seo-staging.alegria-site.workers.dev/",
+            "https://alegria-seo-staging.alegria-site.workers.dev:443",
+            "https://alegria-seo--invalid.alegria-site.workers.dev",
+            "https://alegria-seo-UPPER.alegria-site.workers.dev",
+        ] {
+            assert!(native_static_worker_name(origin).is_err(), "{origin}");
+        }
     }
 
     #[cfg(unix)]
