@@ -4471,97 +4471,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(counts,(4,0,0));
                 eprintln!("CI_NATIVE_SITE_URL_NAMESPACE=PASS cross_topic cross_locale slash_alias typed_conflict atomic_no_residue");
 
-                // Build two existing authored pages through the installed
-                // publication owner, before the independent route fixture.
-                let paris_id=Uuid::new_v4().to_string();
-                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&paris_id,
-                    json!({"operation":commit_operation,"input":{
-                        "page":{"tenant_id":tenant,"site_key":"ci-native-travel","page_key":"ci-travel-paris"},
-                        "expected_revision_id":null,"reason":"Private preview link target",
-                        "content":{"title":"Paris","meta_description":"City detail",
-                        "blocks":[{"key":"intro","body":{"kind":"text","runs":[{"kind":"text","text":"Visit Paris"}]},"evidence":[]}]}}})).await;
-                assert_eq!(accepted["status"],"accepted","{accepted}");
-                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&paris_id));
-                let completed=timeout(Duration::from_secs(90),
-                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
-                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
-                let paris:editorial_core::cms_content::CmsContentReceiptV1=serde_json::from_slice(
-                    &receipt.artifacts[&"result".into()].payload).unwrap();
-
-                use editorial_core::astro_snapshot::{BuildPrivateAstroPreview,PrivateAstroCandidateV1};
-                let preview_request=json!({"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
-                    "design_revision":2,"pages":[
-                        {"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]},
-                        {"page_key":"ci-travel-paris","revision_id":paris.revision_id}]});
-                let preview_id=Uuid::new_v4().to_string();
-                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&preview_id,
-                    json!({"operation":BuildPrivateAstroPreview::contract().reference,"input":preview_request})).await;
-                assert_eq!(accepted["status"],"accepted","{accepted}");
-                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&preview_id));
-                let completed=timeout(Duration::from_secs(150),
-                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
-                let completed=match completed {
-                    Ok(value)=>value,
-                    Err(error)=>{
-                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
-                        // Disposable authored fixture only: distinguish admission
-                        // failure, process failure and output/receipt rejection.
-                        let attempt:Option<String>=sqlx::query_scalar(
-                            "SELECT dispatch_key FROM pipeline.publishing_owner_attempts_v1
-                             WHERE run_id=$1 AND instance='one_step'")
-                            .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_optional(&pg.pool).await.unwrap();
-                        if let Some(dispatch)=attempt.as_deref() {
-                            assert!(dispatch.len()==64 && dispatch.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-                            let work=files.media_root.join(format!("astro-private-{dispatch}"));
-                            let log=work.join("build.log");
-                            eprintln!("CI_ASTRO_FAILURE_STAGE work={} snapshot={} output={} log={}",
-                                work.is_dir(),work.join("snapshot.json").is_file(),work.join("output").is_dir(),log.is_file());
-                            if let Ok(file)=fs::File::open(log) {
-                                use std::io::Read;
-                                let mut bytes=Vec::new();
-                                file.take(8192).read_to_end(&mut bytes).unwrap();
-                                eprintln!("CI_ASTRO_FIXTURE_BUILD_LOG: {}",String::from_utf8_lossy(&bytes));
-                            }
-                        } else {
-                            eprintln!("CI_ASTRO_FAILURE_STAGE no_admitted_dispatch");
-                        }
-                        panic!("native Astro preview failed: {error:?}; {observed}");
-                    }
-                };
-                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
-                let candidate:PrivateAstroCandidateV1=serde_json::from_slice(
-                    &receipt.artifacts[&"result".into()].payload).unwrap();
-                assert_eq!(candidate.selection.design_revision,2);
-                assert_eq!(candidate.selection.pages.len(),2);
-                assert_eq!(candidate.builder_version,"7.5.0");
-                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
-                let dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
-                let output=files.media_root.join(format!("astro-private-{dispatch}")).join("output");
-                let page_path="en/ci-native-travel/cities/index.html";
-                let html=fs::read_to_string(output.join(page_path)).unwrap();
-                assert!(html.contains("Cities") && html.contains("Paris") && html.contains("noindex,nofollow"));
-                assert_eq!(candidate.files[page_path].content_hash,owner_content_hash(html.as_bytes()));
-                let media_path=format!("_alegria/media/{}.webp",rendition.rendition.inspection.content_hash);
-                assert_eq!(fs::read(output.join(&media_path)).unwrap(),variant_bytes);
-                assert_eq!(candidate.files[&media_path].content_hash,rendition.rendition.inspection.content_hash);
-                assert!(!files.media_root.join("public").exists());
-                let attempts:(i64,i64)=sqlx::query_as(
-                    "SELECT (SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1),
-                        (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
-                    .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
-                assert_eq!(attempts,(1,1));
-                eprintln!("CI_NATIVE_ASTRO_PREVIEW=PASS signed_mcp exact_postgres real_astro binary_readback private_dispatch");
-
-                // The same exact artifact must also render in the existing
-                // sandboxed CI browser; no separate public preview service.
-                let observer=std::path::Path::new(&astro_entrypoint).parent().unwrap().join("test/observe.mjs");
-                let mut browser=tokio::process::Command::new(&astro_node);
-                browser.arg(observer).arg(&output).arg(&media_path).kill_on_drop(true);
-                let browser=timeout(Duration::from_secs(90),browser.output()).await.unwrap().unwrap();
-                assert!(browser.status.success(),"Astro candidate browser observation failed: {}\n{}",
-                    String::from_utf8_lossy(&browser.stdout),String::from_utf8_lossy(&browser.stderr));
-                eprintln!("{}",String::from_utf8_lossy(&browser.stdout).trim());
-
                 // Authoritative CMS fixture, not a claim of external delivery.
                 // Route planning must keep this published revision and path
                 // intact until the later release/verification operation.
@@ -4699,6 +4608,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     "reason":"Explicit authored replacement","content":{"title":"Paris guide",
                     "meta_description":null,"blocks":[{"key":"intro","body":{
                         "kind":"text","runs":[{"kind":"text","text":"Updated guide"}]},"evidence":[]}]}});
+                let mut adopted_revision=None;
                 for (base,success) in [(serde_json::Value::Null,false),(json!(public_revision),true)] {
                     adoption["expected_revision_id"]=base;
                     let id=Uuid::new_v4().to_string();
@@ -4716,6 +4626,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(saved["number"],1);
                         assert_eq!(saved["base_revision_id"],public_revision);
+                        adopted_revision=Some(saved["revision_id"].as_str().unwrap().to_owned());
                     }
                 }
                 let state:(String,String,i64,i64)=sqlx::query_as(
@@ -4728,6 +4639,83 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(route_page).bind(public_revision).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(state,(public_revision.into(),"published".into(),1,1));
                 eprintln!("CI_NATIVE_CMS_LEGACY_ADOPTION=PASS explicit_base legacy_preserved public_pointer_unchanged");
+
+                // Preview the exact authored replacement only after preserving
+                // and verifying the independent published legacy revision.
+                use editorial_core::astro_snapshot::{BuildPrivateAstroPreview,PrivateAstroCandidateV1};
+                let preview_request=json!({"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
+                    "design_revision":2,"pages":[
+                        {"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]},
+                        {"page_key":"ci-travel-paris","revision_id":adopted_revision.as_ref().expect("authored Paris revision")}]});
+                let preview_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&preview_id,
+                    json!({"operation":BuildPrivateAstroPreview::contract().reference,"input":preview_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&preview_id));
+                let completed=timeout(Duration::from_secs(150),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                let completed=match completed {
+                    Ok(value)=>value,
+                    Err(error)=>{
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
+                        // Disposable authored fixture only: distinguish admission
+                        // failure, process failure and output/receipt rejection.
+                        let attempt:Option<String>=sqlx::query_scalar(
+                            "SELECT dispatch_key FROM pipeline.publishing_owner_attempts_v1
+                             WHERE run_id=$1 AND instance='one_step'")
+                            .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_optional(&pg.pool).await.unwrap();
+                        if let Some(dispatch)=attempt.as_deref() {
+                            assert!(dispatch.len()==64 && dispatch.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                            let work=files.media_root.join(format!("astro-private-{dispatch}"));
+                            let log=work.join("build.log");
+                            eprintln!("CI_ASTRO_FAILURE_STAGE work={} snapshot={} output={} log={}",
+                                work.is_dir(),work.join("snapshot.json").is_file(),work.join("output").is_dir(),log.is_file());
+                            if let Ok(file)=fs::File::open(log) {
+                                use std::io::Read;
+                                let mut bytes=Vec::new();
+                                file.take(8192).read_to_end(&mut bytes).unwrap();
+                                eprintln!("CI_ASTRO_FIXTURE_BUILD_LOG: {}",String::from_utf8_lossy(&bytes));
+                            }
+                        } else {
+                            eprintln!("CI_ASTRO_FAILURE_STAGE no_admitted_dispatch");
+                        }
+                        panic!("native Astro preview failed: {error:?}; {observed}");
+                    }
+                };
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let candidate:PrivateAstroCandidateV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(candidate.selection.design_revision,2);
+                assert_eq!(candidate.selection.pages.len(),2);
+                assert_eq!(candidate.builder_version,"7.5.0");
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
+                let dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
+                let output=files.media_root.join(format!("astro-private-{dispatch}")).join("output");
+                let page_path="en/ci-native-travel/cities/index.html";
+                let html=fs::read_to_string(output.join(page_path)).unwrap();
+                assert!(html.contains("Cities") && html.contains("Paris") && html.contains("noindex,nofollow"));
+                assert_eq!(candidate.files[page_path].content_hash,owner_content_hash(html.as_bytes()));
+                let media_path=format!("_alegria/media/{}.webp",rendition.rendition.inspection.content_hash);
+                assert_eq!(fs::read(output.join(&media_path)).unwrap(),variant_bytes);
+                assert_eq!(candidate.files[&media_path].content_hash,rendition.rendition.inspection.content_hash);
+                assert!(!files.media_root.join("public").exists());
+                let attempts:(i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
+                    .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(attempts,(1,1));
+                eprintln!("CI_NATIVE_ASTRO_PREVIEW=PASS signed_mcp exact_postgres real_astro binary_readback private_dispatch");
+
+                // The same exact artifact must also render in the existing
+                // sandboxed CI browser; no separate public preview service.
+                let observer=std::path::Path::new(&astro_entrypoint).parent().unwrap().join("test/observe.mjs");
+                let mut browser=tokio::process::Command::new(&astro_node);
+                browser.arg(observer).arg(&output).arg(&media_path).kill_on_drop(true);
+                let browser=timeout(Duration::from_secs(90),browser.output()).await.unwrap().unwrap();
+                assert!(browser.status.success(),"Astro candidate browser observation failed: {}\n{}",
+                    String::from_utf8_lossy(&browser.stdout),String::from_utf8_lossy(&browser.stderr));
+                eprintln!("{}",String::from_utf8_lossy(&browser.stdout).trim());
+
 
                 // Fresh independent catalog read, no manual scope hash.
                 let catalog_id=Uuid::new_v4().to_string();

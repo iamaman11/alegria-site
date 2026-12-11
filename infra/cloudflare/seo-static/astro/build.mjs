@@ -1,9 +1,11 @@
 // Internal process interface, invoked only with a Rust-validated snapshot and
 // owner-staged, physically verified bytes. Never deploy from this script.
 import { build } from "astro";
-import { lstat, mkdir, copyFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, copyFile, writeFile, cp, mkdtemp, rm, symlink } from "node:fs/promises";
 import { isAbsolute, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import config from "./astro.config.mjs";
 import { loadSnapshot, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
 
 const output = process.env.ALEGRIA_ASTRO_OUTPUT;
@@ -34,7 +36,22 @@ for (const asset of assets.values()) {
     throw new Error("Staged asset size or identity mismatch: " + asset.relativePath);
   }
 }
-await build({root: fileURLToPath(new URL(".", import.meta.url))});
+// Astro generates project-local .astro files as well as Vite caches.
+// Use a fresh project root for every build, keeping installed dependencies
+// and templates read-only. Only the small trusted source tree is copied.
+const installed = fileURLToPath(new URL(".", import.meta.url));
+const workspace = await mkdtemp(join(tmpdir(), "alegria-astro-build-"));
+try {
+  await cp(join(installed, "src"), join(workspace, "src"), {recursive:true, errorOnExist:true, force:false});
+  await copyFile(join(installed, "package.json"), join(workspace, "package.json"));
+  await copyFile(join(installed, "tsconfig.json"), join(workspace, "tsconfig.json"));
+  await symlink(join(installed, "node_modules"), join(workspace, "node_modules"), "dir");
+  await build({...config, configFile:false, root:workspace,
+    outDir:output, cacheDir:join(workspace, "astro-cache"),
+    vite:{...config.vite, cacheDir:join(workspace, "vite-cache")}});
+} finally {
+  await rm(workspace,{recursive:true,force:true});
+}
 for (const asset of assets.values()) {
   const destination = join(output, asset.relativePath);
   await mkdir(dirname(destination), {recursive:true});

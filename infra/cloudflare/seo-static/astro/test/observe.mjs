@@ -90,7 +90,7 @@ try {
       assert.equal(layout.padding, "24px");
       assert.ok(layout.width > 0 && layout.width <= Math.min(width, 720), JSON.stringify(layout));
       assert.ok(layout.scroll <= layout.client, JSON.stringify(layout));
-      const parisLink = page.getByRole("navigation").getByRole("link", {name:"Paris", exact:true});
+      const parisLink = page.getByRole("navigation").getByRole("link", {name:"Paris guide", exact:true});
       assert.equal(await parisLink.getAttribute("href"), paris);
       try {
         await Promise.all([
@@ -101,7 +101,7 @@ try {
         throw new Error("Navigation failed; CDP requests=" + JSON.stringify(requests) +
           "; denied/failed=" + JSON.stringify(unexpected), {cause:error});
       }
-      assert.equal(await page.getByRole("heading", {level:1}).textContent(), "Paris");
+      assert.equal(await page.getByRole("heading", {level:1}).textContent(), "Paris guide");
       assert.ok(served.has(cities) && served.has(paris));
       assert.deepEqual(unexpected, []);
       console.log("CI_NATIVE_ASTRO_VIEWPORT=PASS width=" + width + " exact_media responsive_css internal_navigation");
