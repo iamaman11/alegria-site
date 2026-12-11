@@ -2980,6 +2980,47 @@ mod publication_release_tests {
         assert!(!native_journal_matches(&decoded, &release, &key, "site|one", &"b".repeat(64)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn astro_restart_reconstructs_exact_public_tree_and_refuses_tampering() {
+        let root = std::env::temp_dir().join(format!("alegria-astro-recovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let release = root.join(native_release_key(&"a".repeat(64)).unwrap());
+        let origin = "https://example.test";
+        let manifest = serde_json::to_vec(&json!({
+            "base_url": origin, "page_count": 2,
+            "pages": [
+                {"page_node_key":"home","revision_id":"r1","canonical_url_path":"/","status":"published"},
+                {"page_node_key":"other","revision_id":"r2","canonical_url_path":"/other","status":"published"}
+            ]
+        })).unwrap();
+        let hash = seo_steps::publishing_operations::publishing_content_hash(&manifest);
+        let mut files = vec![
+            ReleaseArtifact { relative_path: "alegria-static-manifest.json".into(), public_route: "".into(), bytes: manifest },
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(), bytes: b"<h1>Home</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "other/index.html".into(), public_route: "/other".into(), bytes: b"<h1>Other</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "robots.txt".into(), public_route: "/robots.txt".into(), bytes: b"User-agent: *".to_vec() },
+            ReleaseArtifact { relative_path: "sitemap.xml".into(), public_route: "/sitemap.xml".into(), bytes: b"<urlset/>".to_vec() },
+            ReleaseArtifact { relative_path: "_astro/main.css".into(), public_route: "/_astro/main.css".into(), bytes: b"body{color:red}".to_vec() },
+            ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(), bytes: vec![0x89,0x50,0x4e,0x47,0xff] },
+        ];
+        files.sort_by(|a,b| a.relative_path.cmp(&b.relative_path));
+        let expected = expected_public_file_observations(&files);
+        write_immutable_release(&release,&files).unwrap();
+        assert_eq!(read_admitted_astro_deployment(&release,origin,&hash,&expected).unwrap(),files);
+        assert!(read_admitted_astro_deployment(&release,"https://other.test",&hash,&expected).is_err());
+        assert!(read_admitted_astro_deployment(&release,origin,&"b".repeat(64),&expected).is_err());
+        let mut incomplete = expected.clone();
+        incomplete.retain(|file| file.relative_path!="other/index.html");
+        assert!(read_admitted_astro_deployment(&release,origin,&hash,&incomplete).is_err());
+        std::fs::write(release.join("_alegria-private-preview"),b"private").unwrap();
+        assert!(read_admitted_astro_deployment(&release,origin,&hash,&expected).is_err());
+        std::fs::remove_file(release.join("_alegria-private-preview")).unwrap();
+        std::fs::write(release.join("media/photo.png"),[0x89,0x50,0x4e,0x47,0x00]).unwrap();
+        assert!(read_admitted_astro_deployment(&release,origin,&hash,&expected).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn native_release_locator_matches_existing_deployer_and_rejects_forged_paths() {
         let key = "a".repeat(64);

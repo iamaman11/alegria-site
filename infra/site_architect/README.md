@@ -1371,9 +1371,9 @@ effect must be allowed by the installed policy. The existing reservation,
 origin lock, immutable writer, activation, transport and delivery receipt
 are reused; retries never authorize a second upload. Site journal identity
 is distinct from a legacy page identity. An acknowledged delivery is not a
-verified publication. Site finalization and its startup reconciliation
-remain to be implemented; do not authorize actual public delivery until
-those are accepted. CI tests exact typed receipt shape in a discarded
+verified publication. Site finalization and startup reconciliation are implemented in the
+verification path below; do not authorize actual public delivery until
+the full chain is accepted. CI tests exact typed receipt shape in a discarded
 transaction and refusal before reservation when the site binding is absent.
 
 The typed `publishing.release.verify_astro@1` accepts the exact delivery
