@@ -1,0 +1,311 @@
+//! Private, typed Astro build input. No public delivery authority is inferred
+//! from a valid snapshot. SQL must load exact persisted revisions and the
+//! publication owner must independently verify physical bytes before building.
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    cms_content::{content_url_path_valid, CmsContentCommitV1, CmsContentReceiptV1, ContentBlockBodyV1},
+    media_asset::MediaFormatV1,
+    media_library::{MediaLibraryReceiptV1, MediaUsageBindingV1},
+    site_design::{DesignFontV2, SiteDesignRevisionV1},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroPageSnapshotV1 {
+    pub url_path: String,
+    pub locale: String,
+    pub template: Option<String>,
+    pub revision: CmsContentReceiptV1,
+    pub media_bindings: Vec<MediaUsageBindingV1>,
+}
+
+/// The design scope identifies the one site. Every page and media revision
+/// belongs to that scope. Media is pinned by the existing authored binding,
+/// never resolved from the mutable latest catalogue during rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroSiteSnapshotV1 {
+    pub design: SiteDesignRevisionV1,
+    pub design_media: Vec<MediaUsageBindingV1>,
+    pub pages: Vec<AstroPageSnapshotV1>,
+    pub media: Vec<MediaLibraryReceiptV1>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AstroSnapshotFailureV1 {
+    Scope,
+    Design,
+    Page,
+    DuplicatePage,
+    MediaReceipt,
+    MediaBinding,
+    UnusedMedia,
+}
+
+type Failure = AstroSnapshotFailureV1;
+type AssetIdentity = (String, u64);
+type MediaIdentity = (String, String, Option<String>);
+
+fn binding_identity(binding: &MediaUsageBindingV1) -> MediaIdentity {
+    (
+        binding.storage_key.clone(),
+        binding.content_hash.clone(),
+        binding.font.clone(),
+    )
+}
+
+fn validate_bindings(
+    bindings: &[MediaUsageBindingV1],
+    expected: BTreeSet<MediaIdentity>,
+    assets: &BTreeMap<AssetIdentity, &MediaLibraryReceiptV1>,
+    used: &mut BTreeSet<AssetIdentity>,
+) -> Result<(), Failure> {
+    let mut actual = BTreeMap::new();
+    for binding in bindings {
+        let identity = (binding.asset_key.clone(), binding.revision);
+        let receipt = assets.get(&identity).ok_or(Failure::MediaBinding)?;
+        let material = if binding.variant == "original" {
+            &receipt.asset.original
+        } else {
+            receipt.asset.variants.get(&binding.variant).ok_or(Failure::MediaBinding)?
+        };
+        let manifest = &material.manifest;
+        let format = manifest.inspection.format;
+        if manifest.storage_key != binding.storage_key
+            || manifest.inspection.content_hash != binding.content_hash
+            || if binding.font.is_some() {
+                !matches!(format, MediaFormatV1::Woff | MediaFormatV1::Woff2)
+            } else {
+                matches!(format, MediaFormatV1::Woff | MediaFormatV1::Woff2 | MediaFormatV1::Unknown)
+            }
+        {
+            return Err(Failure::MediaBinding);
+        }
+        let key = binding_identity(binding);
+        if actual.insert(key, binding).is_some_and(|previous| previous != binding) {
+            return Err(Failure::MediaBinding);
+        }
+        used.insert(identity);
+    }
+    if actual.into_keys().collect::<BTreeSet<_>>() != expected {
+        return Err(Failure::MediaBinding);
+    }
+    Ok(())
+}
+
+impl AstroSiteSnapshotV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        let scope = &self.design.scope;
+        if !scope.valid_for(tenant) {
+            return Err(Failure::Scope);
+        }
+        if !self.design.summary.valid() || self.design.design.validate().is_err() {
+            return Err(Failure::Design);
+        }
+        let mut assets = BTreeMap::new();
+        for receipt in &self.media {
+            let asset = &receipt.asset;
+            if asset.draft.site.tenant_id != scope.tenant_id
+                || asset.draft.site.site_key != scope.site_key
+            {
+                return Err(Failure::Scope);
+            }
+            if receipt.validate().is_err()
+                || assets.insert((asset.draft.asset_key.clone(), asset.revision), receipt).is_some()
+            {
+                return Err(Failure::MediaReceipt);
+            }
+        }
+        let fonts = self.design.design.fonts.iter().filter_map(|(name, font)| match font {
+            DesignFontV2::System { .. } => None,
+            DesignFontV2::Asset { storage_key, content_hash, .. } => {
+                Some((storage_key.clone(), content_hash.clone(), Some(name.clone())))
+            }
+        }).collect();
+        let mut used = BTreeSet::new();
+        validate_bindings(&self.design_media, fonts, &assets, &mut used)?;
+        let mut paths = BTreeSet::new();
+        let mut pages = BTreeSet::new();
+        if self.pages.is_empty() {
+            return Err(Failure::Page);
+        }
+        for page in &self.pages {
+            let revision = &page.revision;
+            if !revision.page.valid_for(tenant) || revision.page.site_key != scope.site_key {
+                return Err(Failure::Scope);
+            }
+            let request = CmsContentCommitV1 {
+                page: revision.page.clone(),
+                expected_revision_id: revision.base_revision_id.clone(),
+                reason: revision.reason.clone(),
+                content: revision.content.clone(),
+            };
+            if !content_url_path_valid(&page.url_path)
+                || !page.url_path.ends_with('/')
+                || page.locale.is_empty()
+                || page.locale.len() > 35
+                || !page.locale.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                || self.design.design.template(page.template.as_deref()).is_err()
+                || request.validate(tenant).is_err()
+                || revision.validate_for(&request, &revision.dispatch_key, &revision.input_sha256).is_err()
+            {
+                return Err(Failure::Page);
+            }
+            if !paths.insert(&page.url_path) || !pages.insert(&revision.page.page_key) {
+                return Err(Failure::DuplicatePage);
+            }
+            let mut expected = BTreeSet::new();
+            for block in &revision.content.blocks {
+                let mut add = |media: &crate::cms_content::ContentMediaV1| {
+                    expected.insert((media.storage_key.clone(), media.content_hash.clone(), None));
+                };
+                match &block.body {
+                    ContentBlockBodyV1::Media { media } => add(media),
+                    ContentBlockBodyV1::Cards { cards } => {
+                        for media in cards.iter().filter_map(|card| card.media.as_ref()) {
+                            add(media);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            validate_bindings(&page.media_bindings, expected, &assets, &mut used)?;
+        }
+        if used.len() != assets.len() {
+            return Err(Failure::UnusedMedia);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        cms_content::{CmsContentPageV1, ContentBlockV1, ContentMediaV1, PageContentV1},
+        media_asset::{MediaDimensionsV1, MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1, MediaSiteV1},
+        media_library::{MaterializedMediaRefV1, MaterializedMediaV1, MediaAssetDraftV1, MediaAssetRevisionV1, MediaRightsV1},
+        site_design::{SiteDesignRevisionSummaryV1, SiteDesignScopeV1},
+    };
+
+    fn fixture() -> AstroSiteSnapshotV1 {
+        let scope = SiteDesignScopeV1 { tenant_id: "tenant".into(), site_key: "catalog".into() };
+        let site = MediaSiteV1 { tenant_id: scope.tenant_id.clone(), site_key: scope.site_key.clone() };
+        let reference = MaterializedMediaRefV1 {
+            run_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+            dispatch_key: "a".repeat(64),
+        };
+        let inspection = MediaInspectionV1 {
+            content_hash: "b".repeat(64),
+            byte_length: 256,
+            format: MediaFormatV1::Png,
+            level: MediaInspectionLevelV1::RasterHeader,
+            dimensions: Some(MediaDimensionsV1 { width: 100, height: 50 }),
+        };
+        let manifest = MediaManifestV1 {
+            storage_key: inspection.storage_key(&site.tenant_id, &site.context()),
+            inspection,
+        };
+        let asset = MediaAssetRevisionV1::resolve(
+            MediaAssetDraftV1 {
+                site,
+                asset_key: "photo".into(),
+                expected_revision: 0,
+                title: "Photo".into(),
+                source: "Fixture".into(),
+                reason: "Register".into(),
+                rights: MediaRightsV1::Owned { evidence: "Fixture".into() },
+                original: reference.clone(),
+                variants: BTreeMap::new(),
+            },
+            MaterializedMediaV1 { reference, manifest: manifest.clone() },
+            BTreeMap::new(),
+        ).unwrap();
+        AstroSiteSnapshotV1 {
+            design: SiteDesignRevisionV1 {
+                scope: scope.clone(),
+                summary: SiteDesignRevisionSummaryV1 {
+                    revision: 1,
+                    reason: "Create".into(),
+                    principal: "operator".into(),
+                    dispatch_key: "c".repeat(64),
+                    input_sha256: "d".repeat(64),
+                },
+                design: crate::site_design::tests::fixture(),
+            },
+            design_media: Vec::new(),
+            pages: vec![AstroPageSnapshotV1 {
+                url_path: "/catalog/".into(),
+                locale: "en".into(),
+                template: None,
+                revision: CmsContentReceiptV1 {
+                    page: CmsContentPageV1 { tenant_id: scope.tenant_id, site_key: scope.site_key, page_key: "catalog-home".into() },
+                    revision_id: "revision-1".into(),
+                    number: 1,
+                    base_revision_id: None,
+                    principal: "operator".into(),
+                    reason: "Create".into(),
+                    content: PageContentV1 {
+                        title: "Catalog".into(),
+                        meta_description: None,
+                        blocks: vec![ContentBlockV1 {
+                            key: "photo".into(),
+                            body: ContentBlockBodyV1::Media {
+                                media: ContentMediaV1 {
+                                    storage_key: manifest.storage_key.clone(),
+                                    content_hash: manifest.inspection.content_hash.clone(),
+                                    alt: "Product photo".into(),
+                                    decorative: false,
+                                    caption: None,
+                                },
+                            },
+                            evidence: Vec::new(),
+                        }],
+                    },
+                    dispatch_key: "e".repeat(64),
+                    input_sha256: "f".repeat(64),
+                },
+                media_bindings: vec![MediaUsageBindingV1 {
+                    asset_key: "photo".into(),
+                    revision: 1,
+                    variant: "original".into(),
+                    storage_key: manifest.storage_key,
+                    content_hash: manifest.inspection.content_hash,
+                    font: None,
+                }],
+            }],
+            media: vec![MediaLibraryReceiptV1 {
+                asset,
+                principal: "operator".into(),
+                dispatch_key: "c".repeat(64),
+                input_sha256: "d".repeat(64),
+            }],
+        }
+    }
+
+    #[test]
+    fn exact_authored_snapshot_and_media_pin() {
+        let valid = fixture();
+        assert_eq!(valid.validate("tenant"), Ok(()));
+        let mut changed = valid.clone();
+        changed.pages[0].media_bindings[0].revision = 2;
+        assert_eq!(changed.validate("tenant"), Err(Failure::MediaBinding));
+        let mut changed = valid.clone();
+        changed.pages[0].media_bindings.clear();
+        assert_eq!(changed.validate("tenant"), Err(Failure::MediaBinding));
+        let mut changed = valid.clone();
+        changed.pages[0].revision.page.site_key = "foreign".into();
+        assert_eq!(changed.validate("tenant"), Err(Failure::Scope));
+        let mut changed = valid.clone();
+        changed.pages.push(valid.pages[0].clone());
+        assert_eq!(changed.validate("tenant"), Err(Failure::DuplicatePage));
+        let mut changed = valid;
+        changed.pages[0].template = Some("unknown".into());
+        assert_eq!(changed.validate("tenant"), Err(Failure::Page));
+    }
+}
