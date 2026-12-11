@@ -12,7 +12,8 @@ assert.match(media, /^_alegria\/media\/[a-f0-9]{64}\.webp$/);
 const { chromium } = createRequire(import.meta.url)(dirname(cli));
 const origin = "https://preview.invalid";
 const cities = "/en/ci-native-travel/cities/";
-const paris = cities + "paris/";
+// The authored planning fixture moved Paris before building the snapshot.
+const paris = "/en/ci-native-travel/destinations/paris/";
 const routes = new Map([
   [cities, [cities.slice(1) + "index.html", "text/html; charset=utf-8"]],
   [paris, [paris.slice(1) + "index.html", "text/html; charset=utf-8"]],

@@ -840,7 +840,7 @@ def check() -> None:
     assert pg_runner.count(astro_step) == 1
     astro_install = pg_runner.split(astro_step, 1)[1].split("\n      - name:", 1)[0]
     assert "        if: matrix.shard == 'pg_effect_cms_planning'" in astro_install
-    assert "npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
+    assert "npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
     assert 'ALEGRIA_ASTRO_NODE=$(command -v node)' in astro_install
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)

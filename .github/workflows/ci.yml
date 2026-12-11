@@ -2464,7 +2464,7 @@ jobs:
         if: matrix.shard == 'pg_effect_cms_planning'
         run: |
           set -euo pipefail
-          npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+          npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
           echo "ALEGRIA_ASTRO_NODE=$(command -v node)" >> "$GITHUB_ENV"
           echo "ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs" >> "$GITHUB_ENV"
       - name: Provision exact Playwright browser for native QA observation
@@ -2900,21 +2900,7 @@ jobs:
       - name: Install native cf static build dependencies
         run: npm install --prefix infra/cloudflare/seo-static --no-audit --no-fund
       - name: Install pinned Astro builder dependencies
-        run: npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
-      - name: Preserve resolved Astro dependency lock for exact-source packaging
-        uses: actions/upload-artifact@v7
-        with:
-          name: astro-resolved-lock-${{ github.sha }}
-          path: infra/cloudflare/seo-static/astro/package-lock.json
-          if-no-files-found: error
-          retention-days: 3
-      # One-time export of the public npm lock for repository pinning.
-      # The connector can read job logs but cannot forward ZIP contents to Git.
-      - name: Export resolved Astro lock for canonical source pinning
-        run: |
-          echo CI_ASTRO_LOCK_BEGIN
-          cat infra/cloudflare/seo-static/astro/package-lock.json
-          echo CI_ASTRO_LOCK_END
+        run: npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
       - name: Type-check native Astro templates
         run: npm run check --prefix infra/cloudflare/seo-static/astro
       - name: Build private Astro candidates and check actual output

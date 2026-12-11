@@ -6,6 +6,8 @@ worker.log
 **/__pycache__/
 **/*.pyc
 **/target/
+**/node_modules/
+**/.astro/
 **/.mypy_cache/
 **/.ruff_cache/
 
