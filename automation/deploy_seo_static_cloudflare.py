@@ -113,30 +113,72 @@ def prepare_public_assets(release: Path, destination: Path) -> Path:
     return destination
 
 
-def run_cf_deploy(cf_binary: Path, release: Path, *, origin: str) -> bool:
-    """Native cf build + prebuilt deploy to exactly the installed origin."""
+def prepare_cf_project(project: Path) -> Path:
+    """One native build workspace; reuse only installed, pinned dependencies.
+
+    The packaged source and its node_modules can be read-only. Vite caches
+    and .cloudflare build output belong to this fresh workspace, never to
+    another site or a previously built deployment.
+    """
+    project.mkdir(parents=True, exist_ok=False)
+    for name in ("package.json", "cloudflare.config.ts", "vite.config.ts", "build-entry.js"):
+        source = CLOUD_CONFIG / name
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f"installed Cloudflare build input missing: {name}")
+        shutil.copyfile(source, project / name)
+    installed = CLOUD_CONFIG / "node_modules"
+    if not installed.is_dir():
+        raise ValueError("pinned Cloudflare dependencies missing")
+    modules = project / "node_modules"
+    modules.mkdir()
+    # Do not symlink the node_modules directory itself: Vite's .vite-temp
+    # and caches must be writable and unique to this invocation.
+    for entry in installed.iterdir():
+        if entry.name.startswith(".") and entry.name != ".bin":
+            continue
+        target = entry.resolve(strict=True)
+        (modules / entry.name).symlink_to(target, target_is_directory=target.is_dir())
+    return project
+
+
+def run_cf_deploy(
+    cf_binary: Path, release: Path, *, origin: str, build_only: bool = False,
+) -> bool:
+    """Native cf build + prebuilt deploy to exactly the installed origin.
+
+    build_only is used by offline acceptance to run the real build and byte
+    gate without performing a provider effect; it is not a public operation.
+    """
     name = static_worker_name(origin)
     manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
     if manifest.get("base_url") != origin:
         raise ValueError("deployment origin differs from immutable release")
     with tempfile.TemporaryDirectory(prefix="alegria-cloudflare-assets-") as directory:
+        workspace = Path(directory)
         print("SEO_CLOUDFLARE_STAGE=prepare_assets", flush=True)
-        public = prepare_public_assets(release, Path(directory) / "public")
+        public = prepare_public_assets(release, workspace / "public")
+        project = prepare_cf_project(workspace / "project")
+        home = workspace / "home"
+        home.mkdir()
         env = os.environ.copy()
         env["CI"] = "1"
+        env["HOME"] = str(home)
+        env["XDG_CACHE_HOME"] = str(home / "cache")
+        env["npm_config_cache"] = str(home / "npm")
+        env["npm_config_offline"] = "true"
         env["ALEGRIA_CF_PUBLIC_DIR"] = str(public)
         env["ALEGRIA_CF_WORKER_NAME"] = name
         print("SEO_CLOUDFLARE_STAGE=build", flush=True)
         built = subprocess.run(
-            [str(cf_binary), "build"], cwd=CLOUD_CONFIG, env=env, check=False
+            [str(cf_binary), "build"], cwd=project, env=env, check=False
         )
         if built.returncode != 0:
             return False
         print("SEO_CLOUDFLARE_STAGE=asset_gate", flush=True)
         # cf --prebuilt must use a real validated Build Output, not stale artifacts.
-        if not (CLOUD_CONFIG / ".cloudflare/output/v0/config.json").is_file():
+        if not (project / ".cloudflare/output/v0/config.json").is_file():
             return False
-        output_assets = CLOUD_CONFIG / ".cloudflare/output/v0/workers/default/assets"
+        output_assets = project / ".cloudflare/output/v0/workers/default/assets"
         if not output_assets.is_dir():
             return False
         # Only the exact approved asset set may be published. A stale build
@@ -171,10 +213,12 @@ def run_cf_deploy(cf_binary: Path, release: Path, *, origin: str) -> bool:
             output_assets / ".alegria_static_site"
         ).exists():
             return False
+        if build_only:
+            return True
         print("SEO_CLOUDFLARE_STAGE=upload", flush=True)
         uploaded = subprocess.run(
             [str(cf_binary), "deploy", "--prebuilt", "--mode", "production"],
-            cwd=CLOUD_CONFIG,
+            cwd=project,
             env=env,
             check=False,
         )

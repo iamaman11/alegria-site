@@ -14,7 +14,7 @@ import subprocess
 
 from deploy_seo_static_cloudflare import (
     CLOUD_CONFIG, EXPECTED_ACCOUNT, EXPECTED_ORIGIN, main, preflight,
-    prepare_public_assets, run_cf_deploy, static_worker_name, validate_release, verify_with_retry,
+    prepare_cf_project, prepare_public_assets, run_cf_deploy, static_worker_name, validate_release, verify_with_retry,
 )
 
 
@@ -267,11 +267,41 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private Astro preview"):
                 prepare_public_assets(self.release, Path(directory) / "public")
 
+    def fake_installed_cf(self, config: Path) -> None:
+        for name in ("package.json", "cloudflare.config.ts", "vite.config.ts", "build-entry.js"):
+            (config / name).write_text(name, encoding="utf-8")
+        (config / "node_modules" / ".bin").mkdir(parents=True)
+        (config / "node_modules" / "vite").mkdir()
+        (config / "node_modules" / "vite" / "package.json").write_text("{}", encoding="utf-8")
+
+    def test_cf_projects_have_independent_outputs_and_dependency_caches(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            config = workspace / "installed"
+            config.mkdir()
+            self.fake_installed_cf(config)
+            with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
+                first = prepare_cf_project(workspace / "first")
+                second = prepare_cf_project(workspace / "second")
+            for project in (first, second):
+                self.assertEqual((project / "vite.config.ts").read_bytes(),
+                                 (config / "vite.config.ts").read_bytes())
+                self.assertFalse((project / "node_modules").is_symlink())
+                self.assertEqual((project / "node_modules" / "vite").resolve(),
+                                 (config / "node_modules" / "vite").resolve())
+            (first / "node_modules" / ".vite-temp").mkdir()
+            (first / ".cloudflare").mkdir()
+            self.assertFalse((second / ".cloudflare").exists())
+            self.assertFalse((second / "node_modules" / ".vite-temp").exists())
+            self.assertFalse((config / ".cloudflare").exists())
+            self.assertFalse((config / "node_modules" / ".vite-temp").exists())
+
     def test_native_cf_build_prebuilt_deploy_only(self) -> None:
         commands = []
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "cf"
             config.mkdir()
+            self.fake_installed_cf(config)
 
             def invoke(argv, **kwargs):
                 commands.append(list(argv))
@@ -279,8 +309,10 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                 self.assertTrue((source / "index.html").is_file())
                 self.assertFalse((source / "alegria-static-manifest.json").exists())
                 self.assertEqual(kwargs["env"]["ALEGRIA_CF_WORKER_NAME"], "alegria-seo-staging")
+                self.assertNotEqual(Path(kwargs["cwd"]), config)
+                self.assertEqual(kwargs["env"]["npm_config_offline"], "true")
                 if argv[1] == "build":
-                    output = config / ".cloudflare/output/v0"
+                    output = Path(kwargs["cwd"]) / ".cloudflare/output/v0"
                     output.mkdir(parents=True)
                     (output / "config.json").write_text("{}", encoding="utf-8")
                     shutil.copytree(source, output / "workers/default/assets")
@@ -298,12 +330,13 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         commands = []
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
+            self.fake_installed_cf(config)
 
             def invoke(argv, **kwargs):
                 commands.append(list(argv))
                 source = Path(kwargs["env"]["ALEGRIA_CF_PUBLIC_DIR"])
                 if argv[1] == "build":
-                    output = config / ".cloudflare/output/v0"
+                    output = Path(kwargs["cwd"]) / ".cloudflare/output/v0"
                     output.mkdir(parents=True)
                     (output / "config.json").write_text("{}", encoding="utf-8")
                     assets = output / "workers/default/assets"
@@ -312,7 +345,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                     synthetic.parent.mkdir(parents=True)
                     synthetic.write_bytes(bytes([10]))
                 elif argv[1] == "deploy":
-                    assets = config / ".cloudflare/output/v0/workers/default/assets"
+                    assets = Path(kwargs["cwd"]) / ".cloudflare/output/v0/workers/default/assets"
                     self.assertFalse((assets / "assets/build-entry-abc123.js").exists())
                 return subprocess.CompletedProcess(argv, 0)
 
@@ -325,11 +358,12 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         commands = []
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
+            self.fake_installed_cf(config)
 
             def invoke(argv, **kwargs):
                 commands.append(list(argv))
                 source = Path(kwargs["env"]["ALEGRIA_CF_PUBLIC_DIR"])
-                output = config / ".cloudflare/output/v0"
+                output = Path(kwargs["cwd"]) / ".cloudflare/output/v0"
                 output.mkdir(parents=True)
                 (output / "config.json").write_text("{}", encoding="utf-8")
                 assets = output / "workers/default/assets"
@@ -348,11 +382,12 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         commands = []
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
+            self.fake_installed_cf(config)
 
             def invoke(argv, **kwargs):
                 commands.append(list(argv))
                 source = Path(kwargs["env"]["ALEGRIA_CF_PUBLIC_DIR"])
-                output = config / ".cloudflare/output/v0"
+                output = Path(kwargs["cwd"]) / ".cloudflare/output/v0"
                 output.mkdir(parents=True)
                 (output / "config.json").write_text("{}", encoding="utf-8")
                 assets = output / "workers/default/assets"
@@ -456,9 +491,28 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                 self.assertEqual(readback.call_count, 3)
                 self.assertEqual(sleep.call_count, 2)
 
+    def test_installed_cf_build_preserves_exact_release_bytes(self) -> None:
+        # The CI job installs the real pinned CLI before running this test.
+        # No account credentials or network upload are required.
+        self.bind_astro_documents()
+        self.add_astro_assets()
+        cf = CLOUD_CONFIG / "node_modules" / ".bin" / "cf"
+        self.assertTrue(cf.is_file(), "native cf CLI must be installed before acceptance")
+        self.assertTrue(run_cf_deploy(cf, self.release, origin=EXPECTED_ORIGIN, build_only=True))
+        second = "https://alegria-seo-ci-second.alegria-site.workers.dev"
+        for name in ("index.html", "sitemap.xml"):
+            path = self.release / name
+            path.write_text(path.read_text(encoding="utf-8").replace(EXPECTED_ORIGIN, second),
+                            encoding="utf-8")
+        self.manifest["base_url"] = second
+        self.bind_astro_documents()
+        self.assertTrue(run_cf_deploy(cf, self.release, origin=second, build_only=True))
+        print("CI_CF_ISOLATED_NATIVE_BUILD=PASS two_origins exact_html_css_binary no_upload")
+
     def test_failed_cf_build_never_uploads(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
+            self.fake_installed_cf(config)
             with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
                 with mock.patch(
                     "deploy_seo_static_cloudflare.subprocess.run",

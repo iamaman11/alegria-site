@@ -161,3 +161,12 @@ there is no native staging fallback. The separate MCP Worker is not a static
 publication destination. This allows different authorized installed static
 destinations without changing source code. Simultaneous multi-site routing
 inside one installed owner and physical provider acceptance remain open.
+
+Native cf build output is invocation-local. The deployment adapter copies
+only the four pinned project inputs into a private temporary project and
+reuses installed dependencies through package-level links. Vite caches,
+asset inventory and prebuilt output cannot be shared between releases.
+The real `cf build` byte gate is exercised for two different technical
+origins with HTML, CSS and binary media before any upload, in CI. The
+private metadata is never part of the public tree. No additional build
+service, dependency installation or alternative deployer is introduced.
