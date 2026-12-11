@@ -348,7 +348,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     for entry in publication_entries {
         let local=matches!(entry["contract"]["reference"]["id"].as_str(),
             Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"));
-        assert_eq!(entry.get("native_effect_admission").and_then(Value::as_str),
+        assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
             if local {Some("local_policy_v1")} else {None});
     }
     document["entries"].as_array_mut().unwrap()
