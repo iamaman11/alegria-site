@@ -3821,6 +3821,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&dag_id,json!({})).await;
                 assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                let original_reference=observed["result"]["dispatch_references"]["second"].clone();
+                assert_eq!(original_reference,json!({"run_id":dag_id,"dispatch_key":dispatch}));
+                assert_eq!(observed["result"]["dispatch_references"]["first"],
+                    json!({"run_id":dag_id,"dispatch_key":first_dispatch}));
+                assert_eq!(observed["result"]["owner_receipt_independently_verified"],false);
                 assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
                 eprintln!("CI_NATIVE_MEDIA_MULTI_DISPATCH=PASS two_nodes exact_receipts immutable_bytes");
 
@@ -3866,6 +3871,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let rendition_dispatch=receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
                 let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&rendition_id,json!({})).await;
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                let variant_reference=observed["result"]["dispatch_references"]["one_step"].clone();
+                assert_eq!(variant_reference,json!({"run_id":rendition_id,"dispatch_key":rendition_dispatch}));
                 eprintln!("CI_NATIVE_IMAGE_RENDITION=PASS original immutable output exact_history");
 
                 // Independently materialized bytes are not proof of derivation.
@@ -3888,8 +3895,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     json!({"operation":media_write,"input":{"site":media_site,"asset_key":"city-photo",
                         "expected_revision":0,"title":"City photo","source":"CI authored PNG","reason":"Register actual bytes",
                         "rights":{"kind":"owned","evidence":"CI generated fixture"},
-                        "original":{"run_id":dag_id,"dispatch_key":dispatch},
-                        "variants":{"web":{"run_id":rendition_id,"dispatch_key":rendition_dispatch}}}})).await;
+                        "original":original_reference,
+                        "variants":{"web":variant_reference}}})).await;
                 assert_eq!(accepted["status"],"accepted","{accepted}");
                 let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&library_id));
                 let completed=timeout(Duration::from_secs(90),
