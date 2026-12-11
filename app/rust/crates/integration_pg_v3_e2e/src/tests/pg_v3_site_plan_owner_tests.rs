@@ -4531,6 +4531,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(attempts,(1,1));
                 eprintln!("CI_NATIVE_ASTRO_PREVIEW=PASS signed_mcp exact_postgres real_astro binary_readback private_dispatch");
 
+                // The same exact artifact must also render in the existing
+                // sandboxed CI browser; no separate public preview service.
+                let observer=std::path::Path::new(&astro_entrypoint).parent().unwrap().join("test/observe.mjs");
+                let mut browser=tokio::process::Command::new(&astro_node);
+                browser.arg(observer).arg(&output).arg(&media_path).kill_on_drop(true);
+                let browser=timeout(Duration::from_secs(90),browser.output()).await.unwrap().unwrap();
+                assert!(browser.status.success(),"Astro candidate browser observation failed: {}\n{}",
+                    String::from_utf8_lossy(&browser.stdout),String::from_utf8_lossy(&browser.stderr));
+                eprintln!("{}",String::from_utf8_lossy(&browser.stdout).trim());
+
                 // Authoritative CMS fixture, not a claim of external delivery.
                 // Route planning must keep this published revision and path
                 // intact until the later release/verification operation.
