@@ -5229,6 +5229,59 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(result.request_failure_count,0);
                 }
                 eprintln!("CI_NATIVE_ASTRO_MCP_BROWSER=PASS exact_candidate native_browser two_viewports physical_resources");
+
+                // Move the existing stable page via its actual planning owner.
+                // Preview must render the planned path without changing live CMS.
+                let old_path="/en/ci-native-travel/destinations/paris/";
+                let new_path="/en/ci-native-travel/paris-guide/";
+                let move_request=PageRouteCommitV1 {
+                    page:PageRouteSelectorV1 {tenant_id:tenant.into(),site_key:"ci-native-travel".into(),
+                        page_key:"ci-travel-paris".into()},
+                    expected_route_revision:3,expected_public_path:old_path.into(),
+                    expected_content_revision:"ci-travel-paris-public-revision".into(),
+                    action:PageRouteActionV1::Move {to_path:new_path.into()},
+                };
+                let move_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&move_id,
+                    json!({"operation":CommitPageRoute::contract().reference,"input":move_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&move_id));
+                timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                    .await.unwrap().unwrap();
+                let moved_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&moved_id,
+                    json!({"operation":BuildPrivateAstroPreview::contract().reference,"input":preview_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&moved_id));
+                let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
+                    .await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let moved:PrivateAstroCandidateV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(moved.selection,candidate.selection);
+                assert_ne!(moved.snapshot_hash,candidate.snapshot_hash);
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&moved_id,json!({})).await;
+                let moved_dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
+                let moved_work=files.media_root.join(format!("astro-private-{moved_dispatch}"));
+                let moved_output=moved_work.join("output");
+                assert!(moved_output.join("en/ci-native-travel/paris-guide/index.html").is_file());
+                assert!(!moved_output.join("en/ci-native-travel/destinations/paris/index.html").exists());
+                let moved_html=fs::read_to_string(moved_output.join(page_path)).unwrap();
+                assert!(moved_html.contains(&format!("href=\"{new_path}\"")));
+                assert!(!moved_html.contains(&format!("href=\"{old_path}\"")));
+                let moved_snapshot:AstroSiteSnapshotV1=serde_json::from_slice(
+                    &fs::read(moved_work.join("snapshot.json")).unwrap()).unwrap();
+                assert_eq!(moved_snapshot.route_plans[0].plan.revision,4);
+                assert_eq!(moved_snapshot.pages.iter().find(|p|p.revision.page.page_key=="ci-travel-paris")
+                    .unwrap().url_path,new_path);
+                let live:(String,String,String)=sqlx::query_as(
+                    "SELECT n.canonical_url_path,c.canonical_url_path,c.current_revision_id
+                     FROM site.page_nodes n JOIN site.cms_pages c USING(page_node_key)
+                     WHERE n.page_node_key='ci-travel-paris'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(live,(old_path.into(),old_path.into(),"ci-travel-paris-public-revision".into()));
+                assert!(!files.media_root.join("public").exists());
+                eprintln!("CI_NATIVE_ASTRO_ROUTE_MOVE_PREVIEW=PASS planned_destination stable_identity updated_links unchanged_public_cms");
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=private_preview");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=research_and_source");

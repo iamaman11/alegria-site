@@ -41,7 +41,7 @@ BEGIN
         WHERE d.site_context=v_site AND d.revision=p_design_revision;
     IF NOT FOUND THEN RAISE EXCEPTION 'Astro design revision unavailable' USING ERRCODE='AV005'; END IF;
     SELECT count(*),coalesce(jsonb_agg(jsonb_build_object(
-        'url_path',rtrim(n.canonical_url_path,'/')||'/','locale',scope.locale,
+        'url_path',effective.url_path,'locale',scope.locale,
         'template',NULL,'revision',jsonb_build_object(
             'page',v_scope||jsonb_build_object('page_key',n.page_node_key),
             'revision_id',r.revision_id,'number',r.authored_number,
@@ -49,13 +49,31 @@ BEGIN
             'reason',r.revision_reason,'content',r.body_payload,
             'dispatch_key',r.authored_dispatch_key,'input_sha256',r.authored_input_sha256),
         'media_bindings',r.media_bindings)
-        ORDER BY n.canonical_url_path COLLATE "C",n.page_node_key COLLATE "C"),'[]'::jsonb)
+        ORDER BY effective.url_path COLLATE "C",n.page_node_key COLLATE "C"),'[]'::jsonb)
         INTO v_resolved,v_pages
         FROM jsonb_array_elements(p_pages) s
         JOIN site.page_nodes n ON n.page_node_key=s->>'page_key'
         JOIN site.cms_page_revisions r ON r.page_node_key=n.page_node_key
             AND r.revision_id=s->>'revision_id' AND r.authored_schema_revision=1
-        CROSS JOIN LATERAL pipeline.authored_cms_page_scope_v1(v_site,n.page_node_key,p_tenant) scope;
+        CROSS JOIN LATERAL pipeline.authored_cms_page_scope_v1(v_site,n.page_node_key,p_tenant) scope
+        LEFT JOIN LATERAL (
+            SELECT m.public_path,m.content_revision,m.action
+            FROM site.page_route_revisions_v1 m
+            WHERE m.site_context=v_site AND m.page_key=n.page_node_key
+            ORDER BY m.revision DESC LIMIT 1
+        ) route ON TRUE
+        CROSS JOIN LATERAL (
+            SELECT rtrim(CASE WHEN route.action->>'kind'='move'
+                THEN route.action->>'to_path' ELSE n.canonical_url_path END,'/')||'/' AS url_path
+        ) effective
+        -- A move projects the planned destination in the private preview,
+        -- but only from the same authoritative live base. No public pointer
+        -- is changed. Selected retired pages can still be inspected privately.
+        WHERE route.action->>'kind' IS DISTINCT FROM 'move'
+           OR EXISTS(SELECT 1 FROM pipeline.page_route_public_state_v1(
+                v_site,n.page_node_key,p_tenant) live
+                WHERE live.public_path=route.public_path
+                  AND live.content_revision=route.content_revision);
     IF v_resolved<>v_requested
     THEN RAISE EXCEPTION 'Astro exact scoped authored revision unavailable' USING ERRCODE='AV005'; END IF;
     WITH pins AS (

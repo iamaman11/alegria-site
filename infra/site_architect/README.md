@@ -1254,6 +1254,12 @@ rejects unknown, duplicate or out-of-site selections, never selects a
 newer revision implicitly, and grants no new LOGIN privileges. This
 internal source-read boundary does not authorize public delivery. The
 current planned URL/locale are captured alongside each immutable page.
+A latest move decision projects its exact destination into a private preview
+only while the original public path and revision still agree. The selected
+retired page can still be inspected privately; omit it explicitly for a
+prospective site preview. Neither preview changes public CMS state.
+The release preflight continues to reject pending move/retire decisions
+until their native HTTP effects and finalization are connected.
 The default authored design template is explicit until per-page selection
 is connected. The E2E uses the actual stage 7 authored CMS and media rows.
 Physical Astro build, link/navigation/SEO export, current rights and
