@@ -1218,6 +1218,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("DATABASE_URL",&pg.database_url)
         .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
         .env("SEO_STATIC_BASE_URL","https://example.test")
+        .env("SEO_STATIC_SITE_DESTINATIONS_JSON",json!([
+            {"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
+                "origin":"https://alegria-seo-ci-travel.alegria-site.workers.dev"},
+            {"scope":{"tenant_id":tenant,"site_key":"ci-native-catalog"},
+                "origin":"https://alegria-seo-ci-catalog.alegria-site.workers.dev"}
+        ]).to_string())
         .env_remove("SEO_STATIC_SITE_KEY")
         .env("SEO_STATIC_OUTPUT_DIR",files.media_root.join("public"))
         .env_remove("CLOUDFLARE_API_TOKEN")
@@ -4216,13 +4222,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(prepared.delivery_manifest_hash.len(),64);
                         first_approval_hash=Some(prepared.approval_hash.clone());
                         assert_eq!(prepared.selection,preview.selection);
-                        assert_eq!(prepared.origin,"https://example.test");
+                        assert_eq!(prepared.origin,"https://alegria-seo-ci-travel.alegria-site.workers.dev");
                         assert_eq!(prepared.preview_dispatch_key,source_dispatch);
                         let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&prepare_id,json!({})).await;
                         let dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
                         let output=files.media_root.join(format!("astro-private-{dispatch}")).join("output");
                         let html=fs::read_to_string(output.join("en/ci-native-travel/cities/index.html")).unwrap();
-                        assert!(html.contains("https://example.test/en/ci-native-travel/cities"));
+                        assert!(html.contains("https://alegria-seo-ci-travel.alegria-site.workers.dev/en/ci-native-travel/cities"));
                         assert!(!html.contains("noindex,nofollow"));
                         assert!(prepared.files.contains_key("sitemap.xml"));
                         assert!(output.join("_alegria-private-preview").is_file());
@@ -4394,7 +4400,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .bind(&first.0).fetch_one(&pg.pool).await.unwrap();
                         assert_eq!(proofs,0);
                         assert!(!files.media_root.join("public").exists());
-                        eprintln!("CI_NATIVE_ASTRO_DELIVERY_AUTHORITY=PASS no_installed_destination no_reservation no_upload");
+                        assert!(!files.media_root.join("site-output-ci-native-travel/public").exists());
+                        assert!(!files.media_root.join("site-output-ci-native-catalog/public").exists());
+                        eprintln!("CI_NATIVE_ASTRO_DELIVERY_AUTHORITY=PASS no_installed_provider no_reservation no_upload");
                         let mut wrong=check_request.clone();
                         wrong["delivery_manifest_hash"]=json!("0".repeat(64));
                         let bad_id=Uuid::new_v4().to_string();

@@ -1407,3 +1407,21 @@ exact admitted deployed file set, corroborates the committed CMS and
 proof, and performs readback before removing the journal. Startup never
 uploads. This implementation requires CI and controlled physical
 acceptance; it does not authorize real public publication.
+
+#### Installed site destinations
+
+Configure the existing Publishing owner's private `publishing.env` once:
+```dotenv
+SEO_STATIC_SITE_DESTINATIONS_JSON=[{"scope":{"tenant_id":"tenant","site_key":"travel"},"origin":"https://alegria-seo-travel.alegria-site.workers.dev"},{"scope":{"tenant_id":"tenant","site_key":"catalog"},"origin":"https://alegria-seo-catalog.alegria-site.workers.dev"}]
+```
+The examples are illustrative, not authorized deployment requests. An absent
+configuration permits private preview but not site release preparation or
+public effect. Every binding has one exact tenant/site and unique dedicated
+static Worker origin. One owner resolves preparation, check, delivery and
+verification by that same binding; each public pointer and pending journal
+lives below the existing release root in `site-output-<site_key>/`. The
+Cloudflare subprocess receives its origin through a child-local environment,
+never through shared mutable process settings. Startup reconciles each bound
+site independently, with the existing durable ledger and origin lock; it
+never uploads. Provider credentials and approval remain required. This is
+installed transport configuration, not a new CMS or a user-selectable target.

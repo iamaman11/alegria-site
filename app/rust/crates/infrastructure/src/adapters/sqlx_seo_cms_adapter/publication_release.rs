@@ -996,6 +996,69 @@ pub async fn deliver_native_publishing_release(
     Ok(receipt)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AstroPublicationDestination {
+    pub(crate) scope: editorial_core::site_design::SiteDesignScopeV1,
+    pub(crate) origin: String,
+}
+
+impl AstroPublicationDestination {
+    pub(crate) fn matches(&self, tenant: &str, context: &str,
+        scope: &editorial_core::site_design::SiteDesignScopeV1) -> bool {
+        &self.scope == scope && scope.valid_for(tenant)
+            && context == format!("site|{}", scope.site_key)
+    }
+
+    fn public_path(&self, root: &ReleasePath) -> ReleasePathBuf {
+        root.join(format!("site-output-{}", self.scope.site_key)).join("public")
+    }
+
+    fn validate_public_parent(&self, root: &ReleasePath, create: bool) -> Result<(), String> {
+        let path = self.public_path(root);
+        let parent = path.parent().ok_or("site output parent missing")?;
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(()),
+            Ok(_) => Err("site output parent must be an owned real directory".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
+                match std::fs::create_dir(parent) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(format!("create isolated site output: {error}")),
+                }
+                let meta = std::fs::symlink_metadata(parent).map_err(|error| error.to_string())?;
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Err("isolated site output parent differs".into());
+                }
+                Ok(())
+            }
+            Err(error) => Err(format!("inspect isolated site output: {error}")),
+        }
+    }
+}
+
+pub(crate) fn parse_astro_destinations(raw: &str) -> Result<Vec<AstroPublicationDestination>, String> {
+    if raw.len() > 131072 {
+        return Err("installed site destination configuration exceeds budget".into());
+    }
+    let bindings: Vec<AstroPublicationDestination> = serde_json::from_str(raw)
+        .map_err(|_| "invalid installed site destination configuration")?;
+    if bindings.len() > 128 {
+        return Err("too many installed site destinations".into());
+    }
+    let mut sites = std::collections::BTreeSet::new();
+    let mut origins = std::collections::BTreeSet::new();
+    for binding in &bindings {
+        if !binding.scope.valid_for(&binding.scope.tenant_id)
+            || !sites.insert(&binding.scope.site_key) || !origins.insert(&binding.origin)
+        {
+            return Err("duplicate or invalid installed site destination".into());
+        }
+        native_static_worker_name(&binding.origin)?;
+    }
+    Ok(bindings)
+}
+
 /// Deliver the exact prepared site via the existing durable reservation,
 /// immutable writer, native activation and Cloudflare port. This does not
 /// mark CMS pages published; the independent readback/finalizer owns that.
@@ -1004,7 +1067,7 @@ pub(crate) async fn deliver_admitted_astro_release(
     pool: &PgPool,
     tenant: &str,
     context: &str,
-    origin: &str,
+    destination: &AstroPublicationDestination,
     root: &ReleasePath,
     run: uuid::Uuid,
     admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
@@ -1018,10 +1081,8 @@ pub(crate) async fn deliver_admitted_astro_release(
     };
     admission.validate()?;
     let scope = &admission.request.prepared.scope;
-    if !scope.valid_for(tenant) || context != format!("site|{}", scope.site_key)
-        || admission.origin != origin
-        || std::env::var("SEO_STATIC_SITE_KEY").ok().as_deref() != Some(scope.site_key.as_str())
-        || std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin)
+    let origin = destination.origin.as_str();
+    if !destination.matches(tenant, context, scope) || admission.origin != origin
         || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
     {
         return Err(F::AuthorityMissing);
@@ -1033,7 +1094,12 @@ pub(crate) async fn deliver_admitted_astro_release(
     if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
         return Err(F::ContentMismatch);
     }
-    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    let public_path = destination.public_path(root);
+    let public = public_path.to_str().ok_or(F::InvalidPath)?.to_owned();
+    // Reject an existing symlinked parent before inspecting any journal.
+    if public_path.parent().is_some_and(|parent| std::fs::symlink_metadata(parent).is_ok()) {
+        destination.validate_public_parent(root, false).map_err(|_| F::InvalidPath)?;
+    }
     let journal_path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
     let expected_observations = expected_public_file_observations(files);
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
@@ -1082,6 +1148,7 @@ pub(crate) async fn deliver_admitted_astro_release(
         Err(_) => return Err(F::StorageUnavailable),
     }
     delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+    destination.validate_public_parent(root, true).map_err(|_| F::StorageUnavailable)?;
     let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
     let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
         .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
@@ -1269,7 +1336,7 @@ pub(crate) async fn verify_admitted_astro_release(
     pool: &PgPool,
     tenant: &str,
     context: &str,
-    origin: &str,
+    destination: &AstroPublicationDestination,
     root: &ReleasePath,
     run: uuid::Uuid,
     receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
@@ -1284,16 +1351,16 @@ pub(crate) async fn verify_admitted_astro_release(
     receipt.validate()?;
     let admission = &receipt.admission;
     let scope = &admission.request.prepared.scope;
-    if !scope.valid_for(tenant) || context != format!("site|{}", scope.site_key)
-        || admission.origin != origin
-        || std::env::var("SEO_STATIC_SITE_KEY").ok().as_deref() != Some(scope.site_key.as_str())
-        || std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin)
+    let origin = destination.origin.as_str();
+    if !destination.matches(tenant, context, scope) || admission.origin != origin
         || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
     {
         return Err(F::AuthorityMissing);
     }
     publication_origin(origin).map_err(|_| F::InvalidInput)?;
-    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    destination.validate_public_parent(root, false).map_err(|_| F::AuthorityMissing)?;
+    let public_path = destination.public_path(root);
+    let public = public_path.to_str().ok_or(F::InvalidPath)?.to_owned();
     let release = root.join(native_release_key(&receipt.delivery_key)?);
     let path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
@@ -1427,7 +1494,9 @@ pub(crate) async fn verify_admitted_astro_release(
         return Err(F::IdentityMismatch);
     }
     tx.commit().await.map_err(astro_delivery_sql_failure)?;
-    cleanup_native_publication_journal(pool, &receipt.delivery_key, delivery).await;
+    if let Err(error) = recover_astro_site_journal(pool, root, destination, delivery).await {
+        tracing::warn!(reason = %error, "committed Astro publication awaits journal reconciliation");
+    }
     Ok(proof)
 }
 
@@ -1838,7 +1907,7 @@ async fn cleanup_native_publication_journal(
             Ok(_) => {
                 let journal = read_pending_publication(&path).map_err(validation_failure)?;
                 if journal.artifact_key == format!("publishing-{delivery_key}") {
-                    reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal, delivery).await?;
+                    reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal, None, delivery).await?;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -2093,7 +2162,7 @@ fn deploy_cloudflare_static_release(
 #[cfg(unix)]
 enum CloudflareDeploymentMode<'a> {
     Legacy { previous: Option<&'a ReleasePath> },
-    UploadOnly,
+    UploadOnly { origin: &'a str },
 }
 
 #[cfg(unix)]
@@ -2116,8 +2185,10 @@ fn deploy_cloudflare_static_release_mode(
             command.arg("--previous-release").arg(old);
         }
         CloudflareDeploymentMode::Legacy { previous: None } => {}
-        CloudflareDeploymentMode::UploadOnly => {
-            command.arg("--upload-only");
+        CloudflareDeploymentMode::UploadOnly { origin } => {
+            // Child-local binding, not a mutable process environment or
+            // a hostname supplied by the release content.
+            command.arg("--upload-only").env("SEO_STATIC_BASE_URL", origin);
         }
     }
     let result = command.output().map_err(|err| format!("start Cloudflare deployment: {err}"))?;
@@ -2234,11 +2305,9 @@ fn native_static_worker_name(origin: &str) -> Result<&str, String> {
 }
 
 #[cfg(unix)]
-fn require_native_static_destination() -> Result<(), String> {
+fn require_native_static_destination(origin: &str) -> Result<(), String> {
     require_cloudflare_publication_backend()?;
-    let origin = std::env::var("SEO_STATIC_BASE_URL")
-        .map_err(|_| "native static origin must be explicitly installed")?;
-    native_static_worker_name(&origin)?;
+    native_static_worker_name(origin)?;
     if std::env::var("CLOUDFLARE_ACCOUNT_ID").ok().as_deref()
         != Some("78e5fcb3762c1473113d51838556da74")
     {
@@ -2259,13 +2328,22 @@ fn require_native_static_destination() -> Result<(), String> {
 /// Native independent Publishing binding. Upload acknowledgement is not
 /// HTTPS proof. Never delegate an implicit rollback to the provider adapter.
 #[cfg(unix)]
-pub struct NativeCloudflareStaticDelivery;
+pub struct NativeCloudflareStaticDelivery<'a> {
+    origin: &'a str,
+}
+
+#[cfg(unix)]
+impl<'a> NativeCloudflareStaticDelivery<'a> {
+    pub fn new(origin: &'a str) -> Self {
+        Self { origin }
+    }
+}
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
+impl PublicReleaseDelivery for NativeCloudflareStaticDelivery<'_> {
     fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
-        require_native_static_destination().map_err(|detail| ReleaseDeliveryError {
+        require_native_static_destination(self.origin).map_err(|detail| ReleaseDeliveryError {
             stage: ReleaseDeliveryStage::Preflight,
             detail,
         })
@@ -2273,7 +2351,7 @@ impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
 
     fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
         -> Result<(), ReleaseDeliveryError> {
-        deploy_cloudflare_static_release_mode(release, CloudflareDeploymentMode::UploadOnly)
+        deploy_cloudflare_static_release_mode(release, CloudflareDeploymentMode::UploadOnly { origin: self.origin })
             .map_err(|detail| ReleaseDeliveryError {
                 stage: ReleaseDeliveryStage::Upload,
                 detail,
@@ -2282,6 +2360,12 @@ impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
 
     async fn verify(&self, origin: &str, files: &[PublicReleaseFile])
         -> Result<(), ReleaseDeliveryError> {
+        if origin != self.origin {
+            return Err(ReleaseDeliveryError {
+                stage: ReleaseDeliveryStage::Readback,
+                detail: "native delivery destination differs from installed origin".into(),
+            });
+        }
         CloudflareStaticDelivery.verify(origin, files).await
     }
 }
@@ -2356,22 +2440,36 @@ async fn reconcile_native_publication_journal_in_tx(
     public: &ReleasePath,
     journal_path: &ReleasePath,
     journal: &PendingPublication,
+    site: Option<(&AstroPublicationDestination, &ReleasePath)>,
     delivery: &dyn PublicReleaseDelivery,
 ) -> Result<bool, DomainError> {
     use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
     let key = journal.artifact_key.strip_prefix("publishing-")
         .ok_or_else(|| validation_failure("not a native publishing journal"))?;
     let release_name = native_release_key(key).map_err(|err| validation_failure(err.to_string()))?;
-    let origin = std::env::var("SEO_STATIC_BASE_URL")
-        .map_err(|_| validation_failure("native recovery origin missing"))?;
+    let (origin, root) = match site {
+        Some((destination, root)) => (destination.origin.clone(), root.to_path_buf()),
+        None => (
+            std::env::var("SEO_STATIC_BASE_URL")
+                .map_err(|_| validation_failure("native recovery origin missing"))?,
+            ReleasePathBuf::from(std::env::var("SEO_STATIC_RELEASE_ROOT")
+                .map_err(|_| validation_failure("native recovery root missing"))?),
+        ),
+    };
     publication_origin(&origin).map_err(validation_failure)?;
-    let root = ReleasePathBuf::from(std::env::var("SEO_STATIC_RELEASE_ROOT")
-        .map_err(|_| validation_failure("native recovery root missing"))?);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('publishing-origin|'||$1,0))")
+        .bind(&origin).execute(&mut **tx).await.map_err(classify_sqlx)?;
     let release = root.join(release_name);
     if journal.new_release != release {
         return Err(validation_failure("native recovery journal locator differs"));
     }
     if let PendingPublicationSubject::Site { site_context, manifest_hash } = &journal.subject {
+        let (destination, _) = site.ok_or_else(|| validation_failure("installed site recovery binding missing"))?;
+        if site_context != &format!("site|{}", destination.scope.site_key)
+            || public != destination.public_path(&root).as_path()
+        {
+            return Err(validation_failure("Astro recovery site identity differs"));
+        }
         let row: Option<(Json<Vec<PublicFileObservationV1>>,bool)> = sqlx::query_as(
             "SELECT a.expected_observations,f.delivery_key IS NOT NULL
              FROM pipeline.publishing_delivery_attempts_v1 d
@@ -2379,9 +2477,10 @@ async fn reconcile_native_publication_journal_in_tx(
              LEFT JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
              WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
                AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4
+               AND a.tenant_id=$5
                AND NOT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 newer
                    WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))",
-        ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash)
+        ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash).bind(&destination.scope.tenant_id)
             .fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
         let Some((Json(expected),finalized)) = row else {
             return Err(validation_failure("Astro recovery reservation differs"));
@@ -2390,10 +2489,7 @@ async fn reconcile_native_publication_journal_in_tx(
             tracing::warn!(delivery_key = key, "Astro publication awaits independent finalization");
             return Ok(false);
         }
-        let bound_site = std::env::var("SEO_STATIC_SITE_KEY").ok().map(|site| format!("site|{site}"));
-        if bound_site.as_deref() != Some(site_context.as_str())
-            || std::fs::read_link(public).ok().as_deref() != Some(release.as_path())
-        {
+        if std::fs::read_link(public).ok().as_deref() != Some(release.as_path()) {
             return Err(validation_failure("Astro finalized site or live pointer differs"));
         }
         let uri = release.to_str().ok_or_else(|| validation_failure("Astro release path encoding"))?;
@@ -2424,6 +2520,9 @@ async fn reconcile_native_publication_journal_in_tx(
         std::fs::remove_file(journal_path)
             .map_err(|err| validation_failure(format!("clear finalized Astro journal: {err}")))?;
         return Ok(true);
+    }
+    if site.is_some() {
+        return Err(validation_failure("site journal cannot impersonate a page release"));
     }
     let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     let rollback_reserved: bool = sqlx::query_scalar(
@@ -2498,6 +2597,36 @@ async fn reconcile_native_publication_journal_in_tx(
 }
 
 #[cfg(unix)]
+pub(crate) async fn recover_astro_site_journal(
+    pool: &PgPool,
+    root: &ReleasePath,
+    destination: &AstroPublicationDestination,
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<(), DomainError> {
+    let public = destination.public_path(root);
+    let parent = public.parent().ok_or_else(|| validation_failure("Astro site output parent missing"))?;
+    match std::fs::symlink_metadata(parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => destination.validate_public_parent(root, false).map_err(validation_failure)?,
+    }
+    let path = pending_publication_path(&public).map_err(validation_failure)?;
+    let mut tx = pool.begin().await.map_err(classify_sqlx)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(public.to_str().ok_or_else(|| validation_failure("Astro public path encoding"))?)
+        .execute(&mut *tx).await.map_err(classify_sqlx)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&path).map_err(validation_failure)?;
+            reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal,
+                Some((destination, root)), delivery).await?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(validation_failure(error.to_string())),
+    }
+    tx.commit().await.map_err(classify_sqlx)
+}
+
+#[cfg(unix)]
 pub async fn recover_pending_publication(pool: &PgPool) -> Result<(), DomainError> {
     recover_pending_publication_with_delivery(pool, &CloudflareStaticDelivery).await
 }
@@ -2525,7 +2654,7 @@ pub async fn recover_pending_publication_with_delivery(
     }
     let journal = read_pending_publication(&journal_path).map_err(validation_failure)?;
     if journal.artifact_key.starts_with("publishing-") {
-        reconcile_native_publication_journal_in_tx(&mut tx, &public, &journal_path, &journal, delivery).await?;
+        reconcile_native_publication_journal_in_tx(&mut tx, &public, &journal_path, &journal, None, delivery).await?;
         tx.commit().await.map_err(classify_sqlx)?;
         return Ok(());
     }
@@ -3024,6 +3153,39 @@ mod publication_release_tests {
         assert_eq!(decoded.subject, journal.subject);
         assert!(decoded.page_identity().is_err());
         assert!(!native_journal_matches(&decoded, &release, &key, "site|one", &"b".repeat(64)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn astro_site_destinations_isolate_scope_origin_and_journals() {
+        let raw = json!([
+            {"scope":{"tenant_id":"tenant","site_key":"travel"},
+                "origin":"https://alegria-seo-travel.alegria-site.workers.dev"},
+            {"scope":{"tenant_id":"tenant","site_key":"catalog"},
+                "origin":"https://alegria-seo-catalog.alegria-site.workers.dev"}
+        ]);
+        let bindings = parse_astro_destinations(&raw.to_string()).unwrap();
+        let travel = &bindings[0];
+        let catalog = &bindings[1];
+        assert!(travel.matches("tenant", "site|travel", &travel.scope));
+        assert!(!travel.matches("tenant", "site|catalog", &catalog.scope));
+        assert!(!travel.matches("foreign", "site|travel", &travel.scope));
+        let root = ReleasePath::new("/var/lib/alegria/releases");
+        assert_ne!(travel.public_path(root), catalog.public_path(root));
+        assert_ne!(
+            pending_publication_path(&travel.public_path(root)).unwrap(),
+            pending_publication_path(&catalog.public_path(root)).unwrap()
+        );
+        let mut duplicate = raw.clone();
+        duplicate[1]["origin"] = duplicate[0]["origin"].clone();
+        assert!(parse_astro_destinations(&duplicate.to_string()).is_err());
+        let mut duplicate_site = raw.clone();
+        duplicate_site[1]["scope"]["site_key"] = json!("travel");
+        assert!(parse_astro_destinations(&duplicate_site.to_string()).is_err());
+        let mut foreign = raw;
+        foreign[1]["origin"] = json!("https://site-architect-mcp.alegria-site.workers.dev");
+        assert!(parse_astro_destinations(&foreign.to_string()).is_err());
+        assert!(parse_astro_destinations("[]").unwrap().is_empty());
     }
 
     #[cfg(unix)]

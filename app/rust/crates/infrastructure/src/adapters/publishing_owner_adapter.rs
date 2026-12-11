@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::sqlx_seo_cms_adapter::{
     execute_native_publication_runtime, execute_native_publishing_admission_in_tx,
+    parse_astro_destinations, recover_astro_site_journal, AstroPublicationDestination,
     NativeCloudflareStaticDelivery,
 };
 
@@ -54,6 +55,7 @@ pub struct PublishingOwnerAdapter {
     runtime_pool: PgPool,
     root: PathBuf,
     origin: String,
+    destinations: Vec<AstroPublicationDestination>,
 }
 
 impl PublishingOwnerAdapter {
@@ -66,7 +68,15 @@ impl PublishingOwnerAdapter {
             root.is_absolute() && root_meta.is_dir() && !root_meta.file_type().is_symlink(),
             "invalid immutable release root"
         );
-        let origin = std::env::var("SEO_STATIC_BASE_URL")?;
+        // Legacy page publication retains its installed origin until the
+        // stage-8 cutover; Astro never resolves its destination through it.
+        let origin = std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default();
+        let raw = match std::env::var("SEO_STATIC_SITE_DESTINATIONS_JSON") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => "[]".into(),
+            Err(error) => return Err(error.into()),
+        };
+        let destinations = parse_astro_destinations(&raw).map_err(anyhow::Error::msg)?;
         let path = PathBuf::from(
             std::env::var_os("PUBLISHING_AUTHORITY_DATABASE_URL_FILE")
                 .context("independent authority DSN file required")?,
@@ -120,12 +130,38 @@ impl PublishingOwnerAdapter {
             authority_login != runtime_login,
             "Publishing authority must be separate from trusted runtime"
         );
+        for destination in &destinations {
+            let delivery = NativeCloudflareStaticDelivery::new(&destination.origin);
+            if let Err(error) =
+                recover_astro_site_journal(&runtime_pool, &root, destination, &delivery).await
+            {
+                tracing::warn!(
+                    site_key = %destination.scope.site_key,
+                    reason = %error,
+                    "site publication journal remains unresolved"
+                );
+            }
+        }
         Ok(Self {
             authority_pool,
             runtime_pool,
             root,
             origin,
+            destinations,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn astro_destination(
+        &self,
+        tenant: &str,
+        context: &str,
+        scope: &editorial_core::site_design::SiteDesignScopeV1,
+    ) -> Result<&AstroPublicationDestination, PublishingOwnerError> {
+        self.destinations
+            .iter()
+            .find(|destination| destination.matches(tenant, context, scope))
+            .ok_or_else(|| F::AuthorityMissing.into())
     }
 
     pub async fn begin(
@@ -501,6 +537,7 @@ impl PublishingOwnerAdapter {
     > {
         use seo_steps::publishing_operations::astro_snapshot::PreparedAstroReleaseV1;
         request.validate()?;
+        let destination = self.astro_destination(tenant, context, &request.prepared.scope)?;
         let payload = self
             .confirmed_astro_output(
                 tenant,
@@ -515,7 +552,7 @@ impl PublishingOwnerAdapter {
         if prepared.selection.scope != request.prepared.scope
             || prepared.snapshot_hash != request.prepared.snapshot_hash
             || prepared.delivery_manifest_hash != request.delivery_manifest_hash
-            || prepared.origin != self.origin
+            || prepared.origin != destination.origin
         {
             return Err(F::IdentityMismatch.into());
         }
@@ -541,12 +578,9 @@ impl PublishingOwnerAdapter {
     ) -> Result<Vec<seo_ports::PublicReleaseFile>, PublishingOwnerError> {
         use seo_steps::publishing_operations::astro_snapshot::PreparedAstroReleaseV1;
         admission.validate()?;
-        // A fixed installed Cloudflare destination must explicitly name
-        // its site. Private preview never requires this publication setting.
-        if std::env::var("SEO_STATIC_SITE_KEY").ok().as_deref()
-            != Some(admission.request.prepared.scope.site_key.as_str())
-            || admission.origin != self.origin
-        {
+        let destination =
+            self.astro_destination(tenant, context, &admission.request.prepared.scope)?;
+        if admission.origin != destination.origin {
             return Err(F::AuthorityMissing.into());
         }
         let payload = self
@@ -595,19 +629,22 @@ impl PublishingOwnerAdapter {
         seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
         PublishingOwnerError,
     > {
+        let destination =
+            self.astro_destination(tenant, context, &admission.request.prepared.scope)?;
         let files = self
             .admitted_astro_files(tenant, context, admission)
             .await?;
+        let delivery = NativeCloudflareStaticDelivery::new(&destination.origin);
         Ok(super::sqlx_seo_cms_adapter::deliver_admitted_astro_release(
             &self.runtime_pool,
             tenant,
             context,
-            &self.origin,
+            destination,
             &self.root,
             run,
             admission,
             &files,
-            &NativeCloudflareStaticDelivery,
+            &delivery,
         )
         .await?)
     }
@@ -624,19 +661,22 @@ impl PublishingOwnerAdapter {
         PublishingOwnerError,
     > {
         receipt.validate()?;
+        let destination =
+            self.astro_destination(tenant, context, &receipt.admission.request.prepared.scope)?;
         let files = self
             .admitted_astro_files(tenant, context, &receipt.admission)
             .await?;
+        let delivery = NativeCloudflareStaticDelivery::new(&destination.origin);
         Ok(super::sqlx_seo_cms_adapter::verify_admitted_astro_release(
             &self.runtime_pool,
             tenant,
             context,
-            &self.origin,
+            destination,
             &self.root,
             run,
             receipt,
             &files,
-            &NativeCloudflareStaticDelivery,
+            &delivery,
         )
         .await?)
     }
@@ -715,6 +755,8 @@ impl PublishingOwnerAdapter {
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroReleasePrepare(request) = &prepared {
             use super::astro_build_adapter::{prepare_release_candidate, InstalledAstroBuilder};
+            let destination =
+                self.astro_destination(&authority.tenant_id, &authority.context_key, &request.scope)?;
             let candidate = self
                 .confirmed_astro_candidate(&authority.tenant_id, &authority.context_key, request)
                 .await?;
@@ -735,7 +777,7 @@ impl PublishingOwnerAdapter {
                 &self.root,
                 dispatch,
                 &builder,
-                &self.origin,
+                &destination.origin,
             )
             .await?;
             return Ok(PublishingEffectOutputV1::AstroReleasePrepared(Box::new(
@@ -789,7 +831,7 @@ impl PublishingOwnerAdapter {
                 run,
                 prepared,
                 authority.browser_egress.as_ref(),
-                &NativeCloudflareStaticDelivery,
+                &NativeCloudflareStaticDelivery::new(&self.origin),
             )
             .await?
         };
