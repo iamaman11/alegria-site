@@ -4227,8 +4227,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(accepted["status"],"accepted","{accepted}");
                         let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&prepare_id));
                         let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
-                            .await.unwrap().unwrap();
-                        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                            .await.unwrap();
+                        if let Err(error)=&completed {
+                            let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&prepare_id,json!({})).await;
+                            panic!("Astro release prepare failed: {error:?}; exact native observation: {observed}");
+                        }
+                        let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
                         let prepared:editorial_core::astro_snapshot::PreparedAstroReleaseV1=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(prepared.snapshot_hash,preview.snapshot_hash);
