@@ -132,8 +132,21 @@ fn export_catalog(build: &str) -> Result<String> {
 }
 
 fn terminal(failure: PublishingFailureV1) -> ActivityError {
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+
+    // The closed enum supplies a bounded public code, never a provider
+    // message, private path, SQL text or input data.
+    let code = match serde_json::to_value(failure) {
+        Ok(serde_json::Value::String(code)) => format!("publishing.{code}"),
+        _ => "publishing.failure".into(),
+    };
+    let diagnostic = OwnerFailureDiagnosticV1 {
+        code,
+        item_index: None,
+    };
+    eprintln!("PUBLISHING_OWNER_FAILURE={}", diagnostic.code);
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        serde_json::to_string(&failure).unwrap_or_else(|_| "publishing.failure".into()),
+        diagnostic.temporal_message(),
     )))
 }
 
