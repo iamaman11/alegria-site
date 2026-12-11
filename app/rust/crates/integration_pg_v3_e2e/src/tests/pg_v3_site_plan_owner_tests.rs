@@ -4196,6 +4196,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             assert_eq!(approvals.as_array().unwrap().len(),1);
                             assert_eq!(approvals[0]["revision"],release_snapshot["pages"][0]["revision"]);
                             assert_eq!(approvals[0]["decision"]["review_number"],number+1);
+                            let typed:AstroSiteSnapshotV1=serde_json::from_value(release_snapshot.clone()).unwrap();
+                            let states:Vec<postgres_store::cms_evidence::ApprovedState>=
+                                serde_json::from_value(approvals.clone()).unwrap();
+                            assert_eq!(postgres_store::cms_evidence::verify_release_approvals(&typed,states,tenant),Ok(()));
+                            let mut forged=approvals.clone();
+                            forged[0]["evidence"][0]["reference"]["section_content_hash"]=json!("0".repeat(64));
+                            let states:Vec<postgres_store::cms_evidence::ApprovedState>=
+                                serde_json::from_value(forged).unwrap();
+                            assert!(postgres_store::cms_evidence::verify_release_approvals(&typed,states,tenant).is_err());
                             let mut modified=release_snapshot.clone();
                             modified["pages"][0]["url_path"]=json!("/foreign/");
                             assert!(sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)

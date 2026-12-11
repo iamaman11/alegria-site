@@ -417,6 +417,52 @@ mod execution {
         Ok(())
     }
 
+    /// Reobserve physical private bytes and all current editorial inputs
+    /// before a release-mode build. The result is not delivery authority.
+    pub async fn read_release_snapshot(
+        pool: &PgPool,
+        work: &Path,
+        tenant: &str,
+        candidate: &PrivateAstroCandidateV1,
+    ) -> Result<AstroSiteSnapshotV1, F> {
+        use postgres_store::cms_evidence::{verify_release_approvals, ApprovedState};
+
+        verify_private_candidate(work, tenant, candidate)?;
+        let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
+        if digest(&bytes) != candidate.snapshot_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let snapshot: AstroSiteSnapshotV1 =
+            serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
+        let revision =
+            i64::try_from(candidate.selection.design_revision).map_err(|_| F::InvalidInput)?;
+        let Json(approvals): Json<Vec<ApprovedState>> =
+            sqlx::query_scalar("SELECT pipeline.read_astro_release_preflight_v1($1,$2,$3,$4,$5)")
+                .bind(tenant)
+                .bind(&candidate.selection.scope.site_key)
+                .bind(revision)
+                .bind(Json(&candidate.selection.pages))
+                .bind(Json(&snapshot))
+                .fetch_one(pool)
+                .await
+                .map_err(|error| {
+                    let code = error.as_database_error().and_then(|error| error.code());
+                    tracing::warn!(
+                        sqlstate = code.as_deref().unwrap_or("unavailable"),
+                        "Astro release preflight rejected"
+                    );
+                    match code.as_deref() {
+                        Some("AV005") => F::StaleRelease,
+                        Some("AV004") => F::InputTooLarge,
+                        Some("AV003") => F::ContentMismatch,
+                        Some("AV001" | "AV007" | "42501") => F::AuthorityMissing,
+                        _ => F::StorageUnavailable,
+                    }
+                })?;
+        verify_release_approvals(&snapshot, approvals, tenant)?;
+        Ok(snapshot)
+    }
+
     /// Independently observe the requested page, not a caller-supplied path.
     /// The receipt is recovered from the existing confirmed owner ledger.
     pub fn read_private_page(
@@ -593,6 +639,6 @@ mod execution {
 
 #[cfg(target_os = "linux")]
 pub use execution::{
-    build_private_candidate, prepare_private_browser_page, read_private_page,
+    build_private_candidate, prepare_private_browser_page, read_private_page, read_release_snapshot,
     verify_private_candidate, InstalledAstroBuilder, VerifiedPrivateBrowserPage,
 };

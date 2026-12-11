@@ -3876,6 +3876,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "contracts",
+ "editorial_core",
  "futures-util",
  "operation_protocol",
  "planning_contracts",
