@@ -639,6 +639,7 @@ mod execution {
 
 #[cfg(target_os = "linux")]
 pub use execution::{
-    build_private_candidate, prepare_private_browser_page, read_private_page, read_release_snapshot,
-    verify_private_candidate, InstalledAstroBuilder, VerifiedPrivateBrowserPage,
+    build_private_candidate, prepare_private_browser_page, read_private_page,
+    read_release_snapshot, verify_private_candidate, InstalledAstroBuilder,
+    VerifiedPrivateBrowserPage,
 };
