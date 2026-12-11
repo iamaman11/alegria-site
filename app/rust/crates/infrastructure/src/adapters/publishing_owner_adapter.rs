@@ -524,7 +524,9 @@ impl PublishingOwnerAdapter {
                 &self.origin,
             )
             .await?;
-            return Ok(PublishingEffectOutputV1::AstroReleasePrepared(Box::new(result)));
+            return Ok(PublishingEffectOutputV1::AstroReleasePrepared(Box::new(
+                result,
+            )));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;

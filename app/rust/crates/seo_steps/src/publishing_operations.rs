@@ -73,7 +73,10 @@ pub fn check_astro_page(
             .collect::<Vec<_>>();
         if links.len() != 1
             || links[0].value().attr("href") != Some(canonical.as_str())
-            || document.select(&select("head meta[name=robots]")).next().is_some()
+            || document
+                .select(&select("head meta[name=robots]"))
+                .next()
+                .is_some()
             || ["data-site", "data-revision", "data-design-revision"]
                 .iter()
                 .any(|name| body.value().attr(name).is_some())

@@ -120,8 +120,8 @@ mod execution {
     use super::*;
     use seo_steps::publishing_operations::{
         astro_snapshot::{
-            AstroBuildRequestV1, AstroFileObservationV1, PrivateAstroCandidateV1,
-            PreparedAstroReleaseV1, PrivateAstroPageReadV1, PrivateAstroPageV1,
+            AstroBuildRequestV1, AstroFileObservationV1, PreparedAstroReleaseV1,
+            PrivateAstroCandidateV1, PrivateAstroPageReadV1, PrivateAstroPageV1,
         },
         check_astro_page, check_private_astro_page,
     };
