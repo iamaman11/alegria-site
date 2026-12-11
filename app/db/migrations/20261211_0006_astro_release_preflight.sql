@@ -4,7 +4,7 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 
 CREATE FUNCTION pipeline.read_cms_authored_approval_v1(
-    v_tenant TEXT,v_site TEXT,v_key TEXT,v_id TEXT)
+    v_tenant TEXT,v_site TEXT,v_key TEXT,v_id TEXT,v_allow_published BOOLEAN DEFAULT FALSE)
 RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE v_page JSONB:=jsonb_build_object('tenant_id',v_tenant,
         'site_key',split_part(v_site,'|',2),'page_key',v_key);
@@ -12,11 +12,21 @@ DECLARE v_page JSONB:=jsonb_build_object('tenant_id',v_tenant,
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
     THEN RAISE EXCEPTION 'CMS approved scope denied' USING ERRCODE='AV001'; END IF;
-    SELECT * INTO v_row FROM site.cms_page_revisions
-        WHERE page_node_key=v_key AND authored_schema_revision=1
-        ORDER BY authored_number DESC LIMIT 1;
-    IF NOT FOUND OR v_row.revision_id<>v_id OR v_row.revision_status<>'approved'
-    THEN RAISE EXCEPTION 'CMS exact working revision not approved' USING ERRCODE='AV005'; END IF;
+    -- An unchanged live revision may participate in a complete site release
+    -- even when a newer draft exists. The ordinary editorial selector still
+    -- requires the latest approved working revision, not a historical one.
+    SELECT * INTO v_row FROM site.cms_page_revisions r
+        WHERE r.page_node_key=v_key AND r.revision_id=v_id AND r.authored_schema_revision=1
+          AND ((r.revision_status='approved' AND NOT EXISTS(
+                  SELECT 1 FROM site.cms_page_revisions newer
+                  WHERE newer.page_node_key=v_key AND newer.authored_schema_revision=1
+                    AND newer.authored_number>r.authored_number))
+               OR (v_allow_published IS TRUE AND r.revision_status='published' AND EXISTS(
+                  SELECT 1 FROM site.cms_pages p
+                  WHERE p.page_node_key=v_key AND p.current_revision_id=v_id
+                    AND p.current_status='published' AND p.published_at IS NOT NULL)));
+    IF NOT FOUND
+    THEN RAISE EXCEPTION 'CMS revision is neither the approved working revision nor the exact eligible live revision' USING ERRCODE='AV005'; END IF;
     SELECT * INTO v_event FROM site.cms_publish_events
         WHERE page_node_key=v_key AND revision_id=v_id AND payload_version='cms_authored_review@1'
         ORDER BY (event_payload->>'review_number')::bigint DESC LIMIT 1;
@@ -37,7 +47,7 @@ BEGIN
         'evidence',pipeline.resolve_cms_content_evidence_v1(v_row.body_payload,v_site,v_tenant,TRUE));
 END;
 $$;
-REVOKE ALL ON FUNCTION pipeline.read_cms_authored_approval_v1(text,text,text,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pipeline.read_cms_authored_approval_v1(text,text,text,text,boolean) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION pipeline.select_cms_authored_approved_v1(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
@@ -106,7 +116,7 @@ BEGIN
     FOR v_page IN SELECT value FROM jsonb_array_elements(v_snapshot->'pages')
     LOOP
         v_approval:=pipeline.read_cms_authored_approval_v1(
-            p_tenant,v_site,v_page#>>'{revision,page,page_key}',v_page#>>'{revision,revision_id}');
+            p_tenant,v_site,v_page#>>'{revision,page,page_key}',v_page#>>'{revision,revision_id}',TRUE);
         IF v_approval->'revision' IS DISTINCT FROM v_page->'revision'
         THEN RAISE EXCEPTION 'Astro release approval identity differs' USING ERRCODE='AV003'; END IF;
         v_approvals:=v_approvals||jsonb_build_array(v_approval);

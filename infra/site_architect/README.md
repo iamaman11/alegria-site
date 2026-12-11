@@ -1385,3 +1385,9 @@ the typed whole-site proof. Neither upload acknowledgement nor the caller
 can supply public observations. The operation has no upload effect and
 does not yet finalize CMS. The same proof ledger remains authoritative;
 the pending journal is retained until atomic site finalization.
+
+Whole-site preparation accepts an unchanged exact current published authored
+revision with its original, independently revalidated editorial approval.
+The ordinary CMS approved-working-revision selector remains strict. This
+allows subsequent site releases without reapproving unchanged live pages;
+stale historical revisions and missing/currently invalid evidence still fail.

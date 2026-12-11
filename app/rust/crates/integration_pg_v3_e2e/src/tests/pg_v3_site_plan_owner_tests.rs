@@ -4404,6 +4404,30 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             let hash=postgres_store::cms_evidence::release_approval_hash(&typed,states,tenant).unwrap();
                             if number==1 {
                                 assert_eq!(first_approval_hash.as_deref(),Some(hash.as_str()));
+                                // Exercise the post-publication state boundary in
+                                // a discarded DB transaction. No external effect.
+                                let mut live=pg.pool.begin().await.unwrap();
+                                sqlx::query("UPDATE site.cms_page_revisions SET revision_status='published'
+                                    WHERE page_node_key='ci-travel-cities' AND revision_id=$1")
+                                    .bind(&revision).execute(&mut *live).await.unwrap();
+                                sqlx::query("UPDATE site.cms_pages SET current_revision_id=$1,
+                                    current_status='published',published_at=clock_timestamp()
+                                    WHERE page_node_key='ci-travel-cities'")
+                                    .bind(&revision).execute(&mut *live).await.unwrap();
+                                let retained:serde_json::Value=sqlx::query_scalar(preflight_sql)
+                                    .bind(tenant).bind("ci-native-travel").bind(2i64)
+                                    .bind(sqlx::types::Json(&release_selection))
+                                    .bind(sqlx::types::Json(&release_snapshot))
+                                    .fetch_one(&mut *live).await.unwrap();
+                                assert_eq!(retained,approvals,
+                                    "unchanged live revision retains the exact original approval");
+                                assert!(sqlx::query_scalar::<_,serde_json::Value>(
+                                    "SELECT pipeline.read_cms_authored_approval_v1($1,$2,$3,$4)")
+                                    .bind(tenant).bind("site|ci-native-travel").bind("ci-travel-cities")
+                                    .bind(&revision).fetch_one(&mut *live).await.is_err(),
+                                    "ordinary working revision selector must remain strict");
+                                live.rollback().await.unwrap();
+                                eprintln!("CI_NATIVE_ASTRO_RETAIN_LIVE_PAGE=PASS original_approval strict_working_selector");
                             } else {
                                 assert_ne!(first_approval_hash.as_deref(),Some(hash.as_str()),
                                     "reapproval must invalidate the previous exact decision");
