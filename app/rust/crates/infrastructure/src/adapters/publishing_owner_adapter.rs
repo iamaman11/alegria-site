@@ -147,6 +147,7 @@ impl PublishingOwnerAdapter {
                 | "publishing.preview.build"
                 | "publishing.preview.read"
                 | "quality.browser.observe_private"
+                | "publishing.release.prepare"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -345,7 +346,7 @@ impl PublishingOwnerAdapter {
         &self,
         tenant: &str,
         context: &str,
-        request: &seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageReadV1,
+        request: &seo_steps::publishing_operations::astro_snapshot::AstroCandidateReferenceV1,
     ) -> Result<
         seo_steps::publishing_operations::astro_snapshot::PrivateAstroCandidateV1,
         PublishingOwnerError,
@@ -413,7 +414,7 @@ impl PublishingOwnerAdapter {
         PublishingOwnerError,
     > {
         let candidate = self
-            .confirmed_astro_candidate(tenant, context, request)
+            .confirmed_astro_candidate(tenant, context, &request.candidate_reference())
             .await?;
         let work = super::astro_build_adapter::private_work(&self.root, &request.dispatch_key)?;
         let tenant = tenant.to_owned();
@@ -477,7 +478,7 @@ impl PublishingOwnerAdapter {
                 .confirmed_astro_candidate(
                     &authority.tenant_id,
                     &authority.context_key,
-                    &request.page,
+                    &request.page.candidate_reference(),
                 )
                 .await?;
             let work =
@@ -496,6 +497,34 @@ impl PublishingOwnerAdapter {
             return Ok(PublishingEffectOutputV1::AstroObservation(Box::new(
                 observation,
             )));
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::AstroReleasePrepare(request) = &prepared {
+            use super::astro_build_adapter::{prepare_release_candidate, InstalledAstroBuilder};
+            let candidate = self
+                .confirmed_astro_candidate(&authority.tenant_id, &authority.context_key, request)
+                .await?;
+            let builder = InstalledAstroBuilder {
+                node: PathBuf::from(
+                    std::env::var_os("ALEGRIA_ASTRO_NODE").ok_or(F::StorageUnavailable)?,
+                ),
+                entrypoint: PathBuf::from(
+                    std::env::var_os("ALEGRIA_ASTRO_ENTRYPOINT").ok_or(F::StorageUnavailable)?,
+                ),
+                source_sha: std::env::var("WORKER_BUILD_ID").map_err(|_| F::StorageUnavailable)?,
+            };
+            let result = prepare_release_candidate(
+                &self.runtime_pool,
+                &authority.tenant_id,
+                &request.dispatch_key,
+                &candidate,
+                &self.root,
+                dispatch,
+                &builder,
+                &self.origin,
+            )
+            .await?;
+            return Ok(PublishingEffectOutputV1::AstroReleasePrepared(Box::new(result)));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;

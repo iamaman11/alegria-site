@@ -1318,3 +1318,12 @@ write the immutable public marker or claim published CMS state. Both retain
 the private staging marker; the existing deployment adapter rejects it.
 The next owner slice must verify the public-mode artifact and admission
 before delivery. The Astro test exercises both modes without network access.
+
+The native `publishing.release.prepare@1` operation takes only a confirmed
+preview reference (site scope, build run ID, dispatch key, snapshot hash).
+The same publication owner rechecks physical bytes and current CMS
+approvals, renders the configured public origin with the same Astro
+installation, checks canonical HTML, sitemap, robots, selected media and
+exact file inventory, and repeats eligibility checks after rendering.
+Its result lists the exact prepared files, still with the private marker.
+This is not a delivery authorization or a published release.

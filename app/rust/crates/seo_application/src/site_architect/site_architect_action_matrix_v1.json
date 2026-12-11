@@ -341,7 +341,8 @@
       "operations": [
         "publishing.render_candidate@1",
         "publishing.artifact.materialize@1",
-        "publishing.preview.build@1"
+        "publishing.preview.build@1",
+        "publishing.release.prepare@1"
       ]
     },
     {
@@ -1198,6 +1199,7 @@
     "site.topic.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "publishing.preview.build@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.preview.read@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
+    "publishing.release.prepare@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
   },
   "proposed_ports": {},

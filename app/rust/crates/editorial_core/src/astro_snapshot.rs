@@ -154,6 +154,58 @@ impl Operation for BuildPrivateAstroPreview {
     }
 }
 
+/// Reference to a confirmed build, independent of any one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroCandidateReferenceV1 {
+    pub scope: SiteDesignScopeV1,
+    pub build_run_id: String,
+    pub dispatch_key: String,
+    pub snapshot_hash: String,
+}
+
+impl AstroCandidateReferenceV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let hash = |value: &str| value.len() == 64 && value.bytes().all(hex);
+        let uuid = self.build_run_id.len() == 36
+            && self.build_run_id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    hex(b)
+                }
+            });
+        if !self.scope.valid_for(&self.scope.tenant_id)
+            || !uuid
+            || !hash(&self.dispatch_key)
+            || !hash(&self.snapshot_hash)
+        {
+            return Err(F::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+pub struct PrepareAstroRelease;
+
+impl Operation for PrepareAstroRelease {
+    type Input = AstroCandidateReferenceV1;
+    type Output = PreparedAstroReleaseV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "publishing.release.prepare",
+            "publication_runtime",
+            &[("input", "publishing.release.prepare_request")],
+            ("output", "publishing.release.prepared_astro"),
+            Some("publication.release.prepare"),
+        )
+    }
+}
+
 /// Public-mode bytes, still privately staged and not authorized for delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -181,23 +233,19 @@ pub struct PrivateAstroPageReadV1 {
 }
 
 impl PrivateAstroPageReadV1 {
+    pub fn candidate_reference(&self) -> AstroCandidateReferenceV1 {
+        AstroCandidateReferenceV1 {
+            scope: self.scope.clone(),
+            build_run_id: self.build_run_id.clone(),
+            dispatch_key: self.dispatch_key.clone(),
+            snapshot_hash: self.snapshot_hash.clone(),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
         use crate::publishing_contracts::PublishingFailureV1 as F;
-        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-        let hash = |value: &str| value.len() == 64 && value.bytes().all(hex);
-        let uuid = self.build_run_id.len() == 36
-            && self.build_run_id.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 8 | 13 | 18 | 23) {
-                    b == b'-'
-                } else {
-                    hex(b)
-                }
-            });
-        if !self.scope.valid_for(&self.scope.tenant_id)
-            || !uuid
-            || !hash(&self.dispatch_key)
-            || !hash(&self.snapshot_hash)
-            || !(1..=128).contains(&self.page_key.len())
+        self.candidate_reference().validate()?;
+        if !(1..=128).contains(&self.page_key.len())
             || self
                 .page_key
                 .chars()
