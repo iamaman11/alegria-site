@@ -10,7 +10,6 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 
 from check_public_static_output import (
     manifest_assets, public_document_paths, validate_origin, verify_manifest_assets,
@@ -28,6 +27,13 @@ def public_paths(manifest: dict) -> list[tuple[str, str]]:
     return paths
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Observe the requested URL itself; never certify a redirected document."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def verify(output_dir: Path, *, timeout: float) -> dict:
     manifest = json.loads(
         (output_dir / "alegria-static-manifest.json").read_text(encoding="utf-8")
@@ -39,7 +45,7 @@ def verify(output_dir: Path, *, timeout: float) -> dict:
     if (output_dir / "_alegria-private-preview").exists():
         raise ValueError("private Astro preview is not a public release")
     verify_manifest_assets(output_dir, manifest)
-    origin_parts = urlparse(origin)
+    opener = urllib.request.build_opener(NoRedirect())
     results = []
     for relative_file, route in public_paths(manifest):
         local_path = output_dir / relative_file
@@ -50,12 +56,11 @@ def verify(output_dir: Path, *, timeout: float) -> dict:
         request = urllib.request.Request(
             url, headers={"User-Agent": "Alegria-Public-Acceptance/1", "Accept-Encoding": "identity"}
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise ValueError(f"unexpected HTTP status at {route}: {response.status}")
-            final_url = urlparse(response.geturl())
-            if final_url.scheme != "https" or final_url.netloc != origin_parts.netloc:
-                raise ValueError(f"cross-origin or non-HTTPS redirect at {route}")
+            if response.geturl() != url:
+                raise ValueError(f"response URL differs from canonical route: {route}")
             # Bound readback by the exact expected bytes, including binaries.
             remote_bytes = response.read(len(local_bytes) + 1)
             if len(remote_bytes) != len(local_bytes):

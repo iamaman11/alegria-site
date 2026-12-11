@@ -2801,17 +2801,10 @@ async fn observe_live_release(
     files: &[ReleaseArtifact],
 ) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>, String> {
     use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
-    let expected_origin = origin.origin();
     let client = reqwest::Client::builder()
-        // Static directory indexes may redirect /topic to /topic/. Never
-        // follow redirects to a different origin or to plaintext HTTP.
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 3 || attempt.url().origin() != expected_origin {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
+        // A canonical public document must itself return 200. Following even
+        // a same-origin redirect would prove another route, not this one.
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))
         .build().map_err(|err| format!("configure HTTPS readback: {err}"))?;
     let mut observations = Vec::new();
@@ -2825,11 +2818,14 @@ async fn observe_live_release(
         if url.origin() != origin.origin() {
             return Err("public readback escaped configured origin".into());
         }
-        let mut response = client.get(url)
+        let mut response = client.get(url.clone())
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .send().await.map_err(|err| format!("HTTPS readback request: {err}"))?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("HTTPS readback failed: status {}", response.status()));
+        }
+        if response.url() != &url {
+            return Err("public HTTPS response URL differs from canonical route".into());
         }
         let status = response.status().as_u16();
         let mut offset = 0;
@@ -3271,6 +3267,61 @@ mod publication_release_tests {
         assert!(compare_readback_chunk(expected, 3, b"deg").is_err());
         assert!(compare_readback_chunk(expected, 3, b"defg").is_err());
         assert!(compare_readback_chunk(expected, usize::MAX, b"x").is_err());
+    }
+
+    #[tokio::test]
+    async fn canonical_readback_never_accepts_redirect_or_gone_as_document() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (status, headers, body) in [
+            ("200 OK", "", "exact"),
+            ("301 Moved Permanently", "Location: /another\r\n", "exact"),
+            ("410 Gone", "", "exact"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap()))
+                .unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /topic "));
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                drop(reader);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let file = ReleaseArtifact {
+                relative_path: "topic/index.html".into(),
+                public_route: "/topic".into(),
+                bytes: b"exact".to_vec(),
+            };
+            let result = observe_live_release(&origin, &[file]).await;
+            server.join().unwrap();
+            if status.starts_with("200") {
+                assert_eq!(result.unwrap()[0].http_status, 200);
+            } else {
+                assert!(
+                    result.unwrap_err().contains(&status[..3]),
+                    "the original response status must be observed"
+                );
+            }
+        }
     }
 
     #[test]
