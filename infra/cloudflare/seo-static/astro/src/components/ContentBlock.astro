@@ -1,0 +1,35 @@
+---
+import InlineRuns from "./InlineRuns.astro";
+import Media from "./Media.astro";
+import { blockStyle } from "../lib/design";
+import { decimal, href, type Block, type Snapshot } from "../lib/snapshot";
+interface Props { block: Block; snapshot: Snapshot; template: string | null }
+const { block, snapshot, template } = Astro.props;
+const body = block.body;
+const Heading = body.kind === "heading" ? ("h" + Math.max(2, Math.min(6, body.level))) as "h2"|"h3"|"h4"|"h5"|"h6" : "h2";
+const List = body.kind === "list" && body.ordered ? "ol" : "ul";
+---
+<section data-block={block.key} data-kind={body.kind} style={blockStyle(snapshot.design.design, template, body.kind)}>
+  {body.kind === "heading" && <Heading>{body.text}</Heading>}
+  {body.kind === "text" && <p><InlineRuns runs={body.runs} snapshot={snapshot}/></p>}
+  {body.kind === "list" && <List>{body.items.map(item => <li><InlineRuns runs={item} snapshot={snapshot}/></li>)}</List>}
+  {body.kind === "table" && <div class="table-scroll"><table>
+    <thead><tr>{body.columns.map(c => <th scope="col">{c.label}{c.unit && " (" + c.unit + ")"}</th>)}</tr></thead>
+    <tbody>{body.rows.map(row => <tr>{row.map(cell => <td>{cell}</td>)}</tr>)}</tbody>
+  </table></div>}
+  {body.kind === "media" && <Media media={body.media} snapshot={snapshot}/>}
+  {body.kind === "cards" && <div class="cards">{body.cards.map(card => <article>
+    {card.media && <Media media={card.media} snapshot={snapshot}/>}
+    <h3><a href={href(snapshot, card.target)}>{card.title}</a></h3><p>{card.description}</p>
+  </article>)}</div>}
+  {body.kind === "faq" && <div>{body.items.map(item => <details><summary>{item.question}</summary>
+    <p><InlineRuns runs={item.answer} snapshot={snapshot}/></p></details>)}</div>}
+  {body.kind === "quote" && <blockquote>{body.text}</blockquote>}
+  {body.kind === "chart" && <div class="table-scroll"><table data-chart="exact-values">
+    <thead><tr><th scope="col">Category</th>{body.series.map(series =>
+      <th scope="col">{series.label}{series.unit && " (" + series.unit + ")"}</th>)}</tr></thead>
+    <tbody>{body.categories.map((category, index) => <tr><th scope="row">{category}</th>{body.series.map(series =>
+      <td>{decimal(series.values[index], series.decimal_places)}</td>)}</tr>)}</tbody>
+  </table></div>}
+  {body.kind === "call_to_action" && <a class="action" href={href(snapshot, body.target)}>{body.label}</a>}
+</section>

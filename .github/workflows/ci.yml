@@ -2888,6 +2888,12 @@ jobs:
           node-version: "26"
       - name: Install native cf static build dependencies
         run: npm install --prefix infra/cloudflare/seo-static --no-audit --no-fund
+      - name: Install pinned Astro builder dependencies
+        run: npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+      - name: Type-check native Astro templates
+        run: npm run check --prefix infra/cloudflare/seo-static/astro
+      - name: Build private Astro candidates and check actual output
+        run: npm test --prefix infra/cloudflare/seo-static/astro
       - name: Install isolated siteArchitect MCP resource dependencies
         run: npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
       - name: Check OAuth MCP resource types and negative admission contracts
