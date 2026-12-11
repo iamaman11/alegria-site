@@ -162,4 +162,49 @@ BEGIN
 END;
 $$;
 
+-- The single existing proof journal accepts either a page or a site release.
+-- A trusted runtime must compare every real HTTPS byte before calling it.
+CREATE OR REPLACE FUNCTION pipeline.record_publishing_verification_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_observations JSONB)
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $
+DECLARE
+    a pipeline.publishing_release_admissions_v1%ROWTYPE;
+    v_admission TEXT;v_delivery TEXT;v_key TEXT;v_at TIMESTAMPTZ;v_result JSONB;
+BEGIN
+    v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
+    IF EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra WHERE ra.delivery_key=p_delivery->>'delivery_key')
+    THEN RAISE EXCEPTION 'publishing rollback already reserved' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
+        WHERE admission_key=v_admission;
+    IF p_observations IS DISTINCT FROM a.expected_observations
+    THEN RAISE EXCEPTION 'publishing observed files differ from admission' USING ERRCODE='AV001'; END IF;
+    v_delivery:=p_delivery->>'delivery_key';
+    SELECT r.result_payload INTO v_result FROM pipeline.publishing_verification_receipts_v1 r
+        WHERE r.delivery_key=v_delivery;
+    IF FOUND THEN RETURN v_result; END IF;
+    v_at:=clock_timestamp();
+    v_key:=encode(public.digest('publishing-verification-v1|'||v_delivery,'sha256'),'hex');
+    IF a.page_node_key IS NULL THEN
+        v_result:=jsonb_build_object('delivery_key',v_delivery,
+            'release',jsonb_build_object('release_key',p_delivery->>'release_key',
+                'site_context',a.context_key,'admission_key',a.admission_key,
+                'candidate_hash',a.candidate_hash,'verification_key',v_key,
+                'verified_at',to_char(v_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
+            'observations',p_observations);
+    ELSE
+        v_result:=jsonb_build_object('delivery_key',v_delivery,
+            'release',jsonb_build_object('release_key',p_delivery->>'release_key',
+                'scope_signature',a.scope_signature,'revision',a.result_payload->'revision',
+                'candidate_hash',a.candidate_hash,'verification_key',v_key,
+                'verified_at',to_char(v_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
+            'observations',p_observations);
+    END IF;
+    INSERT INTO pipeline.publishing_verification_receipts_v1(
+        delivery_key,verification_key,result_payload,verified_at)
+    VALUES(v_delivery,v_key,v_result,v_at);
+    RETURN v_result;
+END;
+$;
+REVOKE ALL ON FUNCTION pipeline.record_publishing_verification_v1(TEXT,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
+
 COMMIT;

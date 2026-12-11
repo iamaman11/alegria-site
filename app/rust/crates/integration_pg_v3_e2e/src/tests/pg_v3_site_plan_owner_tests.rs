@@ -347,7 +347,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let publication_entries=publishing_document["entries"].as_array().unwrap();
     for entry in publication_entries {
         let local=matches!(entry["contract"]["reference"]["id"].as_str(),
-            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"|"publishing.release.prepare"|"publishing.release.check_astro"|"publishing.release.deliver_astro"));
+            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"|"publishing.release.prepare"|"publishing.release.check_astro"|"publishing.release.deliver_astro"|"publishing.release.verify_astro"));
         assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
             if local {Some("local_policy_v1")} else {None});
     }
@@ -988,7 +988,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -4290,7 +4290,33 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(typed.admission,admission);
                         assert_eq!(typed.delivery_key,first.0);
                         assert_eq!(typed.release_key,format!("release-{}-published",first.0));
+                        let verification_sql="SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)";
+                        // This tests the private SQL receipt contract only; no
+                        // network or CMS effect is claimed and all rows are discarded.
+                        let proof:serde_json::Value=sqlx::query_scalar(verification_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&observations))
+                            .fetch_one(&mut *reservation).await.unwrap();
+                        let verification:editorial_core::astro_snapshot::AstroReleaseVerificationV1=
+                            serde_json::from_value(proof.clone()).unwrap();
+                        assert_eq!(verification.delivery_key,typed.delivery_key);
+                        assert_eq!(verification.release.site_context,"site|ci-native-travel");
+                        assert_eq!(verification.release.admission_key,admission.admission_key);
+                        assert_eq!(verification.release.candidate_hash,prepared.delivery_manifest_hash);
+                        assert_eq!(serde_json::to_value(&verification.observations).unwrap(),observations);
+                        let repeated_proof:serde_json::Value=sqlx::query_scalar(verification_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&observations))
+                            .fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(repeated_proof,proof);
+                        let mut wrong_observations=observations.clone();
+                        wrong_observations.as_array_mut().unwrap()[0]["content_hash"]=json!("0".repeat(64));
+                        assert!(sqlx::query_scalar::<_,serde_json::Value>(verification_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&wrong_observations))
+                            .fetch_one(&mut *reservation).await.is_err());
                         reservation.rollback().await.unwrap();
+                        eprintln!("CI_NATIVE_ASTRO_VERIFICATION_SQL=PASS exact_typed_receipt repeated_proof altered_bytes_denied no_external_effect");
                         // Even a confirmed admission and an allowed effect cannot
                         // choose a Cloudflare destination without the installed site binding.
                         let delivery_id=Uuid::new_v4().to_string();
@@ -4305,6 +4331,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             "SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1 WHERE admission_key=$1")
                             .bind(&admission.admission_key).fetch_one(&pg.pool).await.unwrap();
                         assert_eq!(attempts,0);
+                        let verify_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&verify_id,
+                            json!({"operation":{"id":"publishing.release.verify_astro","revision":1},
+                                "input":typed})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&verify_id));
+                        assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().is_err());
+                        let proofs:i64=sqlx::query_scalar(
+                            "SELECT count(*) FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1")
+                            .bind(&first.0).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(proofs,0);
                         assert!(!files.media_root.join("public").exists());
                         eprintln!("CI_NATIVE_ASTRO_DELIVERY_AUTHORITY=PASS no_installed_destination no_reservation no_upload");
                         let mut wrong=check_request.clone();

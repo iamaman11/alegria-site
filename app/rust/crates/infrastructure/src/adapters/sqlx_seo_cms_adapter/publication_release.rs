@@ -1119,6 +1119,96 @@ pub(crate) async fn deliver_admitted_astro_release(
     Ok(receipt)
 }
 
+/// Independent site verification. Only real readback of the exact admitted
+/// release may produce a proof. This function never uploads or updates CMS.
+#[cfg(target_os = "linux")]
+pub(crate) async fn verify_admitted_astro_release(
+    pool: &PgPool,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    root: &ReleasePath,
+    receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+    files: &[PublicReleaseFile],
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroReleaseVerificationV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        astro_snapshot::AstroReleaseVerificationV1, publishing_content_hash,
+        PublicFileObservationV1, PublishingFailureV1 as F,
+    };
+    receipt.validate()?;
+    let admission = &receipt.admission;
+    let scope = &admission.request.prepared.scope;
+    if !scope.valid_for(tenant) || context != format!("site|{}", scope.site_key)
+        || admission.origin != origin
+        || std::env::var("SEO_STATIC_SITE_KEY").ok().as_deref() != Some(scope.site_key.as_str())
+        || std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin)
+        || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
+    {
+        return Err(F::AuthorityMissing);
+    }
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    let release = root.join(native_release_key(&receipt.delivery_key)?);
+    let path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    let key: String = sqlx::query_scalar(
+        "SELECT pipeline.require_publishing_delivery_v1($1,$2,$3,$4)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if key != admission.admission_key {
+        return Err(F::IdentityMismatch);
+    }
+    let Json(expected): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
+        "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
+         WHERE admission_key=$1 AND page_node_key IS NULL AND result_payload=$2",
+    ).bind(&key).bind(Json(admission)).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if expected != expected_public_file_observations(files) {
+        return Err(F::ContentMismatch);
+    }
+    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
+        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
+    if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
+        return Err(F::ContentMismatch);
+    }
+    let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
+    if journal.new_release != release
+        || journal.artifact_key != format!("publishing-{}", receipt.delivery_key)
+        || journal.subject != (PendingPublicationSubject::Site {
+            site_context: context.to_owned(),
+            manifest_hash: admission.request.delivery_manifest_hash.clone(),
+        })
+        || std::fs::read_link(&public).ok().as_deref() != Some(release.as_path())
+    {
+        return Err(F::StaleRelease);
+    }
+    verify_existing_immutable_release(&release, files).map_err(|_| F::ContentMismatch)?;
+    // The existing port checks every HTTP status and compares every byte.
+    // Upload acknowledgement, local hashes and caller evidence are insufficient.
+    let observations = observe_native_verified_bytes(origin, files, delivery).await?;
+    if observations != expected {
+        return Err(F::ReadbackMismatch);
+    }
+    let Json(proof): Json<AstroReleaseVerificationV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&observations))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if proof.delivery_key != receipt.delivery_key
+        || proof.release.release_key != receipt.release_key
+        || proof.release.site_context != context
+        || proof.release.admission_key != key
+        || proof.release.candidate_hash != admission.request.delivery_manifest_hash
+        || proof.observations != observations
+    {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+    Ok(proof)
+}
+
 #[cfg(target_os = "linux")]
 fn astro_delivery_sql_failure(error: sqlx::Error) -> seo_steps::publishing_operations::PublishingFailureV1 {
     use seo_steps::publishing_operations::PublishingFailureV1 as F;

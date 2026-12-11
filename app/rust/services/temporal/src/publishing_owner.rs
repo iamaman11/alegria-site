@@ -107,7 +107,8 @@ fn build_catalog(build: &str) -> Result<Catalog> {
                     | "quality.browser.observe_private"
                     | "publishing.release.prepare"
                     | "publishing.release.check_astro"
-                    | "publishing.release.deliver_astro" => {
+                    | "publishing.release.deliver_astro"
+                    | "publishing.release.verify_astro" => {
                         Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1)
                     }
                     _ => None,
@@ -445,7 +446,7 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            15
+            16
         );
         let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts
@@ -472,7 +473,8 @@ mod tests {
                 | "quality.browser.observe_private"
                 | "publishing.release.prepare"
                 | "publishing.release.check_astro"
-                | "publishing.release.deliver_astro" => {
+                | "publishing.release.deliver_astro"
+                | "publishing.release.verify_astro" => {
                     Some(NativeEffectAdmissionV1::LocalPolicyV1)
                 }
                 _ => None,

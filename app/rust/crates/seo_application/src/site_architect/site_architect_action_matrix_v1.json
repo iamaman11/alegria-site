@@ -359,6 +359,7 @@
         "publishing.release.check@1",
         "publishing.release.check_astro@1",
         "publishing.release.deliver_astro@1",
+        "publishing.release.verify_astro@1",
         "publishing.release.deliver@1",
         "publishing.release.verify@1",
         "publishing.release.rollback@1"
@@ -1204,6 +1205,7 @@
     "publishing.release.prepare@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.release.check_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.release.deliver_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
+    "publishing.release.verify_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
   },
   "proposed_ports": {},

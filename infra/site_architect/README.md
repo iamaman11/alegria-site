@@ -1375,3 +1375,13 @@ verified publication. Site finalization and its startup reconciliation
 remain to be implemented; do not authorize actual public delivery until
 those are accepted. CI tests exact typed receipt shape in a discarded
 transaction and refusal before reservation when the site binding is absent.
+
+The typed `publishing.release.verify_astro@1` accepts the exact delivery
+receipt, reopens the confirmed preparation, and checks its immutable
+deployed counterpart and pending site journal. The existing public
+readback transport must independently compare all HTTP response bytes,
+including CSS and media, before the existing verification ledger records
+the typed whole-site proof. Neither upload acknowledgement nor the caller
+can supply public observations. The operation has no upload effect and
+does not yet finalize CMS. The same proof ledger remains authoritative;
+the pending journal is retained until atomic site finalization.

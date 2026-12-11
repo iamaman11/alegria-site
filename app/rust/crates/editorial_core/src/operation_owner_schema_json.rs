@@ -1318,6 +1318,10 @@ pub fn publishing_effect_owner_schemas(
             crate::astro_snapshot::CheckAstroRelease,
             crate::astro_snapshot::AstroReleaseCheckRequestV1,
         >("input")?]))?,
+        schema::<crate::astro_snapshot::VerifyAstroRelease>(BTreeMap::from([port::<
+            crate::astro_snapshot::VerifyAstroRelease,
+            crate::astro_snapshot::AstroDeliveryReceiptV1,
+        >("input")?]))?,
         schema::<crate::astro_snapshot::DeliverAstroRelease>(BTreeMap::from([port::<
             crate::astro_snapshot::DeliverAstroRelease,
             crate::astro_snapshot::AstroReleaseAdmissionV1,
@@ -1362,6 +1366,7 @@ pub enum PreparedPublishingEffectV1 {
     AstroReleasePrepare(Box<crate::astro_snapshot::AstroCandidateReferenceV1>),
     AstroReleaseCheck(Box<crate::astro_snapshot::AstroReleaseCheckRequestV1>),
     AstroReleaseDeliver(Box<crate::astro_snapshot::AstroReleaseAdmissionV1>),
+    AstroReleaseVerify(Box<crate::astro_snapshot::AstroDeliveryReceiptV1>),
     ObserveBrowser(Box<crate::browser_quality::BrowserObserveRequestV1>),
 }
 
@@ -1455,6 +1460,13 @@ pub fn prepare_publishing_effect(
         input.validate()?;
         return Ok(Prepared::AstroReleaseDeliver(Box::new(input)));
     }
+    if operation == &crate::astro_snapshot::VerifyAstroRelease::contract().reference
+        && inputs.len() == 1
+    {
+        let input: crate::astro_snapshot::AstroDeliveryReceiptV1 = decode(inputs, "input")?;
+        input.validate()?;
+        return Ok(Prepared::AstroReleaseVerify(Box::new(input)));
+    }
     if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
         let input = decode(inputs, "approved")?;
         validate_publishing_approval(&input)?;
@@ -1502,7 +1514,7 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 16] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 17] {
     use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
     use crate::publishing_contracts::*;
@@ -1522,6 +1534,7 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         crate::astro_snapshot::PrepareAstroRelease::contract(),
         crate::astro_snapshot::CheckAstroRelease::contract(),
         crate::astro_snapshot::DeliverAstroRelease::contract(),
+        crate::astro_snapshot::VerifyAstroRelease::contract(),
         ObserveBrowserQuality::contract(),
     ]
 }
@@ -1656,6 +1669,9 @@ impl PublishingStartAuthorityV1 {
             PreparedPublishingEffectV1::AstroReleaseDeliver(input) => {
                 Some(&input.request.prepared.scope)
             }
+            PreparedPublishingEffectV1::AstroReleaseVerify(input) => {
+                Some(&input.admission.request.prepared.scope)
+            }
             _ => None,
         };
         if self.site_media != (media_site.is_some() || astro_scope.is_some())
@@ -1733,6 +1749,7 @@ pub enum PublishingEffectOutputV1 {
     AstroReleasePrepared(Box<crate::astro_snapshot::PreparedAstroReleaseV1>),
     AstroReleaseAdmission(Box<crate::astro_snapshot::AstroReleaseAdmissionV1>),
     AstroDelivery(Box<crate::astro_snapshot::AstroDeliveryReceiptV1>),
+    AstroVerification(Box<crate::astro_snapshot::AstroReleaseVerificationV1>),
     BrowserObservation(Box<crate::browser_quality::BrowserObservationV1>),
 }
 
@@ -1778,6 +1795,11 @@ impl PublishingEffectOutputV1 {
             ),
             Self::AstroReleaseAdmission(value) => (
                 crate::astro_snapshot::CheckAstroRelease::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::AstroVerification(value) => (
+                crate::astro_snapshot::VerifyAstroRelease::contract(),
                 "output",
                 serde_json::to_vec(value),
             ),
@@ -1888,7 +1910,7 @@ mod publishing_effect_tests {
             Err(PublishingFailureV1::IdentityMismatch)
         );
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 16);
+        assert_eq!(contracts.len(), 17);
         let preview = crate::astro_snapshot::BuildPrivateAstroPreview::contract();
         assert!(contracts.iter().any(|contract| contract == &preview));
         assert_eq!(
@@ -1915,6 +1937,11 @@ mod publishing_effect_tests {
         assert_eq!(
             check.outputs.get(&PortId::from("output")),
             deliver.inputs.get(&PortId::from("input"))
+        );
+        let astro_verify = crate::astro_snapshot::VerifyAstroRelease::contract();
+        assert_eq!(
+            deliver.outputs.get(&PortId::from("output")),
+            astro_verify.inputs.get(&PortId::from("input"))
         );
         let verification = VerifyPublishingRelease::contract();
         let rollback = RollbackPublishingRelease::contract();

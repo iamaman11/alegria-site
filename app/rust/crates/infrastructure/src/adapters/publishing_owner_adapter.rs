@@ -150,6 +150,7 @@ impl PublishingOwnerAdapter {
                 | "publishing.release.prepare"
                 | "publishing.release.check_astro"
                 | "publishing.release.deliver_astro"
+                | "publishing.release.verify_astro"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -532,16 +533,12 @@ impl PublishingOwnerAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    async fn deliver_astro_release(
+    async fn admitted_astro_files(
         &self,
         tenant: &str,
         context: &str,
-        run: Uuid,
         admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
-    ) -> Result<
-        seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
-        PublishingOwnerError,
-    > {
+    ) -> Result<Vec<seo_ports::PublicReleaseFile>, PublishingOwnerError> {
         use seo_steps::publishing_operations::astro_snapshot::PreparedAstroReleaseV1;
         admission.validate()?;
         // A fixed installed Cloudflare destination must explicitly name
@@ -584,6 +581,21 @@ impl PublishingOwnerAdapter {
         })
         .await
         .map_err(|_| F::StorageUnavailable)??;
+        Ok(files)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn deliver_astro_release(
+        &self,
+        tenant: &str,
+        context: &str,
+        run: Uuid,
+        admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
+    ) -> Result<
+        seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+        PublishingOwnerError,
+    > {
+        let files = self.admitted_astro_files(tenant, context, admission).await?;
         Ok(super::sqlx_seo_cms_adapter::deliver_admitted_astro_release(
             &self.runtime_pool,
             tenant,
@@ -592,6 +604,33 @@ impl PublishingOwnerAdapter {
             &self.root,
             run,
             admission,
+            &files,
+            &NativeCloudflareStaticDelivery,
+        )
+        .await?)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn verify_astro_release(
+        &self,
+        tenant: &str,
+        context: &str,
+        receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+    ) -> Result<
+        seo_steps::publishing_operations::astro_snapshot::AstroReleaseVerificationV1,
+        PublishingOwnerError,
+    > {
+        receipt.validate()?;
+        let files = self
+            .admitted_astro_files(tenant, context, &receipt.admission)
+            .await?;
+        Ok(super::sqlx_seo_cms_adapter::verify_admitted_astro_release(
+            &self.runtime_pool,
+            tenant,
+            context,
+            &self.origin,
+            &self.root,
+            receipt,
             &files,
             &NativeCloudflareStaticDelivery,
         )
@@ -714,6 +753,13 @@ impl PublishingOwnerAdapter {
                 .deliver_astro_release(&authority.tenant_id, &authority.context_key, run, admission)
                 .await?;
             return Ok(PublishingEffectOutputV1::AstroDelivery(Box::new(receipt)));
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::AstroReleaseVerify(receipt) = &prepared {
+            let proof = self
+                .verify_astro_release(&authority.tenant_id, &authority.context_key, receipt)
+                .await?;
+            return Ok(PublishingEffectOutputV1::AstroVerification(Box::new(proof)));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;

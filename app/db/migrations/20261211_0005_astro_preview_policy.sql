@@ -31,6 +31,8 @@ BEGIN
             v_effect:='publication.release.check_astro';v_schema:='publishing.release.astro_check_request';v_revision:=1;
         WHEN 'publishing.release.deliver_astro' THEN
             v_effect:='publication.deliver';v_schema:='publishing.release.astro_admission';v_revision:=1;
+        WHEN 'publishing.release.verify_astro' THEN
+            v_effect:='publication.readback';v_schema:='publishing.release.astro_delivery';v_revision:=1;
         ELSE RAISE EXCEPTION 'Site media operation denied' USING ERRCODE='AV001';
     END CASE;
     v_instance:=p_sources->>'instance';
@@ -48,7 +50,11 @@ BEGIN
     SELECT decode(string_agg(lpad(to_hex(b::text::integer),2,'0'),'' ORDER BY ord),'hex')
         INTO v_bytes FROM jsonb_array_elements(v_payload) WITH ORDINALITY AS x(b,ord);
     v_input:=convert_from(v_bytes,'UTF8')::jsonb;
-    IF p_operation='publishing.release.deliver_astro' THEN
+    IF p_operation='publishing.release.verify_astro' THEN
+        v_site:='site|'||(v_input#>>'{admission,request,prepared,scope,site_key}');
+        IF v_input#>>'{admission,request,prepared,scope,tenant_id}' IS DISTINCT FROM v_tenant
+        THEN RAISE EXCEPTION 'Astro verification tenant denied' USING ERRCODE='AV001'; END IF;
+    ELSIF p_operation='publishing.release.deliver_astro' THEN
         v_site:='site|'||(v_input#>>'{request,prepared,scope,site_key}');
         IF v_input#>>'{request,prepared,scope,tenant_id}' IS DISTINCT FROM v_tenant
         THEN RAISE EXCEPTION 'Astro delivery tenant denied' USING ERRCODE='AV001'; END IF;
@@ -103,7 +109,7 @@ BEGIN
     IF p_child_run IS NULL OR octet_length(p_child_run) NOT BETWEEN 1 AND 128
        OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
     THEN RAISE EXCEPTION 'Publishing execution identity denied' USING ERRCODE='AV001'; END IF;
-    IF p_operation IN ('media.asset.inspect','media.asset.materialize','media.asset.rendition','publishing.preview.build','publishing.preview.read','quality.browser.observe_private','publishing.release.prepare','publishing.release.check_astro','publishing.release.deliver_astro') THEN
+    IF p_operation IN ('media.asset.inspect','media.asset.materialize','media.asset.rendition','publishing.preview.build','publishing.preview.read','quality.browser.observe_private','publishing.release.prepare','publishing.release.check_astro','publishing.release.deliver_astro','publishing.release.verify_astro') THEN
         v_authority:=pipeline.require_site_media_start_v2(p_run,p_parent_run,p_parent,p_operation,p_sources);
         v_instance:=p_sources->>'instance';
     ELSE

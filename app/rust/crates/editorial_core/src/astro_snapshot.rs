@@ -289,6 +289,63 @@ pub struct AstroDeliveryReceiptV1 {
     pub activated_at: String,
 }
 
+impl AstroDeliveryReceiptV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        self.admission.validate()?;
+        if self.delivery_key.len() != 64
+            || !self
+                .delivery_key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || self.release_key != format!("release-{}-published", self.delivery_key)
+            || self.activated_at.is_empty()
+            || self.activated_at.len() > 64
+        {
+            return Err(F::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+/// Independent public-byte evidence, not a CMS publication event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroReleaseVerificationV1 {
+    pub delivery_key: String,
+    pub release: AstroVerifiedReleaseV1,
+    pub observations: Vec<crate::publishing_contracts::PublicFileObservationV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroVerifiedReleaseV1 {
+    pub release_key: String,
+    pub site_context: String,
+    pub admission_key: String,
+    pub candidate_hash: String,
+    pub verification_key: String,
+    pub verified_at: String,
+}
+
+pub struct VerifyAstroRelease;
+
+impl Operation for VerifyAstroRelease {
+    type Input = AstroDeliveryReceiptV1;
+    type Output = AstroReleaseVerificationV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "publishing.release.verify_astro",
+            "publication_runtime",
+            &[("input", "publishing.release.astro_delivery")],
+            ("output", "publishing.release.astro_verification"),
+            Some("publication.readback"),
+        )
+    }
+}
+
 pub struct DeliverAstroRelease;
 
 impl Operation for DeliverAstroRelease {
