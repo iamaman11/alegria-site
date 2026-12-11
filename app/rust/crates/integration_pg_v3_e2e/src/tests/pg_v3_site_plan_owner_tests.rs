@@ -4253,7 +4253,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             "SELECT result_payload,expected_observations FROM pipeline.publishing_release_admissions_v1
                              WHERE admission_key=$1 AND page_node_key IS NULL AND revision_id IS NULL")
                             .bind(&admission.admission_key).fetch_one(&pg.pool).await.unwrap();
-                        assert_eq!(canonical["delivery_manifest_hash"],prepared.delivery_manifest_hash);
+                        assert_eq!(canonical,serde_json::to_value(&admission).unwrap());
+                        assert_eq!(canonical["request"]["delivery_manifest_hash"],prepared.delivery_manifest_hash);
                         let exact_public:Vec<_>=prepared.files.iter()
                             .filter(|(name,_)|name.as_str()!="_alegria-private-preview")
                             .map(|(name,_)|{
@@ -4276,7 +4277,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .bind(sqlx::types::Json(&canonical)).bind(Uuid::new_v4())
                             .fetch_one(&mut *reservation).await.unwrap();
                         assert_eq!(repeated,(first.0,false));
-                        // Exercise the reservation contract without any external effect.
+                        // Exercise the shared SQL receipt shape without an external
+                        // effect or durable delivery claim. The transaction is discarded.
+                        let recorded:serde_json::Value=sqlx::query_scalar(
+                            "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)")
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(&first.0).bind(sqlx::types::Json(&canonical))
+                            .fetch_one(&mut *reservation).await.unwrap();
+                        let typed:editorial_core::astro_snapshot::AstroDeliveryReceiptV1=
+                            serde_json::from_value(recorded).unwrap();
+                        assert_eq!(typed.admission,admission);
+                        assert_eq!(typed.delivery_key,first.0);
+                        assert_eq!(typed.release_key,format!("release-{}-published",first.0));
                         reservation.rollback().await.unwrap();
                         let mut wrong=check_request.clone();
                         wrong["delivery_manifest_hash"]=json!("0".repeat(64));

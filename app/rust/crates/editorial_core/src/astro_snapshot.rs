@@ -256,6 +256,39 @@ pub struct AstroReleaseAdmissionV1 {
     pub origin: String,
 }
 
+impl AstroReleaseAdmissionV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        self.request.validate()?;
+        let hash = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !hash(&self.admission_key)
+            || !hash(&self.approval_hash)
+            || !hash(&self.prepared_content_hash)
+            || !self.origin.starts_with("https://")
+            || self.origin.ends_with('/')
+            || self.origin.len() > 256
+        {
+            return Err(F::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+/// Acknowledged site activation, not independent HTTPS proof or CMS finalization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroDeliveryReceiptV1 {
+    pub delivery_key: String,
+    pub admission: AstroReleaseAdmissionV1,
+    pub release_key: String,
+    pub activated_at: String,
+}
+
 pub struct CheckAstroRelease;
 
 impl Operation for CheckAstroRelease {

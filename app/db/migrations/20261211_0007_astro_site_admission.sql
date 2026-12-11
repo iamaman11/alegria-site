@@ -20,8 +20,9 @@ ALTER TABLE pipeline.publishing_release_admissions_v1
 CREATE FUNCTION pipeline.record_astro_publishing_admission_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_manifest_hash TEXT,
     p_snapshot_hash TEXT,p_approval_hash TEXT,p_selection JSONB,
-    p_snapshot JSONB,p_approvals JSONB,p_expected JSONB)
-RETURNS TEXT LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+    p_snapshot JSONB,p_approvals JSONB,p_expected JSONB,
+    p_request JSONB,p_prepared_content_hash TEXT)
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     v_site TEXT;v_current JSONB;v_payload JSONB;v_result JSONB;v_key TEXT;
     prior pipeline.publishing_release_admissions_v1%ROWTYPE;
@@ -35,6 +36,11 @@ BEGIN
         OR coalesce(p_manifest_hash,'') !~ '^[0-9a-f]{64}$'
         OR coalesce(p_snapshot_hash,'') !~ '^[0-9a-f]{64}$'
         OR coalesce(p_approval_hash,'') !~ '^[0-9a-f]{64}$'
+        OR coalesce(p_prepared_content_hash,'') !~ '^[0-9a-f]{64}$'
+        OR jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+        OR p_request#>'{prepared,scope}' IS DISTINCT FROM p_selection->'scope'
+        OR p_request#>>'{prepared,snapshot_hash}' IS DISTINCT FROM p_snapshot_hash
+        OR p_request->>'delivery_manifest_hash' IS DISTINCT FROM p_manifest_hash
         OR jsonb_typeof(p_expected) IS DISTINCT FROM 'array'
         OR jsonb_array_length(p_expected) NOT BETWEEN 1 AND 1024
         OR octet_length(p_expected::text)>524288
@@ -54,7 +60,7 @@ BEGIN
     v_key:=encode(public.digest(jsonb_build_array(
         'publishing-admission-v1',p_tenant,p_context,p_manifest_hash)::text,'sha256'),'hex');
     v_result:=jsonb_build_object('admission_key',v_key,'origin',p_origin,
-        'delivery_manifest_hash',p_manifest_hash,'snapshot_hash',p_snapshot_hash,
+        'request',p_request,'prepared_content_hash',p_prepared_content_hash,
         'approval_hash',p_approval_hash);
     PERFORM pg_advisory_xact_lock(hashtextextended('publishing-admission|'||v_key,0));
     SELECT * INTO prior FROM pipeline.publishing_release_admissions_v1
@@ -68,17 +74,17 @@ BEGIN
             OR prior.expected_observations IS DISTINCT FROM p_expected
             OR prior.result_payload IS DISTINCT FROM v_result
         THEN RAISE EXCEPTION 'Astro admission replay mismatch' USING ERRCODE='AV003'; END IF;
-        RETURN v_key;
+        RETURN prior.result_payload;
     END IF;
     INSERT INTO pipeline.publishing_release_admissions_v1(
         admission_key,tenant_id,context_key,origin,candidate_hash,
         approved_payload,expected_observations,result_payload)
     VALUES(v_key,p_tenant,p_context,p_origin,p_manifest_hash,v_payload,p_expected,v_result);
-    RETURN v_key;
+    RETURN v_result;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.record_astro_publishing_admission_v1(
-    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,JSONB) FROM PUBLIC;
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,JSONB,JSONB,TEXT) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION pipeline.reserve_publishing_delivery_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_admission JSONB,p_run UUID)
@@ -101,6 +107,18 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
     IF a.page_node_key IS NULL THEN
         v_selection:=a.approved_payload->'selection';
+        -- The same origin cannot be reserved by another site or tenant.
+        -- Existing page admissions must resolve to this canonical site.
+        IF EXISTS(
+            SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+            JOIN pipeline.publishing_release_admissions_v1 other ON other.admission_key=d.admission_key
+            WHERE d.origin=p_origin AND (
+                other.tenant_id IS DISTINCT FROM p_tenant
+                OR (other.page_node_key IS NULL AND other.context_key IS DISTINCT FROM p_context)
+                OR (other.page_node_key IS NOT NULL AND NOT EXISTS(
+                    SELECT 1 FROM site.site_scopes s WHERE s.scope_signature=other.scope_signature
+                    AND s.site_key=v_selection#>>'{scope,site_key}'))))
+        THEN RAISE EXCEPTION 'Astro origin belongs to another site' USING ERRCODE='AV001'; END IF;
         v_snapshot:=pipeline.read_astro_snapshot_v1(p_tenant,
             v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
             v_selection->'pages');

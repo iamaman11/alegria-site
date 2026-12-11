@@ -497,9 +497,7 @@ impl PublishingOwnerAdapter {
         seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
         PublishingOwnerError,
     > {
-        use seo_steps::publishing_operations::astro_snapshot::{
-            AstroReleaseAdmissionV1, PreparedAstroReleaseV1,
-        };
+        use seo_steps::publishing_operations::astro_snapshot::PreparedAstroReleaseV1;
         request.validate()?;
         let payload = self
             .confirmed_astro_output(
@@ -521,20 +519,15 @@ impl PublishingOwnerAdapter {
         }
         let work =
             super::astro_build_adapter::private_work(&self.root, &request.prepared.dispatch_key)?;
-        let admission_key = super::astro_build_adapter::check_prepared_release(
+        Ok(super::astro_build_adapter::check_prepared_release(
             &self.runtime_pool,
             &work,
             tenant,
             &prepared,
+            request,
+            &operation_protocol::owner_content_hash(&payload),
         )
-        .await?;
-        Ok(AstroReleaseAdmissionV1 {
-            admission_key,
-            request: request.clone(),
-            approval_hash: prepared.approval_hash,
-            prepared_content_hash: operation_protocol::owner_content_hash(&payload),
-            origin: prepared.origin,
-        })
+        .await?)
     }
 
     pub async fn execute(

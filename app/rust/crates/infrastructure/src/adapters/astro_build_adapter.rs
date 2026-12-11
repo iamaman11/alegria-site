@@ -121,8 +121,9 @@ mod execution {
     use seo_ports::PublicReleaseFile;
     use seo_steps::publishing_operations::{
         astro_snapshot::{
-            AstroBuildRequestV1, AstroFileObservationV1, PreparedAstroReleaseV1,
-            PrivateAstroCandidateV1, PrivateAstroPageReadV1, PrivateAstroPageV1,
+            AstroBuildRequestV1, AstroFileObservationV1, AstroReleaseAdmissionV1,
+            AstroReleaseCheckRequestV1, PreparedAstroReleaseV1, PrivateAstroCandidateV1,
+            PrivateAstroPageReadV1, PrivateAstroPageV1,
         },
         check_astro_page, check_private_astro_page,
     };
@@ -606,7 +607,16 @@ mod execution {
         work: &Path,
         tenant: &str,
         receipt: &PreparedAstroReleaseV1,
-    ) -> Result<String, F> {
+        request: &AstroReleaseCheckRequestV1,
+        prepared_content_hash: &str,
+    ) -> Result<AstroReleaseAdmissionV1, F> {
+        request.validate()?;
+        if request.prepared.scope != receipt.selection.scope
+            || request.prepared.snapshot_hash != receipt.snapshot_hash
+            || request.delivery_manifest_hash != receipt.delivery_manifest_hash
+        {
+            return Err(F::IdentityMismatch);
+        }
         let delivery_files = verified_delivery_files(work, tenant, receipt)?;
         let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
         if digest(&bytes) != receipt.snapshot_hash {
@@ -623,8 +633,8 @@ mod execution {
             &delivery_files,
         );
         let context = format!("site|{}", receipt.selection.scope.site_key);
-        sqlx::query_scalar(
-            "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        let Json(admission): Json<AstroReleaseAdmissionV1> = sqlx::query_scalar(
+            "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         )
         .bind(tenant)
         .bind(context)
@@ -636,6 +646,8 @@ mod execution {
         .bind(Json(&snapshot))
         .bind(Json(&approvals))
         .bind(Json(&expected))
+        .bind(Json(request))
+        .bind(prepared_content_hash)
         .fetch_one(pool)
         .await
         .map_err(|error| {
@@ -650,7 +662,16 @@ mod execution {
                 Some("AV001" | "42501") => F::AuthorityMissing,
                 _ => F::StorageUnavailable,
             }
-        })
+        })?;
+        admission.validate()?;
+        if admission.request != *request
+            || admission.origin != receipt.origin
+            || admission.approval_hash != receipt.approval_hash
+            || admission.prepared_content_hash != prepared_content_hash
+        {
+            return Err(F::IdentityMismatch);
+        }
+        Ok(admission)
     }
 
     /// Independently verify the exact prepared files, including on replay.
