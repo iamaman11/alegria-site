@@ -7,7 +7,6 @@ use contracts::generated::alegria::temporal::v1::{
     PublishMaterializeInputPayload, PublishMaterializeOutputPayload, RenderPreviewPageState,
 };
 use primitives::errors::DomainError;
-use prost::Message;
 use seo_ports::{
     CmsReviewDecisionOutcome, CmsReviewDecisionRequest, PublicReleaseDelivery,
     PublicReleaseFile, ReleaseDeliveryError, ReleaseDeliveryStage,
@@ -17,7 +16,7 @@ use sqlx::{types::Json, PgConnection, PgPool, Row};
 use std::path::Path;
 
 use super::proto_runtime_payload_store::{classify_sqlx, validation_failure};
-use super::sqlx_outbox_adapter::OutboxEnvelope;
+use postgres_store::runtime_outbox_write::cms_event_outbox;
 use super::sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx;
 use super::static_site_builder_adapter;
 
@@ -40,31 +39,6 @@ struct PublishDraftRow {
     page_type_key: String,
     dominant_intent: String,
     traceability_manifest: serde_json::Value,
-}
-
-fn encode_payload<T: Message>(value: &T) -> Vec<u8> {
-    value.encode_to_vec()
-}
-
-fn make_idempotency_key(event_key: &str, event_type: &str) -> String {
-    // Event identity is durable. Hashing protobuf bytes here is unsafe because
-    // map<string,string> metadata has no guaranteed serialization order.
-    primitives::hash::content_hash_v1(&format!("{event_key}|{event_type}"))
-}
-
-fn cms_event_outbox(event: &SeoCmsEventPayload, run_id: &str) -> OutboxEnvelope {
-    let payload_bytes = encode_payload(event);
-    OutboxEnvelope {
-        run_id: run_id.to_string(),
-        aggregate_type: "cms_page".to_string(),
-        aggregate_key: event.page_node_key.clone(),
-        target_system: "cms".to_string(),
-        event_type: event.event_type.clone(),
-        payload_type: "alegria.outbox.seo_cms_event.v1".to_string(),
-        schema_version: 1,
-        idempotency_key: make_idempotency_key(&event.event_key, &event.event_type),
-        payload_bytes,
-    }
 }
 
 fn hitl_task_type(blocker: &str) -> &'static str {

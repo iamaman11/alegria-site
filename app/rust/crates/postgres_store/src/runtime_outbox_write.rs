@@ -2,7 +2,29 @@
 use crate::sqlx_error::classify_sqlx;
 use crate::sqlx_outbox_adapter::OutboxEnvelope;
 use primitives::errors::DomainError;
+use contracts::generated::alegria::sync::v1::SeoCmsEventPayload;
+use prost::Message;
 use sqlx::PgPool;
+
+/// Canonical CMS event envelope used by both publication paths and the
+/// existing transactional Outbox writer. No provider effect is performed.
+pub fn cms_event_outbox(event: &SeoCmsEventPayload, run_id: &str) -> OutboxEnvelope {
+    OutboxEnvelope {
+        run_id: run_id.to_string(),
+        aggregate_type: "cms_page".to_string(),
+        aggregate_key: event.page_node_key.clone(),
+        target_system: "cms".to_string(),
+        event_type: event.event_type.clone(),
+        payload_type: "alegria.outbox.seo_cms_event.v1".to_string(),
+        schema_version: 1,
+        // Event identity is durable; protobuf map serialization order is not.
+        idempotency_key: primitives::hash::content_hash_v1(&format!(
+            "{}|{}",
+            event.event_key, event.event_type
+        )),
+        payload_bytes: event.encode_to_vec(),
+    }
+}
 
 pub async fn outbox_emit_many(
     pool: &PgPool,

@@ -4372,13 +4372,67 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .bind(sqlx::types::Json(&events)).fetch_one(&mut *reservation).await.unwrap();
                         assert_eq!(again,(event_key,false));
                         // Missing outbox must prevent commitment of the whole site.
-                        assert!(sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-                            .execute(&mut *reservation).await.is_err());
+                        let missing=sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                            .execute(&mut *reservation).await.unwrap_err();
+                        let reason=missing.as_database_error().expect("deferred Outbox guard");
+                        assert_eq!(reason.code().as_deref(),Some("AV001"));
+                        assert!(reason.message().contains("canonical outbox missing") ||
+                            reason.message().contains("canonical page outbox missing"),"{missing}");
                         sqlx::query("ROLLBACK TO SAVEPOINT astro_finalize").execute(&mut *reservation).await.unwrap();
                         let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
                             .bind(&typed.delivery_key).fetch_one(&mut *reservation).await.unwrap();
                         assert_eq!(count,0);
-                        eprintln!("CI_NATIVE_ASTRO_FINALIZATION_SQL=PASS exact_revision replay missing_outbox_denied");
+                        // Positive control: the SAME canonical protobuf encoder
+                        // and transactional writer as the installed runtime.
+                        // A savepoint checks all commit constraints without
+                        // claiming that this fixture ever reached Cloudflare.
+                        use contracts::generated::alegria::sync::v1::SeoCmsEventPayload;
+                        use postgres_store::runtime_outbox_write::{cms_event_outbox,outbox_emit_many_in_tx};
+                        let scope_signature:String=sqlx::query_scalar(
+                            "SELECT scope_signature FROM site.cms_pages WHERE page_node_key=$1")
+                            .bind(&selected.page_key).fetch_one(&mut *reservation).await.unwrap();
+                        let event_key=format!("cms-published-{}",typed.delivery_key);
+                        let payload=SeoCmsEventPayload {
+                            event_key:event_key.clone(),event_type:"seo_page_published".into(),
+                            page_node_key:selected.page_key.clone(),scope_signature,
+                            revision_id:selected.revision_id.clone(),actor_role:"seo_system".into(),
+                            causal_step:"publishing.release.verify_astro".into(),
+                            occurred_at:verification.release.verified_at.clone(),
+                            payload_version:"seo_cms_event@1".into(),
+                            metadata:std::collections::HashMap::from([("verdict".into(),"published".into())]),
+                        };
+                        let envelope=cms_event_outbox(&payload,&finalize_run);
+                        let events=json!([{"page_key":selected.page_key,"revision_id":selected.revision_id,
+                            "event_key":event_key,"outbox_idempotency_key":envelope.idempotency_key,
+                            "outbox_payload_hash":blake3::hash(envelope.payload_bytes()).to_hex().to_string()}]);
+                        sqlx::query("SAVEPOINT astro_finalize_positive").execute(&mut *reservation).await.unwrap();
+                        let finalized:(String,bool)=sqlx::query_as(finalize_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&proof))
+                            .bind(&artifact_uri).bind(sqlx::types::Json(&links)).bind(&finalize_run)
+                            .bind(sqlx::types::Json(&events)).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(finalized,(event_key.clone(),true));
+                        assert_eq!(outbox_emit_many_in_tx(&mut reservation,std::slice::from_ref(&envelope)).await.unwrap(),1);
+                        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE").execute(&mut *reservation).await.unwrap();
+                        let canonical:(String,String,i64,i64,serde_json::Value)=sqlx::query_as(
+                            "SELECT p.current_revision_id,p.current_status,
+                                (SELECT count(*) FROM site.cms_publish_events e WHERE e.event_key=f.event_key),
+                                (SELECT count(*) FROM system.sync_outbox o WHERE o.idempotency_key=f.outbox_idempotency_key
+                                    AND o.run_id=f.run_id AND o.payload_hash=f.outbox_payload_hash),
+                                f.published_links_v1
+                             FROM pipeline.publishing_finalizations_v1 f JOIN site.cms_publish_events e ON e.event_key=f.event_key
+                             JOIN site.cms_pages p ON p.page_node_key=e.page_node_key WHERE f.delivery_key=$1")
+                            .bind(&typed.delivery_key).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(canonical,(selected.revision_id.clone(),"published".into(),1,1,links.clone()));
+                        let replay:(String,bool)=sqlx::query_as(finalize_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&proof))
+                            .bind(&artifact_uri).bind(sqlx::types::Json(&links)).bind(&finalize_run)
+                            .bind(sqlx::types::Json(&events)).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(replay,(event_key,false));
+                        assert_eq!(outbox_emit_many_in_tx(&mut reservation,std::slice::from_ref(&envelope)).await.unwrap(),0);
+                        sqlx::query("ROLLBACK TO SAVEPOINT astro_finalize_positive").execute(&mut *reservation).await.unwrap();
+                        eprintln!("CI_NATIVE_ASTRO_FINALIZATION_SQL=PASS exact_revision replay missing_outbox_denied positive_protobuf_constraints graph_evidence no_external_effect");
                         let mut wrong_observations=observations.clone();
                         wrong_observations.as_array_mut().unwrap()[0]["content_hash"]=json!("0".repeat(64));
                         assert!(sqlx::query_scalar::<_,serde_json::Value>(verification_sql)
