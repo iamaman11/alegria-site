@@ -4153,6 +4153,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
                     WHERE page_node_key='ci-travel-cities' AND authored_number=3")
                     .fetch_one(&pg.pool).await.unwrap();
+                let mut approved_preview_ref=None;
                 for (action,number,status,success) in [
                     ("approve",0,"",false),("request",0,"review_required",true),
                     ("approve",1,"approved",true),("reopen",2,"review_required",true),
@@ -4177,6 +4178,68 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(actual["status"],status);
                         assert_eq!(actual["review_number"],number+1);
                         assert_eq!(actual["principal"],"ci-native-principal");
+                    }
+                    if success && action=="approve" && number==1 {
+                        // Independent native preparation of an approved site
+                        // before the later legacy-route fixture is installed.
+                        let build_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&build_id,
+                            json!({"operation":{"id":"publishing.preview.build","revision":1},
+                                "input":{"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
+                                    "design_revision":2,"pages":[{"page_key":"ci-travel-cities","revision_id":revision}]}})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&build_id));
+                        let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().unwrap();
+                        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                        let preview:editorial_core::astro_snapshot::PrivateAstroCandidateV1=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&build_id,json!({})).await;
+                        let source_dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
+                        let reference=json!({"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
+                            "build_run_id":build_id,"dispatch_key":source_dispatch,"snapshot_hash":preview.snapshot_hash});
+                        let prepare_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&prepare_id,
+                            json!({"operation":{"id":"publishing.release.prepare","revision":1},"input":reference})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&prepare_id));
+                        let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().unwrap();
+                        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                        let prepared:editorial_core::astro_snapshot::PreparedAstroReleaseV1=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(prepared.snapshot_hash,preview.snapshot_hash);
+                        assert_eq!(prepared.selection,preview.selection);
+                        assert_eq!(prepared.origin,"https://example.test");
+                        assert_eq!(prepared.preview_dispatch_key,source_dispatch);
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&prepare_id,json!({})).await;
+                        let dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
+                        let output=files.media_root.join(format!("astro-private-{dispatch}")).join("output");
+                        let html=fs::read_to_string(output.join("en/ci-native-travel/cities/index.html")).unwrap();
+                        assert!(html.contains("https://example.test/en/ci-native-travel/cities"));
+                        assert!(!html.contains("noindex,nofollow"));
+                        assert!(prepared.files.contains_key("sitemap.xml"));
+                        assert!(output.join("_alegria-private-preview").is_file());
+                        assert!(!output.join(".alegria_static_site").exists());
+                        assert!(!files.media_root.join("public").exists());
+                        for (name,file) in &prepared.files {
+                            let bytes=fs::read(output.join(name)).unwrap();
+                            assert_eq!(file.byte_length,bytes.len() as u64);
+                            assert_eq!(file.content_hash,owner_content_hash(&bytes));
+                        }
+                        approved_preview_ref=Some(reference);
+                        eprintln!("CI_NATIVE_ASTRO_RELEASE_PREPARE=PASS signed_mcp approved_snapshot exact_files no_delivery");
+                    }
+                    if success && action=="block" {
+                        let id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                            json!({"operation":{"id":"publishing.release.prepare","revision":1},
+                                "input":approved_preview_ref.as_ref().expect("confirmed approved preview")})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                        assert!(timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().is_err());
+                        eprintln!("CI_NATIVE_ASTRO_RELEASE_REVOKED=PASS current_approval_required");
                     }
                     if success && matches!(action,"approve"|"block") {
                         // Same approval reader, exercised against exact persisted
