@@ -357,6 +357,7 @@ fn verify_existing_immutable_release(
     release: &ReleasePath,
     files: &[ReleaseArtifact],
 ) -> Result<(), String> {
+    validate_immutable_release_paths(files)?;
     let root_meta = std::fs::symlink_metadata(release)
         .map_err(|err| format!("inspect immutable release: {err}"))?;
     if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
@@ -436,10 +437,27 @@ fn create_immutable_release(
     Ok(release)
 }
 
+fn validate_immutable_release_paths(files: &[ReleaseArtifact]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        let name = &file.relative_path;
+        if name.contains('\\')
+            || name.chars().any(char::is_control)
+            || name.split('/').any(|part| matches!(part, "" | "." | ".." | ".alegria_static_site" | "_alegria-private-preview"))
+            || !ReleasePath::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+            || !seen.insert(name)
+        {
+            return Err("invalid or duplicate immutable release artifact path".into());
+        }
+    }
+    Ok(())
+}
+
 fn write_immutable_release(
     release: &ReleasePath,
     files: &[ReleaseArtifact],
 ) -> Result<(), String> {
+    validate_immutable_release_paths(files)?;
     let base = release.parent().ok_or("release has no root")?;
     let release_name = release
         .file_name()
@@ -461,6 +479,9 @@ fn write_immutable_release(
         }
         std::fs::write(stage.join(".alegria_static_site"), b"alegria_immutable_release@1\n")
             .map_err(|err| format!("write release marker: {err}"))?;
+        // Prove the complete staged HTML/CSS/binary inventory before the
+        // directory becomes visible to the existing publication adapter.
+        verify_existing_immutable_release(&stage, files)?;
         std::fs::rename(&stage, release)
             .map_err(|err| format!("commit immutable release: {err}"))?;
         Ok(())
@@ -913,52 +934,27 @@ pub async fn deliver_native_publishing_release(
         release_root, &input.artifact, origin, &reserved_run.to_string(),
     )?;
     let identity = &input.admission.revision;
-    let artifact_key = format!("publishing-{key}");
-    let public = ReleasePathBuf::from(public);
-    // A competing retry can only observe an existing journal and real bytes.
-    // Unknown or absent evidence after reservation stays unresolved.
-    match std::fs::symlink_metadata(&journal_path) {
-        Ok(_) => {
-            let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
-            if !native_journal_matches(&journal, &release, &key, &identity.page_node_key, &identity.revision_id)
-                || std::fs::read_link(&public).ok().as_deref() != Some(release.as_path())
-            {
-                return Err(F::StaleRelease);
-            }
-            if let Some(key) = previous_key.as_deref() {
-                let expected_previous = release_root.join(native_release_key(key)?);
-                if journal.previous.as_deref() != Some(expected_previous.as_path()) {
-                    return Err(F::StaleRelease);
-                }
-            }
-            verify_existing_immutable_release(&release, &files).map_err(|_| F::ContentMismatch)?;
-            delivery.verify(origin, &files).await.map_err(|_| F::ReadbackMismatch)?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
-            write_immutable_release(&release, &files).map_err(|_| F::StorageUnavailable)?;
-            let allow_first: bool = sqlx::query_scalar(
-                "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE published_at IS NOT NULL)",
-            ).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-            let previous = prepare_public_pointer(&public, allow_first).map_err(|_| F::StorageUnavailable)?;
-            if let Some(key) = previous_key.as_deref() {
-                let expected_previous = release_root.join(native_release_key(key)?);
-                if previous.as_deref() != Some(expected_previous.as_path()) {
-                    return Err(F::StaleRelease);
-                }
-            }
-            let pending = PendingPublication {
-                new_release: release.clone(), previous: previous.clone(),
-                page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
-                artifact_key,
-            };
-            write_pending_publication(&journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
-            swap_public_release(&public, &release).map_err(|_| F::StorageUnavailable)?;
-            // No speculative second upload or automatic restore in this core.
-            // Retain the journal even when transport reports failure.
-            delivery.deploy(&release, previous.as_deref()).map_err(|_| F::DeliveryUnavailable)?;
-        }
-        _ => return Err(F::DeliveryUnavailable),
-    }
+    let previous = previous_key.as_deref()
+        .map(|key| native_release_key(key).map(|name| release_root.join(name)))
+        .transpose()?;
+    let expected = PendingPublication {
+        new_release: release,
+        previous,
+        page_node_key: identity.page_node_key.clone(),
+        revision_id: identity.revision_id.clone(),
+        artifact_key: format!("publishing-{key}"),
+    };
+    let allow_first: bool = if newly_reserved {
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE published_at IS NOT NULL)",
+        ).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?
+    } else {
+        false
+    };
+    activate_reserved_native_release(
+        ReleasePath::new(&public), &journal_path, &expected, newly_reserved,
+        allow_first, origin, &files, delivery,
+    ).await?;
     let Json(receipt): Json<DeliveryReceiptV1> = sqlx::query_scalar(
         "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)",
     ).bind(tenant).bind(context).bind(origin).bind(&key).bind(Json(&input.admission))
@@ -970,6 +966,60 @@ pub async fn deliver_native_publishing_release(
     }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
     Ok(receipt)
+}
+
+// The physical effect is independent of the renderer. The caller must
+// already hold the publication lock and the exact durable reservation,
+// and must derive both the journal identity and files from admitted state.
+// An uncertain attempt can only perform readback, never another upload.
+#[cfg(unix)]
+async fn activate_reserved_native_release(
+    public: &ReleasePath,
+    journal_path: &ReleasePath,
+    expected: &PendingPublication,
+    newly_reserved: bool,
+    allow_first: bool,
+    origin: &str,
+    files: &[PublicReleaseFile],
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<(), seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let release = &expected.new_release;
+    match std::fs::symlink_metadata(journal_path) {
+        Ok(_) => {
+            let journal = read_pending_publication(journal_path).map_err(|_| F::StorageUnavailable)?;
+            let key = expected.artifact_key.strip_prefix("publishing-").ok_or(F::IdentityMismatch)?;
+            if !native_journal_matches(&journal, release, key, &expected.page_node_key, &expected.revision_id)
+                || std::fs::read_link(public).ok().as_deref() != Some(release.as_path())
+                || expected.previous.as_ref().is_some_and(|p| journal.previous.as_ref() != Some(p))
+            {
+                return Err(F::StaleRelease);
+            }
+            verify_existing_immutable_release(release, files).map_err(|_| F::ContentMismatch)?;
+            delivery.verify(origin, files).await.map_err(|_| F::ReadbackMismatch)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
+            write_immutable_release(release, files).map_err(|_| F::StorageUnavailable)?;
+            let previous = prepare_public_pointer(public, allow_first).map_err(|_| F::StorageUnavailable)?;
+            if expected.previous.as_ref().is_some_and(|p| previous.as_ref() != Some(p)) {
+                return Err(F::StaleRelease);
+            }
+            let pending = PendingPublication {
+                new_release: release.clone(),
+                previous: previous.clone(),
+                page_node_key: expected.page_node_key.clone(),
+                revision_id: expected.revision_id.clone(),
+                artifact_key: expected.artifact_key.clone(),
+            };
+            write_pending_publication(journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
+            swap_public_release(public, release).map_err(|_| F::StorageUnavailable)?;
+            // No speculative second upload or automatic restore. Keep the
+            // journal even when transport cannot acknowledge the effect.
+            delivery.deploy(release, previous.as_deref()).map_err(|_| F::DeliveryUnavailable)?;
+        }
+        _ => return Err(F::DeliveryUnavailable),
+    }
+    Ok(())
 }
 
 /// Exact private rollback preparation. The physical files come from the
@@ -2506,6 +2556,102 @@ mod publication_release_tests {
 
         std::fs::write(release.join(".alegria_static_site"), b"tampered").unwrap();
         assert!(create_immutable_release(&candidate, &files).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reserved_release_lost_acknowledgement_never_uploads_twice() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct LostAcknowledgement {
+            uploads: AtomicUsize,
+            readbacks: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for LostAcknowledgement {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                Ok(())
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(std::fs::read(release.join("media/photo.png")).unwrap(), [0, 255, 128, 42]);
+                self.uploads.fetch_add(1, Ordering::SeqCst);
+                Err(ReleaseDeliveryError {
+                    stage: ReleaseDeliveryStage::Upload,
+                    detail: "test acknowledgement lost".into(),
+                })
+            }
+
+            async fn verify(&self, _origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(files.len(), 3);
+                self.readbacks.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("alegria-native-activation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let public = root.join("live");
+        let journal = pending_publication_path(&public).unwrap();
+        let key = "a".repeat(64);
+        let release = root.join(native_release_key(&key).unwrap());
+        let expected = PendingPublication {
+            new_release: release.clone(),
+            previous: None,
+            page_node_key: "page".into(),
+            revision_id: "revision".into(),
+            artifact_key: format!("publishing-{key}"),
+        };
+        let files = vec![
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(), bytes: b"<h1>Astro</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "_astro/main.css".into(), public_route: "/_astro/main.css".into(), bytes: b"body{margin:0}".to_vec() },
+            ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(), bytes: vec![0,255,128,42] },
+        ];
+        let delivery = LostAcknowledgement { uploads: AtomicUsize::new(0), readbacks: AtomicUsize::new(0) };
+        let origin = "https://example.test";
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &expected, false, true, origin, &files, &delivery).await,
+            Err(F::DeliveryUnavailable)
+        ));
+        assert!(!release.exists());
+        assert!(!journal.exists());
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &expected, true, true, origin, &files, &delivery).await,
+            Err(F::DeliveryUnavailable)
+        ));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert!(journal.is_file());
+        assert_eq!(std::fs::read_link(&public).unwrap(), release);
+        activate_reserved_native_release(&public, &journal, &expected, false, false, origin, &files, &delivery).await.unwrap();
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        std::fs::write(release.join("media/photo.png"), b"changed").unwrap();
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &expected, false, false, origin, &files, &delivery).await,
+            Err(F::ContentMismatch)
+        ));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        assert!(journal.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn immutable_writer_rejects_private_and_escaping_paths_before_staging() {
+        let root = std::env::temp_dir().join(format!("alegria-release-paths-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let release = root.join("release");
+        for name in ["../outside", "media/../../outside", "_alegria-private-preview", ".alegria_static_site", "media//photo.png"] {
+            let file = ReleaseArtifact { relative_path: name.into(), public_route: String::new(), bytes: vec![1] };
+            assert!(write_immutable_release(&release, &[file]).is_err());
+            assert!(!release.exists());
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
