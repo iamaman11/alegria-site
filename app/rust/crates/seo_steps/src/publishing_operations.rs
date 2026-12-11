@@ -322,11 +322,10 @@ pub fn extract_verified_release_links<'a>(
     let selector = Selector::parse("body a[href], body area[href]").expect("static selector");
     let base_selector = Selector::parse("base[href]").expect("static selector");
     let style_selector = Selector::parse("style").expect("static selector");
-    let media_selector =
-        Selector::parse(
-            "img[src], audio[src], video[src], source[src], video[poster], link[rel=stylesheet][href]",
-        )
-        .expect("static selector");
+    let media_selector = Selector::parse(
+        "img[src], audio[src], video[src], source[src], video[poster], link[rel=stylesheet][href]",
+    )
+    .expect("static selector");
     let mut pages = Vec::new();
     let mut links = 0_usize;
     for page in release_pages {
