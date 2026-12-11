@@ -820,13 +820,19 @@ def check() -> None:
     assert '--kind seo_steps_pure --source-sha "$GITHUB_SHA"' in author_install
     assert pg_runner.index(author_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
-    assert 'name: rust-browser-adapter-test-${{ github.sha }}' in legacy_job
+    assert 'name: rust-browser-adapter-test-${{ github.sha }}' not in legacy_job
+    assert 'name: rust-browser-adapter-test-${{ github.sha }}' in verify
     assert 'name: rust-browser-adapter-test-${{ github.sha }}' in pg_runner
-    assert 'package("browser_adapter_test", os.environ["GITHUB_SHA"]' in legacy_job
-    assert '["cargo", "test", "--locked", "-p", "infrastructure", "--lib", "--no-run"]' in legacy_job
+    assert "needs.verify.result == 'success'" in pg_runner
+    assert "--browser-artifact-dir automation/reports/rust-ci-artifacts/browser_adapter_test" in verify
+    workspace_tests = (ROOT / "automation" / "run_workspace_tests.py").read_text(encoding="utf-8")
+    assert 'measurement = run_cargo(command, cwd=WORKSPACE)' in workspace_tests
+    assert 'precompiled_verify_executable(measurement, package="infrastructure")' in workspace_tests
+    assert 'package("browser_adapter_test", os.environ["GITHUB_SHA"]' in workspace_tests
+    assert '["cargo", "test", "--locked", "-p", "infrastructure", "--lib", "--no-run"]' not in legacy_job
     assert pg_runner.count('name: rust-e2e-legacy-${{ github.sha }}') == 1
     assert pg_runner.count('--kind legacy --source-sha "$GITHUB_SHA"') == 1
-    # The browser-only test artifact is built on the existing compiler,
+    # The browser-only test artifact reuses the full crate compiler output,
     # authenticated and executed only on the Chromium-provisioned shard.
     # The independent authoring owner is also needed only in CMS/planning.
     # All ten shared native runtime/harness installs remain unconditional.

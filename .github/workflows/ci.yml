@@ -1731,29 +1731,6 @@ jobs:
           cargo build --locked -p temporal_worker -p outbox_worker -p temporal_orchestrator \
             --bin temporal_worker --bin outbox_worker --bin temporal_orchestrator \
             --features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows
-      - name: Compile exact Rust browser adapter test using existing Worker dependencies
-        run: |
-          python3 - <<'PY'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, "automation")
-          from cargo_feedback import run_cargo
-          from ci_impact import WORKSPACE
-          from run_scoped_cargo_feedback import precompiled_verify_executable
-          from rust_ci_artifacts import package
-          measured = run_cargo(
-              ["cargo", "test", "--locked", "-p", "infrastructure", "--lib", "--no-run"],
-              cwd=WORKSPACE)
-          executable = precompiled_verify_executable(measured, package="infrastructure")
-          package("browser_adapter_test", os.environ["GITHUB_SHA"],
-                  Path("automation/reports/rust-ci-artifacts/browser_adapter_test"),
-                  harness=executable)
-          PY
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rust-browser-adapter-test-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/browser_adapter_test/
-          if-no-files-found: error
       - name: Bind legacy executable artifacts to exact source
         run: |
           python3 automation/rust_ci_artifacts.py pack --kind legacy --source-sha "$GITHUB_SHA" \
@@ -2327,8 +2304,8 @@ jobs:
   # business step or a way to skip any selected full-scope test.
   rust-pg-e2e:
     name: rust-pg-e2e (${{ matrix.shard }})
-    needs: [impact, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
+    needs: [impact, verify, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.verify.result == 'success' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -3165,7 +3142,8 @@ jobs:
           policy_pid=$!
           (
             set -euo pipefail
-            python3 automation/run_workspace_tests.py --group crates
+            python3 automation/run_workspace_tests.py --group crates \
+              --browser-artifact-dir automation/reports/rust-ci-artifacts/browser_adapter_test
           ) &
           rust_pid=$!
           wait "$policy_pid"
@@ -3176,6 +3154,14 @@ jobs:
           if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]; then
             exit 1
           fi
+
+      - name: Publish the already compiled exact-source Rust browser test
+        if: needs.impact.outputs.cargo_scope == 'full'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-browser-adapter-test-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/browser_adapter_test/
+          if-no-files-found: error
 
       # The independent rust-verify-e2e job consumes the ONE shared, hashed
       # integration harness instead of recompiling it after workspace tests.
