@@ -755,8 +755,11 @@ impl PublishingOwnerAdapter {
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroReleasePrepare(request) = &prepared {
             use super::astro_build_adapter::{prepare_release_candidate, InstalledAstroBuilder};
-            let destination =
-                self.astro_destination(&authority.tenant_id, &authority.context_key, &request.scope)?;
+            let destination = self.astro_destination(
+                &authority.tenant_id,
+                &authority.context_key,
+                &request.scope,
+            )?;
             let candidate = self
                 .confirmed_astro_candidate(&authority.tenant_id, &authority.context_key, request)
                 .await?;
