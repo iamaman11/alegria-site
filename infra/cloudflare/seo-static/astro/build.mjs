@@ -41,15 +41,21 @@ for (const asset of assets.values()) {
 // and templates read-only. Only the small trusted source tree is copied.
 const installed = fileURLToPath(new URL(".", import.meta.url));
 const workspace = await mkdtemp(join(tmpdir(), "alegria-astro-build-"));
+const previousCwd = process.cwd();
 try {
   await cp(join(installed, "src"), join(workspace, "src"), {recursive:true, errorOnExist:true, force:false});
   await copyFile(join(installed, "package.json"), join(workspace, "package.json"));
   await copyFile(join(installed, "tsconfig.json"), join(workspace, "tsconfig.json"));
   await symlink(join(installed, "node_modules"), join(workspace, "node_modules"), "dir");
+  // Astro 7 getOutDirWithinCwd resolves its intermediate prerender
+  // directory relative to process.cwd(), independently of config.root.
+  // This process owns one build; both must refer to the private workspace.
+  process.chdir(workspace);
   await build({...config, configFile:false, root:workspace,
     outDir:output, cacheDir:join(workspace, "astro-cache"),
     vite:{...config.vite, cacheDir:join(workspace, "vite-cache")}});
 } finally {
+  process.chdir(previousCwd);
   await rm(workspace,{recursive:true,force:true});
 }
 for (const asset of assets.values()) {
