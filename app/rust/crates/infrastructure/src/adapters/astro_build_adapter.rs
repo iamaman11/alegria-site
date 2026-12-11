@@ -588,8 +588,12 @@ mod execution {
             || !valid_sha(&receipt.builder_source_sha)
             || !receipt.selection.matches(&snapshot, tenant)
             || snapshot.validate(tenant).is_err()
-            || observe_output(&work.join("output"), tenant, &snapshot, Some(&receipt.origin))?
-                != receipt.files
+            || observe_output(
+                &work.join("output"),
+                tenant,
+                &snapshot,
+                Some(&receipt.origin),
+            )? != receipt.files
         {
             return Err(F::ReadbackMismatch);
         }
