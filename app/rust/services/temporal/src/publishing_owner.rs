@@ -90,7 +90,7 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn export_catalog(build: &str) -> Result<String> {
+fn build_catalog(build: &str) -> Result<Catalog> {
     let schemas = publishing_effect_owner_schemas()?;
     let entries = publishing_effect_contracts()
         .into_iter()
@@ -112,10 +112,14 @@ fn export_catalog(build: &str) -> Result<String> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Catalog {
+    Ok(Catalog {
         schema_revision: 3,
         entries,
-    })?)
+    })
+}
+
+fn export_catalog(build: &str) -> Result<String> {
+    Ok(serde_json::to_string(&build_catalog(build)?)?)
 }
 
 fn terminal(failure: PublishingFailureV1) -> ActivityError {
@@ -429,15 +433,7 @@ mod tests {
                 .count(),
             9
         );
-        #[derive(serde::Deserialize)]
-        struct ExportedCatalog {
-            entries: Vec<ExportedEntry>,
-        }
-        #[derive(serde::Deserialize)]
-        struct ExportedEntry {
-            contract: OperationContract,
-            native_effect_admission: Option<trusted_owner_catalog::NativeEffectAdmissionV1>,
-        }
+        let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts
             .iter()
             .map(|contract| contract.reference.clone())
@@ -448,7 +444,9 @@ mod tests {
             &build,
         )
         .unwrap();
-        let exported: ExportedCatalog = serde_json::from_slice(&assembled).unwrap();
+        let audit = trusted_owner_catalog::audit_v3_owner_schemas(&assembled, &expected_operations)
+            .unwrap();
+        assert_eq!(audit.operations.len(), expected_operations.len());
         for contract in contracts {
             use trusted_owner_catalog::NativeEffectAdmissionV1;
             let expected = match contract.reference.id.as_str() {
