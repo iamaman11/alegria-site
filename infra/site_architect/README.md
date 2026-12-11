@@ -1327,3 +1327,12 @@ installation, checks canonical HTML, sitemap, robots, selected media and
 exact file inventory, and repeats eligibility checks after rendering.
 Its result lists the exact prepared files, still with the private marker.
 This is not a delivery authorization or a published release.
+
+The prepared Astro receipt binds the deterministic delivery manifest hash.
+The existing publication adapter's `PublicReleaseFile` representation is
+projected directly from the independently reread Astro bytes, with exact
+routes, per-asset SHA-256, snapshot and approval identity. The projection
+excludes the private marker, logs, snapshot and staged input files.
+It creates neither a deployable directory nor a public marker. The same
+verified projection is available for the existing immutable release
+writer after separate delivery admission. No CMS state changes here.

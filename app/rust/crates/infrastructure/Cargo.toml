@@ -50,6 +50,7 @@ prost = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Existing locked native socket API, used only for the kernel admission probe.
 socket2 = "0.6.5"
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]

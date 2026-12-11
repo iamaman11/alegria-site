@@ -125,6 +125,8 @@ mod execution {
         },
         check_astro_page, check_private_astro_page,
     };
+    use seo_ports::PublicReleaseFile;
+    use sha2::{Digest, Sha256};
     use sqlx::{types::Json, PgPool};
     use std::{
         collections::BTreeMap, fs, io::Read, os::unix::fs::MetadataExt, process::Stdio,
@@ -559,16 +561,20 @@ mod execution {
         if current_hash != approval_hash {
             return Err(F::StaleRelease);
         }
-        Ok(PreparedAstroReleaseV1 {
+        let mut prepared = PreparedAstroReleaseV1 {
             preview_dispatch_key: preview_dispatch.to_owned(),
             snapshot_hash: rendered.snapshot_hash,
             approval_hash,
+            delivery_manifest_hash: String::new(),
             selection: rendered.selection,
             origin: origin.to_owned(),
             builder_version: rendered.builder_version,
             builder_source_sha: rendered.builder_source_sha,
             files: rendered.files,
-        })
+        };
+        let (_, manifest_hash) = project_delivery_files(&work, tenant, &prepared)?;
+        prepared.delivery_manifest_hash = manifest_hash;
+        Ok(prepared)
     }
 
     /// Independently verify the exact prepared files, including on replay.
@@ -578,6 +584,28 @@ mod execution {
         tenant: &str,
         receipt: &PreparedAstroReleaseV1,
     ) -> Result<(), F> {
+        verified_delivery_files(work, tenant, receipt).map(|_| ())
+    }
+
+    /// Exact input for the existing immutable release writer and delivery
+    /// port. This function performs no write, admission, upload or CMS update.
+    pub fn verified_delivery_files(
+        work: &Path,
+        tenant: &str,
+        receipt: &PreparedAstroReleaseV1,
+    ) -> Result<Vec<PublicReleaseFile>, F> {
+        let (files, hash) = project_delivery_files(work, tenant, receipt)?;
+        if hash != receipt.delivery_manifest_hash {
+            return Err(F::ContentMismatch);
+        }
+        Ok(files)
+    }
+
+    fn project_delivery_files(
+        work: &Path,
+        tenant: &str,
+        receipt: &PreparedAstroReleaseV1,
+    ) -> Result<(Vec<PublicReleaseFile>, String), F> {
         let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
         if digest(&bytes) != receipt.snapshot_hash {
             return Err(F::ReadbackMismatch);
@@ -597,7 +625,142 @@ mod execution {
         {
             return Err(F::ReadbackMismatch);
         }
-        Ok(())
+        let mut routes = BTreeMap::new();
+        let mut pages = Vec::with_capacity(snapshot.pages.len());
+        for page in &snapshot.pages {
+            let path = if page.url_path == "/" {
+                "/"
+            } else {
+                page.url_path.trim_end_matches('/')
+            };
+            if routes.insert(page_file(&page.url_path), path.to_owned()).is_some() {
+                return Err(F::IdentityMismatch);
+            }
+            // The existing transport manifest calls its eligible page set
+            // "published". This is only an in-memory projection, NOT a CMS
+            // publication or a durable release marker. The delivery owner
+            // must separately admit it and independently confirm HTTPS.
+            pages.push(TransportPage {
+                page_node_key: &page.revision.page.page_key,
+                revision_id: &page.revision.revision_id,
+                canonical_url_path: path,
+                title: &page.revision.content.title,
+                status: "published",
+            });
+        }
+        routes.insert("robots.txt".into(), "/robots.txt".into());
+        routes.insert("sitemap.xml".into(), "/sitemap.xml".into());
+        let mut assets = Vec::new();
+        let mut files = Vec::with_capacity(receipt.files.len());
+        let output = work.join("output");
+        for (name, expected) in &receipt.files {
+            if name == "_alegria-private-preview" {
+                continue;
+            }
+            let bytes = regular_bytes(&output.join(name), MAX_ASSET_BYTES as u64)?;
+            if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash {
+                return Err(F::ReadbackMismatch);
+            }
+            let route = if let Some(route) = routes.remove(name) {
+                route
+            } else {
+                if !delivery_asset_name(name) || bytes.is_empty() {
+                    return Err(F::InvalidPath);
+                }
+                assets.push(TransportAsset {
+                    relative_path: name,
+                    byte_length: expected.byte_length,
+                    sha256: sha256_hex(&bytes),
+                });
+                format!("/{name}")
+            };
+            files.push(PublicReleaseFile {
+                relative_path: name.clone(),
+                public_route: route,
+                bytes,
+            });
+        }
+        if !routes.is_empty() {
+            return Err(F::ContentMismatch);
+        }
+        let manifest = TransportManifest {
+            base_url: &receipt.origin,
+            page_count: pages.len(),
+            pages,
+            assets,
+            snapshot_hash: &receipt.snapshot_hash,
+            approval_hash: &receipt.approval_hash,
+            builder_source_sha: &receipt.builder_source_sha,
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|_| F::ContentMismatch)?;
+        let hash = digest(&bytes);
+        files.push(PublicReleaseFile {
+            relative_path: "alegria-static-manifest.json".into(),
+            public_route: String::new(),
+            bytes,
+        });
+        files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+        Ok((files, hash))
+    }
+
+    #[derive(serde::Serialize)]
+    struct TransportPage<'a> {
+        page_node_key: &'a str,
+        revision_id: &'a str,
+        canonical_url_path: &'a str,
+        title: &'a str,
+        status: &'static str,
+    }
+
+    #[derive(serde::Serialize)]
+    struct TransportAsset<'a> {
+        relative_path: &'a str,
+        byte_length: u64,
+        sha256: String,
+    }
+
+    #[derive(serde::Serialize)]
+    struct TransportManifest<'a> {
+        base_url: &'a str,
+        page_count: usize,
+        pages: Vec<TransportPage<'a>>,
+        assets: Vec<TransportAsset<'a>>,
+        snapshot_hash: &'a str,
+        approval_hash: &'a str,
+        builder_source_sha: &'a str,
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut result = String::with_capacity(64);
+        for &byte in Sha256::digest(bytes).iter() {
+            result.push(char::from(HEX[usize::from(byte >> 4)]));
+            result.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+        result
+    }
+
+    // Match the existing delivery adapter's static route contract, not an
+    // arbitrary path or the entire Astro work directory.
+    fn delivery_asset_name(name: &str) -> bool {
+        if let Some(file) = name.strip_prefix("_astro/") {
+            if let Some(stem) = file.strip_suffix(".css") {
+                return (1..=256).contains(&stem.len())
+                    && stem.as_bytes()[0].is_ascii_alphanumeric()
+                    && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            }
+        }
+        if let Some(file) = name.strip_prefix("_alegria/media/") {
+            if let Some((hash, extension)) = file.split_once('.') {
+                return hash.len() == 64
+                    && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && matches!(
+                        extension,
+                        "png" | "jpg" | "gif" | "webp" | "avif" | "pdf" | "woff" | "woff2" | "wav" | "ogg" | "bmff"
+                    );
+            }
+        }
+        false
     }
 
     /// Independently observe the requested page, not a caller-supplied path.
@@ -757,6 +920,29 @@ mod execution {
         use super::*;
 
         #[test]
+        fn transport_assets_match_the_existing_cloudflare_manifest_contract() {
+            assert_eq!(
+                sha256_hex(b"abc"),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+            assert!(delivery_asset_name("_astro/site.Ab12.css"));
+            assert!(delivery_asset_name(&format!(
+                "_alegria/media/{}.webp",
+                "a".repeat(64)
+            )));
+            for invalid in [
+                "_astro/../private.css",
+                "_astro/.hidden.css",
+                "_astro/evil.js",
+                "_alegria-private-preview",
+                "alegria-static-manifest.json",
+                "_alegria/media/not-a-content-address.webp",
+            ] {
+                assert!(!delivery_asset_name(invalid), "{invalid}");
+            }
+        }
+
+        #[test]
         fn physical_inventory_detects_mutation_and_extra_files() {
             let root = std::env::temp_dir().join(format!("astro-output-{}", uuid::Uuid::new_v4()));
             private_dir(&root).unwrap();
@@ -777,6 +963,6 @@ mod execution {
 #[cfg(target_os = "linux")]
 pub use execution::{
     build_private_candidate, prepare_private_browser_page, prepare_release_candidate,
-    read_private_page, read_release_snapshot, verify_prepared_release, verify_private_candidate,
-    InstalledAstroBuilder, VerifiedPrivateBrowserPage,
+    read_private_page, read_release_snapshot, verified_delivery_files, verify_prepared_release,
+    verify_private_candidate, InstalledAstroBuilder, VerifiedPrivateBrowserPage,
 };

@@ -4211,6 +4211,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(prepared.snapshot_hash,preview.snapshot_hash);
                         assert_eq!(prepared.approval_hash.len(),64);
+                        assert_eq!(prepared.delivery_manifest_hash.len(),64);
                         first_approval_hash=Some(prepared.approval_hash.clone());
                         assert_eq!(prepared.selection,preview.selection);
                         assert_eq!(prepared.origin,"https://example.test");
