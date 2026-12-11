@@ -1259,3 +1259,15 @@ is connected. The E2E uses the actual stage 7 authored CMS and media rows.
 Physical Astro build, link/navigation/SEO export, current rights and
 release admission, output verification and installed tool acceptance remain
 open. Do not treat a valid source snapshot as a rendered candidate.
+
+The private build adapter now loads the exact persisted snapshot, stages
+verified selected media, invokes the installed Astro process with an empty
+inherited environment and a bounded execution deadline, and independently
+observes the resulting HTML and binary file inventory. The compact typed
+candidate contains source selection, snapshot BLAKE3, builder version/source
+SHA and file size/digest map, not file bodies. Readback rejects modified files,
+unexpected output, wrong page/revision markers and media content mismatches.
+Private robots and preview markers prevent this candidate from being treated
+as a public artifact. The process log is private. This runtime entry is not
+yet wired into a Temporal operation or installed image; the public delivery
+contract and fresh-chat preview remain open.

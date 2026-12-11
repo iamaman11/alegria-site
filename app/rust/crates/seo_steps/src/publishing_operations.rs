@@ -36,6 +36,45 @@ use seo_domain::render_preview::{validate_render_preview, RenderedPage};
 
 const MAX_KEYS: usize = 4096;
 
+/// Check actual generated HTML, not the source design or a caller assertion.
+pub fn check_private_astro_page(
+    snapshot: &astro_snapshot::AstroSiteSnapshotV1,
+    page: &astro_snapshot::AstroPageSnapshotV1,
+    html: &str,
+) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    let document = Html::parse_document(html);
+    let select = |value: &str| Selector::parse(value).expect("static Astro selector");
+    let body_selector = select("body");
+    let body = document.select(&body_selector).next().ok_or(F::ContentMismatch)?;
+    let design_revision = snapshot.design.summary.revision.to_string();
+    if body.value().attr("data-site") != Some(snapshot.design.scope.site_key.as_str())
+        || body.value().attr("data-revision") != Some(page.revision.revision_id.as_str())
+        || body.value().attr("data-design-revision") != Some(design_revision.as_str())
+        || !document
+            .select(&select("head meta[name=robots]"))
+            .any(|element| element.value().attr("content") == Some("noindex,nofollow"))
+    {
+        return Err(F::IdentityMismatch);
+    }
+    let blocks = document
+        .select(&select("main [data-block]"))
+        .filter_map(|element| element.value().attr("data-block"))
+        .collect::<Vec<_>>();
+    if blocks
+        != page
+            .revision
+            .content
+            .blocks
+            .iter()
+            .map(|block| block.key.as_str())
+            .collect::<Vec<_>>()
+    {
+        return Err(F::ContentMismatch);
+    }
+    Ok(())
+}
+
 pub struct ValidatePublishingPreview;
 
 impl Operation for ValidatePublishingPreview {

@@ -12,7 +12,7 @@ use crate::{
     },
     media_asset::{MediaFormatV1, MediaManifestV1},
     media_library::{MediaLibraryReceiptV1, MediaUsageBindingV1},
-    site_design::{DesignFontV2, SiteDesignRevisionV1},
+    site_design::{DesignFontV2, SiteDesignRevisionV1, SiteDesignScopeV1},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -47,6 +47,65 @@ pub enum AstroSnapshotFailureV1 {
     MediaReceipt,
     MediaBinding,
     UnusedMedia,
+}
+
+/// Small, exact source selection; the owner loads the content and media.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroPageSelectionV1 {
+    pub page_key: String,
+    pub revision_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroBuildRequestV1 {
+    pub scope: SiteDesignScopeV1,
+    pub design_revision: u64,
+    pub pages: Vec<AstroPageSelectionV1>,
+}
+
+impl AstroBuildRequestV1 {
+    pub fn matches(&self, snapshot: &AstroSiteSnapshotV1, tenant: &str) -> bool {
+        if !self.scope.valid_for(tenant)
+            || snapshot.design.scope != self.scope
+            || snapshot.design.summary.revision != self.design_revision
+            || self.pages.is_empty()
+            || self.pages.len() > 512
+            || self.pages.len() != snapshot.pages.len()
+        {
+            return false;
+        }
+        let requested: BTreeMap<_, _> = self
+            .pages
+            .iter()
+            .map(|page| (&page.page_key, &page.revision_id))
+            .collect();
+        requested.len() == self.pages.len()
+            && snapshot.pages.iter().all(|page| {
+                requested.get(&page.revision.page.page_key).copied()
+                    == Some(&page.revision.revision_id)
+            })
+    }
+}
+
+/// A compact observation of the exact private artifact, not public approval
+/// or a claim that the files remain intact after this observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroFileObservationV1 {
+    pub byte_length: u64,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateAstroCandidateV1 {
+    pub selection: AstroBuildRequestV1,
+    pub snapshot_hash: String,
+    pub builder_version: String,
+    pub builder_source_sha: String,
+    pub files: BTreeMap<String, AstroFileObservationV1>,
 }
 
 type Failure = AstroSnapshotFailureV1;

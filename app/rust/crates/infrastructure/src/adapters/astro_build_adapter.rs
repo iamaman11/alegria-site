@@ -1,7 +1,7 @@
 //! Private physical Astro build preparation. The existing publication owner
 //! owns the work directory and the media store; this adapter grants no effect.
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{DirBuilder, OpenOptions},
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -62,8 +62,8 @@ pub fn prepare_private_build(
         return Err(F::InputTooLarge);
     }
     let total = manifests.values().try_fold(0usize, |total, manifest| {
-        let length = usize::try_from(manifest.inspection.byte_length)
-            .map_err(|_| F::InputTooLarge)?;
+        let length =
+            usize::try_from(manifest.inspection.byte_length).map_err(|_| F::InputTooLarge)?;
         if length > MAX_ASSET_BYTES {
             return Err(F::InputTooLarge);
         }
@@ -98,3 +98,334 @@ pub fn prepare_private_build(
         output_path: work.join("output"),
     })
 }
+
+// Private process execution is part of the existing Linux publication
+// runtime. Other platforms retain the typed and media preparation code.
+#[cfg(target_os = "linux")]
+mod execution {
+    use super::*;
+    use seo_steps::publishing_operations::{
+        astro_snapshot::{AstroBuildRequestV1, AstroFileObservationV1, PrivateAstroCandidateV1},
+        check_private_astro_page,
+    };
+    use sqlx::{types::Json, PgPool};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        io::Read,
+        os::unix::fs::MetadataExt,
+        process::Stdio,
+        time::Duration,
+    };
+
+    const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
+    const MAX_OUTPUT_FILES: usize = 4096;
+    const MAX_OUTPUT_DIRS: usize = 4096;
+    const BUILDER_VERSION: &str = "7.5.0";
+    const MARKER: &[u8] = b"private candidate; not authorized for delivery\n";
+
+    /// Trusted installation configuration; never deserialize from MCP input.
+    pub struct InstalledAstroBuilder {
+        pub node: PathBuf,
+        pub entrypoint: PathBuf,
+        pub source_sha: String,
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        blake3::hash(bytes).to_hex().to_string()
+    }
+
+    fn valid_sha(value: &str) -> bool {
+        value.len() == 40
+            && value.bytes().all(|b| b.is_ascii_hexdigit())
+            && value.bytes().any(|b| b != b'0')
+    }
+
+    fn regular_bytes(path: &Path, max: u64) -> Result<Vec<u8>, F> {
+        let metadata = fs::symlink_metadata(path).map_err(|_| F::ReadbackMismatch)?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.nlink() != 1
+            || metadata.len() > max
+        {
+            return Err(F::ReadbackMismatch);
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .map_err(|_| F::ReadbackMismatch)?
+            .take(max + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| F::ReadbackMismatch)?;
+        if bytes.len() as u64 != metadata.len() {
+            return Err(F::ReadbackMismatch);
+        }
+        Ok(bytes)
+    }
+
+    fn inventory(root: &Path) -> Result<BTreeMap<String, AstroFileObservationV1>, F> {
+        let mut pending = vec![root.to_path_buf()];
+        let mut files = BTreeMap::new();
+        let mut directories = 0usize;
+        let mut total = 0u64;
+        while let Some(dir) = pending.pop() {
+            let metadata = fs::symlink_metadata(&dir).map_err(|_| F::ReadbackMismatch)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(F::ReadbackMismatch);
+            }
+            directories += 1;
+            if directories > MAX_OUTPUT_DIRS {
+                return Err(F::InputTooLarge);
+            }
+            for entry in fs::read_dir(dir).map_err(|_| F::ReadbackMismatch)? {
+                let entry = entry.map_err(|_| F::ReadbackMismatch)?;
+                let path = entry.path();
+                let metadata = fs::symlink_metadata(&path).map_err(|_| F::ReadbackMismatch)?;
+                if metadata.file_type().is_symlink() {
+                    return Err(F::ReadbackMismatch);
+                }
+                if metadata.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if files.len() >= MAX_OUTPUT_FILES || metadata.len() > MAX_ASSET_BYTES as u64 {
+                    return Err(F::InputTooLarge);
+                }
+                total = total.checked_add(metadata.len()).ok_or(F::InputTooLarge)?;
+                if total > MAX_OUTPUT_BYTES {
+                    return Err(F::InputTooLarge);
+                }
+                let name = path
+                    .strip_prefix(root)
+                    .map_err(|_| F::InvalidPath)?
+                    .to_str()
+                    .ok_or(F::InvalidPath)?
+                    .to_owned();
+                if name.len() > 1024 || name.chars().any(|c| c.is_control() || c == '\\') {
+                    return Err(F::InvalidPath);
+                }
+                let bytes = regular_bytes(&path, MAX_ASSET_BYTES as u64)?;
+                files.insert(
+                    name,
+                    AstroFileObservationV1 {
+                        byte_length: bytes.len() as u64,
+                        content_hash: digest(&bytes),
+                    },
+                );
+            }
+        }
+        Ok(files)
+    }
+
+    fn page_file(url: &str) -> String {
+        let path = url.trim_matches('/');
+        if path.is_empty() {
+            "index.html".into()
+        } else {
+            format!("{path}/index.html")
+        }
+    }
+
+    /// Independent output readback: exact page set and selected physical
+    /// media, plus only static Astro CSS and the private preview markers.
+    fn observe_output(
+        root: &Path,
+        tenant: &str,
+        snapshot: &AstroSiteSnapshotV1,
+    ) -> Result<BTreeMap<String, AstroFileObservationV1>, F> {
+        let files = inventory(root)?;
+        let mut expected = std::collections::BTreeSet::new();
+        for page in &snapshot.pages {
+            let name = page_file(&page.url_path);
+            let bytes = regular_bytes(&root.join(&name), MAX_ASSET_BYTES as u64)?;
+            let html = std::str::from_utf8(&bytes).map_err(|_| F::ContentMismatch)?;
+            check_private_astro_page(snapshot, page, html)?;
+            expected.insert(name);
+        }
+        for (name, manifest) in snapshot
+            .selected_manifests(tenant)
+            .map_err(|_| F::IdentityMismatch)?
+        {
+            let actual = files.get(&name).ok_or(F::ReadbackMismatch)?;
+            if actual.byte_length != manifest.inspection.byte_length
+                || actual.content_hash != manifest.inspection.content_hash
+            {
+                return Err(F::ContentMismatch);
+            }
+            expected.insert(name);
+        }
+        for (name, content) in [
+            ("robots.txt", &b"User-agent: *\nDisallow: /\n"[..]),
+            ("_alegria-private-preview", MARKER),
+        ] {
+            if regular_bytes(&root.join(name), 1024)? != content {
+                return Err(F::ReadbackMismatch);
+            }
+            expected.insert(name.into());
+        }
+        if files.keys().any(|name| {
+            !(expected.contains(name)
+                || (name.starts_with("_astro/") && name.ends_with(".css")))
+        }) {
+            return Err(F::ReadbackMismatch);
+        }
+        Ok(files)
+    }
+
+    /// The caller has already attested tenant and site authority. The
+    /// privileged runtime reads one exact PostgreSQL snapshot; no caller
+    /// content, filesystem path or process argument is an admitted DTO.
+    pub async fn build_private_candidate(
+        pool: &PgPool,
+        tenant: &str,
+        context: &str,
+        request: &AstroBuildRequestV1,
+        work: &Path,
+        media_root: &Path,
+        builder: &InstalledAstroBuilder,
+    ) -> Result<PrivateAstroCandidateV1, F> {
+        if !request.scope.valid_for(tenant)
+            || context != format!("site|{}", request.scope.site_key)
+            || request.design_revision == 0
+            || request.pages.is_empty()
+            || request.pages.len() > 512
+            || !builder.node.is_absolute()
+            || !builder.entrypoint.is_absolute()
+            || !valid_sha(&builder.source_sha)
+        {
+            return Err(F::InvalidInput);
+        }
+        let revision = i64::try_from(request.design_revision).map_err(|_| F::InvalidInput)?;
+        let Json(snapshot): Json<AstroSiteSnapshotV1> =
+            sqlx::query_scalar("SELECT pipeline.read_astro_snapshot_v1($1,$2,$3,$4)")
+                .bind(tenant)
+                .bind(&request.scope.site_key)
+                .bind(revision)
+                .bind(Json(&request.pages))
+                .fetch_one(pool)
+                .await
+                .map_err(|error| {
+                    let code = error.as_database_error().and_then(|error| error.code());
+                    tracing::warn!(
+                        sqlstate = code.as_deref().unwrap_or("unavailable"),
+                        "private Astro snapshot read rejected"
+                    );
+                    F::AuthorityMissing
+                })?;
+        if !request.matches(&snapshot, tenant) {
+            return Err(F::IdentityMismatch);
+        }
+        let paths = prepare_private_build(work, media_root, tenant, &snapshot)?;
+        let snapshot_hash = digest(&regular_bytes(
+            &paths.snapshot_path,
+            MAX_SNAPSHOT_BYTES as u64,
+        )?);
+        let builder_root = builder.entrypoint.parent().ok_or(F::InvalidPath)?;
+        #[derive(serde::Deserialize)]
+        struct Package {
+            version: String,
+        }
+        let package: Package = serde_json::from_slice(&regular_bytes(
+            &builder_root.join("node_modules/astro/package.json"),
+            1024 * 1024,
+        )?)
+        .map_err(|_| F::StorageUnavailable)?;
+        if package.version != BUILDER_VERSION {
+            return Err(F::IdentityMismatch);
+        }
+        let log_path = work.join("build.log");
+        let log = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&log_path)
+            .map_err(|_| F::StorageUnavailable)?;
+        let error_log = log.try_clone().map_err(|_| F::StorageUnavailable)?;
+        let node_dir = builder.node.parent().ok_or(F::InvalidPath)?;
+        let path = std::env::join_paths([node_dir, Path::new("/usr/bin"), Path::new("/bin")])
+            .map_err(|_| F::InvalidPath)?;
+        let mut child = tokio::process::Command::new(&builder.node);
+        child
+            .arg(&builder.entrypoint)
+            .current_dir(builder_root)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", work)
+            .env("ASTRO_TELEMETRY_DISABLED", "1")
+            .env("ALEGRIA_ASTRO_SNAPSHOT", &paths.snapshot_path)
+            .env("ALEGRIA_ASTRO_STAGED_ASSETS", &paths.asset_root)
+            .env("ALEGRIA_ASTRO_OUTPUT", &paths.output_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(error_log))
+            .kill_on_drop(true);
+        let mut child = child.spawn().map_err(|_| F::StorageUnavailable)?;
+        let status = match tokio::time::timeout(Duration::from_secs(120), child.wait()).await {
+            Ok(result) => result.map_err(|_| F::StorageUnavailable)?,
+            Err(_) => {
+                let _ = child.kill().await;
+                tracing::warn!("private Astro build deadline exceeded");
+                return Err(F::StorageUnavailable);
+            }
+        };
+        if !status.success() {
+            tracing::warn!(exit_code = status.code(), "private Astro build failed");
+            return Err(F::InvalidInput);
+        }
+        let files = observe_output(&paths.output_path, tenant, &snapshot)?;
+        Ok(PrivateAstroCandidateV1 {
+            selection: request.clone(),
+            snapshot_hash,
+            builder_version: package.version,
+            builder_source_sha: builder.source_sha.clone(),
+            files,
+        })
+    }
+
+    /// Reobserve the exact physical candidate, including absence of extra
+    /// files. A manifest is a locator/evidence, not a substitute for readback.
+    pub fn verify_private_candidate(
+        work: &Path,
+        tenant: &str,
+        receipt: &PrivateAstroCandidateV1,
+    ) -> Result<(), F> {
+        let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
+        if digest(&bytes) != receipt.snapshot_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let snapshot: AstroSiteSnapshotV1 =
+            serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
+        if receipt.builder_version != BUILDER_VERSION
+            || !valid_sha(&receipt.builder_source_sha)
+            || !receipt.selection.matches(&snapshot, tenant)
+            || snapshot.validate(tenant).is_err()
+            || observe_output(&work.join("output"), tenant, &snapshot)? != receipt.files
+        {
+            return Err(F::ReadbackMismatch);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn physical_inventory_detects_mutation_and_extra_files() {
+            let root = std::env::temp_dir().join(format!("astro-output-{}", uuid::Uuid::new_v4()));
+            private_dir(&root).unwrap();
+            write_new(&root.join("index.html"), b"first").unwrap();
+            let first = inventory(&root).unwrap();
+            assert_eq!(first["index.html"].byte_length, 5);
+            fs::write(root.join("index.html"), b"other").unwrap();
+            assert_ne!(inventory(&root).unwrap(), first);
+            write_new(&root.join("extra.txt"), b"extra").unwrap();
+            assert_eq!(inventory(&root).unwrap().len(), 2);
+            std::os::unix::fs::symlink("/etc/passwd", root.join("foreign")).unwrap();
+            assert!(inventory(&root).is_err());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use execution::{build_private_candidate, verify_private_candidate, InstalledAstroBuilder};
