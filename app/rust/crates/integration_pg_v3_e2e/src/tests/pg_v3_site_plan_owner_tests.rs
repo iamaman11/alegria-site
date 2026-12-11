@@ -4027,6 +4027,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selection))
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(snapshot.validate(tenant),Ok(()));
+                assert!(snapshot.route_plans.is_empty());
                 assert_eq!(snapshot.design,versions[1]);
                 assert_eq!(snapshot.pages.len(),1);
                 assert_eq!(serde_json::to_value(&snapshot.pages[0].revision).unwrap(),second_content);
@@ -4962,7 +4963,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     state.validate_for(&selector).unwrap();
                     assert_eq!(state.public_path,public_path);
                     assert_eq!(state.content_revision,public_revision);
-                    assert_eq!(state.plan,Some(result.plan));
+                    assert_eq!(state.plan,Some(result.plan.clone()));
+                    // The immutable export includes the exact route receipt
+                    // even when that page is not part of this private preview.
+                    let selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
+                    let sqlx::types::Json(snapshot):sqlx::types::Json<AstroSiteSnapshotV1>=sqlx::query_scalar(
+                        "SELECT pipeline.read_astro_snapshot_v1($1,$2,$3,$4)")
+                        .bind(tenant).bind(&scope.site_key).bind(2i64).bind(sqlx::types::Json(&selection))
+                        .fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(snapshot.validate(tenant),Ok(()));
+                    assert_eq!(snapshot.route_plans,vec![result]);
                     let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&read_id,json!({})).await;
                     assert_eq!(observed["status"],"observed");
                     assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
@@ -5116,6 +5126,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let html=fs::read_to_string(output.join(page_path)).unwrap();
                 assert!(html.contains("Cities") && html.contains("Paris") && html.contains("noindex,nofollow"));
                 assert_eq!(candidate.files[page_path].content_hash,owner_content_hash(html.as_bytes()));
+                let snapshot_bytes=fs::read(output.parent().unwrap().join("snapshot.json")).unwrap();
+                assert_eq!(owner_content_hash(&snapshot_bytes),candidate.snapshot_hash);
+                let pinned:AstroSiteSnapshotV1=serde_json::from_slice(&snapshot_bytes).unwrap();
+                assert_eq!(pinned.route_plans.len(),1);
+                assert_eq!(pinned.route_plans[0].page.page_key,"ci-travel-paris");
+                assert_eq!(pinned.route_plans[0].plan.revision,3);
+                assert_eq!(pinned.route_plans[0].plan.action,PageRouteActionV1::Retire);
+                eprintln!("CI_NATIVE_ASTRO_ROUTE_PIN=PASS exact_latest_decision selected_or_omitted_page immutable_snapshot no_public_effect");
                 let media_path=format!("_alegria/media/{}.webp",rendition.rendition.inspection.content_hash);
                 assert_eq!(fs::read(output.join(&media_path)).unwrap(),variant_bytes);
                 assert_eq!(candidate.files[&media_path].content_hash,rendition.rendition.inspection.content_hash);

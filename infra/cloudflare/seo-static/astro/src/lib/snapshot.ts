@@ -56,6 +56,12 @@ export type Snapshot = {
   design_media: Binding[];
   pages: Page[];
   media: { asset: Asset }[];
+  route_plans: {
+    page: { tenant_id: string; site_key: string; page_key: string };
+    plan: { revision: number | bigint; public_path: string; content_revision: string;
+      action: { kind: "keep" | "retire" } | { kind: "move"; to_path: string } };
+    dispatch_key: string;
+  }[];
 };
 
 export function loadSnapshot(): Snapshot {

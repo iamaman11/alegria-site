@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{Operation, OperationContract};
+use planning_contracts::page_route::PageRouteReceiptV1;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,9 @@ pub struct AstroSiteSnapshotV1 {
     pub design_media: Vec<MediaUsageBindingV1>,
     pub pages: Vec<AstroPageSnapshotV1>,
     pub media: Vec<MediaLibraryReceiptV1>,
+    /// Latest exact route decision for each affected stable page, including
+    /// pages outside the selected preview. A decision is not a public effect.
+    pub route_plans: Vec<PageRouteReceiptV1>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -45,6 +49,7 @@ pub enum AstroSnapshotFailureV1 {
     Design,
     Page,
     DuplicatePage,
+    RoutePlan,
     MediaReceipt,
     MediaBinding,
     UnusedMedia,
@@ -629,6 +634,15 @@ impl AstroSiteSnapshotV1 {
         if !self.design.summary.valid() || self.design.design.validate().is_err() {
             return Err(Failure::Design);
         }
+        let mut route_pages = BTreeSet::new();
+        for route in &self.route_plans {
+            if route.page.site_key != scope.site_key || route.page.tenant_id != scope.tenant_id {
+                return Err(Failure::Scope);
+            }
+            if route.validate(tenant).is_err() || !route_pages.insert(&route.page.page_key) {
+                return Err(Failure::RoutePlan);
+            }
+        }
         let mut assets = BTreeMap::new();
         for receipt in &self.media {
             let asset = &receipt.asset;
@@ -805,6 +819,7 @@ mod tests {
                 design: crate::site_design::tests::fixture(),
             },
             design_media: Vec::new(),
+            route_plans: Vec::new(),
             pages: vec![AstroPageSnapshotV1 {
                 url_path: "/catalog/".into(),
                 locale: "en".into(),
@@ -856,6 +871,41 @@ mod tests {
                 input_sha256: "d".repeat(64),
             }],
         }
+    }
+
+    #[test]
+    fn exact_route_receipts_are_scoped_and_unique() {
+        use planning_contracts::page_route::{
+            PageRouteActionV1, PageRouteRevisionV1, PageRouteSelectorV1,
+        };
+
+        let mut snapshot = fixture();
+        let receipt = PageRouteReceiptV1 {
+            page: PageRouteSelectorV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                page_key: "other-page".into(),
+            },
+            plan: PageRouteRevisionV1 {
+                revision: 1,
+                public_path: "/old/".into(),
+                content_revision: "live-revision".into(),
+                action: PageRouteActionV1::Move {
+                    to_path: "/new/".into(),
+                },
+            },
+            dispatch_key: "a".repeat(64),
+        };
+        snapshot.route_plans.push(receipt.clone());
+        assert_eq!(snapshot.validate("tenant"), Ok(()));
+        snapshot.route_plans.push(receipt);
+        assert_eq!(snapshot.validate("tenant"), Err(Failure::RoutePlan));
+        snapshot.route_plans.pop();
+        snapshot.route_plans[0].dispatch_key.clear();
+        assert_eq!(snapshot.validate("tenant"), Err(Failure::RoutePlan));
+        snapshot.route_plans[0].dispatch_key = "a".repeat(64);
+        snapshot.route_plans[0].page.site_key = "foreign".into();
+        assert_eq!(snapshot.validate("tenant"), Err(Failure::Scope));
     }
 
     #[test]

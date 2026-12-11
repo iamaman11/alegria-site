@@ -1223,6 +1223,7 @@ dependencies = [
  "editorial_domain",
  "media_asset_contracts",
  "operation_protocol",
+ "planning_contracts",
  "primitives",
  "schemars 1.2.3",
  "serde",

@@ -9,7 +9,7 @@ CREATE FUNCTION pipeline.read_astro_snapshot_v1(
 RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE v_site TEXT:='site|'||p_site_key;
     v_scope JSONB;v_design JSONB;v_design_media JSONB;
-    v_pages JSONB;v_media JSONB;v_result JSONB;
+    v_pages JSONB;v_media JSONB;v_routes JSONB;v_result JSONB;
     v_requested BIGINT;v_resolved BIGINT;v_assets BIGINT;v_found BIGINT;
 BEGIN
     IF coalesce(octet_length(p_tenant),0) NOT BETWEEN 1 AND 128
@@ -74,8 +74,24 @@ BEGIN
             ON m.site_context=v_site AND m.asset_key=pins.asset_key AND m.revision=pins.revision;
     IF v_assets<>v_found
     THEN RAISE EXCEPTION 'Astro pinned asset revision unavailable' USING ERRCODE='AV006'; END IF;
+    -- Preserve the latest exact planning receipt for every affected page in
+    -- this site, even when it is absent from the selected preview. This makes
+    -- an intervening route decision change the same snapshot hash used by
+    -- preparation, admission and delivery. Rendering is still independent.
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'page',v_scope||jsonb_build_object('page_key',r.page_key),
+        'plan',jsonb_build_object('revision',r.revision,'public_path',r.public_path,
+            'content_revision',r.content_revision,'action',r.action),
+        'dispatch_key',r.dispatch_key) ORDER BY r.page_key COLLATE "C"),'[]'::jsonb)
+        INTO v_routes
+        FROM (
+            SELECT DISTINCT ON (page_key COLLATE "C")
+                page_key,revision,public_path,content_revision,action,dispatch_key
+            FROM site.page_route_revisions_v1 WHERE site_context=v_site
+            ORDER BY page_key COLLATE "C",revision DESC
+        ) r;
     v_result:=jsonb_build_object('design',v_design,'design_media',v_design_media,
-        'pages',v_pages,'media',v_media);
+        'pages',v_pages,'media',v_media,'route_plans',v_routes);
     IF octet_length(v_result::text)>16777216
     THEN RAISE EXCEPTION 'Astro snapshot exceeds private build budget' USING ERRCODE='AV004'; END IF;
     RETURN v_result;

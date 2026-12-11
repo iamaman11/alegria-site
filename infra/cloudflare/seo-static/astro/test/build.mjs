@@ -47,7 +47,7 @@ try {
     url_path:path,locale:"en",template:null,revision:{page:{...scope,page_key:key},revision_id:"revision-"+key,
       content:{title:key,meta_description:"Description",blocks:contentBlocks}},media_bindings:bindings,
   });
-  const snapshot = {design:{scope,summary:{revision:1},design},design_media:[],
+  const snapshot = {design:{scope,summary:{revision:1},design},design_media:[],route_plans:[],
     pages:[page("home","/",blocks,[binding]),page("details","/details/",[],[])],
     media:[{asset:{draft:{site:scope,asset_key:"photo"},revision:1,variants:{},
       original:{manifest:{storage_key,inspection:{content_hash:hash,format:"png",byte_length:png.length,dimensions:{width:1,height:1}}}}}}]};
