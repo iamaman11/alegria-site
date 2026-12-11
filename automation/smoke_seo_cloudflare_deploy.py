@@ -268,7 +268,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                 prepare_public_assets(self.release, Path(directory) / "public")
 
     def fake_installed_cf(self, config: Path) -> None:
-        for name in ("package.json", "cloudflare.config.ts", "vite.config.ts", "build-entry.js"):
+        for name in ("package.json", "cloudflare.config.ts", "vite.config.ts", "build-entry.js", "route-worker.ts"):
             (config / name).write_text(name, encoding="utf-8")
         (config / "node_modules" / ".bin").mkdir(parents=True)
         (config / "node_modules" / "vite").mkdir()
@@ -513,6 +513,42 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                                                   origin=EXPECTED_ORIGIN, dry_run=True))
         self.assertEqual([argv[1:] for argv in commands],
                          [["build"], ["deploy", "--prebuilt", "--mode", "production", "--dry-run"]])
+
+    def test_route_effects_worker_without_upload(self) -> None:
+        # Exercise the actual module and the pinned native build in a
+        # disposable project. This is deliberately not release admission.
+        subprocess.run(["node", "--test", str(CLOUD_CONFIG / "route-worker.test.mjs")],
+                       check=True)
+        self.bind_astro_documents()
+        self.manifest["route_effects"] = [{"kind": "gone", "path": "/retired"}]
+        self.persist_manifest()
+        with self.assertRaisesRegex(ValueError, "route effects require"):
+            validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            public = workspace / "public"
+            public.mkdir()
+            for name in ("index.html", "robots.txt", "sitemap.xml"):
+                shutil.copyfile(self.release / name, public / name)
+            project = prepare_cf_project(workspace / "project")
+            env = os.environ.copy()
+            env.update({
+                "CI": "1",
+                "ALEGRIA_CF_WORKER_NAME": "alegria-seo-ci-routes",
+                "ALEGRIA_CF_PUBLIC_DIR": str(public),
+                "ALEGRIA_CF_ROUTE_EFFECTS_JSON": json.dumps([
+                    {"kind": "permanent_redirect", "from_path": "/old", "to_path": "/"},
+                    {"kind": "gone", "path": "/retired"},
+                ]),
+            })
+            cf = CLOUD_CONFIG / "node_modules" / ".bin" / "cf"
+            subprocess.run([str(cf), "build"], cwd=project, env=env, check=True)
+            self.assertTrue((project / ".cloudflare/output/v0/config.json").is_file())
+            assets = project / ".cloudflare/output/v0/workers/default/assets"
+            for name in ("index.html", "robots.txt", "sitemap.xml"):
+                self.assertEqual((assets / name).read_bytes(), (public / name).read_bytes())
+            self.assertFalse((assets / "route-worker.ts").exists())
+            print("CI_CF_ROUTE_WORKER_BUILD=PASS native_entrypoint static_assets no_upload")
 
     def test_installed_cf_build_preserves_exact_release_bytes(self) -> None:
         # The CI job installs the real pinned CLI before running this test.

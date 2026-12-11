@@ -121,7 +121,7 @@ def prepare_cf_project(project: Path) -> Path:
     another site or a previously built deployment.
     """
     project.mkdir(parents=True, exist_ok=False)
-    for name in ("package.json", "cloudflare.config.ts", "vite.config.ts", "build-entry.js"):
+    for name in ("package.json", "cloudflare.config.ts", "vite.config.ts", "build-entry.js", "route-worker.ts"):
         source = CLOUD_CONFIG / name
         if not source.is_file() or source.is_symlink():
             raise ValueError(f"installed Cloudflare build input missing: {name}")
@@ -168,6 +168,10 @@ def run_cf_deploy(
         env["npm_config_offline"] = "true"
         env["ALEGRIA_CF_PUBLIC_DIR"] = str(public)
         env["ALEGRIA_CF_WORKER_NAME"] = name
+        # Derive only from the same immutable manifest, never ambient env.
+        # Nonempty route effects remain refused by the publication preflight
+        # until exact status readback and CMS finalization are connected.
+        env["ALEGRIA_CF_ROUTE_EFFECTS_JSON"] = json.dumps(manifest.get("route_effects", []))
         print("SEO_CLOUDFLARE_STAGE=build", flush=True)
         built = subprocess.run(
             [str(cf_binary), "build"], cwd=project, env=env, check=False
