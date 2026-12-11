@@ -617,6 +617,7 @@ impl PublishingOwnerAdapter {
         &self,
         tenant: &str,
         context: &str,
+        run: Uuid,
         receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
     ) -> Result<
         seo_steps::publishing_operations::astro_snapshot::AstroReleaseVerificationV1,
@@ -632,6 +633,7 @@ impl PublishingOwnerAdapter {
             context,
             &self.origin,
             &self.root,
+            run,
             receipt,
             &files,
             &NativeCloudflareStaticDelivery,
@@ -759,7 +761,7 @@ impl PublishingOwnerAdapter {
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroReleaseVerify(receipt) = &prepared {
             let proof = self
-                .verify_astro_release(&authority.tenant_id, &authority.context_key, receipt)
+                .verify_astro_release(&authority.tenant_id, &authority.context_key, run, receipt)
                 .await?;
             return Ok(PublishingEffectOutputV1::AstroVerification(Box::new(proof)));
         }

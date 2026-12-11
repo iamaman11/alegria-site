@@ -308,7 +308,8 @@ impl AstroDeliveryReceiptV1 {
     }
 }
 
-/// Independent public-byte evidence, not a CMS publication event.
+/// Exact independent public-byte evidence. The authenticated verification
+/// owner returns it only after the atomic CMS publication transaction commits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AstroReleaseVerificationV1 {

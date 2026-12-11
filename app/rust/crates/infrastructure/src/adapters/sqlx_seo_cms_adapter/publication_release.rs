@@ -319,6 +319,15 @@ fn release_file(
     relative_path: &str,
     route: &str,
 ) -> Result<ReleaseArtifact, String> {
+    release_file_with_limit(candidate, relative_path, route, None)
+}
+
+fn release_file_with_limit(
+    candidate: &ReleasePath,
+    relative_path: &str,
+    route: &str,
+    max_bytes: Option<u64>,
+) -> Result<ReleaseArtifact, String> {
     // A regular leaf can still be reached through a symlinked parent.
     // Walk the actual candidate tree so no approved artifact can read
     // outside its immutable snapshot through an ancestor symlink.
@@ -343,10 +352,27 @@ fn release_file(
             return Err(format!("candidate artifact path is not a regular tree: {relative_path}"));
         }
     }
+    let bytes = match max_bytes {
+        Some(limit) => {
+            use std::io::Read;
+            let file = std::fs::File::open(file).map_err(|err| format!("read candidate artifact: {err}"))?;
+            if file.metadata().map_err(|err| err.to_string())?.len() > limit {
+                return Err("candidate artifact exceeds admitted size".into());
+            }
+            let mut bytes = Vec::new();
+            file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
+                .map_err(|err| format!("read candidate artifact: {err}"))?;
+            if bytes.len() as u64 > limit {
+                return Err("candidate artifact exceeds admitted size".into());
+            }
+            bytes
+        }
+        None => std::fs::read(file).map_err(|err| format!("read candidate artifact: {err}"))?,
+    };
     Ok(ReleaseArtifact {
         relative_path: relative_path.to_string(),
         public_route: route.to_string(),
-        bytes: std::fs::read(file).map_err(|err| format!("read candidate artifact: {err}"))?,
+        bytes,
     })
 }
 
@@ -1119,8 +1145,125 @@ pub(crate) async fn deliver_admitted_astro_release(
     Ok(receipt)
 }
 
-/// Independent site verification. Only real readback of the exact admitted
-/// release may produce a proof. This function never uploads or updates CMS.
+// The private transport manifest is hashed in the immutable admission.
+// Only its exact page identities and routes are needed by the common graph
+// extractor and the recovery reader, never arbitrary caller filesystem paths.
+#[cfg(unix)]
+fn astro_manifest_pages(
+    bytes: &[u8],
+    origin: &str,
+) -> Result<Vec<seo_steps::publishing_operations::ReleasePreviewPageV1>, String> {
+    #[derive(serde::Deserialize)]
+    struct Page {
+        page_node_key: String,
+        revision_id: String,
+        canonical_url_path: String,
+        status: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        base_url: String,
+        page_count: usize,
+        pages: Vec<Page>,
+    }
+    let manifest: Manifest = serde_json::from_slice(bytes)
+        .map_err(|err| format!("Astro manifest decode: {err}"))?;
+    if manifest.base_url != origin || manifest.page_count != manifest.pages.len()
+        || manifest.pages.is_empty() || manifest.pages.len() > 512
+    {
+        return Err("Astro manifest site identity or page coverage differs".into());
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    let mut routes = std::collections::BTreeSet::new();
+    let mut pages = Vec::with_capacity(manifest.pages.len());
+    for page in manifest.pages {
+        let path = &page.canonical_url_path;
+        if page.status != "published" || page.page_node_key.is_empty() || page.revision_id.is_empty()
+            || !path.starts_with('/') || path.starts_with("//")
+            || (path != "/" && path.ends_with('/'))
+            || path.contains(['?', '#', '\\'])
+            || path.chars().any(char::is_control)
+            || !keys.insert(page.page_node_key.clone()) || !routes.insert(path.clone())
+        {
+            return Err("Astro manifest page identity invalid".into());
+        }
+        let relative_path = if path == "/" { "index.html".to_owned() }
+            else { format!("{}/index.html", path.trim_matches('/')) };
+        pages.push(seo_steps::publishing_operations::ReleasePreviewPageV1 {
+            page_node_key: page.page_node_key,
+            revision_id: page.revision_id,
+            canonical_url_path: page.canonical_url_path,
+            relative_path,
+            required_link_paths: Vec::new(),
+        });
+    }
+    pages.sort_by(|a,b| a.page_node_key.cmp(&b.page_node_key));
+    Ok(pages)
+}
+
+/// Reconstruct the exact deployed file set from the admitted manifest and
+/// observations after restart. Never re-render or send another upload.
+#[cfg(unix)]
+fn read_admitted_astro_deployment(
+    release: &ReleasePath,
+    origin: &str,
+    manifest_hash: &str,
+    expected: &[seo_steps::publishing_operations::PublicFileObservationV1],
+) -> Result<Vec<PublicReleaseFile>, String> {
+    use seo_steps::publishing_operations::publishing_content_hash;
+    const MAX_FILE: u64 = 32 * 1024 * 1024;
+    const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+    let manifest = release_file_with_limit(release, "alegria-static-manifest.json", "", Some(MAX_FILE))?;
+    if publishing_content_hash(&manifest.bytes) != manifest_hash {
+        return Err("Astro deployed manifest differs from admission".into());
+    }
+    let pages = astro_manifest_pages(&manifest.bytes, origin)?;
+    let mut routes: std::collections::BTreeMap<_,_> = pages.into_iter()
+        .map(|page| (page.relative_path, page.canonical_url_path)).collect();
+    routes.insert("robots.txt".into(), "/robots.txt".into());
+    routes.insert("sitemap.xml".into(), "/sitemap.xml".into());
+    if expected.is_empty() || expected.len() > 1024 {
+        return Err("Astro deployed observation count exceeds admitted budget".into());
+    }
+    let mut files = vec![manifest];
+    let mut total = 0u64;
+    for observation in expected {
+        let name = &observation.relative_path;
+        if observation.http_status != 200 || observation.byte_len == 0
+            || observation.byte_len > MAX_FILE
+            || name == "alegria-static-manifest.json"
+            || name.contains('\\') || name.chars().any(char::is_control)
+            || name.split('/').any(|part| matches!(part, "" | "." | ".." | ".alegria_static_site" | "_alegria-private-preview"))
+        {
+            return Err("Astro deployed observation invalid".into());
+        }
+        total = total.checked_add(observation.byte_len).ok_or("Astro deployed size overflow")?;
+        if total > MAX_TOTAL {
+            return Err("Astro deployed bytes exceed admitted budget".into());
+        }
+        let route = match routes.remove(name) {
+            Some(route) => route,
+            None if !name.ends_with(".html") => format!("/{name}"),
+            None => return Err("Astro deployed HTML lacks page identity".into()),
+        };
+        let file = release_file_with_limit(release, name, &route, Some(observation.byte_len))?;
+        if file.bytes.len() as u64 != observation.byte_len
+            || publishing_content_hash(&file.bytes) != observation.content_hash
+        {
+            return Err("Astro deployed bytes differ from admitted observation".into());
+        }
+        files.push(file);
+    }
+    if !routes.is_empty() || expected_public_file_observations(&files) != expected {
+        return Err("Astro deployed public file coverage differs".into());
+    }
+    files.sort_by(|a,b| a.relative_path.cmp(&b.relative_path));
+    verify_existing_immutable_release(release, &files)?;
+    Ok(files)
+}
+
+/// Independent site verification and atomic CMS finalization. Only exact
+/// HTTPS readback permits a published result; no upload occurs here.
 #[cfg(target_os = "linux")]
 pub(crate) async fn verify_admitted_astro_release(
     pool: &PgPool,
@@ -1128,6 +1271,7 @@ pub(crate) async fn verify_admitted_astro_release(
     context: &str,
     origin: &str,
     root: &ReleasePath,
+    run: uuid::Uuid,
     receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
     files: &[PublicReleaseFile],
     delivery: &dyn PublicReleaseDelivery,
@@ -1174,15 +1318,26 @@ pub(crate) async fn verify_admitted_astro_release(
     if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
         return Err(F::ContentMismatch);
     }
-    let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
-    if journal.new_release != release
-        || journal.artifact_key != format!("publishing-{}", receipt.delivery_key)
-        || journal.subject != (PendingPublicationSubject::Site {
-            site_context: context.to_owned(),
-            manifest_hash: admission.request.delivery_manifest_hash.clone(),
-        })
-        || std::fs::read_link(&public).ok().as_deref() != Some(release.as_path())
-    {
+    let finalized: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1)",
+    ).bind(&receipt.delivery_key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
+            if journal.new_release != release
+                || journal.artifact_key != format!("publishing-{}", receipt.delivery_key)
+                || journal.subject != (PendingPublicationSubject::Site {
+                    site_context: context.to_owned(),
+                    manifest_hash: admission.request.delivery_manifest_hash.clone(),
+                })
+            {
+                return Err(F::StaleRelease);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && finalized => {}
+        _ => return Err(F::AuthorityMissing),
+    }
+    if std::fs::read_link(&public).ok().as_deref() != Some(release.as_path()) {
         return Err(F::StaleRelease);
     }
     verify_existing_immutable_release(&release, files).map_err(|_| F::ContentMismatch)?;
@@ -1205,7 +1360,74 @@ pub(crate) async fn verify_admitted_astro_release(
     {
         return Err(F::IdentityMismatch);
     }
-    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+    let pages = astro_manifest_pages(&manifest.bytes, origin).map_err(|detail| {
+        tracing::warn!(reason = %detail, "Astro manifest page mapping rejected");
+        F::ContentMismatch
+    })?;
+    let links = seo_steps::publishing_operations::extract_verified_release_links(
+        origin, &receipt.delivery_key, &proof.release.verification_key,
+        &admission.request.delivery_manifest_hash, &pages,
+        files.iter().filter(|file| !file.public_route.is_empty())
+            .map(|file| (file.relative_path.as_str(), file.bytes.as_slice())),
+        &observations,
+    )?;
+    #[derive(serde::Serialize)]
+    struct PageEvent {
+        page_key: String,
+        revision_id: String,
+        event_key: String,
+        outbox_idempotency_key: String,
+        outbox_payload_hash: String,
+    }
+    let run_id = run.to_string();
+    let root_event = format!("cms-published-{}", receipt.delivery_key);
+    let mut events = Vec::with_capacity(pages.len());
+    let mut outbox = Vec::with_capacity(pages.len());
+    for (index,page) in pages.iter().enumerate() {
+        let event_key = if index == 0 { root_event.clone() } else { format!("{root_event}-{index}") };
+        let scope_signature: String = sqlx::query_scalar(
+            "SELECT p.scope_signature FROM site.cms_pages p
+             JOIN site.site_scopes s USING(scope_signature)
+             JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+             WHERE p.page_node_key=$1 AND 'site|'||s.site_key=$2 AND o.tenant_id=$3",
+        ).bind(&page.page_node_key).bind(context).bind(tenant)
+            .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+        let event = SeoCmsEventPayload {
+            event_key: event_key.clone(),
+            event_type: "seo_page_published".into(),
+            page_node_key: page.page_node_key.clone(),
+            scope_signature,
+            revision_id: page.revision_id.clone(),
+            actor_role: "seo_system".into(),
+            causal_step: "publishing.release.verify_astro".into(),
+            occurred_at: proof.release.verified_at.clone(),
+            payload_version: "seo_cms_event@1".into(),
+            metadata: HashMap::from([("verdict".into(), "published".into())]),
+        };
+        let envelope = cms_event_outbox(&event, &run_id);
+        events.push(PageEvent {
+            page_key: page.page_node_key.clone(), revision_id: page.revision_id.clone(), event_key,
+            outbox_idempotency_key: envelope.idempotency_key.clone(),
+            outbox_payload_hash: primitives::hash::blake3_hex(envelope.payload_bytes()),
+        });
+        outbox.push(envelope);
+    }
+    let uri = release.to_str().ok_or(F::InvalidPath)?;
+    let (event_key, inserted): (String,bool) = sqlx::query_as(
+        "SELECT * FROM pipeline.finalize_astro_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&proof))
+        .bind(uri).bind(Json(&links)).bind(&run_id).bind(Json(&events))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if event_key != root_event || inserted == finalized {
+        return Err(F::IdentityMismatch);
+    }
+    if inserted && outbox_emit_many_in_tx(&mut tx, &outbox).await
+        .map_err(|_| F::StorageUnavailable)? != outbox.len() as i64
+    {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(astro_delivery_sql_failure)?;
+    cleanup_native_publication_journal(pool, &receipt.delivery_key, delivery).await;
     Ok(proof)
 }
 
@@ -2104,20 +2326,58 @@ async fn reconcile_native_publication_journal_in_tx(
         return Err(validation_failure("native recovery journal locator differs"));
     }
     if let PendingPublicationSubject::Site { site_context, manifest_hash } = &journal.subject {
-        let exact: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+        let row: Option<(Json<Vec<PublicFileObservationV1>>,bool)> = sqlx::query_as(
+            "SELECT a.expected_observations,f.delivery_key IS NOT NULL
+             FROM pipeline.publishing_delivery_attempts_v1 d
              JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
+             LEFT JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
              WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
-               AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4)",
+               AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4
+               AND NOT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 newer
+                   WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))",
         ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash)
-            .fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
-        if !exact {
+            .fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
+        let Some((Json(expected),finalized)) = row else {
             return Err(validation_failure("Astro recovery reservation differs"));
+        };
+        if !finalized {
+            tracing::warn!(delivery_key = key, "Astro publication awaits independent finalization");
+            return Ok(false);
         }
-        // Only independent site verification/finalization can clear this
-        // journal. Startup must never upload again.
-        tracing::warn!(delivery_key = key, "Astro publication awaits independent finalization");
-        return Ok(false);
+        let bound_site = std::env::var("SEO_STATIC_SITE_KEY").ok().map(|site| format!("site|{site}"));
+        if bound_site.as_deref() != Some(site_context.as_str())
+            || std::fs::read_link(public).ok().as_deref() != Some(release.as_path())
+        {
+            return Err(validation_failure("Astro finalized site or live pointer differs"));
+        }
+        let uri = release.to_str().ok_or_else(|| validation_failure("Astro release path encoding"))?;
+        let exact: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_finalizations_v1 f
+             JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
+             JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
+             JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
+             WHERE f.delivery_key=$1 AND f.published_links_v1 IS NOT NULL
+               AND v.result_payload->'observations'=a.expected_observations
+               AND jsonb_array_length(f.site_events_v1)=jsonb_array_length(a.approved_payload#>'{selection,pages}')
+               AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(f.site_events_v1) e
+                   WHERE NOT EXISTS(SELECT 1 FROM site.cms_pages p
+                       JOIN site.cms_page_revisions r ON r.page_node_key=p.page_node_key AND r.revision_id=p.current_revision_id
+                       JOIN site.publish_artifacts pa ON pa.page_node_key=p.page_node_key AND pa.revision_id=r.revision_id
+                       WHERE p.page_node_key=e->>'page_key' AND r.revision_id=e->>'revision_id'
+                           AND p.current_status='published' AND r.revision_status='published'
+                           AND pa.status='ready' AND pa.artifact_uri=$2
+                           AND pa.manifest_json->>'native_delivery_key'=d.delivery_key
+                           AND pa.manifest_json->>'native_manifest_hash'=a.candidate_hash)))",
+        ).bind(key).bind(uri).fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
+        if !exact {
+            return Err(validation_failure("Astro finalized CMS or proof differs"));
+        }
+        let files = read_admitted_astro_deployment(&release, &origin, manifest_hash, &expected)
+            .map_err(validation_failure)?;
+        delivery.verify(&origin, &files).await.map_err(|err| validation_failure(err.to_string()))?;
+        std::fs::remove_file(journal_path)
+            .map_err(|err| validation_failure(format!("clear finalized Astro journal: {err}")))?;
+        return Ok(true);
     }
     let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     let rollback_reserved: bool = sqlx::query_scalar(

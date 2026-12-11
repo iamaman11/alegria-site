@@ -1382,9 +1382,9 @@ deployed counterpart and pending site journal. The existing public
 readback transport must independently compare all HTTP response bytes,
 including CSS and media, before the existing verification ledger records
 the typed whole-site proof. Neither upload acknowledgement nor the caller
-can supply public observations. The operation has no upload effect and
-does not yet finalize CMS. The same proof ledger remains authoritative;
-the pending journal is retained until atomic site finalization.
+can supply public observations. The operation has no upload effect. The same proof ledger remains
+authoritative; the installed owner finalizes CMS in the proof transaction
+and retains the pending journal until durable finalization and readback.
 
 Whole-site preparation accepts an unchanged exact current published authored
 revision with its original, independently revalidated editorial approval.
@@ -1399,7 +1399,11 @@ records all selected revisions, their artifacts and canonical CMS events.
 A deferred constraint checks every page's exact protobuf Outbox identity
 before commit, not only the first page. Existing verified graph link
 evidence remains attached to the same release. The test exercises the
-private SQL transaction and refusal to commit without Outbox. The runtime
-must still supply the real independently extracted evidence and Outbox,
-commit them in this transaction, and reconcile the filesystem journal;
-this SQL core alone does not authorize public publication.
+private SQL transaction and refusal to commit without Outbox. The runtime supplies independently extracted evidence and exact
+protobuf Outbox envelopes in the same transaction. The common verified
+link extractor accepts actual binary media and external stylesheet bytes;
+no second HTML renderer is used. Site journal recovery reconstructs the
+exact admitted deployed file set, corroborates the committed CMS and
+proof, and performs readback before removing the journal. Startup never
+uploads. This implementation requires CI and controlled physical
+acceptance; it does not authorize real public publication.
