@@ -118,6 +118,7 @@ pub fn prepare_private_build(
 #[cfg(target_os = "linux")]
 mod execution {
     use super::*;
+    use seo_ports::PublicReleaseFile;
     use seo_steps::publishing_operations::{
         astro_snapshot::{
             AstroBuildRequestV1, AstroFileObservationV1, PreparedAstroReleaseV1,
@@ -125,7 +126,6 @@ mod execution {
         },
         check_astro_page, check_private_astro_page,
     };
-    use seo_ports::PublicReleaseFile;
     use sha2::{Digest, Sha256};
     use sqlx::{types::Json, PgPool};
     use std::{
@@ -633,7 +633,10 @@ mod execution {
             } else {
                 page.url_path.trim_end_matches('/')
             };
-            if routes.insert(page_file(&page.url_path), path.to_owned()).is_some() {
+            if routes
+                .insert(page_file(&page.url_path), path.to_owned())
+                .is_some()
+            {
                 return Err(F::IdentityMismatch);
             }
             // The existing transport manifest calls its eligible page set
@@ -658,7 +661,8 @@ mod execution {
                 continue;
             }
             let bytes = regular_bytes(&output.join(name), MAX_ASSET_BYTES as u64)?;
-            if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash {
+            if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash
+            {
                 return Err(F::ReadbackMismatch);
             }
             let route = if let Some(route) = routes.remove(name) {
@@ -747,16 +751,30 @@ mod execution {
             if let Some(stem) = file.strip_suffix(".css") {
                 return (1..=256).contains(&stem.len())
                     && stem.as_bytes()[0].is_ascii_alphanumeric()
-                    && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+                    && stem
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
             }
         }
         if let Some(file) = name.strip_prefix("_alegria/media/") {
             if let Some((hash, extension)) = file.split_once('.') {
                 return hash.len() == 64
-                    && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                     && matches!(
                         extension,
-                        "png" | "jpg" | "gif" | "webp" | "avif" | "pdf" | "woff" | "woff2" | "wav" | "ogg" | "bmff"
+                        "png"
+                            | "jpg"
+                            | "gif"
+                            | "webp"
+                            | "avif"
+                            | "pdf"
+                            | "woff"
+                            | "woff2"
+                            | "wav"
+                            | "ogg"
+                            | "bmff"
                     );
             }
         }
