@@ -477,8 +477,8 @@ mod execution {
         work: &Path,
         tenant: &str,
         candidate: &PrivateAstroCandidateV1,
-    ) -> Result<AstroSiteSnapshotV1, F> {
-        use postgres_store::cms_evidence::{verify_release_approvals, ApprovedState};
+    ) -> Result<(AstroSiteSnapshotV1, String), F> {
+        use postgres_store::cms_evidence::{release_approval_hash, ApprovedState};
 
         verify_private_candidate(work, tenant, candidate)?;
         let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
@@ -512,8 +512,8 @@ mod execution {
                         _ => F::StorageUnavailable,
                     }
                 })?;
-        verify_release_approvals(&snapshot, approvals, tenant)?;
-        Ok(snapshot)
+        let approval_hash = release_approval_hash(&snapshot, approvals, tenant)?;
+        Ok((snapshot, approval_hash))
     }
 
     /// Render public-mode files only from an already confirmed preview.
@@ -537,7 +537,8 @@ mod execution {
         }
         let preview_work = private_work(root, preview_dispatch)?;
         let work = private_work(root, dispatch)?;
-        let snapshot = read_release_snapshot(pool, &preview_work, tenant, candidate).await?;
+        let (snapshot, approval_hash) =
+            read_release_snapshot(pool, &preview_work, tenant, candidate).await?;
         let rendered = render_candidate(
             &candidate.selection,
             &snapshot,
@@ -553,16 +554,46 @@ mod execution {
         }
         // Reobserve approval, routes and rights after the actual build, not
         // just before it. This still does not grant delivery.
-        read_release_snapshot(pool, &preview_work, tenant, candidate).await?;
+        let (_, current_hash) =
+            read_release_snapshot(pool, &preview_work, tenant, candidate).await?;
+        if current_hash != approval_hash {
+            return Err(F::StaleRelease);
+        }
         Ok(PreparedAstroReleaseV1 {
             preview_dispatch_key: preview_dispatch.to_owned(),
             snapshot_hash: rendered.snapshot_hash,
+            approval_hash,
             selection: rendered.selection,
             origin: origin.to_owned(),
             builder_version: rendered.builder_version,
             builder_source_sha: rendered.builder_source_sha,
             files: rendered.files,
         })
+    }
+
+    /// Independently verify the exact prepared files, including on replay.
+    /// This does not claim that editorial approvals are still current.
+    pub fn verify_prepared_release(
+        work: &Path,
+        tenant: &str,
+        receipt: &PreparedAstroReleaseV1,
+    ) -> Result<(), F> {
+        let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
+        if digest(&bytes) != receipt.snapshot_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let snapshot: AstroSiteSnapshotV1 =
+            serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
+        if receipt.builder_version != BUILDER_VERSION
+            || !valid_sha(&receipt.builder_source_sha)
+            || !receipt.selection.matches(&snapshot, tenant)
+            || snapshot.validate(tenant).is_err()
+            || observe_output(&work.join("output"), tenant, &snapshot, Some(&receipt.origin))?
+                != receipt.files
+        {
+            return Err(F::ReadbackMismatch);
+        }
+        Ok(())
     }
 
     /// Independently observe the requested page, not a caller-supplied path.
@@ -742,6 +773,6 @@ mod execution {
 #[cfg(target_os = "linux")]
 pub use execution::{
     build_private_candidate, prepare_private_browser_page, prepare_release_candidate,
-    read_private_page, read_release_snapshot, verify_private_candidate, InstalledAstroBuilder,
-    VerifiedPrivateBrowserPage,
+    read_private_page, read_release_snapshot, verify_prepared_release, verify_private_candidate,
+    InstalledAstroBuilder, VerifiedPrivateBrowserPage,
 };

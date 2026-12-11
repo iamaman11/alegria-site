@@ -4154,6 +4154,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     WHERE page_node_key='ci-travel-cities' AND authored_number=3")
                     .fetch_one(&pg.pool).await.unwrap();
                 let mut approved_preview_ref=None;
+                let mut first_approval_hash=None;
                 for (action,number,status,success) in [
                     ("approve",0,"",false),("request",0,"review_required",true),
                     ("approve",1,"approved",true),("reopen",2,"review_required",true),
@@ -4209,6 +4210,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         let prepared:editorial_core::astro_snapshot::PreparedAstroReleaseV1=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(prepared.snapshot_hash,preview.snapshot_hash);
+                        assert_eq!(prepared.approval_hash.len(),64);
+                        first_approval_hash=Some(prepared.approval_hash.clone());
                         assert_eq!(prepared.selection,preview.selection);
                         assert_eq!(prepared.origin,"https://example.test");
                         assert_eq!(prepared.preview_dispatch_key,source_dispatch);
@@ -4262,7 +4265,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             let typed:AstroSiteSnapshotV1=serde_json::from_value(release_snapshot.clone()).unwrap();
                             let states:Vec<postgres_store::cms_evidence::ApprovedState>=
                                 serde_json::from_value(approvals.clone()).unwrap();
-                            assert_eq!(postgres_store::cms_evidence::verify_release_approvals(&typed,states,tenant),Ok(()));
+                            let hash=postgres_store::cms_evidence::release_approval_hash(&typed,states,tenant).unwrap();
+                            if number==1 {
+                                assert_eq!(first_approval_hash.as_deref(),Some(hash.as_str()));
+                            } else {
+                                assert_ne!(first_approval_hash.as_deref(),Some(hash.as_str()),
+                                    "reapproval must invalidate the previous exact decision");
+                            }
                             let mut forged=approvals.clone();
                             forged[0]["evidence"][0]["reference"]["section_content_hash"]=json!("0".repeat(64));
                             let states:Vec<postgres_store::cms_evidence::ApprovedState>=

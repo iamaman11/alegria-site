@@ -338,6 +338,43 @@ impl PublishingOwnerAdapter {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if checked.operation.id.as_str() == "publishing.release.prepare" {
+            if let PublishingOwnerDecision::Confirmed(result) = &decision {
+                use seo_steps::publishing_operations::astro_snapshot::{
+                    AstroCandidateReferenceV1, PreparedAstroReleaseV1,
+                };
+                let request: AstroCandidateReferenceV1 = serde_json::from_slice(
+                    sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                let prepared: PreparedAstroReleaseV1 = serde_json::from_slice(
+                    &result
+                        .outputs
+                        .get(&PortId::from("output"))
+                        .ok_or(F::ContentMismatch)?
+                        .payload,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                if prepared.selection.scope != request.scope
+                    || prepared.snapshot_hash != request.snapshot_hash
+                    || prepared.preview_dispatch_key != request.dispatch_key
+                    || prepared.origin != self.origin
+                {
+                    return Err(F::IdentityMismatch.into());
+                }
+                let work =
+                    super::astro_build_adapter::private_work(&self.root, &checked.execution_key)?;
+                let tenant = checked.scope.tenant_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::astro_build_adapter::verify_prepared_release(&work, &tenant, &prepared)
+                })
+                .await
+                .map_err(|_| F::StorageUnavailable)??;
+            }
+        }
         Ok(decision)
     }
 

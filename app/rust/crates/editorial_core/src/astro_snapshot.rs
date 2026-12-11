@@ -212,6 +212,7 @@ impl Operation for PrepareAstroRelease {
 pub struct PreparedAstroReleaseV1 {
     pub preview_dispatch_key: String,
     pub snapshot_hash: String,
+    pub approval_hash: String,
     pub selection: AstroBuildRequestV1,
     pub origin: String,
     pub builder_version: String,

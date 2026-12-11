@@ -205,10 +205,20 @@ pub fn verify_release_approvals(
     approvals: Vec<ApprovedState>,
     tenant: &str,
 ) -> Result<(), editorial_core::publishing_contracts::PublishingFailureV1> {
+    release_approval_hash(snapshot, approvals, tenant).map(|_| ())
+}
+
+/// Bind the exact current decisions, not merely a boolean approval flag.
+pub fn release_approval_hash(
+    snapshot: &editorial_core::astro_snapshot::AstroSiteSnapshotV1,
+    approvals: Vec<ApprovedState>,
+    tenant: &str,
+) -> Result<String, editorial_core::publishing_contracts::PublishingFailureV1> {
     use editorial_core::publishing_contracts::PublishingFailureV1 as F;
     if snapshot.validate(tenant).is_err() || approvals.len() != snapshot.pages.len() {
         return Err(F::ContentMismatch);
     }
+    let mut decisions = Vec::with_capacity(approvals.len());
     for (page, state) in snapshot.pages.iter().zip(approvals) {
         let request = CmsContentApprovedRequestV1 {
             page: page.revision.page.clone(),
@@ -219,6 +229,8 @@ pub fn verify_release_approvals(
         if approved.revision != page.revision || !approved.knowledge_current {
             return Err(F::StaleRelease);
         }
+        decisions.push(approved.decision);
     }
-    Ok(())
+    let bytes = serde_json::to_vec(&decisions).map_err(|_| F::ContentMismatch)?;
+    Ok(owner_content_hash(&bytes))
 }
