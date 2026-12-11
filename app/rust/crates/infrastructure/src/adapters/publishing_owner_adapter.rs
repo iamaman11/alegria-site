@@ -223,6 +223,7 @@ impl PublishingOwnerAdapter {
                 }
                 let root = self.root.clone();
                 let tenant = checked.scope.tenant_id.clone();
+                let readback_context = readback_context.clone();
                 tokio::task::spawn_blocking(move || {
                     super::media_asset_adapter::verify_manifest(
                         &root,
@@ -259,6 +260,7 @@ impl PublishingOwnerAdapter {
                     .map_err(F::from)?;
                 let root = self.root.clone();
                 let tenant = checked.scope.tenant_id.clone();
+                let readback_context = readback_context.clone();
                 tokio::task::spawn_blocking(move || {
                     for manifest in [&rendition.request.original, &rendition.rendition] {
                         super::media_asset_adapter::verify_manifest(
@@ -343,8 +345,10 @@ impl PublishingOwnerAdapter {
         tenant: &str,
         context: &str,
         request: &seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageReadV1,
-    ) -> Result<seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageV1, PublishingOwnerError>
-    {
+    ) -> Result<
+        seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageV1,
+        PublishingOwnerError,
+    > {
         use seo_steps::publishing_operations::astro_snapshot::PrivateAstroCandidateV1;
         request.validate()?;
         if !request.scope.valid_for(tenant) || context != format!("site|{}", request.scope.site_key)
