@@ -2796,6 +2796,103 @@ fn compare_readback_chunk(expected: &[u8], offset: usize, chunk: &[u8]) -> Resul
     Ok(end)
 }
 
+// A route effect is independently observed, never inferred from the
+// deployment acknowledgement or the absence of an HTML file.
+async fn observe_route_response(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    status: reqwest::StatusCode,
+    location: Option<&reqwest::Url>,
+) -> Result<(), String> {
+    let response = client.get(url.clone())
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send().await.map_err(|err| format!("route readback request: {err}"))?;
+    if response.url() != url || response.status() != status {
+        return Err(format!("route readback mismatch: {} expected {} observed {}",
+            url.path(), status.as_u16(), response.status().as_u16()));
+    }
+    let mut values = response.headers().get_all(reqwest::header::LOCATION).iter();
+    match (location, values.next(), values.next()) {
+        (None, None, None) => Ok(()),
+        (Some(expected), Some(actual), None) if actual.as_bytes() == expected.as_str().as_bytes() => Ok(()),
+        _ => Err(format!("route readback Location mismatch: {}", url.path())),
+    }
+}
+
+// Read the typed projection from the already hash-bound private manifest.
+// Older ordinary releases have no route effects. No effect is ever accepted
+// from a caller or inferred from a missing file.
+async fn observe_manifest_route_effects(
+    client: &reqwest::Client,
+    origin: &reqwest::Url,
+    files: &[ReleaseArtifact],
+) -> Result<(), String> {
+    use seo_steps::publishing_operations::astro_snapshot::AstroRouteEffectV1;
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        base_url: String,
+        #[serde(default)]
+        route_effects: Vec<AstroRouteEffectV1>,
+    }
+    let mut manifests = files.iter().filter(|file| file.relative_path == "alegria-static-manifest.json");
+    let Some(file) = manifests.next() else { return Ok(()); };
+    if manifests.next().is_some() || !file.public_route.is_empty() {
+        return Err("duplicate or public route effect manifest".into());
+    }
+    let manifest: Manifest = serde_json::from_slice(&file.bytes)
+        .map_err(|err| format!("route effect manifest decode: {err}"))?;
+    if manifest.route_effects.is_empty() {
+        return Ok(());
+    }
+    if manifest.base_url != origin.as_str().trim_end_matches('/') || manifest.route_effects.len() > 1024 {
+        return Err("route effect origin or count differs".into());
+    }
+    let checked_url = |path: &str| -> Result<reqwest::Url, String> {
+        if !path.starts_with('/') || path.contains("//") || path.contains(['?', '#', '%', '\\'])
+            || path.chars().any(|c| c.is_control() || c.is_whitespace())
+            || (path != "/" && path.ends_with('/'))
+            || path.split('/').any(|part| matches!(part, "." | ".."))
+        {
+            return Err("invalid canonical route effect path".into());
+        }
+        let url = origin.join(path).map_err(|err| format!("route effect URL: {err}"))?;
+        if url.origin() != origin.origin() || url.query().is_some() || url.fragment().is_some() {
+            return Err("foreign route effect URL".into());
+        }
+        Ok(url)
+    };
+    let live_paths: std::collections::BTreeSet<_> = files.iter()
+        .filter(|file| !file.public_route.is_empty())
+        .map(|file| file.public_route.to_lowercase()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for effect in &manifest.route_effects {
+        let (source, status, destination) = match effect {
+            AstroRouteEffectV1::PermanentRedirect { from_path, to_path } => {
+                if !files.iter().any(|file| file.relative_path.ends_with("index.html")
+                    && file.public_route == *to_path) {
+                    return Err("route effect destination is not a live document".into());
+                }
+                (from_path, reqwest::StatusCode::MOVED_PERMANENTLY, Some(checked_url(to_path)?))
+            }
+            AstroRouteEffectV1::Gone { path } => (path, reqwest::StatusCode::GONE, None),
+        };
+        let key = source.to_lowercase();
+        if live_paths.contains(&key) || !seen.insert(key) {
+            return Err("route effect source conflicts with live or retired route".into());
+        }
+        let url = checked_url(source)?;
+        observe_route_response(client, &url, status, destination.as_ref()).await?;
+        // Directory-style incoming links from older releases must have the
+        // same exact effect, without a second redirect or a synthetic 404.
+        if source != "/" {
+            let alias = origin.join(&format!("{source}/"))
+                .map_err(|err| format!("route effect alias: {err}"))?;
+            observe_route_response(client, &alias, status, destination.as_ref()).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn observe_live_release(
     origin: &reqwest::Url,
     files: &[ReleaseArtifact],
@@ -2849,6 +2946,7 @@ async fn observe_live_release(
         return Err("public readback contains no public files".into());
     }
     observations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    observe_manifest_route_effects(&client, origin, files).await?;
     Ok(observations)
 }
 
@@ -3321,6 +3419,51 @@ mod publication_release_tests {
                     "the original response status must be observed"
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn route_readback_requires_exact_status_and_single_location() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (status, location, expected_status, expected_location, valid) in [
+            ("301 Moved Permanently", "/guide", reqwest::StatusCode::MOVED_PERMANENTLY, true, true),
+            ("301 Moved Permanently", "/wrong", reqwest::StatusCode::MOVED_PERMANENTLY, true, false),
+            ("302 Found", "/guide", reqwest::StatusCode::MOVED_PERMANENTLY, true, false),
+            ("301 Moved Permanently", "", reqwest::StatusCode::MOVED_PERMANENTLY, true, false),
+            ("410 Gone", "", reqwest::StatusCode::GONE, false, true),
+            ("404 Not Found", "", reqwest::StatusCode::GONE, false, false),
+            ("410 Gone", "/guide", reqwest::StatusCode::GONE, false, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let url = origin.join("old").unwrap();
+            let destination = origin.join("guide").unwrap();
+            let header = if location.is_empty() { String::new() }
+                else { format!("Location: {}\r\n", origin.join(location).unwrap()) };
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /old "));
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" { break; }
+                }
+                drop(reader);
+                write!(stream, "HTTP/1.1 {status}\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(5)).build().unwrap();
+            let result = observe_route_response(&client, &url, expected_status,
+                expected_location.then_some(&destination)).await;
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), valid, "{status} {location}: {result:?}");
         }
     }
 
