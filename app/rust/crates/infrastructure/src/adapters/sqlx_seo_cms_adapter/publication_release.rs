@@ -996,6 +996,7 @@ pub async fn deliver_native_publishing_release(
     Ok(receipt)
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AstroPublicationDestination {
@@ -1003,6 +1004,7 @@ pub(crate) struct AstroPublicationDestination {
     pub(crate) origin: String,
 }
 
+#[cfg(unix)]
 impl AstroPublicationDestination {
     pub(crate) fn matches(&self, tenant: &str, context: &str,
         scope: &editorial_core::site_design::SiteDesignScopeV1) -> bool {
@@ -1037,6 +1039,7 @@ impl AstroPublicationDestination {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn parse_astro_destinations(raw: &str) -> Result<Vec<AstroPublicationDestination>, String> {
     if raw.len() > 131072 {
         return Err("installed site destination configuration exceeds budget".into());
