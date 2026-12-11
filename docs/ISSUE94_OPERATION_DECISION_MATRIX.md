@@ -943,12 +943,14 @@ and physical independent Start/read/History tests still require CI proof.
 
 ## DES-01 — independent authored design-specification validation
 
-The existing pure SEO owner evaluates a versioned design specification with
-responsive breakpoint order and base coverage, typed opaque sRGB text styles,
-text contrast measurements, unique identities and exact template style references.
-It returns a structured assessment and per-style diagnostics, not rendered-page
-or full accessibility certification. No browser, filesystem, provider or database
-effect; input is independently supplied through the same one-node Temporal path.
+The existing pure SEO owner evaluates the same complete authored design snapshot
+that the PostgreSQL design owner saves. The operation `design.site_spec.validate@2`
+replaces the narrower V1 contract: colors, fonts, typography, spacing, radius,
+responsive grid, all CMS components and page templates. Its structured assessment
+returns the exact first invalid field and issue code, or a consistent specification.
+It is not rendered-page or asset-rights certification. No browser, filesystem,
+provider or database effect; input is independently supplied through the same
+one-node Temporal path. The retired V1 input must not be silently reinterpreted.
 The linked MED-01/MED-02 source changes use the existing publication runtime
 and exact History/Start grant. Both have independent typed input with expected
 BLAKE3 and byte length: inline bytes use the existing wire budget, or a staged

@@ -17,7 +17,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use editorial_core::cms_review_contracts::{CheckCmsReviewDecision, CmsDecisionCheckInputV1};
 use editorial_core::operation_owner_schema_json::{cms_review_owner_schemas, decode_cms_port};
 
-use crate::design_spec::{DesignSpecFailureV1, ValidateDesignSiteSpec};
+use crate::design_spec::ValidateDesignSiteSpec;
 #[cfg(test)]
 use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
@@ -78,7 +78,7 @@ pub fn execute_seo_steps_pure(
         return evaluate::<AuditBrowserQuality>(payload);
     }
     if operation == &ValidateDesignSiteSpec::contract().reference {
-        return evaluate::<ValidateDesignSiteSpec>(payload);
+        return evaluate_infallible::<ValidateDesignSiteSpec>(payload);
     }
     if operation == &ExtractProceduralRules::contract().reference {
         return evaluate_infallible::<ExtractProceduralRules>(payload);
@@ -541,13 +541,12 @@ pub fn seo_steps_owner_schemas(
             },
             WireRole::SerializeFailure,
         )?)?,
-        owner_schema::<ValidateDesignSiteSpec>(descriptor::<DesignSpecFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("design.site_spec.failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
+        owner_schema::<ValidateDesignSiteSpec>(OwnerDtoDescriptorV3 {
+            schema_id: ArtifactTypeId::from("design.site_spec.failure"),
+            revision: 2,
+            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+            descriptor_bytes: b"false".to_vec(),
+        })?,
         owner_schema::<ExtractProceduralRules>(OwnerDtoDescriptorV3 {
             schema_id: ArtifactTypeId::from("seo_steps.infallible_failure"),
             revision: 1,
@@ -879,11 +878,36 @@ mod tests {
                     json["$schema"],
                     "https://json-schema.org/draft/2020-12/schema"
                 );
-                assert_eq!(json["type"], "object");
+                if dto.schema_id.as_str() == "design.site_spec.assessment" {
+                    let variants = json["oneOf"].as_array().unwrap();
+                    assert_eq!(variants.len(), 2);
+                    for variant in variants {
+                        assert_eq!(variant["type"], "object");
+                        assert_eq!(variant["additionalProperties"], false);
+                    }
+                    assert!(variants.iter().any(|variant| {
+                        variant["properties"]["status"]["const"] == "consistent"
+                    }));
+                    assert!(variants.iter().any(|variant| {
+                        variant["properties"]["status"]["const"] == "needs_revision"
+                            && variant["required"]
+                                .as_array()
+                                .is_some_and(|required| required.iter().any(|key| key == "issue"))
+                    }));
+                } else {
+                    assert_eq!(json["type"], "object");
+                }
             }
         }
         assert_eq!(
             schemas[&ExtractProceduralRules::contract().reference]
+                .schema
+                .failure
+                .descriptor_bytes,
+            b"false"
+        );
+        assert_eq!(
+            schemas[&ValidateDesignSiteSpec::contract().reference]
                 .schema
                 .failure
                 .descriptor_bytes,

@@ -58,7 +58,14 @@ pub async fn execute_native_publication_runtime(
     use seo_steps::publishing_operations::{
         PreparedPublishingEffectV1 as P, PublishingEffectOutputV1 as O, PublishingFailureV1 as F,
     };
-    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    // Local, site-scoped media does not have a public origin yet. Keep
+    // external publication checks on the other operations, not on file I/O.
+    if !matches!(
+        &prepared,
+        P::InspectMedia(_) | P::MaterializeMedia(_) | P::ImageRendition(_)
+    ) {
+        publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    }
     match prepared {
         P::ObserveBrowser(input) => {
             let observed = crate::adapters::playwright_rs_adapter::observe(&input, tenant, browser_egress).await?;
@@ -90,6 +97,32 @@ pub async fn execute_native_publication_runtime(
             .await
             .map_err(|_| F::StorageUnavailable)??;
             Ok(O::MediaManifest(Box::new(result)))
+        }
+        P::ImageRendition(input) => {
+            if input.site.context() != context || !input.site.valid_for(tenant) {
+                return Err(F::AuthorityMissing);
+            }
+            let root = root.to_path_buf();
+            let tenant = tenant.to_owned();
+            let result = tokio::task::spawn_blocking(move || {
+                use media_asset_store::ImageRenditionFailureV1 as E;
+                media_asset_store::render_image_rendition(&root, &tenant, &input)
+                    .map_err(|error| {
+                        tracing::warn!(?error, "native image rendition failed");
+                        match error {
+                            E::Storage(error) => F::from(error),
+                            E::ResourceLimit => F::InputTooLarge,
+                            E::UnsupportedFormat | E::AnimatedImage |
+                            E::UnsupportedColorProfile | E::TransparentJpeg => F::InvalidInput,
+                            E::DecodeFailed => F::ContentMismatch,
+                            E::EncodeFailed => F::StorageUnavailable,
+                            E::ReadbackMismatch => F::ReadbackMismatch,
+                        }
+                    })
+            })
+            .await
+            .map_err(|_| F::StorageUnavailable)??;
+            Ok(O::ImageRendition(Box::new(result)))
         }
         P::Render(approved) => {
             let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;

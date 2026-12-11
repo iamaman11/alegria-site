@@ -908,7 +908,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
     def test_gate_a_seo_design_quality_monitoring_requires_twenty_one_paired_observations(self) -> None:
         operations = [
             "cms.review.decision.check@1",
-            "design.site_spec.validate@1",
+            "design.site_spec.validate@2",
             "editorial.content_contract.validate@1",
             "editorial.draft.assemble@1",
             "editorial.draft.normalize@1",
@@ -938,7 +938,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertEqual(len(observed["operations"]), 21)
         self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]), 20)
         for operation in (
-            "design.site_spec.validate@1", "quality.browser.audit@1",
+            "design.site_spec.validate@2", "quality.browser.audit@1",
             "quality.technical.audit@1", "monitoring.series.compare@1",
             "planning.site_plan.author@1",
         ):

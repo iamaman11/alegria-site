@@ -52,7 +52,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         KnowledgeSchemaFailureV1, KnowledgeSchemaReadRequestV1, KnowledgeSchemaReadResultV1,
         KnowledgeSchemaVersionV1, ReadKnowledgeSchema,
     };
-    use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::OpenOptionsExt};
+    use std::{collections::{BTreeMap, BTreeSet}, io::Write, os::unix::fs::{DirBuilderExt, OpenOptionsExt}};
     use temporalio_client::WorkflowDescribeOptions;
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
 
@@ -144,11 +144,76 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         expected_cms!("review_history","review_history_request","review_history_page",CmsContentReviewHistoryV1,CmsContentReviewHistoryPageV1),
         expected_cms!("approved","approved_request","approved_revision",CmsContentApprovedRequestV1,CmsContentApprovedV1),
     ];
+    use editorial_core::site_design::{
+        DesignFailureV1, SiteDesignCommitV1, SiteDesignRevisionV1, SiteDesignReadV1,
+        SiteDesignStateV1, SiteDesignHistoryV1, SiteDesignHistoryPageV1,
+    };
+    macro_rules! expected_design {
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+            struct Expected;
+            impl Operation for Expected {
+                type Input=$input;
+                type Output=$output;
+                type Failure=DesignFailureV1;
+                fn contract() -> operation_protocol::OperationContract {
+                    truth_domain::verified_support_contract::contract(
+                        concat!("design.site_spec.",$name),"postgres_store",
+                        &[("input",concat!("design.site_spec.",$input_schema))],
+                        ("output",concat!("design.site_spec.",$output_schema)),
+                        Some(concat!("postgres.design.site_spec.",$name)),
+                    )
+                }
+            }
+            let failure=descriptor::<DesignFailureV1>(
+                &ArtifactSchema {id:"design.site_spec.storage_failure".into(),revision:1},
+                WireRole::SerializeFailure,
+            ).unwrap();
+            (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
+        }};
+    }
+    let design_contracts=[
+        expected_design!("commit","commit_request","revision",SiteDesignCommitV1,SiteDesignRevisionV1),
+        expected_design!("read","read_request","state",SiteDesignReadV1,SiteDesignStateV1),
+        expected_design!("history","history_request","history_page",SiteDesignHistoryV1,SiteDesignHistoryPageV1),
+    ];
+    use editorial_core::media_library::{
+        MediaAssetDraftV1, MediaLibraryFailureV1, MediaLibraryReceiptV1, MediaLibraryReadV1,
+        MediaLibraryStateV1, MediaLibraryListV1, MediaLibraryPageV1, MediaUsageRequestV1, MediaUsagePageV1,
+    };
+    macro_rules! expected_media {
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+            struct Expected;
+            impl Operation for Expected {
+                type Input=$input;
+                type Output=$output;
+                type Failure=MediaLibraryFailureV1;
+                fn contract() -> operation_protocol::OperationContract {
+                    truth_domain::verified_support_contract::contract(
+                        concat!("media.library.",$name),"postgres_store",
+                        &[("input",concat!("media.library.",$input_schema))],
+                        ("output",concat!("media.library.",$output_schema)),
+                        Some(concat!("postgres.media.library.",$name)),
+                    )
+                }
+            }
+            let failure=descriptor::<MediaLibraryFailureV1>(
+                &ArtifactSchema {id:"media.library.failure".into(),revision:1},
+                WireRole::SerializeFailure,
+            ).unwrap();
+            (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
+        }};
+    }
+    let media_contracts=[
+        expected_media!("commit","commit_request","revision",MediaAssetDraftV1,MediaLibraryReceiptV1),
+        expected_media!("read","read_request","state",MediaLibraryReadV1,MediaLibraryStateV1),
+        expected_media!("list","list_request","page",MediaLibraryListV1,MediaLibraryPageV1),
+        expected_media!("usage","usage_request","usage_page",MediaUsageRequestV1,MediaUsagePageV1),
+    ];
     let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len());
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
     for contract in knowledge_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -249,6 +314,45 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
     eprintln!("CI_NATIVE_CMS_CATALOG=PASS seven_exact_contracts dto_schemas pinned_routes");
+    for (contract,schema) in design_contracts {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
+    eprintln!("CI_NATIVE_DESIGN_CATALOG=PASS three_exact_contracts dto_schemas pinned_routes");
+    for (contract,schema) in media_contracts {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
+    eprintln!("CI_NATIVE_MEDIA_LIBRARY_CATALOG=PASS four_exact_contracts dto_schemas pinned_routes");
+
+    // The publication owner is the only physical file writer. Its complete
+    // pinned catalogue is required by the production worker at startup.
+    let publishing_bin=PathBuf::from(env::var_os("INTEGRATION_PUBLISHING_OWNER_BIN")
+        .expect("exact-source Publishing owner binary must be supplied by CI"));
+    let publishing_export=Command::new(&publishing_bin)
+        .args(["--publishing-owner","--export-trusted-catalog-v3"])
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(publishing_export.status.success(),"publication catalog export failed");
+    let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
+    let publication_entries=publishing_document["entries"].as_array().unwrap();
+    for entry in publication_entries {
+        let local=matches!(entry["contract"]["reference"]["id"].as_str(),
+            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"));
+        assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
+            if local {Some("local_policy_v1")} else {None});
+    }
+    document["entries"].as_array_mut().unwrap()
+        .extend(publication_entries.iter().cloned());
 
     let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
     let vector_export=Command::new(&vector_bin).arg("--export-trusted-catalog-v3")
@@ -330,8 +434,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"),
         include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql"),
         include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"),
+        include_str!("../../../../../db/migrations/20261204_0016_native_publishing_owner.sql"),
         include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql"),
         include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql"),
+        include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql"),
+        include_str!("../../../../../db/migrations/20261206_0006_native_browser_observation.sql"),
+        include_str!("../../../../../db/migrations/20261206_0007_browser_live_egress_authority.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -356,8 +464,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let graph_owner="plan_graph_owner";
     let web_owner="plan_web_owner";
     let raw_owner="plan_raw_owner";
+    let publication_owner="plan_publication_owner";
     for role in [business, governance, writer, foreign, approval, issuer, reserver,reader,foreign_reader,
-        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner,graph_owner,web_owner,raw_owner] {
+        schema_writer,schema_reader,schema_foreign,policy_start,vector_owner,graph_owner,web_owner,raw_owner,publication_owner] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -686,6 +795,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0011_site_url_namespace.sql",include_str!("../../../../../db/migrations/20261210_0011_site_url_namespace.sql")),
         ("20261210_0012_page_route_plan.sql",include_str!("../../../../../db/migrations/20261210_0012_page_route_plan.sql")),
         ("20261210_0013_authored_cms_revisions.sql",include_str!("../../../../../db/migrations/20261210_0013_authored_cms_revisions.sql")),
+        ("20261210_0014_site_design_revisions.sql",include_str!("../../../../../db/migrations/20261210_0014_site_design_revisions.sql")),
+        ("20261210_0015_media_library.sql",include_str!("../../../../../db/migrations/20261210_0015_media_library.sql")),
+        ("20261210_0016_media_revision_bindings.sql",include_str!("../../../../../db/migrations/20261210_0016_media_revision_bindings.sql")),
+        ("20261210_0017_media_usage.sql",include_str!("../../../../../db/migrations/20261210_0017_media_usage.sql")),
+        ("20261211_0001_site_media_installed_policy.sql",include_str!("../../../../../db/migrations/20261211_0001_site_media_installed_policy.sql")),
+        ("20261211_0002_publication_dispatch_ledger.sql",include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql")),
+        ("20261211_0003_image_rendition.sql",include_str!("../../../../../db/migrations/20261211_0003_image_rendition.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -694,6 +810,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
+         GRANT EXECUTE ON FUNCTION pipeline.begin_publishing_owner_v1(uuid,text,text,text,bytea,text,jsonb),
+             pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publication_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -780,6 +905,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_media_library_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)",true),
         ("pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)",false),
@@ -854,12 +986,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -998,11 +1130,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         &format!("postgres://{reader}:{password}@"),1,
     );
     struct Files {catalog:PathBuf,dsn:PathBuf,reader_dsn:PathBuf,schema_writer_dsn:PathBuf,
-        schema_reader_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf}
+        schema_reader_dsn:PathBuf,policy_dsn:PathBuf,native_key:PathBuf,source:PathBuf,history:PathBuf,
+        publication_dsn:PathBuf,media_root:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.reader_dsn,&self.schema_writer_dsn,&self.schema_reader_dsn,&self.policy_dsn,&self.native_key,&self.source,&self.history,&self.publication_dsn] { let _=fs::remove_file(path); }
+            let _=fs::remove_dir_all(&self.media_root);
         }
     }
     let files=Files {
@@ -1015,6 +1149,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         native_key:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-native-key-{marker}.hex")),
         source:env::temp_dir().join(format!("ci-site-plan-{marker}.json")),
         history:env::temp_dir().join(format!("ci-site-plan-{marker}.history")),
+        publication_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-publication-{marker}.dsn")),
+        media_root:env::temp_dir().join(format!("ci-site-media-{marker}")),
     };
     fs::write(&files.source,serde_json::to_vec(&document).unwrap()).unwrap();
     assert!(Command::new("sudo").args(["install","-o","root","-g","root","-m","0644"])
@@ -1023,12 +1159,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .open(&files.dsn).unwrap().write_all(writer_url.as_bytes()).unwrap();
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.reader_dsn).unwrap().write_all(reader_url.as_bytes()).unwrap();
-    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(policy_start,&files.policy_dsn)] {
+    for (role,path) in [(schema_writer,&files.schema_writer_dsn),(schema_reader,&files.schema_reader_dsn),(policy_start,&files.policy_dsn),(publication_owner,&files.publication_dsn)] {
         let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{role}:{password}@"),1);
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
             .open(path).unwrap().write_all(url.as_bytes()).unwrap();
     }
+    fs::DirBuilder::new().mode(0o700).create(&files.media_root).unwrap();
     let (effect_pool,effect_url)=pg_v3_unprivileged_effect_identity_for_tenant(&pg,tenant).await;
     let effect_role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&effect_pool).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -1066,6 +1203,22 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
+    let _publication_process=ChildGuard {child:Command::new(&publishing_bin)
+        .args(["--publishing-owner","publication_runtime"])
+        .env("ALEGRIA_ENABLE_PUBLISHING_OWNER_V1","true")
+        .env("PUBLISHING_AUTHORITY_DATABASE_URL_FILE",&files.publication_dsn)
+        .env("DATABASE_URL",&pg.database_url)
+        .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
+        .env("SEO_STATIC_BASE_URL","https://example.test")
+        .env("SEO_STATIC_OUTPUT_DIR",files.media_root.join("public"))
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("CLOUDFLARE_ACCOUNT_ID")
+        .env_remove("SEO_STATIC_DEPLOY_SCRIPT")
+        .env_remove("SEO_STATIC_PUBLISH_BACKEND")
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE",&temporal.namespace).spawn().unwrap()};
     let client=connect_client(&temporal.temporal_url,format!("ci-site-plan-{marker}"),&temporal.namespace)
         .await.unwrap();
 
@@ -3418,6 +3571,360 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 eprintln!("CI_NATIVE_AUTHOR_PLAN=PASS signed_dag produced_snapshot produced_changes stable_page url_selector move navigation expired_links exact_history");
 
+                // A design belongs to the site, not a topic or one page.
+                // All reads and writes use independent native Start/History.
+                let design_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
+                let block_style=json!({"typography":"body","padding":"space","gap":"space",
+                    "radius":"none","width":"full","alignment":"start"});
+                let mut components=serde_json::Map::new();
+                for kind in ["heading","text","list","table","media","cards","faq","quote","chart","call_to_action"] {
+                    components.insert(kind.into(),block_style.clone());
+                }
+                let mut design=json!({
+                    "colors":{"ink":{"red":0,"green":0,"blue":0},"paper":{"red":255,"green":255,"blue":255}},
+                    "fonts":{"body":{"kind":"system","family":"sans_serif"}},
+                    "spacing_px":{"space":16},"radius_px":{"none":0},
+                    "typography":{"body":{"font":"body","size_px":16,"weight":400,"line_height_percent":150,
+                        "foreground":"ink","background":"paper"}},
+                    "grid":[{"key":"base","min_width_px":0,"columns":1,"max_content_width_px":720,"gutter":"space","gap":"space"}],
+                    "components":components,"templates":{"default":{"body_typography":"body","header":true,
+                        "navigation":true,"footer":true,"components":{}}},"default_template":"default"
+                });
+                let design_write=json!({"id":"design.site_spec.commit","revision":1});
+                let design_read=json!({"id":"design.site_spec.read","revision":1});
+                let design_history=json!({"id":"design.site_spec.history","revision":1});
+                let mut versions=Vec::new();
+                for revision in 1..=2 {
+                    if revision==2 { design["spacing_px"]["space"]=json!(24); }
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":design_write,"input":{"scope":design_scope,"expected_revision":revision-1,
+                        "reason":"Authored design","design":design}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let actual:SiteDesignRevisionV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(actual.summary.revision,revision);
+                    assert_eq!(serde_json::to_value(&actual.design).unwrap(),design);
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,json!({})).await;
+                    assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                    versions.push(actual);
+                }
+                for (selection,expected) in [(Some(1u64),&versions[0]),(None,&versions[1])] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":design_read,"input":{"scope":design_scope,"revision":selection}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let actual:SiteDesignStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(actual.latest_revision,Some(2));
+                    assert_eq!(actual.selected.as_ref(),Some(expected));
+                }
+                let mut cursor=None;
+                for revision in [2u64,1] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":design_history,"input":{"scope":design_scope,"before_revision":cursor,"limit":1}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let actual:SiteDesignHistoryPageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(actual.entries,vec![versions[(revision-1) as usize].summary.clone()]);
+                    cursor=actual.next_before_revision;
+                    assert_eq!(cursor,if revision==2 {Some(2)} else {None});
+                }
+                let stale_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
+                    json!({"operation":design_write,"input":{"scope":design_scope,"expected_revision":1,
+                    "reason":"Stale design","design":design}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&stale_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&stale_id,json!({})).await;
+                assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
+                    "design.site_spec.revision_conflict","{observed}");
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.site_design_revisions_v1 WHERE site_context='site|ci-native-travel'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(count,2);
+                eprintln!("CI_NATIVE_SITE_DESIGN=PASS exact_revisions independent_reads bounded_history stale_denied");
+
+                // No fabricated publication receipt. An empty catalogue is an
+                // observed state, while an unconfirmed file must fail closed.
+                let media_site=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
+                let media_read=json!({"id":"media.library.read","revision":1});
+                let media_list=json!({"id":"media.library.list","revision":1});
+                let media_write=json!({"id":"media.library.commit","revision":1});
+                let media_read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&media_read_id,
+                    json!({"operation":media_read,"input":{"site":media_site,"asset_key":"unregistered","revision":null}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&media_read_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let state:MediaLibraryStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert!(state.latest_revision.is_none() && state.selected.is_none());
+                for selection in [json!({"kind":"current","query":"unregistered","after":null}),
+                    json!({"kind":"history","asset_key":"unregistered","before_revision":null})] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":media_list,"input":{"site":media_site,"selection":selection,"limit":10}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let result:MediaLibraryPageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert!(result.entries.is_empty() && result.next.is_none());
+                }
+                let media_missing_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&media_missing_id,
+                    json!({"operation":media_write,"input":{"site":media_site,"asset_key":"unregistered",
+                        "expected_revision":0,"title":"Missing asset","source":"Test","reason":"Test rejection",
+                        "rights":{"kind":"unknown","reason":"No rights asserted"},
+                        "original":{"run_id":Uuid::new_v4().to_string(),"dispatch_key":"a".repeat(64)},"variants":{}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&media_missing_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&media_missing_id,json!({})).await;
+                assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
+                    "media.library.invalid_materialization_reference","{observed}");
+                let rows:i64=sqlx::query_scalar("SELECT count(*) FROM site.media_library_revisions_v1 WHERE site_context='site|ci-native-travel'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(rows,0);
+                eprintln!("CI_NATIVE_MEDIA_LIBRARY_EMPTY_AND_DENIAL=PASS current history missing_materialization no_revision");
+                let usage_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&usage_id,
+                    json!({"operation":{"id":"media.library.usage","revision":1},
+                        "input":{"site":media_site,"asset_key":"unregistered","asset_revision":null,"after":null,"limit":10}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&usage_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let usage:MediaUsagePageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert!(usage.entries.is_empty() && usage.next.is_none());
+                eprintln!("CI_NATIVE_MEDIA_USAGE_EMPTY=PASS independent_read");
+                let mut missing_font=design.clone();
+                missing_font["fonts"]["body"]=json!({"kind":"asset","storage_key":"unregistered/font.woff2",
+                    "content_hash":"a".repeat(64),"family":"sans_serif"});
+                let denied_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied_id,
+                    json!({"operation":design_write,"input":{"scope":design_scope,"expected_revision":2,
+                        "reason":"Unregistered font","design":missing_font}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&denied_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&denied_id,json!({})).await;
+                assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
+                    "design.site_spec.media_not_admitted","{observed}");
+                let revisions:i64=sqlx::query_scalar("SELECT count(*) FROM site.site_design_revisions_v1 WHERE site_context='site|ci-native-travel'")
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(revisions,2);
+                eprintln!("CI_NATIVE_DESIGN_MEDIA_DENIAL=PASS unregistered_font no_revision");
+
+                // Real PNG through the same installed workspace policy. No
+                // legacy request grant, fabricated receipt or public effect.
+                use editorial_core::media_asset::{MediaInspectionV1,MediaManifestV1,MediaFormatV1,MediaDimensionsV1};
+                let png=vec![137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,96,96,96,0,0,0,4,0,1,246,23,56,85,0,0,0,0,73,69,78,68,174,66,96,130];
+                let png_hash=owner_content_hash(&png);
+                let inspect_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&inspect_id,
+                    json!({"operation":{"id":"media.asset.inspect","revision":2},"input":{"site":media_site,
+                        "source":{"content_hash":png_hash,"byte_length":png.len(),"content":{"kind":"inline","bytes":png}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&inspect_id));
+                let completion=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                if let Err(error)=&completion {
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&inspect_id,json!({})).await;
+                    let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
+                        .bind(Uuid::parse_str(&inspect_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                    panic!("Native private media inspect failed: {error:?}; attempts={attempts}; observation={observed}");
+                }
+                let completed=completion.unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let inspection:MediaInspectionV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(inspection.format,MediaFormatV1::Png);
+                assert_eq!(inspection.content_hash,png_hash);
+                assert_eq!(inspection.dimensions,Some(MediaDimensionsV1{width:1,height:1}));
+                assert!(!files.media_root.join("media-assets-v1").exists());
+
+                let site_context="site|ci-native-travel";
+                let inbox=files.media_root.join("media-inbox-v1");
+                let tenant_dir=inbox.join(owner_content_hash(tenant.as_bytes()));
+                let context_dir=tenant_dir.join(owner_content_hash(site_context.as_bytes()));
+                for directory in [&inbox,&tenant_dir,&context_dir] {
+                    fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+                }
+                fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+                    .open(context_dir.join(format!("{png_hash}.source"))).unwrap().write_all(&png).unwrap();
+                let physical_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&physical_id,
+                    json!({"operation":{"id":"media.asset.materialize","revision":2},"input":{"site":media_site,
+                        "source":{"content_hash":png_hash,"byte_length":png.len(),"content":{"kind":"staged"}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&physical_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let manifest:MediaManifestV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(manifest.inspection,inspection);
+                assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
+                let single_dispatch=receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&physical_id,json!({})).await;
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                let physical_run=Uuid::parse_str(&physical_id).unwrap();
+                let counts:(i64,i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                    .bind(physical_run).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts,(1,0,0));
+                assert!(!files.media_root.join("public").exists());
+
+                // Two exact physical nodes, even with identical inputs,
+                // must get distinct dispatch receipts within one parent.
+                let dag_id=Uuid::new_v4().to_string();
+                let input=json!({"site":media_site,"source":{"content_hash":png_hash,
+                    "byte_length":png.len(),"content":{"kind":"staged"}}});
+                let operation=editorial_core::media_asset::MaterializeMediaAsset::contract().reference;
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,&dag_id,
+                    json!({"steps":[step("first",operation.clone(),input.clone(),vec![]),
+                        step("second",operation,input,vec![])]})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&dag_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(receipt.order.len(),2);
+                for instance in ["first","second"] {
+                    let artifact=format!("produced:{instance}:output");
+                    let actual:MediaManifestV1=serde_json::from_slice(
+                        &receipt.artifacts[&artifact.as_str().into()].payload).unwrap();
+                    assert_eq!(actual,manifest);
+                }
+                let first_dispatch=&receipt.produced_evidence[&"produced:first:output".into()].dispatch_execution_key;
+                let dispatch=receipt.produced_evidence[&"produced:second:output".into()].dispatch_execution_key.clone();
+                assert_ne!(first_dispatch,&dispatch);
+                assert_ne!(single_dispatch,dispatch);
+                let rows:Vec<(String,String)>=sqlx::query_as(
+                    "SELECT a.instance,r.dispatch_key FROM pipeline.publishing_owner_attempts_v1 a
+                     JOIN pipeline.publishing_owner_results_v1 r USING(run_id,dispatch_key)
+                     WHERE a.run_id=$1 ORDER BY a.instance")
+                    .bind(Uuid::parse_str(&dag_id).unwrap()).fetch_all(&pg.pool).await.unwrap();
+                assert_eq!(rows,vec![("first".into(),first_dispatch.clone()),("second".into(),dispatch.clone())]);
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&dag_id,json!({})).await;
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                let original_reference=observed["result"]["dispatch_references"]["second"].clone();
+                assert_eq!(original_reference,json!({"run_id":dag_id,"dispatch_key":dispatch}));
+                assert_eq!(observed["result"]["dispatch_references"]["first"],
+                    json!({"run_id":dag_id,"dispatch_key":first_dispatch}));
+                assert_eq!(observed["result"]["owner_receipt_independently_verified"],false);
+                assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
+                eprintln!("CI_NATIVE_MEDIA_MULTI_DISPATCH=PASS two_nodes exact_receipts immutable_bytes");
+
+                let denied_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied_id,
+                    json!({"operation":{"id":"media.asset.materialize","revision":2},"input":{
+                        "site":{"tenant_id":tenant,"site_key":"furniture-shop"},
+                        "source":{"content_hash":png_hash,"byte_length":png.len(),"content":{"kind":"inline","bytes":png}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&denied_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let denied_count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
+                    .bind(Uuid::parse_str(&denied_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(denied_count,0);
+                assert!(!files.media_root.join("media-assets-v1").join(owner_content_hash(tenant.as_bytes()))
+                    .join(owner_content_hash(b"site|furniture-shop")).exists());
+                eprintln!("CI_TEMPORAL_MEDIA_INSPECT=PASS");
+                eprintln!("CI_TEMPORAL_MEDIA_MATERIALIZE=PASS");
+                eprintln!("CI_TEMPORAL_MEDIA_UNGRANTED_WRITE_DENIED=PASS");
+
+                let rendition_id=Uuid::new_v4().to_string();
+                let rendition_request=editorial_core::media_asset::ImageRenditionRequestV1 {
+                    site:serde_json::from_value(media_site.clone()).unwrap(),
+                    original:manifest.clone(),max_width:1,max_height:1,
+                    format:editorial_core::media_asset::ImageRenditionFormatV1::WebpLossless,
+                };
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&rendition_id,
+                    json!({"operation":{"id":"media.asset.rendition","revision":1},"input":rendition_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&rendition_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let rendition:editorial_core::media_asset::ImageRenditionV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(rendition.request,rendition_request);
+                assert_eq!(rendition.rendition.inspection.format,MediaFormatV1::Webp);
+                assert_eq!(rendition.rendition.inspection.dimensions,Some(MediaDimensionsV1{width:1,height:1}));
+                let variant_bytes=fs::read(files.media_root.join(&rendition.rendition.storage_key)).unwrap();
+                assert_eq!(owner_content_hash(&variant_bytes),rendition.rendition.inspection.content_hash);
+                assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
+                let rendition_dispatch=receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&rendition_id,json!({})).await;
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                let variant_reference=observed["result"]["dispatch_references"]["one_step"].clone();
+                assert_eq!(variant_reference,json!({"run_id":rendition_id,"dispatch_key":rendition_dispatch}));
+                eprintln!("CI_NATIVE_IMAGE_RENDITION=PASS original immutable output exact_history");
+
+                // Independently materialized bytes are not proof of derivation.
+                let invalid_variant_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&invalid_variant_id,
+                    json!({"operation":media_write,"input":{"site":media_site,"asset_key":"city-photo",
+                        "expected_revision":0,"title":"City photo","source":"CI authored PNG","reason":"Invalid variant",
+                        "rights":{"kind":"owned","evidence":"CI generated fixture"},
+                        "original":{"run_id":dag_id,"dispatch_key":dispatch},
+                        "variants":{"web":{"run_id":physical_id,"dispatch_key":single_dispatch}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&invalid_variant_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.media_library_revisions_v1 WHERE run_id=$1")
+                    .bind(Uuid::parse_str(&invalid_variant_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(count,0);
+                let library_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&library_id,
+                    json!({"operation":media_write,"input":{"site":media_site,"asset_key":"city-photo",
+                        "expected_revision":0,"title":"City photo","source":"CI authored PNG","reason":"Register actual bytes",
+                        "rights":{"kind":"owned","evidence":"CI generated fixture"},
+                        "original":original_reference,
+                        "variants":{"web":variant_reference}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&library_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let library:MediaLibraryReceiptV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(library.asset.revision,1);
+                assert_eq!(library.asset.original.manifest,manifest);
+                assert_eq!(library.asset.variants["web"].manifest,rendition.rendition);
+                let read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
+                    json!({"operation":media_read,"input":{"site":media_site,"asset_key":"city-photo","revision":1}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&read_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let saved:MediaLibraryStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(saved.selected.as_ref(),Some(&library));
+                eprintln!("CI_NATIVE_MEDIA_LIBRARY_PHYSICAL=PASS exact_receipt independent_read no_grant");
+
                 // Independent generic content writes and reads through the
                 // same signed transport, installed workspace and PG owner.
                 let page=json!({"tenant_id":tenant,"site_key":"ci-native-travel","page_key":"ci-travel-cities"});
@@ -3448,7 +3955,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(persisted,(1,0));
                 cms_commit["expected_revision_id"]=first_content["revision_id"].clone();
                 cms_commit["content"]["title"]=json!("Cities — travel guide");
-                cms_commit["reason"]=json!("Improve title");
+                cms_commit["reason"]=json!("Improve title and add media");
+                cms_commit["content"]["blocks"].as_array_mut().unwrap().push(json!({
+                    "key":"city-photo","body":{"kind":"media","media":{"storage_key":rendition.rendition.storage_key,
+                        "content_hash":rendition.rendition.inspection.content_hash,"alt":"City photo","decorative":false,"caption":null}},"evidence":[]}));
+
                 let second_content_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&second_content_id,
                     json!({"operation":commit_operation,"input":cms_commit})).await;
@@ -3462,6 +3973,22 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(second_content["number"],2);
                 assert_eq!(second_content["base_revision_id"],first_content["revision_id"]);
+                let usage_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&usage_id,
+                    json!({"operation":{"id":"media.library.usage","revision":1},
+                        "input":{"site":media_site,"asset_key":"city-photo","asset_revision":1,"after":null,"limit":10}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&usage_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let usage:MediaUsagePageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(usage.entries.len(),1);
+                assert_eq!(usage.entries[0].cms_revision_id.as_deref(),second_content["revision_id"].as_str());
+                assert!(usage.entries[0].current_authored);
+                assert!(!usage.entries[0].cms_publication_pointer);
+                assert_eq!(usage.entries[0].bindings.len(),1);
+                eprintln!("CI_NATIVE_MEDIA_CMS_BINDING=PASS exact_asset_revision usage no_publication");
                 let stale_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
                     json!({"operation":commit_operation,"input":cms_commit})).await;

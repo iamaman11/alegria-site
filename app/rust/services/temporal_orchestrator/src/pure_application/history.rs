@@ -55,6 +55,33 @@ pub(super) enum PureRunStatus {
     TemporalTimedOut,
 }
 
+/// Copy-ready locator of one observed completed node. A consumer still
+/// checks its own canonical receipt store, scope and operation identity.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ObservedDispatchReference {
+    run_id: String,
+    dispatch_key: String,
+}
+
+fn dispatch_references(
+    request_id: &str,
+    receipt: Option<&OperationDagReceiptV1>,
+) -> BTreeMap<OperationInstanceId, ObservedDispatchReference> {
+    receipt
+        .into_iter()
+        .flat_map(|receipt| &receipt.owner_results)
+        .map(|(instance, result)| {
+            (
+                instance.clone(),
+                ObservedDispatchReference {
+                    run_id: request_id.to_owned(),
+                    dispatch_key: result.dispatch_execution_key.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 pub(crate) struct PureRunObservation {
     status: PureRunStatus,
@@ -69,6 +96,7 @@ pub(crate) struct PureRunObservation {
     history_receipt_plan_consistency_verified: bool,
     owner_receipt_independently_verified: bool,
     receipt: Option<OperationDagReceiptV1>,
+    dispatch_references: BTreeMap<OperationInstanceId, ObservedDispatchReference>,
     owner_validation_report: Option<OwnerValidationReportV1>,
     failure_observations: Vec<ObservedChildFailure>,
     run_kind: &'static str,
@@ -695,6 +723,7 @@ pub(crate) async fn observe(
         execution_children_started: children.execution_started,
         history_receipt_plan_consistency_verified: receipt.is_some(),
         owner_receipt_independently_verified: false,
+        dispatch_references: dispatch_references(request_id, receipt.as_ref()),
         receipt,
         owner_validation_report,
         failure_observations,
@@ -1043,8 +1072,19 @@ mod tests {
                 },
             )]),
         };
-        let mut second = first.clone();
         let step = OperationInstanceId("step".into());
+        assert_eq!(
+            dispatch_references("first", Some(&first)),
+            BTreeMap::from([(
+                step.clone(),
+                ObservedDispatchReference {
+                    run_id: "first".into(),
+                    dispatch_key: "first-key".into(),
+                },
+            )])
+        );
+        assert!(dispatch_references("first", None).is_empty());
+        let mut second = first.clone();
         let port = PortId("output".into());
         second.plan_hash = PlanHash("second-plan".into());
         let result = second.owner_results.get_mut(&step).unwrap();

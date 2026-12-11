@@ -11,6 +11,7 @@ operation_protocol = { path = "../operation_protocol" }
 primitives = { path = "../primitives" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 schemars = { version = "1.2.3" }
 url = { workspace = true }
 web_fetch_contracts = { path = "../web_fetch_contracts" }

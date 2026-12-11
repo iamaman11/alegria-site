@@ -76,14 +76,44 @@ impl MediaSourceV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MediaInspectRequestV1 {
+pub struct MediaSiteV1 {
+    pub tenant_id: String,
+    pub site_key: String,
+}
+
+impl MediaSiteV1 {
+    pub fn valid_for(&self, tenant: &str) -> bool {
+        self.tenant_id == tenant
+            && (1..=128).contains(&tenant.len())
+            && tenant.trim() == tenant
+            && !tenant.chars().any(char::is_control)
+            && (1..=64).contains(&self.site_key.len())
+            && self.site_key.as_bytes()[0].is_ascii_alphanumeric()
+            && self.site_key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
+    }
+
+    pub fn context(&self) -> String {
+        format!("site|{}", self.site_key)
+    }
+}
+
+/// Both physical operations use the same explicit site-scoped source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteMediaSourceV2 {
+    pub site: MediaSiteV1,
     pub source: MediaSourceV1,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MediaMaterializeRequestV1 {
-    pub source: MediaSourceV1,
+impl SiteMediaSourceV2 {
+    pub fn validate(&self) -> Result<(), Failure> {
+        if !self.site.valid_for(&self.site.tenant_id) {
+            return Err(Failure::InvalidInput);
+        }
+        self.source.validate()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -153,6 +183,151 @@ pub struct MediaManifestV1 {
     /// Owner-generated private storage locator, not a public URL.
     pub storage_key: String,
     pub inspection: MediaInspectionV1,
+}
+
+impl MediaInspectionV1 {
+    /// This validates the owner's reported identity, not the physical file.
+    pub fn validate_identity(&self) -> Result<(), Failure> {
+        MediaSourceV1 {
+            content_hash: self.content_hash.clone(),
+            byte_length: self.byte_length,
+            content: MediaContentV1::Staged,
+        }
+        .validate()?;
+        match (self.level, self.format, &self.dimensions) {
+            (MediaInspectionLevelV1::RasterHeader, format, Some(size))
+                if matches!(
+                    format,
+                    MediaFormatV1::Png
+                        | MediaFormatV1::Jpeg
+                        | MediaFormatV1::Gif
+                        | MediaFormatV1::Webp
+                ) && size.width > 0
+                    && size.height > 0 =>
+            {
+                Ok(())
+            }
+            (MediaInspectionLevelV1::SignatureOnly, format, None)
+                if format != MediaFormatV1::Unknown =>
+            {
+                Ok(())
+            }
+            (MediaInspectionLevelV1::Unrecognized, MediaFormatV1::Unknown, None) => Ok(()),
+            _ => Err(Failure::IdentityMismatch),
+        }
+    }
+
+    pub fn storage_key(&self, tenant: &str, context: &str) -> String {
+        format!(
+            "media-assets-v1/{}/{}/{}.{}",
+            owner_content_hash(tenant.as_bytes()),
+            owner_content_hash(context.as_bytes()),
+            self.content_hash,
+            self.format.extension()
+        )
+    }
+}
+
+impl MediaManifestV1 {
+    /// Same identity rule for all consumers; never accept a caller path.
+    /// This is not a substitute for the physical store's byte readback.
+    pub fn validate_identity(&self, tenant: &str, context: &str) -> Result<(), Failure> {
+        self.inspection.validate_identity()?;
+        if self.storage_key != self.inspection.storage_key(tenant, context) {
+            return Err(Failure::InvalidPath);
+        }
+        Ok(())
+    }
+}
+
+/// Explicit, independently reproducible image encoding settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ImageRenditionFormatV1 {
+    WebpLossless,
+    Jpeg { quality: u8 },
+}
+
+impl ImageRenditionFormatV1 {
+    pub fn format(self) -> MediaFormatV1 {
+        match self {
+            Self::WebpLossless => MediaFormatV1::Webp,
+            Self::Jpeg { .. } => MediaFormatV1::Jpeg,
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        match self {
+            Self::WebpLossless => true,
+            Self::Jpeg { quality } => (1..=100).contains(&quality),
+        }
+    }
+}
+
+/// The source is an independently materialized, site-scoped object.
+/// Width and height are bounding dimensions, not stretching instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRenditionRequestV1 {
+    pub site: MediaSiteV1,
+    pub original: MediaManifestV1,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub format: ImageRenditionFormatV1,
+}
+
+impl ImageRenditionRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.site.valid_for(tenant)
+            || !(1..=4096).contains(&self.max_width)
+            || !(1..=4096).contains(&self.max_height)
+            || !self.format.valid()
+        {
+            return Err(Failure::InvalidInput);
+        }
+        self.original
+            .validate_identity(tenant, &self.site.context())
+    }
+}
+
+/// Both exact byte identities are retained; a rendition is not a claim that
+/// the byte count has decreased or the catalogue rights have been approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRenditionV1 {
+    pub request: ImageRenditionRequestV1,
+    pub oriented_original: MediaDimensionsV1,
+    pub rendition: MediaManifestV1,
+}
+
+impl ImageRenditionV1 {
+    pub fn validate_identity(&self, tenant: &str) -> Result<(), Failure> {
+        self.request.validate(tenant)?;
+        let original = self
+            .request
+            .original
+            .inspection
+            .dimensions
+            .as_ref()
+            .ok_or(Failure::IdentityMismatch)?;
+        let size = self
+            .rendition
+            .inspection
+            .dimensions
+            .as_ref()
+            .ok_or(Failure::IdentityMismatch)?;
+        let oriented = &self.oriented_original;
+        if !((oriented.width == original.width && oriented.height == original.height)
+            || (oriented.width == original.height && oriented.height == original.width))
+            || self.rendition.inspection.format != self.request.format.format()
+            || size.width > self.request.max_width.min(oriented.width)
+            || size.height > self.request.max_height.min(oriented.height)
+        {
+            return Err(Failure::IdentityMismatch);
+        }
+        self.rendition
+            .validate_identity(tenant, &self.request.site.context())
+    }
 }
 
 #[cfg(test)]

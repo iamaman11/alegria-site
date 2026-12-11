@@ -48,7 +48,7 @@ OPERATION_ID_CONST = re.compile(
 UNBOUND_DTO = re.compile(r"\b(?:serde_json\s*::\s*)?Value\b|\bdyn\b")
 
 
-def describe_typed_rust_operation(source: str, operation_id: str) -> dict[str, str]:
+def describe_typed_rust_operation(source: str, operation_id: str, revision: int = 1) -> dict[str, str]:
     """Describe the exact concrete DTO declarations of one source operation.
 
     This is an early, limited source check, not a Rust parser or evidence of
@@ -83,6 +83,17 @@ def describe_typed_rust_operation(source: str, operation_id: str) -> dict[str, s
     if len(matching) != 1:
         raise ValueError(f"expected exactly one matching Operation impl, found {len(matching)}")
     body = matching[0]
+    # Explicit non-V1 revisions must be tied to the literal operation ID
+    # in the actual OperationRef, not inferred from a type or file name.
+    explicit = re.findall(
+        rf'\bOperationRef\s*\{{\s*id\s*:\s*"{re.escape(operation_id)}"'
+        r'\.into\(\)\s*,\s*revision\s*:\s*([1-9][0-9]*)\s*,?\s*\}',
+        body,
+    )
+    if explicit and explicit != [str(revision)]:
+        raise ValueError(f"explicit OperationRef revision differs from {revision}")
+    if revision != 1 and not explicit:
+        raise ValueError("non-V1 operation needs an exact literal versioned OperationRef")
     dtos: dict[str, str] = {}
     for association in ("Input", "Output", "Failure"):
         found = re.findall(rf"(?m)^\s*type\s+{association}\s*=\s*([^;]+);", body)
@@ -227,16 +238,14 @@ def validate(
             continue
         name, revision = operation_id.rsplit("@", 1)
         try:
-            if revision != "1":
-                raise ValueError(f"unsupported source revision {revision}")
             if full not in source_cache:
                 code = full.read_text(encoding="utf-8")
                 source_cache[full] = (code, hashlib.sha256(code.encode("utf-8")).hexdigest())
             code, digest = source_cache[full]
-            dtos = describe_typed_rust_operation(code, name)
+            dtos = describe_typed_rust_operation(code, name, int(revision))
         except (OSError, ValueError) as error:
             errors.append(
-                f"{operation_id}: no literal v1 contract ID with concrete "
+                f"{operation_id}: no literal v{revision} contract ID with concrete "
                 f"Operation<Input, Output, Failure> at {source}: {error}"
             )
             continue

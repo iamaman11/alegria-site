@@ -10,3 +10,6 @@ media_asset_contracts = { path = "../media_asset_contracts" }
 operation_protocol = { path = "../operation_protocol" }
 blake3 = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }

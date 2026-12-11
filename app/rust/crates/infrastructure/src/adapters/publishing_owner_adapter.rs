@@ -31,10 +31,12 @@ impl From<F> for PublishingOwnerError {
 }
 
 fn sql_error(error: sqlx::Error) -> PublishingOwnerError {
-    if matches!(
-        error.as_database_error().and_then(|e| e.code()).as_deref(),
-        Some("P0002" | "40001" | "40P01" | "55P03")
-    ) {
+    let code = error.as_database_error().and_then(|error| error.code());
+    tracing::warn!(
+        sqlstate = code.as_deref().unwrap_or("unavailable"),
+        "publication owner SQL rejected"
+    );
+    if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01" | "55P03")) {
         PublishingOwnerError::AuthorityPending
     } else {
         F::AuthorityMissing.into()
@@ -135,6 +137,16 @@ impl PublishingOwnerAdapter {
     ) -> Result<PublishingOwnerDecision, PublishingOwnerError> {
         let sources = publishing_start_source_bytes(invocation)?;
         let checked = &invocation.checked_dispatch;
+        // Exact node identity is required for installed-policy media. Other
+        // publication effects still have their existing single-node admission.
+        let authority_sources = if matches!(
+            checked.operation.id.as_str(),
+            "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
+        ) {
+            serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
+        } else {
+            serde_json::to_value(&sources).map_err(|_| F::ContentMismatch)?
+        };
         let mut tx = self.authority_pool.begin().await.map_err(sql_error)?;
         let (Json(authority), permit, stored, digest): (
             Json<PublishingStartAuthorityV1>,
@@ -150,11 +162,14 @@ impl PublishingOwnerAdapter {
         .bind(&checked.execution_key)
         .bind(parent_start_bytes)
         .bind(checked.operation.id.as_str())
-        .bind(Json(&sources))
+        .bind(Json(&authority_sources))
         .fetch_one(&mut *tx)
         .await
         .map_err(sql_error)?;
-        authority.verify(invocation)?;
+        authority.verify(invocation).map_err(|failure| {
+            tracing::warn!(?failure, "publication owner exact authority mismatch");
+            failure
+        })?;
         let readback_context = authority.context_key.clone();
         let decision = match (permit, stored, digest) {
             (Some(permit), None, None) if !permit.is_nil() => {
@@ -181,7 +196,7 @@ impl PublishingOwnerAdapter {
         if checked.operation.id.as_str() == "media.asset.materialize" {
             if let PublishingOwnerDecision::Confirmed(result) = &decision {
                 use seo_steps::publishing_operations::media_asset::{
-                    MediaManifestV1, MediaMaterializeRequestV1,
+                    MediaManifestV1, SiteMediaSourceV2,
                 };
                 let output = result
                     .outputs
@@ -189,13 +204,15 @@ impl PublishingOwnerAdapter {
                     .ok_or(F::ContentMismatch)?;
                 let manifest: MediaManifestV1 =
                     serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
-                let request: MediaMaterializeRequestV1 = serde_json::from_slice(
+                let request: SiteMediaSourceV2 = serde_json::from_slice(
                     sources
                         .get(&PortId::from("input"))
                         .ok_or(F::ContentMismatch)?,
                 )
                 .map_err(|_| F::ContentMismatch)?;
-                if manifest.inspection.content_hash != request.source.content_hash
+                if request.site.context() != readback_context
+                    || !request.site.valid_for(&checked.scope.tenant_id)
+                    || manifest.inspection.content_hash != request.source.content_hash
                     || manifest.inspection.byte_length != request.source.byte_length
                 {
                     return Err(F::ContentMismatch.into());
@@ -209,6 +226,45 @@ impl PublishingOwnerAdapter {
                         &readback_context,
                         &manifest,
                     )
+                })
+                .await
+                .map_err(|_| F::StorageUnavailable)??;
+            }
+        } else if checked.operation.id.as_str() == "media.asset.rendition" {
+            if let PublishingOwnerDecision::Confirmed(result) = &decision {
+                use seo_steps::publishing_operations::media_asset::{
+                    ImageRenditionRequestV1, ImageRenditionV1,
+                };
+                let output = result
+                    .outputs
+                    .get(&PortId::from("output"))
+                    .ok_or(F::ContentMismatch)?;
+                let rendition: ImageRenditionV1 =
+                    serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
+                let request: ImageRenditionRequestV1 = serde_json::from_slice(
+                    sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                if rendition.request != request || request.site.context() != readback_context {
+                    return Err(F::ContentMismatch.into());
+                }
+                rendition
+                    .validate_identity(&checked.scope.tenant_id)
+                    .map_err(F::from)?;
+                let root = self.root.clone();
+                let tenant = checked.scope.tenant_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    for manifest in [&rendition.request.original, &rendition.rendition] {
+                        super::media_asset_adapter::verify_manifest(
+                            &root,
+                            &tenant,
+                            &readback_context,
+                            manifest,
+                        )?;
+                    }
+                    Ok::<(), F>(())
                 })
                 .await
                 .map_err(|_| F::StorageUnavailable)??;

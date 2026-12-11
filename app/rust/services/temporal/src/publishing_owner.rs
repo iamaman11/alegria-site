@@ -80,6 +80,8 @@ struct CatalogEntry {
     owner_schema: PinnedOwnerOperationSchemaV3,
     contract: OperationContract,
     parameter_schema: ParameterSchema,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_effect_admission: Option<trusted_owner_catalog::NativeEffectAdmissionV1>,
 }
 
 #[derive(Serialize)]
@@ -88,7 +90,7 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn export_catalog(build: &str) -> Result<String> {
+fn build_catalog(build: &str) -> Result<Catalog> {
     let schemas = publishing_effect_owner_schemas()?;
     let entries = publishing_effect_contracts()
         .into_iter()
@@ -96,6 +98,12 @@ fn export_catalog(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schemas[&contract.reference].clone(),
+                native_effect_admission: match contract.reference.id.as_str() {
+                    "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
+                        Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1)
+                    }
+                    _ => None,
+                },
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -104,10 +112,14 @@ fn export_catalog(build: &str) -> Result<String> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Catalog {
+    Ok(Catalog {
         schema_revision: 3,
         entries,
-    })?)
+    })
+}
+
+fn export_catalog(build: &str) -> Result<String> {
+    Ok(serde_json::to_string(&build_catalog(build)?)?)
 }
 
 fn terminal(failure: PublishingFailureV1) -> ActivityError {
@@ -419,9 +431,36 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            8
+            9
         );
+        let exported = build_catalog(&build).unwrap();
+        let expected_operations = contracts
+            .iter()
+            .map(|contract| contract.reference.clone())
+            .collect::<Vec<_>>();
+        let assembled = trusted_owner_catalog::assemble_v3_owner_catalog(
+            &[document.as_bytes().to_vec()],
+            &expected_operations,
+            &build,
+        )
+        .unwrap();
+        let audit = trusted_owner_catalog::audit_v3_owner_schemas(&assembled, &expected_operations)
+            .unwrap();
+        assert_eq!(audit.operations.len(), expected_operations.len());
         for contract in contracts {
+            use trusted_owner_catalog::NativeEffectAdmissionV1;
+            let expected = match contract.reference.id.as_str() {
+                "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
+                    Some(NativeEffectAdmissionV1::LocalPolicyV1)
+                }
+                _ => None,
+            };
+            let entry = exported
+                .entries
+                .iter()
+                .find(|entry| entry.contract.reference == contract.reference)
+                .unwrap();
+            assert_eq!(entry.native_effect_admission, expected);
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
                 route(&contract, &build).unwrap().task_queue,
