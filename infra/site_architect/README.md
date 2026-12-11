@@ -1268,9 +1268,9 @@ candidate contains source selection, snapshot BLAKE3, builder version/source
 SHA and file size/digest map, not file bodies. Readback rejects modified files,
 unexpected output, wrong page/revision markers and media content mismatches.
 Private robots and preview markers prevent this candidate from being treated
-as a public artifact. The process log is private. This runtime entry is not
-yet wired into a Temporal operation or installed image; the public delivery
-contract and fresh-chat preview remain open.
+as a public artifact. The process log is private. The native Temporal operation is wired and CI #1958 independently
+confirmed exact PostgreSQL input, real Astro output and binary readback.
+The public delivery contract and fresh-chat preview remain open.
 
 The new subject operation `publishing.preview.build@1` uses the existing
 `execute` / `get_run` commands, installed site policy effect
@@ -1281,5 +1281,9 @@ The installed owner requires absolute `ALEGRIA_ASTRO_NODE` and
 The private work directory is derived from the exact dispatch key under the
 existing release root, never from a caller path. Confirmed receipt replay
 independently rereads the private candidate. An uncertain attempt is not
-restarted. This route still requires installed builder provisioning and
-physical native MCP acceptance; there is no public delivery authority.
+restarted. The existing Temporal Worker image now installs the committed Astro
+package-lock with npm ci and supplies both absolute builder paths by
+image defaults. CI also checks the immutable source tree with an
+unprivileged Node process, no network and the existing read-only runtime
+security model. These source changes still require CI confirmation and
+physical installed MCP acceptance; there is no public delivery authority.

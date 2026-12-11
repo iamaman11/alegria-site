@@ -2901,6 +2901,17 @@ jobs:
         run: npm install --prefix infra/cloudflare/seo-static --no-audit --no-fund
       - name: Install pinned Astro builder dependencies
         run: npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+      - name: Observe Astro on immutable installed source without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --network none \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:uid=65532,gid=65532,mode=0700 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro,target=/app,readonly" \
+            --workdir /app --env HOME=/tmp --env ASTRO_TELEMETRY_DISABLED=1 \
+            node:26.13.1-bookworm-slim node test/build.mjs
+          echo CI_ASTRO_IMMUTABLE_RUNTIME=PASS
       - name: Type-check native Astro templates
         run: npm run check --prefix infra/cloudflare/seo-static/astro
       - name: Build private Astro candidates and check actual output
