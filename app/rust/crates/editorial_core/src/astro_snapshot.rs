@@ -66,6 +66,33 @@ pub struct AstroBuildRequestV1 {
 }
 
 impl AstroBuildRequestV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        let key = |value: &str| {
+            (1..=128).contains(&value.len())
+                && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        };
+        if !self.scope.valid_for(&self.scope.tenant_id)
+            || !(1..=i64::MAX as u64).contains(&self.design_revision)
+            || self.pages.is_empty()
+            || self.pages.len() > 512
+            || self
+                .pages
+                .iter()
+                .any(|page| !key(&page.page_key) || !key(&page.revision_id))
+            || self
+                .pages
+                .iter()
+                .map(|page| &page.page_key)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != self.pages.len()
+        {
+            return Err(F::InvalidInput);
+        }
+        Ok(())
+    }
+
     pub fn matches(&self, snapshot: &AstroSiteSnapshotV1, tenant: &str) -> bool {
         if !self.scope.valid_for(tenant)
             || snapshot.design.scope != self.scope
@@ -106,6 +133,24 @@ pub struct PrivateAstroCandidateV1 {
     pub builder_version: String,
     pub builder_source_sha: String,
     pub files: BTreeMap<String, AstroFileObservationV1>,
+}
+
+pub struct BuildPrivateAstroPreview;
+
+impl operation_protocol::Operation for BuildPrivateAstroPreview {
+    type Input = AstroBuildRequestV1;
+    type Output = PrivateAstroCandidateV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> operation_protocol::OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "publishing.preview.build",
+            "publication_runtime",
+            &[("input", "publishing.preview.build_request")],
+            ("output", "publishing.preview.private_candidate"),
+            Some("publication.preview.build"),
+        )
+    }
 }
 
 type Failure = AstroSnapshotFailureV1;

@@ -340,7 +340,8 @@
       "decision": "SPLIT",
       "operations": [
         "publishing.render_candidate@1",
-        "publishing.artifact.materialize@1"
+        "publishing.artifact.materialize@1",
+        "publishing.preview.build@1"
       ]
     },
     {
@@ -1180,7 +1181,8 @@
     "site.project.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.project.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
-    "site.topic.list@1": "app/rust/crates/planning_contracts/src/site_project.rs"
+    "site.topic.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
+    "publishing.preview.build@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

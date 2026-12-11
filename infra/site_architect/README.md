@@ -1271,3 +1271,15 @@ Private robots and preview markers prevent this candidate from being treated
 as a public artifact. The process log is private. This runtime entry is not
 yet wired into a Temporal operation or installed image; the public delivery
 contract and fresh-chat preview remain open.
+
+The new subject operation `publishing.preview.build@1` uses the existing
+`execute` / `get_run` commands, installed site policy effect
+`publication.preview.build` and exact publication dispatch receipt.
+It accepts only site scope, design revision and page/revision selection.
+The installed owner requires absolute `ALEGRIA_ASTRO_NODE` and
+`ALEGRIA_ASTRO_ENTRYPOINT` paths and its existing `WORKER_BUILD_ID`.
+The private work directory is derived from the exact dispatch key under the
+existing release root, never from a caller path. Confirmed receipt replay
+independently rereads the private candidate. An uncertain attempt is not
+restarted. This route still requires installed builder provisioning and
+physical native MCP acceptance; there is no public delivery authority.

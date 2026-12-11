@@ -124,6 +124,7 @@ pub async fn execute_native_publication_runtime(
             .map_err(|_| F::StorageUnavailable)??;
             Ok(O::ImageRendition(Box::new(result)))
         }
+        P::AstroPreview(_) => Err(F::AuthorityMissing),
         P::Render(approved) => {
             let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
             let candidate = static_site_builder_adapter::render_native_publishing_candidate_in_tx(

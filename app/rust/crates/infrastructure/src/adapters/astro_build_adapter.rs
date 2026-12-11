@@ -15,6 +15,20 @@ const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOTAL_ASSET_BYTES: usize = 256 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
+/// The existing exact dispatch fence determines the private work locator.
+/// Never accept a caller filesystem path or share directories between nodes.
+pub fn private_work(root: &Path, dispatch: &str) -> Result<PathBuf, F> {
+    if !root.is_absolute()
+        || dispatch.len() != 64
+        || !dispatch
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(F::InvalidPath);
+    }
+    Ok(root.join(format!("astro-private-{dispatch}")))
+}
+
 /// All paths are owner-created, not request parameters. The work directory
 /// is an isolated private staging area, not the public release root.
 #[derive(Debug)]
@@ -110,11 +124,7 @@ mod execution {
     };
     use sqlx::{types::Json, PgPool};
     use std::{
-        collections::BTreeMap,
-        fs,
-        io::Read,
-        os::unix::fs::MetadataExt,
-        process::Stdio,
+        collections::BTreeMap, fs, io::Read, os::unix::fs::MetadataExt, process::Stdio,
         time::Duration,
     };
 
@@ -263,8 +273,7 @@ mod execution {
             expected.insert(name.into());
         }
         if files.keys().any(|name| {
-            !(expected.contains(name)
-                || (name.starts_with("_astro/") && name.ends_with(".css")))
+            !(expected.contains(name) || (name.starts_with("_astro/") && name.ends_with(".css")))
         }) {
             return Err(F::ReadbackMismatch);
         }

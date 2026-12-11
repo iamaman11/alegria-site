@@ -46,7 +46,10 @@ pub fn check_private_astro_page(
     let document = Html::parse_document(html);
     let select = |value: &str| Selector::parse(value).expect("static Astro selector");
     let body_selector = select("body");
-    let body = document.select(&body_selector).next().ok_or(F::ContentMismatch)?;
+    let body = document
+        .select(&body_selector)
+        .next()
+        .ok_or(F::ContentMismatch)?;
     let design_revision = snapshot.design.summary.revision.to_string();
     if body.value().attr("data-site") != Some(snapshot.design.scope.site_key.as_str())
         || body.value().attr("data-revision") != Some(page.revision.revision_id.as_str())

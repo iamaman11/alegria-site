@@ -1302,6 +1302,9 @@ pub fn publishing_effect_owner_schemas(
             RenderImageRendition,
             ImageRenditionRequestV1,
         >("input")?]))?,
+        schema::<crate::astro_snapshot::BuildPrivateAstroPreview>(BTreeMap::from([
+            port::<crate::astro_snapshot::BuildPrivateAstroPreview, crate::astro_snapshot::AstroBuildRequestV1>("input")?,
+        ]))?,
         schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
             ObserveBrowserQuality,
             BrowserObserveRequestV1,
@@ -1326,6 +1329,7 @@ pub enum PreparedPublishingEffectV1 {
     InspectMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     ImageRendition(Box<crate::media_asset::ImageRenditionRequestV1>),
+    AstroPreview(Box<crate::astro_snapshot::AstroBuildRequestV1>),
     ObserveBrowser(Box<crate::browser_quality::BrowserObserveRequestV1>),
 }
 
@@ -1377,6 +1381,13 @@ pub fn prepare_publishing_effect(
         input.validate(&input.site.tenant_id)?;
         return Ok(Prepared::ImageRendition(Box::new(input)));
     }
+    if operation == &crate::astro_snapshot::BuildPrivateAstroPreview::contract().reference
+        && inputs.len() == 1
+    {
+        let input: crate::astro_snapshot::AstroBuildRequestV1 = decode(inputs, "input")?;
+        input.validate()?;
+        return Ok(Prepared::AstroPreview(Box::new(input)));
+    }
     if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
         let input = decode(inputs, "approved")?;
         validate_publishing_approval(&input)?;
@@ -1424,7 +1435,7 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 10] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 11] {
     use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
     use crate::publishing_contracts::*;
@@ -1438,6 +1449,7 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         InspectMediaAsset::contract(),
         MaterializeMediaAsset::contract(),
         RenderImageRendition::contract(),
+        crate::astro_snapshot::BuildPrivateAstroPreview::contract(),
         ObserveBrowserQuality::contract(),
     ]
 }
@@ -1563,7 +1575,15 @@ impl PublishingStartAuthorityV1 {
             PreparedPublishingEffectV1::ImageRendition(input) => Some(&input.site),
             _ => None,
         };
-        if self.site_media != media_site.is_some()
+        let astro_scope = match &prepared {
+            PreparedPublishingEffectV1::AstroPreview(input) => Some(&input.scope),
+            _ => None,
+        };
+        if self.site_media != (media_site.is_some() || astro_scope.is_some())
+            || astro_scope.is_some_and(|scope| {
+                !scope.valid_for(&checked.scope.tenant_id)
+                    || format!("site|{}", scope.site_key) != self.context_key
+            })
             || media_site.is_some_and(|site| {
                 !site.valid_for(&checked.scope.tenant_id) || site.context() != self.context_key
             })
@@ -1628,6 +1648,7 @@ pub enum PublishingEffectOutputV1 {
     MediaInspection(Box<crate::media_asset::MediaInspectionV1>),
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
     ImageRendition(Box<crate::media_asset::ImageRenditionV1>),
+    AstroPreview(Box<crate::astro_snapshot::PrivateAstroCandidateV1>),
     BrowserObservation(Box<crate::browser_quality::BrowserObservationV1>),
 }
 
@@ -1658,6 +1679,11 @@ impl PublishingEffectOutputV1 {
             ),
             Self::ImageRendition(value) => (
                 RenderImageRendition::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::AstroPreview(value) => (
+                crate::astro_snapshot::BuildPrivateAstroPreview::contract(),
                 "output",
                 serde_json::to_vec(value),
             ),

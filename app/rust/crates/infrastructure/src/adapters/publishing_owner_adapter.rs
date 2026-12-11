@@ -141,7 +141,10 @@ impl PublishingOwnerAdapter {
         // publication effects still have their existing single-node admission.
         let authority_sources = if matches!(
             checked.operation.id.as_str(),
-            "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
+            "media.asset.inspect"
+                | "media.asset.materialize"
+                | "media.asset.rendition"
+                | "publishing.preview.build"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -270,6 +273,34 @@ impl PublishingOwnerAdapter {
                 .map_err(|_| F::StorageUnavailable)??;
             }
         }
+        #[cfg(target_os = "linux")]
+        if checked.operation.id.as_str() == "publishing.preview.build" {
+            if let PublishingOwnerDecision::Confirmed(result) = &decision {
+                use seo_steps::publishing_operations::astro_snapshot::{
+                    AstroBuildRequestV1, PrivateAstroCandidateV1,
+                };
+                let output = result
+                    .outputs
+                    .get(&PortId::from("output"))
+                    .ok_or(F::ContentMismatch)?;
+                let candidate: PrivateAstroCandidateV1 =
+                    serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
+                let request: AstroBuildRequestV1 = serde_json::from_slice(
+                    sources.get(&PortId::from("input")).ok_or(F::ContentMismatch)?,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                if candidate.selection != request {
+                    return Err(F::ContentMismatch.into());
+                }
+                let work = super::astro_build_adapter::private_work(&self.root, &checked.execution_key)?;
+                let tenant = checked.scope.tenant_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::astro_build_adapter::verify_private_candidate(&work, &tenant, &candidate)
+                })
+                .await
+                .map_err(|_| F::StorageUnavailable)??;
+            }
+        }
         Ok(decision)
     }
 
@@ -278,10 +309,36 @@ impl PublishingOwnerAdapter {
         run: Uuid,
         authority: &PublishingStartAuthorityV1,
         operation: &OperationRef,
+        dispatch: &str,
         prepared: PreparedPublishingEffectV1,
     ) -> Result<PublishingEffectOutputV1, PublishingOwnerError> {
         if authority.run_id != run.to_string() || authority.operation_id != operation.id.as_str() {
             return Err(F::AuthorityMissing.into());
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::AstroPreview(request) = &prepared {
+            use super::astro_build_adapter::{build_private_candidate, private_work, InstalledAstroBuilder};
+            let work = private_work(&self.root, dispatch)?;
+            let builder = InstalledAstroBuilder {
+                node: PathBuf::from(
+                    std::env::var_os("ALEGRIA_ASTRO_NODE").ok_or(F::StorageUnavailable)?,
+                ),
+                entrypoint: PathBuf::from(
+                    std::env::var_os("ALEGRIA_ASTRO_ENTRYPOINT").ok_or(F::StorageUnavailable)?,
+                ),
+                source_sha: std::env::var("WORKER_BUILD_ID").map_err(|_| F::StorageUnavailable)?,
+            };
+            let candidate = build_private_candidate(
+                &self.runtime_pool,
+                &authority.tenant_id,
+                &authority.context_key,
+                request,
+                &work,
+                &self.root,
+                &builder,
+            )
+            .await?;
+            return Ok(PublishingEffectOutputV1::AstroPreview(Box::new(candidate)));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;
