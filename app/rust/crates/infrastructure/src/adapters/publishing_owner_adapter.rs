@@ -397,10 +397,15 @@ impl PublishingOwnerAdapter {
                         .payload,
                 )
                 .map_err(|_| F::ContentMismatch)?;
+                let destination = self.astro_destination(
+                    &checked.scope.tenant_id,
+                    &readback_context,
+                    &request.scope,
+                )?;
                 if prepared.selection.scope != request.scope
                     || prepared.snapshot_hash != request.snapshot_hash
                     || prepared.preview_dispatch_key != request.dispatch_key
-                    || prepared.origin != self.origin
+                    || prepared.origin != destination.origin
                 {
                     return Err(F::IdentityMismatch.into());
                 }
