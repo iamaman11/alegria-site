@@ -139,7 +139,7 @@ BEGIN
         SELECT value INTO STRICT v_link FROM jsonb_array_elements(p_links->'pages')
             WHERE value->>'page_node_key'=v_page_key AND value->>'revision_id'=v_revision;
         IF v_link->>'canonical_url_path' IS DISTINCT FROM
-            CASE WHEN v_page->>'url_path'='/' THEN '/' ELSE rtrim(v_page->>'url_path','/') END
+            (CASE WHEN v_page->>'url_path'='/' THEN '/' ELSE rtrim(v_page->>'url_path','/') END)
            OR v_event->>'page_key' IS DISTINCT FROM v_page_key
            OR v_event->>'revision_id' IS DISTINCT FROM v_revision
            OR v_event->>'event_key' IS DISTINCT FROM v_event_key
