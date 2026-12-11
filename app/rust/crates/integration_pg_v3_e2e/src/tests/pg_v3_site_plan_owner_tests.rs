@@ -4249,11 +4249,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(admission.origin,prepared.origin);
                         assert_eq!(admission.request.delivery_manifest_hash,prepared.delivery_manifest_hash);
                         assert_eq!(admission.prepared_content_hash.len(),64);
-                        let canonical:serde_json::Value=sqlx::query_scalar(
-                            "SELECT result_payload FROM pipeline.publishing_release_admissions_v1
+                        let (canonical,observations):(serde_json::Value,serde_json::Value)=sqlx::query_as(
+                            "SELECT result_payload,expected_observations FROM pipeline.publishing_release_admissions_v1
                              WHERE admission_key=$1 AND page_node_key IS NULL AND revision_id IS NULL")
                             .bind(&admission.admission_key).fetch_one(&pg.pool).await.unwrap();
                         assert_eq!(canonical["delivery_manifest_hash"],prepared.delivery_manifest_hash);
+                        let exact_public:Vec<_>=prepared.files.iter()
+                            .filter(|(name,_)|name.as_str()!="_alegria-private-preview")
+                            .map(|(name,_)|{
+                                let bytes=fs::read(output.join(name)).unwrap();
+                                json!({"relative_path":name,"content_hash":owner_content_hash(&bytes),
+                                    "byte_len":bytes.len(),"http_status":200})
+                            }).collect();
+                        assert_eq!(observations,json!(exact_public),
+                            "admission must bind the actual Astro transport bytes, not private files");
                         let mut reservation=pg.pool.begin().await.unwrap();
                         let run=Uuid::new_v4();
                         let reserve_sql="SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";

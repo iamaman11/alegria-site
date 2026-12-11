@@ -714,8 +714,8 @@ fn expected_native_public_observations(
     Ok(expected_public_file_observations(&native_public_release_files(candidate)?))
 }
 
-fn expected_public_file_observations(
-    files: &[ReleaseArtifact],
+pub(crate) fn expected_public_file_observations(
+    files: &[PublicReleaseFile],
 ) -> Vec<seo_steps::publishing_operations::PublicFileObservationV1> {
     use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
     let mut observations = files.iter()

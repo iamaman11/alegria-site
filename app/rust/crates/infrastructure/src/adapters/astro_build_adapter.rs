@@ -607,7 +607,7 @@ mod execution {
         tenant: &str,
         receipt: &PreparedAstroReleaseV1,
     ) -> Result<String, F> {
-        verify_prepared_release(work, tenant, receipt)?;
+        let delivery_files = verified_delivery_files(work, tenant, receipt)?;
         let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
         if digest(&bytes) != receipt.snapshot_hash {
             return Err(F::ReadbackMismatch);
@@ -619,19 +619,9 @@ mod execution {
         if current != receipt.approval_hash {
             return Err(F::StaleRelease);
         }
-        let expected: Vec<_> = receipt
-            .files
-            .iter()
-            .filter(|(name, _)| name.as_str() != "_alegria-private-preview")
-            .map(
-                |(name, file)| seo_steps::publishing_operations::PublicFileObservationV1 {
-                    relative_path: name.clone(),
-                    content_hash: file.content_hash.clone(),
-                    byte_len: file.byte_length,
-                    http_status: 200,
-                },
-            )
-            .collect();
+        let expected = crate::adapters::sqlx_seo_cms_adapter::expected_public_file_observations(
+            &delivery_files,
+        );
         let context = format!("site|{}", receipt.selection.scope.site_key);
         sqlx::query_scalar(
             "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
