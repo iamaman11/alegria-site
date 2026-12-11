@@ -346,9 +346,10 @@
     },
     {
       "id": "PUB-02",
-      "decision": "KEEP",
+      "decision": "SPLIT",
       "operations": [
-        "publishing.preview.validate@1"
+        "publishing.preview.validate@1",
+        "publishing.preview.read@1"
       ]
     },
     {
@@ -1182,7 +1183,8 @@
     "site.project.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
-    "publishing.preview.build@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
+    "publishing.preview.build@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
+    "publishing.preview.read@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

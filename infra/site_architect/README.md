@@ -1287,3 +1287,14 @@ image defaults. CI also checks the immutable source tree with an
 unprivileged Node process, no network and the existing read-only runtime
 security model. These source changes still require CI confirmation and
 physical installed MCP acceptance; there is no public delivery authority.
+
+The independent operation `publishing.preview.read@1` uses the same
+MCP execute/get_run and publication owner. Supply site scope, the completed
+build request UUID and dispatch key, snapshot hash, page key and byte offset.
+It recovers the confirmed candidate from the existing ledger, rereads
+the exact scoped snapshot and actual HTML, checks file identity and returns
+bounded UTF-8 chunks with the canonical path, revision, full size/hash and
+next offset. It exposes no arbitrary filesystem path, new public URL,
+permission to publish, or browser screenshot. CI proves exact HTML readback
+and rejection of wrong candidate, foreign site, missing page and offset
+when the new native scenario passes.

@@ -21,6 +21,8 @@ BEGIN
             v_effect:='publication.media.rendition';v_schema:='media.asset.rendition_request';v_revision:=1;
         WHEN 'publishing.preview.build' THEN
             v_effect:='publication.preview.build';v_schema:='publishing.preview.build_request';v_revision:=1;
+        WHEN 'publishing.preview.read' THEN
+            v_effect:='publication.preview.read';v_schema:='publishing.preview.read_request';v_revision:=1;
         ELSE RAISE EXCEPTION 'Site media operation denied' USING ERRCODE='AV001';
     END CASE;
     v_instance:=p_sources->>'instance';
@@ -38,7 +40,7 @@ BEGIN
     SELECT decode(string_agg(lpad(to_hex(b::text::integer),2,'0'),'' ORDER BY ord),'hex')
         INTO v_bytes FROM jsonb_array_elements(v_payload) WITH ORDINALITY AS x(b,ord);
     v_input:=convert_from(v_bytes,'UTF8')::jsonb;
-    IF p_operation='publishing.preview.build' THEN
+    IF p_operation IN ('publishing.preview.build','publishing.preview.read') THEN
         v_site:='site|'||(v_input#>>'{scope,site_key}');
         IF v_input#>>'{scope,tenant_id}' IS DISTINCT FROM v_tenant
         THEN RAISE EXCEPTION 'Private Astro tenant denied' USING ERRCODE='AV001'; END IF;
@@ -81,7 +83,7 @@ BEGIN
     IF p_child_run IS NULL OR octet_length(p_child_run) NOT BETWEEN 1 AND 128
        OR p_dispatch IS NULL OR p_dispatch !~ '^[0-9a-f]{64}$'
     THEN RAISE EXCEPTION 'Publishing execution identity denied' USING ERRCODE='AV001'; END IF;
-    IF p_operation IN ('media.asset.inspect','media.asset.materialize','media.asset.rendition','publishing.preview.build') THEN
+    IF p_operation IN ('media.asset.inspect','media.asset.materialize','media.asset.rendition','publishing.preview.build','publishing.preview.read') THEN
         v_authority:=pipeline.require_site_media_start_v2(p_run,p_parent_run,p_parent,p_operation,p_sources);
         v_instance:=p_sources->>'instance';
     ELSE

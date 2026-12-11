@@ -145,6 +145,7 @@ impl PublishingOwnerAdapter {
                 | "media.asset.materialize"
                 | "media.asset.rendition"
                 | "publishing.preview.build"
+                | "publishing.preview.read"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -304,7 +305,99 @@ impl PublishingOwnerAdapter {
                 .map_err(|_| F::StorageUnavailable)??;
             }
         }
+        #[cfg(target_os = "linux")]
+        if checked.operation.id.as_str() == "publishing.preview.read" {
+            if let PublishingOwnerDecision::Confirmed(result) = &decision {
+                use seo_steps::publishing_operations::astro_snapshot::{
+                    PrivateAstroPageReadV1, PrivateAstroPageV1,
+                };
+                let request: PrivateAstroPageReadV1 = serde_json::from_slice(
+                    sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                let stored: PrivateAstroPageV1 = serde_json::from_slice(
+                    &result
+                        .outputs
+                        .get(&PortId::from("output"))
+                        .ok_or(F::ContentMismatch)?
+                        .payload,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                if self
+                    .read_astro_page(&checked.scope.tenant_id, &readback_context, &request)
+                    .await?
+                    != stored
+                {
+                    return Err(F::ReadbackMismatch.into());
+                }
+            }
+        }
         Ok(decision)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn read_astro_page(
+        &self,
+        tenant: &str,
+        context: &str,
+        request: &seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageReadV1,
+    ) -> Result<seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageV1, PublishingOwnerError>
+    {
+        use seo_steps::publishing_operations::astro_snapshot::PrivateAstroCandidateV1;
+        request.validate()?;
+        if !request.scope.valid_for(tenant) || context != format!("site|{}", request.scope.site_key)
+        {
+            return Err(F::AuthorityMissing.into());
+        }
+        let run = Uuid::parse_str(&request.build_run_id).map_err(|_| F::InvalidInput)?;
+        let bytes: Vec<u8> = sqlx::query_scalar(
+            "SELECT r.result_bytes FROM pipeline.publishing_owner_attempts_v1 a
+             JOIN pipeline.publishing_owner_results_v1 r
+               ON r.run_id=a.run_id AND r.dispatch_key=a.dispatch_key
+             WHERE a.run_id=$1 AND a.dispatch_key=$2
+               AND a.authority->>'tenant_id'=$3 AND a.authority->>'context_key'=$4
+               AND a.authority->>'operation_id'='publishing.preview.build'
+               AND a.authority->>'run_id'=$5 AND r.confirmed_by=a.started_by
+               AND r.result_sha256=encode(public.digest(r.result_bytes,'sha256'),'hex')",
+        )
+        .bind(run)
+        .bind(&request.dispatch_key)
+        .bind(tenant)
+        .bind(context)
+        .bind(&request.build_run_id)
+        .fetch_optional(&self.runtime_pool)
+        .await
+        .map_err(sql_error)?
+        .ok_or(F::AuthorityMissing)?;
+        let result: OwnerResultV1 =
+            serde_json::from_slice(&bytes).map_err(|_| F::ContentMismatch)?;
+        let output = result
+            .outputs
+            .get(&PortId::from("output"))
+            .ok_or(F::ContentMismatch)?;
+        if result.dispatch_execution_key != request.dispatch_key
+            || result.outputs.len() != 1
+            || result.receipt_bytes.is_empty()
+            || output.schema.id.as_str() != "publishing.preview.private_candidate"
+            || output.schema.revision != 1
+            || output.scope.tenant_id != tenant
+            || output.scope.run_id != request.build_run_id
+        {
+            return Err(F::IdentityMismatch.into());
+        }
+        let candidate: PrivateAstroCandidateV1 =
+            serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
+        let work = super::astro_build_adapter::private_work(&self.root, &request.dispatch_key)?;
+        let tenant = tenant.to_owned();
+        let request = request.clone();
+        let page = tokio::task::spawn_blocking(move || {
+            super::astro_build_adapter::read_private_page(&work, &tenant, &request, &candidate)
+        })
+        .await
+        .map_err(|_| F::StorageUnavailable)??;
+        Ok(page)
     }
 
     pub async fn execute(
@@ -344,6 +437,13 @@ impl PublishingOwnerAdapter {
             )
             .await?;
             return Ok(PublishingEffectOutputV1::AstroPreview(Box::new(candidate)));
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::AstroPageRead(request) = &prepared {
+            let page = self
+                .read_astro_page(&authority.tenant_id, &authority.context_key, request)
+                .await?;
+            return Ok(PublishingEffectOutputV1::AstroPage(Box::new(page)));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;

@@ -119,7 +119,10 @@ pub fn prepare_private_build(
 mod execution {
     use super::*;
     use seo_steps::publishing_operations::{
-        astro_snapshot::{AstroBuildRequestV1, AstroFileObservationV1, PrivateAstroCandidateV1},
+        astro_snapshot::{
+            AstroBuildRequestV1, AstroFileObservationV1, PrivateAstroCandidateV1,
+            PrivateAstroPageReadV1, PrivateAstroPageV1,
+        },
         check_private_astro_page,
     };
     use sqlx::{types::Json, PgPool};
@@ -414,6 +417,85 @@ mod execution {
         Ok(())
     }
 
+    /// Independently observe the requested page, not a caller-supplied path.
+    /// The receipt is recovered from the existing confirmed owner ledger.
+    pub fn read_private_page(
+        work: &Path,
+        tenant: &str,
+        request: &PrivateAstroPageReadV1,
+        candidate: &PrivateAstroCandidateV1,
+    ) -> Result<PrivateAstroPageV1, F> {
+        request.validate()?;
+        if !request.scope.valid_for(tenant)
+            || candidate.selection.scope != request.scope
+            || candidate.snapshot_hash != request.snapshot_hash
+        {
+            return Err(F::IdentityMismatch);
+        }
+        let metadata = fs::symlink_metadata(work).map_err(|_| F::ReadbackMismatch)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(F::ReadbackMismatch);
+        }
+        let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
+        if digest(&bytes) != candidate.snapshot_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let snapshot: AstroSiteSnapshotV1 =
+            serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
+        if candidate.builder_version != BUILDER_VERSION
+            || !valid_sha(&candidate.builder_source_sha)
+            || !candidate.selection.matches(&snapshot, tenant)
+            || snapshot.validate(tenant).is_err()
+        {
+            return Err(F::ReadbackMismatch);
+        }
+        let page = snapshot
+            .pages
+            .iter()
+            .find(|page| page.revision.page.page_key == request.page_key)
+            .ok_or(F::InvalidInput)?;
+        let name = page_file(&page.url_path);
+        let expected = candidate.files.get(&name).ok_or(F::ReadbackMismatch)?;
+        let output = work.join("output");
+        let path = output.join(name);
+        let mut ancestor = path.parent();
+        while let Some(dir) = ancestor {
+            let metadata = fs::symlink_metadata(dir).map_err(|_| F::ReadbackMismatch)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(F::ReadbackMismatch);
+            }
+            if dir == output {
+                break;
+            }
+            ancestor = dir.parent();
+        }
+        let bytes = regular_bytes(&path, MAX_ASSET_BYTES as u64)?;
+        if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let html = std::str::from_utf8(&bytes).map_err(|_| F::ContentMismatch)?;
+        check_private_astro_page(&snapshot, page, html)?;
+        let start = usize::try_from(request.byte_offset).map_err(|_| F::InvalidInput)?;
+        if start > html.len() || !html.is_char_boundary(start) {
+            return Err(F::InvalidInput);
+        }
+        // Keep the entire OwnerResult envelope below the existing SQL ledger
+        // limit even after JSON byte-array encoding and string escaping.
+        let mut end = start.saturating_add(24 * 1024).min(html.len());
+        while !html.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(PrivateAstroPageV1 {
+            request: request.clone(),
+            url_path: page.url_path.clone(),
+            revision_id: page.revision.revision_id.clone(),
+            content_hash: expected.content_hash.clone(),
+            byte_length: expected.byte_length,
+            html_chunk: html[start..end].to_owned(),
+            next_byte_offset: (end < html.len()).then_some(end as u64),
+        })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -437,4 +519,6 @@ mod execution {
 }
 
 #[cfg(target_os = "linux")]
-pub use execution::{build_private_candidate, verify_private_candidate, InstalledAstroBuilder};
+pub use execution::{
+    build_private_candidate, read_private_page, verify_private_candidate, InstalledAstroBuilder,
+};

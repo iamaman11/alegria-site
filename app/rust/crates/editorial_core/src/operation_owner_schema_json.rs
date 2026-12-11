@@ -1308,6 +1308,10 @@ pub fn publishing_effect_owner_schemas(
         >(
             "input"
         )?]))?,
+        schema::<crate::astro_snapshot::ReadPrivateAstroPage>(BTreeMap::from([port::<
+            crate::astro_snapshot::ReadPrivateAstroPage,
+            crate::astro_snapshot::PrivateAstroPageReadV1,
+        >("input")?]))?,
         schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
             ObserveBrowserQuality,
             BrowserObserveRequestV1,
@@ -1333,6 +1337,7 @@ pub enum PreparedPublishingEffectV1 {
     MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     ImageRendition(Box<crate::media_asset::ImageRenditionRequestV1>),
     AstroPreview(Box<crate::astro_snapshot::AstroBuildRequestV1>),
+    AstroPageRead(Box<crate::astro_snapshot::PrivateAstroPageReadV1>),
     ObserveBrowser(Box<crate::browser_quality::BrowserObserveRequestV1>),
 }
 
@@ -1391,6 +1396,13 @@ pub fn prepare_publishing_effect(
         input.validate()?;
         return Ok(Prepared::AstroPreview(Box::new(input)));
     }
+    if operation == &crate::astro_snapshot::ReadPrivateAstroPage::contract().reference
+        && inputs.len() == 1
+    {
+        let input: crate::astro_snapshot::PrivateAstroPageReadV1 = decode(inputs, "input")?;
+        input.validate()?;
+        return Ok(Prepared::AstroPageRead(Box::new(input)));
+    }
     if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
         let input = decode(inputs, "approved")?;
         validate_publishing_approval(&input)?;
@@ -1438,7 +1450,7 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 11] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 12] {
     use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
     use crate::publishing_contracts::*;
@@ -1453,6 +1465,7 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         MaterializeMediaAsset::contract(),
         RenderImageRendition::contract(),
         crate::astro_snapshot::BuildPrivateAstroPreview::contract(),
+        crate::astro_snapshot::ReadPrivateAstroPage::contract(),
         ObserveBrowserQuality::contract(),
     ]
 }
@@ -1580,6 +1593,7 @@ impl PublishingStartAuthorityV1 {
         };
         let astro_scope = match &prepared {
             PreparedPublishingEffectV1::AstroPreview(input) => Some(&input.scope),
+            PreparedPublishingEffectV1::AstroPageRead(input) => Some(&input.scope),
             _ => None,
         };
         if self.site_media != (media_site.is_some() || astro_scope.is_some())
@@ -1652,6 +1666,7 @@ pub enum PublishingEffectOutputV1 {
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
     ImageRendition(Box<crate::media_asset::ImageRenditionV1>),
     AstroPreview(Box<crate::astro_snapshot::PrivateAstroCandidateV1>),
+    AstroPage(Box<crate::astro_snapshot::PrivateAstroPageV1>),
     BrowserObservation(Box<crate::browser_quality::BrowserObservationV1>),
 }
 
@@ -1687,6 +1702,11 @@ impl PublishingEffectOutputV1 {
             ),
             Self::AstroPreview(value) => (
                 crate::astro_snapshot::BuildPrivateAstroPreview::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::AstroPage(value) => (
+                crate::astro_snapshot::ReadPrivateAstroPage::contract(),
                 "output",
                 serde_json::to_vec(value),
             ),
@@ -1782,7 +1802,7 @@ mod publishing_effect_tests {
             Err(PublishingFailureV1::IdentityMismatch)
         );
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 11);
+        assert_eq!(contracts.len(), 12);
         let preview = crate::astro_snapshot::BuildPrivateAstroPreview::contract();
         assert!(contracts.iter().any(|contract| contract == &preview));
         assert_eq!(

@@ -154,6 +154,79 @@ impl Operation for BuildPrivateAstroPreview {
     }
 }
 
+/// Read one exact, confirmed private page without a filesystem path or
+/// a public URL. Bounded chunks preserve the original UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateAstroPageReadV1 {
+    pub scope: SiteDesignScopeV1,
+    pub build_run_id: String,
+    pub dispatch_key: String,
+    pub snapshot_hash: String,
+    pub page_key: String,
+    pub byte_offset: u64,
+}
+
+impl PrivateAstroPageReadV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let hash = |value: &str| value.len() == 64 && value.bytes().all(hex);
+        let uuid = self.build_run_id.len() == 36
+            && self.build_run_id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    hex(b)
+                }
+            });
+        if !self.scope.valid_for(&self.scope.tenant_id)
+            || !uuid
+            || !hash(&self.dispatch_key)
+            || !hash(&self.snapshot_hash)
+            || !(1..=128).contains(&self.page_key.len())
+            || self
+                .page_key
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            || self.byte_offset > 32 * 1024 * 1024
+        {
+            return Err(F::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateAstroPageV1 {
+    pub request: PrivateAstroPageReadV1,
+    pub url_path: String,
+    pub revision_id: String,
+    pub content_hash: String,
+    pub byte_length: u64,
+    pub html_chunk: String,
+    pub next_byte_offset: Option<u64>,
+}
+
+pub struct ReadPrivateAstroPage;
+
+impl Operation for ReadPrivateAstroPage {
+    type Input = PrivateAstroPageReadV1;
+    type Output = PrivateAstroPageV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "publishing.preview.read",
+            "publication_runtime",
+            &[("input", "publishing.preview.read_request")],
+            ("output", "publishing.preview.page"),
+            Some("publication.preview.read"),
+        )
+    }
+}
+
 type Failure = AstroSnapshotFailureV1;
 type AssetIdentity = (String, u64);
 type MediaIdentity = (String, String, Option<String>);
