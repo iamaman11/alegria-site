@@ -833,8 +833,19 @@ def check() -> None:
     browser_step = "      - name: Provision exact Playwright browser for native QA observation\n"
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
-    assert pg_runner.count("if: matrix.shard") == 5
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning'") == 5
+    # Astro is installed only for the existing CMS/planning/browser shard.
+    astro_node = '      - uses: actions/setup-node@v7\n        if: matrix.shard == \'pg_effect_cms_planning\'\n        with:\n          node-version: "26"\n'
+    astro_step = "      - name: Provision exact Astro builder for native preview acceptance\n"
+    assert pg_runner.count(astro_node) == 1
+    assert pg_runner.count(astro_step) == 1
+    astro_install = pg_runner.split(astro_step, 1)[1].split("\n      - name:", 1)[0]
+    assert "        if: matrix.shard == 'pg_effect_cms_planning'" in astro_install
+    assert "npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
+    assert 'ALEGRIA_ASTRO_NODE=$(command -v node)' in astro_install
+    assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
+    assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
+    assert pg_runner.count("if: matrix.shard") == 7
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning'") == 7
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1
     redirect_test = pg_runner.split(redirect_step, 1)[1].split("\n      - name:", 1)[0]
