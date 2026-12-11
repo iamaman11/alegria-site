@@ -491,6 +491,29 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                 self.assertEqual(readback.call_count, 3)
                 self.assertEqual(sleep.call_count, 2)
 
+    def test_offline_prebuilt_command_cannot_upload(self) -> None:
+        commands = []
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            self.fake_installed_cf(config)
+
+            def invoke(argv, **kwargs):
+                commands.append(list(argv))
+                if argv[1] == "build":
+                    source = Path(kwargs["env"]["ALEGRIA_CF_PUBLIC_DIR"])
+                    output = Path(kwargs["cwd"]) / ".cloudflare/output/v0"
+                    output.mkdir(parents=True)
+                    (output / "config.json").write_text("{}", encoding="utf-8")
+                    shutil.copytree(source, output / "workers/default/assets")
+                return subprocess.CompletedProcess(argv, 0)
+
+            with mock.patch("deploy_seo_static_cloudflare.CLOUD_CONFIG", config):
+                with mock.patch("deploy_seo_static_cloudflare.subprocess.run", side_effect=invoke):
+                    self.assertTrue(run_cf_deploy(Path("/usr/bin/cf"), self.release,
+                                                  origin=EXPECTED_ORIGIN, dry_run=True))
+        self.assertEqual([argv[1:] for argv in commands],
+                         [["build"], ["deploy", "--prebuilt", "--mode", "production", "--dry-run"]])
+
     def test_installed_cf_build_preserves_exact_release_bytes(self) -> None:
         # The CI job installs the real pinned CLI before running this test.
         # No account credentials or network upload are required.
@@ -498,7 +521,7 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         self.add_astro_assets()
         cf = CLOUD_CONFIG / "node_modules" / ".bin" / "cf"
         self.assertTrue(cf.is_file(), "native cf CLI must be installed before acceptance")
-        self.assertTrue(run_cf_deploy(cf, self.release, origin=EXPECTED_ORIGIN, build_only=True))
+        self.assertTrue(run_cf_deploy(cf, self.release, origin=EXPECTED_ORIGIN, dry_run=True))
         second = "https://alegria-seo-ci-second.alegria-site.workers.dev"
         for name in ("index.html", "sitemap.xml"):
             path = self.release / name
@@ -506,8 +529,8 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                             encoding="utf-8")
         self.manifest["base_url"] = second
         self.bind_astro_documents()
-        self.assertTrue(run_cf_deploy(cf, self.release, origin=second, build_only=True))
-        print("CI_CF_ISOLATED_NATIVE_BUILD=PASS two_origins exact_html_css_binary no_upload")
+        self.assertTrue(run_cf_deploy(cf, self.release, origin=second, dry_run=True))
+        print("CI_CF_ISOLATED_NATIVE_BUILD=PASS two_origins exact_html_css_binary prebuilt_dry_run no_upload")
 
     def test_failed_cf_build_never_uploads(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

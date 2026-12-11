@@ -166,7 +166,8 @@ Native cf build output is invocation-local. The deployment adapter copies
 only the four pinned project inputs into a private temporary project and
 reuses installed dependencies through package-level links. Vite caches,
 asset inventory and prebuilt output cannot be shared between releases.
-The real `cf build` byte gate is exercised for two different technical
-origins with HTML, CSS and binary media before any upload, in CI. The
+CI exercises the real `cf build` byte gate and native
+`cf deploy --prebuilt --mode production --dry-run` for two technical origins
+with HTML, CSS and binary media, with no external upload. The
 private metadata is never part of the public tree. No additional build
 service, dependency installation or alternative deployer is introduced.

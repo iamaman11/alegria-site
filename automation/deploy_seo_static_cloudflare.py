@@ -142,12 +142,12 @@ def prepare_cf_project(project: Path) -> Path:
 
 
 def run_cf_deploy(
-    cf_binary: Path, release: Path, *, origin: str, build_only: bool = False,
+    cf_binary: Path, release: Path, *, origin: str, dry_run: bool = False,
 ) -> bool:
     """Native cf build + prebuilt deploy to exactly the installed origin.
 
-    build_only is used by offline acceptance to run the real build and byte
-    gate without performing a provider effect; it is not a public operation.
+    Offline acceptance exercises the exact prebuilt CLI command with its
+    supported --dry-run switch; it never performs a provider effect.
     """
     name = static_worker_name(origin)
     manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
@@ -213,15 +213,12 @@ def run_cf_deploy(
             output_assets / ".alegria_static_site"
         ).exists():
             return False
-        if build_only:
-            return True
-        print("SEO_CLOUDFLARE_STAGE=upload", flush=True)
-        uploaded = subprocess.run(
-            [str(cf_binary), "deploy", "--prebuilt", "--mode", "production"],
-            cwd=project,
-            env=env,
-            check=False,
-        )
+        command = [str(cf_binary), "deploy", "--prebuilt", "--mode", "production"]
+        if dry_run:
+            command.append("--dry-run")
+        else:
+            print("SEO_CLOUDFLARE_STAGE=upload", flush=True)
+        uploaded = subprocess.run(command, cwd=project, env=env, check=False)
         return uploaded.returncode == 0
 
 
