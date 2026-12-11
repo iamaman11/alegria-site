@@ -4319,11 +4319,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(typed.delivery_key,first.0);
                         assert_eq!(typed.release_key,format!("release-{}-published",first.0));
                         let verification_sql="SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)";
+                        let site_observation=json!({"observations":observations,"route_effects":[]});
+                        // A file-only proof cannot certify the site; neither can
+                        // a fabricated route effect, even when all files match.
+                        for invalid in [observations.clone(),json!({"observations":observations,
+                            "route_effects":[{"kind":"gone","path":"/unadmitted"}]})] {
+                            sqlx::query("SAVEPOINT astro_bad_route_proof").execute(&mut *reservation).await.unwrap();
+                            let error=sqlx::query_scalar::<_,serde_json::Value>(verification_sql)
+                                .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                                .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&invalid))
+                                .fetch_one(&mut *reservation).await.unwrap_err();
+                            assert_eq!(error.as_database_error().unwrap().code().as_deref(),Some("AV001"));
+                            sqlx::query("ROLLBACK TO SAVEPOINT astro_bad_route_proof").execute(&mut *reservation).await.unwrap();
+                            sqlx::query("RELEASE SAVEPOINT astro_bad_route_proof").execute(&mut *reservation).await.unwrap();
+                        }
                         // This tests the private SQL receipt contract only; no
                         // network or CMS effect is claimed and all rows are discarded.
                         let proof:serde_json::Value=sqlx::query_scalar(verification_sql)
                             .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
-                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&observations))
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&site_observation))
                             .fetch_one(&mut *reservation).await.unwrap();
                         let verification:editorial_core::astro_snapshot::AstroReleaseVerificationV1=
                             serde_json::from_value(proof.clone()).unwrap();
@@ -4332,9 +4346,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(verification.release.admission_key,admission.admission_key);
                         assert_eq!(verification.release.candidate_hash,prepared.delivery_manifest_hash);
                         assert_eq!(serde_json::to_value(&verification.observations).unwrap(),observations);
+                        assert!(verification.route_effects.is_empty());
+                        eprintln!("CI_ASTRO_ROUTE_PROOF_SQL=PASS exact_admission file_only_denied fabricated_effect_denied no_external_effect");
                         let repeated_proof:serde_json::Value=sqlx::query_scalar(verification_sql)
                             .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
-                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&observations))
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&site_observation))
                             .fetch_one(&mut *reservation).await.unwrap();
                         assert_eq!(repeated_proof,proof);
                         // Private SQL transaction fixture only: use exact stored
@@ -4445,7 +4461,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         wrong_observations.as_array_mut().unwrap()[0]["content_hash"]=json!("0".repeat(64));
                         assert!(sqlx::query_scalar::<_,serde_json::Value>(verification_sql)
                             .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
-                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&wrong_observations))
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(json!({
+                                "observations":wrong_observations,"route_effects":[]})))
                             .fetch_one(&mut *reservation).await.is_err());
                         reservation.rollback().await.unwrap();
                         eprintln!("CI_NATIVE_ASTRO_VERIFICATION_SQL=PASS exact_typed_receipt repeated_proof altered_bytes_denied no_external_effect");

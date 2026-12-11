@@ -1417,9 +1417,23 @@ pub(crate) async fn verify_admitted_astro_release(
     if observations != expected {
         return Err(F::ReadbackMismatch);
     }
+    // The existing delivery port has independently verified the exact
+    // immutable files AND route responses. Persist both, not just file hashes.
+    #[derive(serde::Deserialize)]
+    struct RouteManifest {
+        route_effects: Vec<seo_steps::publishing_operations::astro_snapshot::AstroRouteEffectV1>,
+    }
+    #[derive(serde::Serialize)]
+    struct SiteObservation<'a> {
+        observations: &'a [PublicFileObservationV1],
+        route_effects: &'a [seo_steps::publishing_operations::astro_snapshot::AstroRouteEffectV1],
+    }
+    let route_manifest: RouteManifest = serde_json::from_slice(&manifest.bytes)
+        .map_err(|_| F::ContentMismatch)?;
+    let observed = SiteObservation { observations: &observations, route_effects: &route_manifest.route_effects };
     let Json(proof): Json<AstroReleaseVerificationV1> = sqlx::query_scalar(
         "SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)",
-    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&observations))
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&observed))
         .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
     if proof.delivery_key != receipt.delivery_key
         || proof.release.release_key != receipt.release_key
@@ -1427,6 +1441,7 @@ pub(crate) async fn verify_admitted_astro_release(
         || proof.release.admission_key != key
         || proof.release.candidate_hash != admission.request.delivery_manifest_hash
         || proof.observations != observations
+        || proof.route_effects != route_manifest.route_effects
     {
         return Err(F::IdentityMismatch);
     }

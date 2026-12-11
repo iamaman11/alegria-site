@@ -357,6 +357,8 @@ pub struct AstroReleaseVerificationV1 {
     pub delivery_key: String,
     pub release: AstroVerifiedReleaseV1,
     pub observations: Vec<crate::publishing_contracts::PublicFileObservationV1>,
+    /// Exact observed route effects, separately from HTTP 200 file evidence.
+    pub route_effects: Vec<AstroRouteEffectV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

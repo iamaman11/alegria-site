@@ -632,9 +632,12 @@ mod execution {
         let expected = crate::adapters::sqlx_seo_cms_adapter::expected_public_file_observations(
             &delivery_files,
         );
+        let route_effects = snapshot
+            .release_route_effects(tenant)
+            .map_err(|_| F::ContentMismatch)?;
         let context = format!("site|{}", receipt.selection.scope.site_key);
         let Json(admission): Json<AstroReleaseAdmissionV1> = sqlx::query_scalar(
-            "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+            "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
         )
         .bind(tenant)
         .bind(context)
@@ -648,6 +651,7 @@ mod execution {
         .bind(Json(&expected))
         .bind(Json(request))
         .bind(prepared_content_hash)
+        .bind(Json(&route_effects))
         .fetch_one(pool)
         .await
         .map_err(|error| {

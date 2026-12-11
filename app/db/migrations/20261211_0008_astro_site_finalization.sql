@@ -84,7 +84,8 @@ BEGIN
     v_delivery:=p_delivery->>'delivery_key';
     IF NOT EXISTS(SELECT 1 FROM pipeline.publishing_verification_receipts_v1 v
         WHERE v.delivery_key=v_delivery AND v.result_payload=p_verification
-          AND v.result_payload->'observations'=a.expected_observations)
+          AND v.result_payload->'observations'=a.expected_observations
+          AND v.result_payload->'route_effects'=a.approved_payload->'route_effects')
        OR EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra WHERE ra.delivery_key=v_delivery)
     THEN RAISE EXCEPTION 'Astro exact verification missing' USING ERRCODE='AV001'; END IF;
     v_root_event:='cms-published-'||v_delivery;

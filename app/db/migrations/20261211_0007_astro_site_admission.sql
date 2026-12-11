@@ -21,7 +21,7 @@ CREATE FUNCTION pipeline.record_astro_publishing_admission_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_manifest_hash TEXT,
     p_snapshot_hash TEXT,p_approval_hash TEXT,p_selection JSONB,
     p_snapshot JSONB,p_approvals JSONB,p_expected JSONB,
-    p_request JSONB,p_prepared_content_hash TEXT)
+    p_request JSONB,p_prepared_content_hash TEXT,p_route_effects JSONB)
 RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     v_site TEXT;v_current JSONB;v_payload JSONB;v_result JSONB;v_key TEXT;
@@ -44,6 +44,9 @@ BEGIN
         OR jsonb_typeof(p_expected) IS DISTINCT FROM 'array'
         OR jsonb_array_length(p_expected) NOT BETWEEN 1 AND 1024
         OR octet_length(p_expected::text)>524288
+        OR jsonb_typeof(p_route_effects) IS DISTINCT FROM 'array'
+        OR jsonb_array_length(p_route_effects)>1024
+        OR octet_length(p_route_effects::text)>524288
     THEN RAISE EXCEPTION 'Astro admission input denied' USING ERRCODE='AV001'; END IF;
     IF NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership o
         WHERE o.context_key=p_context AND o.tenant_id=p_tenant)
@@ -54,7 +57,11 @@ BEGIN
         (p_selection->>'design_revision')::bigint,p_selection->'pages',p_snapshot);
     IF v_current IS DISTINCT FROM p_approvals
     THEN RAISE EXCEPTION 'Astro admission approval changed' USING ERRCODE='AV005'; END IF;
-    v_payload:=jsonb_build_object('selection',p_selection,
+    -- The exact typed projection is computed by the trusted Rust owner.
+    -- While route preflight remains closed, require an empty effect set.
+    IF p_route_effects IS DISTINCT FROM '[]'::jsonb
+    THEN RAISE EXCEPTION 'Astro route delivery not yet admitted' USING ERRCODE='AV001'; END IF;
+    v_payload:=jsonb_build_object('selection',p_selection,'route_effects',p_route_effects,
         'snapshot_sha256',encode(public.digest(p_snapshot::text,'sha256'),'hex'),
         'approvals_sha256',encode(public.digest(v_current::text,'sha256'),'hex'));
     v_key:=encode(public.digest(jsonb_build_array(
@@ -84,7 +91,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.record_astro_publishing_admission_v1(
-    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,JSONB,JSONB,TEXT) FROM PUBLIC;
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,JSONB,JSONB,TEXT,JSONB) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION pipeline.reserve_publishing_delivery_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_admission JSONB,p_run UUID)
@@ -181,13 +188,26 @@ RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
     v_admission TEXT;v_delivery TEXT;v_key TEXT;v_at TIMESTAMPTZ;v_result JSONB;
+    v_files JSONB;v_routes JSONB;
 BEGIN
     v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
     IF EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra WHERE ra.delivery_key=p_delivery->>'delivery_key')
     THEN RAISE EXCEPTION 'publishing rollback already reserved' USING ERRCODE='AV001'; END IF;
     SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
         WHERE admission_key=v_admission;
-    IF p_observations IS DISTINCT FROM a.expected_observations
+    IF a.page_node_key IS NULL THEN
+        IF jsonb_typeof(p_observations) IS DISTINCT FROM 'object'
+           OR p_observations IS DISTINCT FROM jsonb_build_object(
+               'observations',p_observations->'observations','route_effects',p_observations->'route_effects')
+           OR jsonb_typeof(p_observations->'route_effects') IS DISTINCT FROM 'array'
+           OR p_observations->'route_effects' IS DISTINCT FROM a.approved_payload->'route_effects'
+        THEN RAISE EXCEPTION 'Astro observed route effects differ from admission' USING ERRCODE='AV001'; END IF;
+        v_files:=p_observations->'observations';
+        v_routes:=p_observations->'route_effects';
+    ELSE
+        v_files:=p_observations;
+    END IF;
+    IF v_files IS DISTINCT FROM a.expected_observations
     THEN RAISE EXCEPTION 'publishing observed files differ from admission' USING ERRCODE='AV001'; END IF;
     v_delivery:=p_delivery->>'delivery_key';
     SELECT r.result_payload INTO v_result FROM pipeline.publishing_verification_receipts_v1 r
@@ -201,7 +221,7 @@ BEGIN
                 'site_context',a.context_key,'admission_key',a.admission_key,
                 'candidate_hash',a.candidate_hash,'verification_key',v_key,
                 'verified_at',to_char(v_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
-            'observations',p_observations);
+            'observations',v_files,'route_effects',v_routes);
     ELSE
         v_result:=jsonb_build_object('delivery_key',v_delivery,
             'release',jsonb_build_object('release_key',p_delivery->>'release_key',
