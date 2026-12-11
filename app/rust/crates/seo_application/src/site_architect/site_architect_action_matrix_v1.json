@@ -346,10 +346,9 @@
     },
     {
       "id": "PUB-02",
-      "decision": "SPLIT",
+      "decision": "KEEP",
       "operations": [
-        "publishing.preview.validate@1",
-        "publishing.preview.read@1"
+        "publishing.preview.validate@1"
       ]
     },
     {
@@ -976,6 +975,13 @@
       "decision": "KEEP",
       "operations": [
         "cms.content.approved@1"
+      ]
+    },
+    {
+      "id": "STATE-13",
+      "decision": "KEEP",
+      "operations": [
+        "publishing.preview.read@1"
       ]
     },
     {

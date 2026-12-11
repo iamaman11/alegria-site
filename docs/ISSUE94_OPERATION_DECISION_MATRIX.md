@@ -900,7 +900,7 @@ does not turn any of these technical methods into a required fixed site step.
 | CMS-01b | SPLIT | seo_domain CMS decision + PG/Temporal HITL | Human approve/block/reopen; PG durable state plus Temporal wake | V1+CLI | app/rust/crates/seo_application/src/cms_review.rs |
 | CMS-02 | KEEP | seo_application review publish + PG owner | Exact approved revision selection; PG transaction | V1+semi-auto | app/rust/crates/seo_application/src/review_publish.rs |
 | PUB-01 | SPLIT | seo_domain publishing + infrastructure renderer | PG read and candidate static filesystem materialization; no delivery authorization | V1+CLI | app/rust/crates/seo_application/src/review_publish.rs |
-| PUB-02 | SPLIT | seo_domain render preview + publication_runtime | PURE output validation; independent scoped read of confirmed private Astro page bytes with hash and revision | V1+semi-auto | app/rust/crates/seo_domain/src/render_preview.rs |
+| PUB-02 | KEEP | seo_domain render preview | PURE output validation; selected readback separate | V1+semi-auto | app/rust/crates/seo_domain/src/render_preview.rs |
 | PUB-03 | SPLIT | seo_domain publish policy + PG/FS/CDN owners | Exact CMS freshness fence then remote delivery/readback/rollback | V1+semi-auto | app/rust/crates/seo_application/src/review_publish.rs |
 | PUB-04 | KEEP | seo_domain rebuild | PURE affected-pages decision; PG readiness and scheduling separate | V1+semi-auto | app/rust/crates/seo_domain/src/rebuild.rs |
 
