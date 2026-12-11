@@ -429,25 +429,19 @@ mod tests {
                 .count(),
             9
         );
-        let exported: serde_json::Value = serde_json::from_str(&document).unwrap();
+        let exported = trusted_owner_catalog::decode_trusted_catalog(document.as_bytes()).unwrap();
         for contract in contracts {
-            let entry = exported["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| {
-                    entry["contract"]["reference"]["id"] == contract.reference.id.as_str()
-                })
-                .unwrap();
-            let local = matches!(
-                contract.reference.id.as_str(),
-                "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
+            use trusted_owner_catalog::NativeStartModeV1;
+            let expected = match contract.reference.id.as_str() {
+                "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
+                    NativeStartModeV1::InstalledPolicy
+                }
+                _ => NativeStartModeV1::Unavailable,
+            };
+            assert_eq!(
+                exported.native_start_mode(&contract.reference),
+                Some(expected)
             );
-            if local {
-                assert_eq!(entry["native_effect_admission"], "local_policy_v1");
-            } else {
-                assert!(entry.get("native_effect_admission").is_none());
-            }
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
                 route(&contract, &build).unwrap().task_queue,
