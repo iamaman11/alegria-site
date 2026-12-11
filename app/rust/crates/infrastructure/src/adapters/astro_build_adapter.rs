@@ -623,12 +623,14 @@ mod execution {
             .files
             .iter()
             .filter(|(name, _)| name.as_str() != "_alegria-private-preview")
-            .map(|(name, file)| seo_steps::publishing_operations::PublicFileObservationV1 {
-                relative_path: name.clone(),
-                content_hash: file.content_hash.clone(),
-                byte_len: file.byte_length,
-                http_status: 200,
-            })
+            .map(
+                |(name, file)| seo_steps::publishing_operations::PublicFileObservationV1 {
+                    relative_path: name.clone(),
+                    content_hash: file.content_hash.clone(),
+                    byte_len: file.byte_length,
+                    http_status: 200,
+                },
+            )
             .collect();
         let context = format!("site|{}", receipt.selection.scope.site_key);
         sqlx::query_scalar(
