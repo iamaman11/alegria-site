@@ -177,7 +177,7 @@ $$;
 -- A trusted runtime must compare every real HTTPS byte before calling it.
 CREATE OR REPLACE FUNCTION pipeline.record_publishing_verification_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_observations JSONB)
-RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $
+RETURNS JSONB LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE
     a pipeline.publishing_release_admissions_v1%ROWTYPE;
     v_admission TEXT;v_delivery TEXT;v_key TEXT;v_at TIMESTAMPTZ;v_result JSONB;
@@ -215,7 +215,7 @@ BEGIN
     VALUES(v_delivery,v_key,v_result,v_at);
     RETURN v_result;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.record_publishing_verification_v1(TEXT,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
 
 COMMIT;
