@@ -595,7 +595,9 @@ impl PublishingOwnerAdapter {
         seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
         PublishingOwnerError,
     > {
-        let files = self.admitted_astro_files(tenant, context, admission).await?;
+        let files = self
+            .admitted_astro_files(tenant, context, admission)
+            .await?;
         Ok(super::sqlx_seo_cms_adapter::deliver_admitted_astro_release(
             &self.runtime_pool,
             tenant,

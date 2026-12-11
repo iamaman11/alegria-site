@@ -474,9 +474,7 @@ mod tests {
                 | "publishing.release.prepare"
                 | "publishing.release.check_astro"
                 | "publishing.release.deliver_astro"
-                | "publishing.release.verify_astro" => {
-                    Some(NativeEffectAdmissionV1::LocalPolicyV1)
-                }
+                | "publishing.release.verify_astro" => Some(NativeEffectAdmissionV1::LocalPolicyV1),
                 _ => None,
             };
             let entry = exported
