@@ -1336,3 +1336,13 @@ excludes the private marker, logs, snapshot and staged input files.
 It creates neither a deployable directory nor a public marker. The same
 verified projection is available for the existing immutable release
 writer after separate delivery admission. No CMS state changes here.
+
+The Astro-specific `publishing.release.check_astro@1` replaces reliance
+on caller manifests with a confirmed preparation reference plus its
+delivery manifest hash. The existing publication owner ledger persists
+the result binding the exact prepared receipt, origin and current approval
+hash. This is the multi-page Astro check, not an external effect reservation
+or provider acknowledgement. The legacy one-page check remains until the
+delivery/finalization migration is complete. Future delivery must recover
+this check from the ledger and revalidate current decisions before reserving
+the upload. The fixture tests a mismatched manifest, reapproval and revocation.

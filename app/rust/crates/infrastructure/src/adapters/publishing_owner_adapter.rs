@@ -148,6 +148,7 @@ impl PublishingOwnerAdapter {
                 | "publishing.preview.read"
                 | "quality.browser.observe_private"
                 | "publishing.release.prepare"
+                | "publishing.release.check_astro"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -389,6 +390,34 @@ impl PublishingOwnerAdapter {
         PublishingOwnerError,
     > {
         use seo_steps::publishing_operations::astro_snapshot::PrivateAstroCandidateV1;
+        let payload = self
+            .confirmed_astro_output(
+                tenant,
+                context,
+                request,
+                "publishing.preview.build",
+                "publishing.preview.private_candidate",
+            )
+            .await?;
+        let candidate: PrivateAstroCandidateV1 =
+            serde_json::from_slice(&payload).map_err(|_| F::ContentMismatch)?;
+        if candidate.selection.scope != request.scope
+            || candidate.snapshot_hash != request.snapshot_hash
+        {
+            return Err(F::IdentityMismatch.into());
+        }
+        Ok(candidate)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn confirmed_astro_output(
+        &self,
+        tenant: &str,
+        context: &str,
+        request: &seo_steps::publishing_operations::astro_snapshot::AstroCandidateReferenceV1,
+        operation: &str,
+        schema: &str,
+    ) -> Result<Vec<u8>, PublishingOwnerError> {
         request.validate()?;
         if !request.scope.valid_for(tenant) || context != format!("site|{}", request.scope.site_key)
         {
@@ -401,7 +430,7 @@ impl PublishingOwnerAdapter {
                ON r.run_id=a.run_id AND r.dispatch_key=a.dispatch_key
              WHERE a.run_id=$1 AND a.dispatch_key=$2
                AND a.authority->>'tenant_id'=$3 AND a.authority->>'context_key'=$4
-               AND a.authority->>'operation_id'='publishing.preview.build'
+               AND a.authority->>'operation_id'=$6
                AND a.authority->>'run_id'=$5 AND r.confirmed_by=a.started_by
                AND r.result_sha256=encode(public.digest(r.result_bytes,'sha256'),'hex')",
         )
@@ -410,6 +439,7 @@ impl PublishingOwnerAdapter {
         .bind(tenant)
         .bind(context)
         .bind(&request.build_run_id)
+        .bind(operation)
         .fetch_optional(&self.runtime_pool)
         .await
         .map_err(sql_error)?
@@ -423,21 +453,14 @@ impl PublishingOwnerAdapter {
         if result.dispatch_execution_key != request.dispatch_key
             || result.outputs.len() != 1
             || result.receipt_bytes.is_empty()
-            || output.schema.id.as_str() != "publishing.preview.private_candidate"
+            || output.schema.id.as_str() != schema
             || output.schema.revision != 1
             || output.scope.tenant_id != tenant
             || output.scope.run_id != request.build_run_id
         {
             return Err(F::IdentityMismatch.into());
         }
-        let candidate: PrivateAstroCandidateV1 =
-            serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
-        if candidate.selection.scope != request.scope
-            || candidate.snapshot_hash != request.snapshot_hash
-        {
-            return Err(F::IdentityMismatch.into());
-        }
-        Ok(candidate)
+        Ok(output.payload.clone())
     }
 
     #[cfg(target_os = "linux")]
@@ -462,6 +485,57 @@ impl PublishingOwnerAdapter {
         .await
         .map_err(|_| F::StorageUnavailable)??;
         Ok(page)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn check_astro_release(
+        &self,
+        tenant: &str,
+        context: &str,
+        request: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseCheckRequestV1,
+    ) -> Result<
+        seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
+        PublishingOwnerError,
+    > {
+        use seo_steps::publishing_operations::astro_snapshot::{
+            AstroReleaseAdmissionV1, PreparedAstroReleaseV1,
+        };
+        request.validate()?;
+        let payload = self
+            .confirmed_astro_output(
+                tenant,
+                context,
+                &request.prepared,
+                "publishing.release.prepare",
+                "publishing.release.prepared_astro",
+            )
+            .await?;
+        let prepared: PreparedAstroReleaseV1 =
+            serde_json::from_slice(&payload).map_err(|_| F::ContentMismatch)?;
+        if prepared.selection.scope != request.prepared.scope
+            || prepared.snapshot_hash != request.prepared.snapshot_hash
+            || prepared.delivery_manifest_hash != request.delivery_manifest_hash
+            || prepared.origin != self.origin
+        {
+            return Err(F::IdentityMismatch.into());
+        }
+        let work = super::astro_build_adapter::private_work(
+            &self.root,
+            &request.prepared.dispatch_key,
+        )?;
+        super::astro_build_adapter::check_prepared_release(
+            &self.runtime_pool,
+            &work,
+            tenant,
+            &prepared,
+        )
+        .await?;
+        Ok(AstroReleaseAdmissionV1 {
+            request: request.clone(),
+            approval_hash: prepared.approval_hash,
+            prepared_content_hash: operation_protocol::owner_content_hash(&payload),
+            origin: prepared.origin,
+        })
     }
 
     pub async fn execute(
@@ -563,6 +637,15 @@ impl PublishingOwnerAdapter {
             .await?;
             return Ok(PublishingEffectOutputV1::AstroReleasePrepared(Box::new(
                 result,
+            )));
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::AstroReleaseCheck(request) = &prepared {
+            let admission = self
+                .check_astro_release(&authority.tenant_id, &authority.context_key, request)
+                .await?;
+            return Ok(PublishingEffectOutputV1::AstroReleaseAdmission(Box::new(
+                admission,
             )));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {

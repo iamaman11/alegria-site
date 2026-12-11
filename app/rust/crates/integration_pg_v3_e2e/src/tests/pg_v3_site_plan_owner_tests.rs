@@ -347,7 +347,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let publication_entries=publishing_document["entries"].as_array().unwrap();
     for entry in publication_entries {
         let local=matches!(entry["contract"]["reference"]["id"].as_str(),
-            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"|"publishing.release.prepare"));
+            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"|"publishing.release.prepare"|"publishing.release.check_astro"));
         assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
             if local {Some("local_policy_v1")} else {None});
     }
@@ -988,7 +988,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -4155,6 +4155,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .fetch_one(&pg.pool).await.unwrap();
                 let mut approved_preview_ref=None;
                 let mut first_approval_hash=None;
+                let mut checked_release_ref=None;
                 for (action,number,status,success) in [
                     ("approve",0,"",false),("request",0,"review_required",true),
                     ("approve",1,"approved",true),("reopen",2,"review_required",true),
@@ -4231,8 +4232,46 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             assert_eq!(file.byte_length,bytes.len() as u64);
                             assert_eq!(file.content_hash,owner_content_hash(&bytes));
                         }
+                        let check_request=json!({"prepared":{"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
+                            "build_run_id":prepare_id,"dispatch_key":dispatch,"snapshot_hash":prepared.snapshot_hash},
+                            "delivery_manifest_hash":prepared.delivery_manifest_hash});
+                        let check_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&check_id,
+                            json!({"operation":{"id":"publishing.release.check_astro","revision":1},"input":check_request})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&check_id));
+                        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().unwrap();
+                        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                        let admission:editorial_core::astro_snapshot::AstroReleaseAdmissionV1=serde_json::from_slice(
+                            &receipt.artifacts[&"result".into()].payload).unwrap();
+                        assert_eq!(admission.approval_hash,prepared.approval_hash);
+                        assert_eq!(admission.origin,prepared.origin);
+                        assert_eq!(admission.request.delivery_manifest_hash,prepared.delivery_manifest_hash);
+                        assert_eq!(admission.prepared_content_hash.len(),64);
+                        let mut wrong=check_request.clone();
+                        wrong["delivery_manifest_hash"]=json!("0".repeat(64));
+                        let bad_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&bad_id,
+                            json!({"operation":{"id":"publishing.release.check_astro","revision":1},"input":wrong})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&bad_id));
+                        assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().is_err());
+                        checked_release_ref=Some(check_request);
                         approved_preview_ref=Some(reference);
                         eprintln!("CI_NATIVE_ASTRO_RELEASE_PREPARE=PASS signed_mcp approved_snapshot exact_files no_delivery");
+                        eprintln!("CI_NATIVE_ASTRO_RELEASE_CHECK=PASS confirmed_preparation manifest_bound wrong_hash_denied");
+                    }
+                    if success && ((action=="approve" && number==3) || action=="block") {
+                        let check_id=Uuid::new_v4().to_string();
+                        let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&check_id,
+                            json!({"operation":{"id":"publishing.release.check_astro","revision":1},
+                                "input":checked_release_ref.as_ref().expect("confirmed prepared release")})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&check_id));
+                        assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                            .await.unwrap().is_err(),"reapproval or revocation invalidates earlier preparation");
                     }
                     if success && action=="block" {
                         let id=Uuid::new_v4().to_string();

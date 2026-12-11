@@ -221,6 +221,58 @@ pub struct PreparedAstroReleaseV1 {
     pub files: BTreeMap<String, AstroFileObservationV1>,
 }
 
+/// Check an independently confirmed prepared release, not caller file bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroReleaseCheckRequestV1 {
+    pub prepared: AstroCandidateReferenceV1,
+    pub delivery_manifest_hash: String,
+}
+
+impl AstroReleaseCheckRequestV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        self.prepared.validate()?;
+        if self.delivery_manifest_hash.len() != 64
+            || !self
+                .delivery_manifest_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(crate::publishing_contracts::PublishingFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+/// The existing owner result ledger durably records this exact check.
+/// A copied receipt is not a delivery reservation or HTTPS observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstroReleaseAdmissionV1 {
+    pub request: AstroReleaseCheckRequestV1,
+    pub approval_hash: String,
+    pub prepared_content_hash: String,
+    pub origin: String,
+}
+
+pub struct CheckAstroRelease;
+
+impl Operation for CheckAstroRelease {
+    type Input = AstroReleaseCheckRequestV1;
+    type Output = AstroReleaseAdmissionV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "publishing.release.check_astro",
+            "publication_runtime",
+            &[("input", "publishing.release.astro_check_request")],
+            ("output", "publishing.release.astro_admission"),
+            Some("publication.release.check_astro"),
+        )
+    }
+}
+
 /// Read one exact, confirmed private page without a filesystem path or
 /// a public URL. Bounded chunks preserve the original UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

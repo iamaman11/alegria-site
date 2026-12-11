@@ -480,8 +480,6 @@ mod execution {
         tenant: &str,
         candidate: &PrivateAstroCandidateV1,
     ) -> Result<(AstroSiteSnapshotV1, String), F> {
-        use postgres_store::cms_evidence::{release_approval_hash, ApprovedState};
-
         verify_private_candidate(work, tenant, candidate)?;
         let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
         if digest(&bytes) != candidate.snapshot_hash {
@@ -489,15 +487,26 @@ mod execution {
         }
         let snapshot: AstroSiteSnapshotV1 =
             serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
-        let revision =
-            i64::try_from(candidate.selection.design_revision).map_err(|_| F::InvalidInput)?;
+        let approval_hash = current_approval_hash(pool, tenant, &candidate.selection, &snapshot).await?;
+        Ok((snapshot, approval_hash))
+    }
+
+    async fn current_approval_hash(
+        pool: &PgPool,
+        tenant: &str,
+        selection: &AstroBuildRequestV1,
+        snapshot: &AstroSiteSnapshotV1,
+    ) -> Result<String, F> {
+        use postgres_store::cms_evidence::{release_approval_hash, ApprovedState};
+
+        let revision = i64::try_from(selection.design_revision).map_err(|_| F::InvalidInput)?;
         let Json(approvals): Json<Vec<ApprovedState>> =
             sqlx::query_scalar("SELECT pipeline.read_astro_release_preflight_v1($1,$2,$3,$4,$5)")
                 .bind(tenant)
-                .bind(&candidate.selection.scope.site_key)
+                .bind(&selection.scope.site_key)
                 .bind(revision)
-                .bind(Json(&candidate.selection.pages))
-                .bind(Json(&snapshot))
+                .bind(Json(&selection.pages))
+                .bind(Json(snapshot))
                 .fetch_one(pool)
                 .await
                 .map_err(|error| {
@@ -514,8 +523,7 @@ mod execution {
                         _ => F::StorageUnavailable,
                     }
                 })?;
-        let approval_hash = release_approval_hash(&snapshot, approvals, tenant)?;
-        Ok((snapshot, approval_hash))
+        release_approval_hash(snapshot, approvals, tenant)
     }
 
     /// Render public-mode files only from an already confirmed preview.
@@ -575,6 +583,28 @@ mod execution {
         let (_, manifest_hash) = project_delivery_files(&work, tenant, &prepared)?;
         prepared.delivery_manifest_hash = manifest_hash;
         Ok(prepared)
+    }
+
+    /// Current exact approval, physical artifact and manifest must all
+    /// agree. No upload or write is performed by this admission check.
+    pub async fn check_prepared_release(
+        pool: &PgPool,
+        work: &Path,
+        tenant: &str,
+        receipt: &PreparedAstroReleaseV1,
+    ) -> Result<(), F> {
+        verify_prepared_release(work, tenant, receipt)?;
+        let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
+        if digest(&bytes) != receipt.snapshot_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let snapshot: AstroSiteSnapshotV1 =
+            serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
+        let current = current_approval_hash(pool, tenant, &receipt.selection, &snapshot).await?;
+        if current != receipt.approval_hash {
+            return Err(F::StaleRelease);
+        }
+        Ok(())
     }
 
     /// Independently verify the exact prepared files, including on replay.
@@ -980,7 +1010,8 @@ mod execution {
 
 #[cfg(target_os = "linux")]
 pub use execution::{
-    build_private_candidate, prepare_private_browser_page, prepare_release_candidate,
-    read_private_page, read_release_snapshot, verified_delivery_files, verify_prepared_release,
-    verify_private_candidate, InstalledAstroBuilder, VerifiedPrivateBrowserPage,
+    build_private_candidate, check_prepared_release, prepare_private_browser_page,
+    prepare_release_candidate, read_private_page, read_release_snapshot, verified_delivery_files,
+    verify_prepared_release, verify_private_candidate, InstalledAstroBuilder,
+    VerifiedPrivateBrowserPage,
 };
