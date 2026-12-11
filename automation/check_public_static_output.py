@@ -83,10 +83,71 @@ def manifest_assets(manifest: dict) -> dict[str, tuple[int, str]]:
     return result
 
 
+def public_document_paths(manifest: dict) -> list[tuple[str, str]]:
+    paths = [("sitemap.xml", "/sitemap.xml"), ("robots.txt", "/robots.txt")]
+    pages = manifest.get("pages")
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("manifest contains no published pages")
+    for page in pages:
+        if not isinstance(page, dict) or page.get("status") != "published":
+            raise ValueError("public readback requires published pages only")
+        route = page.get("canonical_url_path")
+        if not isinstance(route, str) or not route.startswith("/"):
+            raise ValueError("invalid page route")
+        if (
+            "//" in route or "\\" in route or "?" in route or "#" in route
+            or any(part in {".", ".."} for part in route.split("/"))
+        ):
+            raise ValueError("unsafe public page route")
+        path = "index.html" if route == "/" else route.strip("/") + "/index.html"
+        paths.append((path, route))
+    if len({p for p, _ in paths}) != len(paths):
+        raise ValueError("duplicate document routes in public manifest")
+    return paths
+
+
+def manifest_documents(manifest: dict) -> dict[str, tuple[int, str]]:
+    """Astro manifests bind every HTML and discovery document to exact bytes."""
+    # The old renderer still uses the existing legacy manifest until stage 8
+    # cutover. Every Astro manifest must contain the complete document set.
+    if "snapshot_hash" not in manifest and "documents" not in manifest:
+        return {}
+    expected = {name for name, _ in public_document_paths(manifest)}
+    documents = manifest.get("documents")
+    if not isinstance(documents, list) or len(documents) != len(expected):
+        raise ValueError("Astro manifest document inventory must match all routes")
+    result: dict[str, tuple[int, str]] = {}
+    total = sum(size for size, _ in manifest_assets(manifest).values())
+    for item in documents:
+        if not isinstance(item, dict) or set(item) != {"relative_path", "byte_length", "sha256"}:
+            raise ValueError("invalid Astro document entry")
+        name, size, digest = item["relative_path"], item["byte_length"], item["sha256"]
+        if (
+            not isinstance(name, str)
+            or name not in expected
+            or name in result
+            or type(size) is not int
+            or not 1 <= size <= MAX_ASSET_BYTES
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise ValueError("invalid or duplicate Astro document identity")
+        total += size
+        if total > MAX_RELEASE_ASSET_BYTES:
+            raise ValueError("Astro file inventory exceeds release budget")
+        result[name] = (size, digest)
+    return result
+
+
 def verify_manifest_assets(output_dir: Path, manifest: dict) -> set[Path]:
     """Independently verify the exact bytes before staging or HTTPS readback."""
     paths: set[Path] = set()
-    for name, (size, digest) in manifest_assets(manifest).items():
+    inventory = manifest_assets(manifest)
+    documents = manifest_documents(manifest)
+    if inventory.keys() & documents.keys():
+        raise ValueError("duplicate static file identity")
+    inventory.update(documents)
+    for name, (size, digest) in inventory.items():
         relative = Path(name)
         current = output_dir
         if current.is_symlink() or not current.is_dir():

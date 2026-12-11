@@ -65,6 +65,45 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
         self.assertEqual(validated, self.release)
         preflight(validated)
 
+    def bind_astro_documents(self) -> None:
+        self.manifest["snapshot_hash"] = "a" * 64
+        self.manifest["documents"] = []
+        for name in ("index.html", "robots.txt", "sitemap.xml"):
+            data = (self.release / name).read_bytes()
+            self.manifest["documents"].append({
+                "relative_path": name,
+                "byte_length": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            })
+        self.persist_manifest()
+
+    def test_astro_documents_are_bound_to_actual_bytes(self) -> None:
+        self.bind_astro_documents()
+        validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+        with tempfile.TemporaryDirectory() as directory:
+            prepare_public_assets(self.release, Path(directory) / "public")
+        page = self.release / "index.html"
+        original = page.read_bytes()
+        page.write_bytes(original.replace(b"<h1>", b"<h2>"))
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                prepare_public_assets(self.release, Path(directory) / "public")
+
+    def test_astro_documents_cannot_be_omitted_or_duplicated(self) -> None:
+        self.bind_astro_documents()
+        documents = self.manifest["documents"]
+        for invalid in (None, documents[:-1], [documents[0], documents[0], documents[2]]):
+            self.manifest["documents"] = invalid
+            self.persist_manifest()
+            with self.assertRaisesRegex(ValueError, "document"):
+                validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+        del self.manifest["documents"]
+        self.persist_manifest()
+        with self.assertRaisesRegex(ValueError, "document"):
+            validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+
     def test_unapproved_page_is_rejected(self) -> None:
         self.manifest["pages"][0]["status"] = "approved"
         self.persist_manifest()

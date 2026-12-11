@@ -12,30 +12,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from check_public_static_output import manifest_assets, validate_origin, verify_manifest_assets
+from check_public_static_output import (
+    manifest_assets, public_document_paths, validate_origin, verify_manifest_assets,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def public_paths(manifest: dict) -> list[tuple[str, str]]:
-    paths = [("sitemap.xml", "/sitemap.xml"), ("robots.txt", "/robots.txt")]
-    pages = manifest.get("pages")
-    if not isinstance(pages, list) or not pages:
-        raise ValueError("manifest contains no published pages")
-    for page in pages:
-        if not isinstance(page, dict) or page.get("status") != "published":
-            raise ValueError("public readback requires published pages only")
-        route = page.get("canonical_url_path")
-        if not isinstance(route, str) or not route.startswith("/"):
-            raise ValueError("invalid page route")
-        if (
-            "//" in route or "\\" in route or "?" in route or "#" in route
-            or any(part in {".", ".."} for part in route.split("/"))
-        ):
-            raise ValueError("unsafe public page route")
-        path = "index.html" if route == "/" else route.strip("/") + "/index.html"
-        paths.append((path, route))
+    paths = public_document_paths(manifest)
     paths.extend((name, "/" + name) for name in manifest_assets(manifest))
     if len({p for p, _ in paths}) != len(paths):
         raise ValueError("duplicate routes in public manifest")

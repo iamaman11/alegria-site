@@ -1346,3 +1346,10 @@ or provider acknowledgement. The legacy one-page check remains until the
 delivery/finalization migration is complete. Future delivery must recover
 this check from the ledger and revalidate current decisions before reserving
 the upload. The fixture tests a mismatched manifest, reapproval and revocation.
+
+The Astro delivery manifest now also contains exact SHA-256 and byte lengths
+for all page HTML, robots.txt and sitemap.xml documents, not only CSS/media.
+Its hash therefore binds every public file. Existing Cloudflare preflight,
+asset staging and HTTPS acceptance verify these observations through the
+same manifest validation code. The legacy manifest remains supported only
+until the planned removal of its renderer. This is not a delivery reservation.

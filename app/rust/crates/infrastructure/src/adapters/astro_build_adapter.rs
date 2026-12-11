@@ -685,6 +685,7 @@ mod execution {
         routes.insert("robots.txt".into(), "/robots.txt".into());
         routes.insert("sitemap.xml".into(), "/sitemap.xml".into());
         let mut assets = Vec::new();
+        let mut documents = Vec::new();
         let mut files = Vec::with_capacity(receipt.files.len());
         let output = work.join("output");
         for (name, expected) in &receipt.files {
@@ -696,17 +697,22 @@ mod execution {
             {
                 return Err(F::ReadbackMismatch);
             }
+            if bytes.is_empty() {
+                return Err(F::ContentMismatch);
+            }
+            let identity = TransportAsset {
+                relative_path: name,
+                byte_length: expected.byte_length,
+                sha256: sha256_hex(&bytes),
+            };
             let route = if let Some(route) = routes.remove(name) {
+                documents.push(identity);
                 route
             } else {
-                if !delivery_asset_name(name) || bytes.is_empty() {
+                if !delivery_asset_name(name) {
                     return Err(F::InvalidPath);
                 }
-                assets.push(TransportAsset {
-                    relative_path: name,
-                    byte_length: expected.byte_length,
-                    sha256: sha256_hex(&bytes),
-                });
+                assets.push(identity);
                 format!("/{name}")
             };
             files.push(PublicReleaseFile {
@@ -723,6 +729,7 @@ mod execution {
             page_count: pages.len(),
             pages,
             assets,
+            documents,
             snapshot_hash: &receipt.snapshot_hash,
             approval_hash: &receipt.approval_hash,
             builder_source_sha: &receipt.builder_source_sha,
@@ -760,6 +767,7 @@ mod execution {
         page_count: usize,
         pages: Vec<TransportPage<'a>>,
         assets: Vec<TransportAsset<'a>>,
+        documents: Vec<TransportAsset<'a>>,
         snapshot_hash: &'a str,
         approval_hash: &'a str,
         builder_source_sha: &'a str,
