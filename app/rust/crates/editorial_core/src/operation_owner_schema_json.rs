@@ -1782,7 +1782,13 @@ mod publishing_effect_tests {
             Err(PublishingFailureV1::IdentityMismatch)
         );
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 10);
+        assert_eq!(contracts.len(), 11);
+        let preview = crate::astro_snapshot::BuildPrivateAstroPreview::contract();
+        assert!(contracts.iter().any(|contract| contract == &preview));
+        assert_eq!(
+            output.encode(&preview.reference),
+            Err(PublishingFailureV1::IdentityMismatch)
+        );
         assert_eq!(
             contracts
                 .iter()
@@ -1795,7 +1801,9 @@ mod publishing_effect_tests {
     #[test]
     fn exact_effect_schemas_and_verification_to_rollback_port() {
         let schemas = publishing_effect_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 10);
+        assert_eq!(schemas.len(), publishing_effect_contracts().len());
+        let preview = crate::astro_snapshot::BuildPrivateAstroPreview::contract();
+        assert!(schemas.contains_key(&preview.reference));
         let verification = VerifyPublishingRelease::contract();
         let rollback = RollbackPublishingRelease::contract();
         assert_eq!(

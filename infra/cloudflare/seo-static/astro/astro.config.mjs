@@ -1,6 +1,5 @@
 import { defineConfig } from "astro/config";
 import { isAbsolute } from "node:path";
-import { pathToFileURL } from "node:url";
 
 const output = process.env.ALEGRIA_ASTRO_OUTPUT;
 if (output && !isAbsolute(output)) throw new Error("Absolute private output path required");
@@ -9,6 +8,6 @@ export default defineConfig({
   trailingSlash: "always",
   build: { format: "directory" },
   publicDir: "private-empty-public",
-  ...(output ? { outDir: pathToFileURL(output + "/") } : {}),
+  ...(output ? { outDir: output } : {}),
   devToolbar: { enabled: false },
 });
