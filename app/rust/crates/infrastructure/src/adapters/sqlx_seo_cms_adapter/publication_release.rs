@@ -940,8 +940,10 @@ pub async fn deliver_native_publishing_release(
     let expected = PendingPublication {
         new_release: release,
         previous,
-        page_node_key: identity.page_node_key.clone(),
-        revision_id: identity.revision_id.clone(),
+        subject: PendingPublicationSubject::Page {
+            page_node_key: identity.page_node_key.clone(),
+            revision_id: identity.revision_id.clone(),
+        },
         artifact_key: format!("publishing-{key}"),
     };
     let allow_first: bool = if newly_reserved {
@@ -968,6 +970,168 @@ pub async fn deliver_native_publishing_release(
     Ok(receipt)
 }
 
+/// Deliver the exact prepared site via the existing durable reservation,
+/// immutable writer, native activation and Cloudflare port. This does not
+/// mark CMS pages published; the independent readback/finalizer owns that.
+#[cfg(target_os = "linux")]
+pub(crate) async fn deliver_admitted_astro_release(
+    pool: &PgPool,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    root: &ReleasePath,
+    run: uuid::Uuid,
+    admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
+    files: &[PublicReleaseFile],
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        astro_snapshot::AstroDeliveryReceiptV1, publishing_content_hash,
+        PublicFileObservationV1, PublishingFailureV1 as F,
+    };
+    admission.validate()?;
+    let scope = &admission.request.prepared.scope;
+    if !scope.valid_for(tenant) || context != format!("site|{}", scope.site_key)
+        || admission.origin != origin
+        || std::env::var("SEO_STATIC_SITE_KEY").ok().as_deref() != Some(scope.site_key.as_str())
+        || std::env::var("SEO_STATIC_BASE_URL").ok().as_deref() != Some(origin)
+        || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
+    {
+        return Err(F::AuthorityMissing);
+    }
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    validate_immutable_release_paths(files).map_err(|_| F::InvalidPath)?;
+    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
+        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
+    if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
+        return Err(F::ContentMismatch);
+    }
+    let public = std::env::var("SEO_STATIC_OUTPUT_DIR").map_err(|_| F::AuthorityMissing)?;
+    let journal_path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    let expected_observations = expected_public_file_observations(files);
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    let Json(observations): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
+        "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
+         WHERE admission_key=$1 AND tenant_id=$2 AND context_key=$3 AND origin=$4
+           AND page_node_key IS NULL AND result_payload=$5",
+    ).bind(&admission.admission_key).bind(tenant).bind(context).bind(origin)
+        .bind(Json(admission)).fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
+    if observations != expected_observations {
+        return Err(F::ContentMismatch);
+    }
+    let prior: Option<Json<AstroDeliveryReceiptV1>> = sqlx::query_scalar(
+        "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
+         JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=r.delivery_key
+         WHERE d.admission_key=$1",
+    ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if let Some(Json(receipt)) = prior {
+        if receipt.admission != *admission || receipt.release_key != native_release_key(&receipt.delivery_key)? {
+            return Err(F::IdentityMismatch);
+        }
+        tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+        return Ok(receipt);
+    }
+    match std::fs::symlink_metadata(&journal_path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT delivery_key FROM pipeline.publishing_delivery_attempts_v1 WHERE admission_key=$1",
+            ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+            if existing.as_ref().map(|key| format!("publishing-{key}")).as_deref()
+                != Some(journal.artifact_key.as_str())
+            {
+                return Err(F::StaleRelease);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(F::StorageUnavailable),
+    }
+    let renderer_journal = renderer_refresh_journal(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    match std::fs::symlink_metadata(renderer_journal) {
+        Ok(_) => return Err(F::StaleRelease),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(F::StorageUnavailable),
+    }
+    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+    let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
+    let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
+        .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    // Hold the existing planning/page locks and site-specific design and
+    // media admission locks through the final current-state check and effect.
+    // These are the same locks taken by the authored write owners.
+    sqlx::query("LOCK TABLE site.site_scopes, site.page_nodes, site.cms_pages,
+        site.page_route_revisions_v1 IN SHARE MODE")
+        .execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('site-design|'||$1,0)),
+        pg_advisory_xact_lock_shared(hashtextextended('site-media-admission|'||$1,0))")
+        .bind(context).execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    let repeated: (String, bool) = sqlx::query_as(reserve)
+        .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if repeated != (key.clone(), false) {
+        return Err(F::IdentityMismatch);
+    }
+    let previous_key: Option<String> = sqlx::query_scalar(
+        "SELECT previous_delivery_key FROM pipeline.publishing_delivery_attempts_v1
+         WHERE delivery_key=$1 AND admission_key=$2 AND origin=$3",
+    ).bind(&key).bind(&admission.admission_key).bind(origin).fetch_one(&mut *tx)
+        .await.map_err(|_| F::AuthorityMissing)?;
+    let previous = previous_key.as_deref()
+        .map(|key| native_release_key(key).map(|name| root.join(name))).transpose()?;
+    let expected = PendingPublication {
+        new_release: root.join(native_release_key(&key)?),
+        previous,
+        subject: PendingPublicationSubject::Site {
+            site_context: context.to_owned(),
+            manifest_hash: admission.request.delivery_manifest_hash.clone(),
+        },
+        artifact_key: format!("publishing-{key}"),
+    };
+    let allow_first: bool = if newly_reserved {
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages p JOIN site.site_scopes s
+             ON s.scope_signature=p.scope_signature WHERE s.site_key=$1 AND p.published_at IS NOT NULL)",
+        ).bind(&scope.site_key).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?
+    } else { false };
+    activate_reserved_native_release(
+        ReleasePath::new(&public), &journal_path, &expected, newly_reserved,
+        allow_first, origin, files, delivery,
+    ).await?;
+    let Json(receipt): Json<AstroDeliveryReceiptV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(&key).bind(Json(admission))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if receipt.admission != *admission || receipt.delivery_key != key
+        || receipt.release_key != native_release_key(&key)?
+    {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+    Ok(receipt)
+}
+
+#[cfg(target_os = "linux")]
+fn astro_delivery_sql_failure(error: sqlx::Error) -> seo_steps::publishing_operations::PublishingFailureV1 {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let code = error.as_database_error().and_then(|e| e.code());
+    tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "Astro delivery database refused");
+    match code.as_deref() {
+        Some("AV005" | "AV007") => F::StaleRelease,
+        Some("AV001" | "42501") => F::AuthorityMissing,
+        Some("AV003") => F::ContentMismatch,
+        _ => F::StorageUnavailable,
+    }
+}
+
 // The physical effect is independent of the renderer. The caller must
 // already hold the publication lock and the exact durable reservation,
 // and must derive both the journal identity and files from admitted state.
@@ -988,8 +1152,9 @@ async fn activate_reserved_native_release(
     match std::fs::symlink_metadata(journal_path) {
         Ok(_) => {
             let journal = read_pending_publication(journal_path).map_err(|_| F::StorageUnavailable)?;
-            let key = expected.artifact_key.strip_prefix("publishing-").ok_or(F::IdentityMismatch)?;
-            if !native_journal_matches(&journal, release, key, &expected.page_node_key, &expected.revision_id)
+            if journal.new_release != *release
+                || journal.artifact_key != expected.artifact_key
+                || journal.subject != expected.subject
                 || std::fs::read_link(public).ok().as_deref() != Some(release.as_path())
                 || expected.previous.as_ref().is_some_and(|p| journal.previous.as_ref() != Some(p))
             {
@@ -1007,8 +1172,7 @@ async fn activate_reserved_native_release(
             let pending = PendingPublication {
                 new_release: release.clone(),
                 previous: previous.clone(),
-                page_node_key: expected.page_node_key.clone(),
-                revision_id: expected.revision_id.clone(),
+                subject: expected.subject.clone(),
                 artifact_key: expected.artifact_key.clone(),
             };
             write_pending_publication(journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
@@ -1157,7 +1321,9 @@ pub async fn rollback_native_publishing_release(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
             let journal = PendingPublication {
                 new_release: current.clone(), previous: Some(restored.clone()),
-                page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
+                subject: PendingPublicationSubject::Page {
+                    page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
+                },
                 artifact_key: format!("publishing-{}", input.delivery.delivery_key),
             };
             write_pending_publication(&path, &journal).map_err(|_| F::StorageUnavailable)?;
@@ -1423,13 +1589,31 @@ fn swap_public_release(
 }
 
 #[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PendingPublicationSubject {
+    Page { page_node_key: String, revision_id: String },
+    Site { site_context: String, manifest_hash: String },
+}
+
+#[cfg(unix)]
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct PendingPublication {
     new_release: ReleasePathBuf,
     previous: Option<ReleasePathBuf>,
-    page_node_key: String,
-    revision_id: String,
+    #[serde(flatten)]
+    subject: PendingPublicationSubject,
     artifact_key: String,
+}
+
+#[cfg(unix)]
+impl PendingPublication {
+    fn page_identity(&self) -> Result<(&str, &str), String> {
+        match &self.subject {
+            PendingPublicationSubject::Page { page_node_key, revision_id } => Ok((page_node_key, revision_id)),
+            PendingPublicationSubject::Site { .. } => Err("expected page publication journal".into()),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1442,8 +1626,7 @@ fn native_journal_matches(
 ) -> bool {
     journal.new_release == release
         && journal.artifact_key == format!("publishing-{delivery_key}")
-        && journal.page_node_key == page_node_key
-        && journal.revision_id == revision_id
+        && journal.page_identity().ok() == Some((page_node_key, revision_id))
 }
 
 #[cfg(unix)]
@@ -1494,8 +1677,7 @@ fn pending_first_identity_matches(
 ) -> bool {
     journal.previous.is_none()
         && journal.new_release == release
-        && journal.page_node_key == page_node_key
-        && journal.revision_id == revision_id
+        && journal.page_identity().ok() == Some((page_node_key, revision_id))
         && journal.artifact_key == artifact_key
 }
 
@@ -1514,6 +1696,7 @@ async fn verify_pending_first_publication(
     {
         return Err(validation_failure("first publication journal/live pointer mismatch"));
     }
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     // Serialize with human-decision writes until this publication transaction
     // ends. An older cached approval cannot override a new review decision.
     sqlx::query("LOCK TABLE site.cms_approval_decisions IN SHARE MODE")
@@ -1544,8 +1727,8 @@ async fn verify_pending_first_publication(
         FOR UPDATE OF p, r, a
         "#,
     )
-    .bind(&journal.page_node_key)
-    .bind(&journal.revision_id)
+    .bind(page_key)
+    .bind(revision_id)
     .bind(&journal.artifact_key)
     .fetch_optional(&mut **tx)
     .await
@@ -1578,7 +1761,7 @@ async fn verify_pending_first_publication(
         .map_err(|_| validation_failure("missing public origin"))?;
     let origin = publication_origin(&origin_raw).map_err(validation_failure)?;
     let files = publication_files(
-        &candidate, &journal.page_node_key, &journal.revision_id, &origin_raw, &run_id,
+        &candidate, page_key, revision_id, &origin_raw, &run_id,
     )
     .map_err(validation_failure)?;
     verify_existing_immutable_release(&expected_release, &files).map_err(validation_failure)?;
@@ -1781,9 +1964,10 @@ async fn reconcile_native_rollback_journal_in_tx(
         return Ok(false);
     };
     let input = ReleaseRollbackInputV1 { delivery: current, previous };
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     if receipt.superseded_delivery_key != key || receipt.restored != input.previous.release
-        || input.delivery.admission.revision.page_node_key != journal.page_node_key
-        || input.delivery.admission.revision.revision_id != journal.revision_id
+        || input.delivery.admission.revision.page_node_key != page_key
+        || input.delivery.admission.revision.revision_id != revision_id
     {
         return Err(validation_failure("native rollback receipt identity differs"));
     }
@@ -1826,9 +2010,26 @@ async fn reconcile_native_publication_journal_in_tx(
     let root = ReleasePathBuf::from(std::env::var("SEO_STATIC_RELEASE_ROOT")
         .map_err(|_| validation_failure("native recovery root missing"))?);
     let release = root.join(release_name);
-    if !native_journal_matches(journal, &release, key, &journal.page_node_key, &journal.revision_id) {
+    if journal.new_release != release {
         return Err(validation_failure("native recovery journal locator differs"));
     }
+    if let PendingPublicationSubject::Site { site_context, manifest_hash } = &journal.subject {
+        let exact: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+             JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
+             WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
+               AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4)",
+        ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash)
+            .fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
+        if !exact {
+            return Err(validation_failure("Astro recovery reservation differs"));
+        }
+        // Only independent site verification/finalization can clear this
+        // journal. Startup must never upload again.
+        tracing::warn!(delivery_key = key, "Astro publication awaits independent finalization");
+        return Ok(false);
+    }
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     let rollback_reserved: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 WHERE delivery_key=$1)",
     ).bind(key).fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
@@ -1849,7 +2050,7 @@ async fn reconcile_native_publication_journal_in_tx(
     let Some((page, revision, materialization, run, Json(expected), finalized)) = row else {
         return Err(validation_failure("native recovery reservation missing"));
     };
-    if page != journal.page_node_key || revision != journal.revision_id {
+    if page != page_key || revision != revision_id {
         return Err(validation_failure("native recovery journal identity differs"));
     }
     if !finalized {
@@ -1932,6 +2133,7 @@ pub async fn recover_pending_publication_with_delivery(
         tx.commit().await.map_err(classify_sqlx)?;
         return Ok(());
     }
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     require_legacy_publication_owner_in_tx(
         &mut tx, &std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default(),
     ).await?;
@@ -1950,8 +2152,8 @@ pub async fn recover_pending_publication_with_delivery(
         )
         "#,
     )
-    .bind(&journal.page_node_key)
-    .bind(&journal.revision_id)
+    .bind(page_key)
+    .bind(revision_id)
     .bind(&journal.artifact_key)
     .fetch_one(&mut *tx)
     .await
@@ -1990,8 +2192,8 @@ pub async fn recover_pending_publication_with_delivery(
                  WHERE artifact_key=$1 AND page_node_key=$2 AND revision_id=$3 AND status='ready'",
             )
             .bind(&journal.artifact_key)
-            .bind(&journal.page_node_key)
-            .bind(&journal.revision_id)
+            .bind(page_key)
+            .bind(revision_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(classify_sqlx)?;
@@ -2001,7 +2203,7 @@ pub async fn recover_pending_publication_with_delivery(
                 manifest_json: persisted.1.0.to_string(),
                 ..Default::default()
             };
-            verify_committed_release(&artifact, &journal.page_node_key, &journal.revision_id, delivery)
+            verify_committed_release(&artifact, page_key, revision_id, delivery)
                 .await.map_err(validation_failure)?;
         }
         RecoveryAction::VerifyPendingFirst => {
@@ -2010,7 +2212,7 @@ pub async fn recover_pending_publication_with_delivery(
             verify_pending_first_publication(&mut tx, &public, &journal, delivery).await?;
             tx.commit().await.map_err(classify_sqlx)?;
             tracing::info!(
-                revision_id = %journal.revision_id,
+                revision_id = %revision_id,
                 "verified pending first release; awaiting canonical finalization"
             );
             return Ok(());
@@ -2345,8 +2547,10 @@ fn activate_prepared_public_release<'a>(
     let pending = PendingPublication {
         new_release: release.clone(),
         previous: previous.clone(),
-        page_node_key: page_node_key.to_string(),
-        revision_id: revision_id.to_string(),
+        subject: PendingPublicationSubject::Page {
+            page_node_key: page_node_key.to_string(),
+            revision_id: revision_id.to_string(),
+        },
         artifact_key: artifact_key.to_owned(),
     };
     write_pending_publication(&journal_path, &pending)?;
@@ -2395,7 +2599,9 @@ mod publication_release_tests {
         let release = ReleasePathBuf::from(format!("/releases/release-{key}-published"));
         let journal = PendingPublication {
             new_release: release.clone(), previous: None,
-            page_node_key: "page".into(), revision_id: "revision".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "revision".into(),
+            },
             artifact_key: format!("publishing-{key}"),
         };
         assert!(native_journal_matches(&journal, &release, &key, "page", "revision"));
@@ -2403,6 +2609,25 @@ mod publication_release_tests {
         assert!(!native_journal_matches(&journal, &release, &key, "page", "other"));
         assert!(!native_journal_matches(&journal, &release, &"b".repeat(64), "page", "revision"));
         assert!(!native_journal_matches(&journal, ReleasePath::new("/other"), &key, "page", "revision"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn site_journal_never_impersonates_a_page() {
+        let key = "a".repeat(64);
+        let release = ReleasePathBuf::from(native_release_key(&key).unwrap());
+        let journal = PendingPublication {
+            new_release: release.clone(), previous: None,
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|one".into(), manifest_hash: "b".repeat(64),
+            },
+            artifact_key: format!("publishing-{key}"),
+        };
+        let bytes = serde_json::to_vec(&journal).unwrap();
+        let decoded: PendingPublication = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.subject, journal.subject);
+        assert!(decoded.page_identity().is_err());
+        assert!(!native_journal_matches(&decoded, &release, &key, "site|one", &"b".repeat(64)));
     }
 
     #[test]
@@ -2603,8 +2828,10 @@ mod publication_release_tests {
         let expected = PendingPublication {
             new_release: release.clone(),
             previous: None,
-            page_node_key: "page".into(),
-            revision_id: "revision".into(),
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|test".into(),
+                manifest_hash: "b".repeat(64),
+            },
             artifact_key: format!("publishing-{key}"),
         };
         let files = vec![
@@ -2726,7 +2953,9 @@ mod publication_release_tests {
         let release = ReleasePathBuf::from("/release/candidate-published");
         let mut journal = PendingPublication {
             new_release: release.clone(), previous: None,
-            page_node_key: "page".into(), revision_id: "revision".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "revision".into(),
+            },
             artifact_key: "artifact".into(),
         };
         assert!(pending_first_identity_matches(&journal, &release, "page", "revision", "artifact"));
@@ -2801,8 +3030,9 @@ mod publication_release_tests {
         let pending = PendingPublication {
             new_release: new.clone(),
             previous: Some(old.clone()),
-            page_node_key: "page".into(),
-            revision_id: "candidate".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "candidate".into(),
+            },
             artifact_key: "artifact".into(),
         };
         write_pending_publication(&journal, &pending).unwrap();
@@ -2837,8 +3067,9 @@ mod publication_release_tests {
         write_pending_publication(&journal, &PendingPublication {
             new_release: new.clone(),
             previous: None,
-            page_node_key: "page".into(),
-            revision_id: "candidate".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "candidate".into(),
+            },
             artifact_key: "artifact".into(),
         }).unwrap();
         swap_public_release(&live, &new).unwrap();
@@ -2873,8 +3104,9 @@ mod publication_release_tests {
         write_pending_publication(&journal, &PendingPublication {
             new_release: new.clone(),
             previous: Some(old.clone()),
-            page_node_key: "page".into(),
-            revision_id: "new-revision".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "new-revision".into(),
+            },
             artifact_key: "new-artifact".into(),
         }).unwrap();
         let previous = swap_public_release(&live, &new).unwrap();

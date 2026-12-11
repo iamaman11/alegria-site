@@ -289,6 +289,24 @@ pub struct AstroDeliveryReceiptV1 {
     pub activated_at: String,
 }
 
+pub struct DeliverAstroRelease;
+
+impl Operation for DeliverAstroRelease {
+    type Input = AstroReleaseAdmissionV1;
+    type Output = AstroDeliveryReceiptV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "publishing.release.deliver_astro",
+            "publication_runtime",
+            &[("input", "publishing.release.astro_admission")],
+            ("output", "publishing.release.astro_delivery"),
+            Some("publication.deliver"),
+        )
+    }
+}
+
 pub struct CheckAstroRelease;
 
 impl Operation for CheckAstroRelease {

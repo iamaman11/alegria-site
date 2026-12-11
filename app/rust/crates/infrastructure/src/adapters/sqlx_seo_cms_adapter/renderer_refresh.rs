@@ -153,7 +153,8 @@ pub async fn recover_pending_renderer_refresh_with_delivery(
         &mut tx, &std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default(),
     ).await?;
     let pending = read_pending_publication(&journal_path).map_err(validation_failure)?;
-    if pending.page_node_key != RENDER_REFRESH_OWNER {
+    let (owner, version) = pending.page_identity().map_err(validation_failure)?;
+    if owner != RENDER_REFRESH_OWNER {
         return Err(validation_failure("pending renderer journal has invalid owner"));
     }
     let previous = pending.previous.as_deref()
@@ -173,7 +174,7 @@ pub async fn recover_pending_renderer_refresh_with_delivery(
     let origin_raw = std::env::var("SEO_STATIC_BASE_URL")
         .map_err(|_| validation_failure("missing renderer origin"))?;
     publication_origin(&origin_raw).map_err(validation_failure)?;
-    let expected = published_renderer_files(&updated, &origin_raw, &pending.revision_id)
+    let expected = published_renderer_files(&updated, &origin_raw, version)
         .map_err(validation_failure)?;
     verify_existing_immutable_release(&updated, &expected).map_err(validation_failure)?;
     let live = std::fs::read_link(&public)
@@ -329,8 +330,10 @@ pub async fn refresh_published_renderer_if_stale_with_delivery(
     write_pending_publication(&refresh_journal, &PendingPublication {
         new_release: release.clone(),
         previous: Some(previous.clone()),
-        page_node_key: RENDER_REFRESH_OWNER.to_string(),
-        revision_id: static_site_builder_adapter::STATIC_SITE_BUILDER_VERSION.to_string(),
+        subject: PendingPublicationSubject::Page {
+            page_node_key: RENDER_REFRESH_OWNER.to_string(),
+            revision_id: static_site_builder_adapter::STATIC_SITE_BUILDER_VERSION.to_string(),
+        },
         artifact_key: uuid::Uuid::new_v4().to_string(),
     }).map_err(validation_failure)?;
     if let Err(err) = swap_public_release(&public, &release) {

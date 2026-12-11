@@ -149,6 +149,7 @@ impl PublishingOwnerAdapter {
                 | "quality.browser.observe_private"
                 | "publishing.release.prepare"
                 | "publishing.release.check_astro"
+                | "publishing.release.deliver_astro"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -530,6 +531,73 @@ impl PublishingOwnerAdapter {
         .await?)
     }
 
+    #[cfg(target_os = "linux")]
+    async fn deliver_astro_release(
+        &self,
+        tenant: &str,
+        context: &str,
+        run: Uuid,
+        admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
+    ) -> Result<
+        seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+        PublishingOwnerError,
+    > {
+        use seo_steps::publishing_operations::astro_snapshot::PreparedAstroReleaseV1;
+        admission.validate()?;
+        // A fixed installed Cloudflare destination must explicitly name
+        // its site. Private preview never requires this publication setting.
+        if std::env::var("SEO_STATIC_SITE_KEY").ok().as_deref()
+            != Some(admission.request.prepared.scope.site_key.as_str())
+            || admission.origin != self.origin
+        {
+            return Err(F::AuthorityMissing.into());
+        }
+        let payload = self
+            .confirmed_astro_output(
+                tenant,
+                context,
+                &admission.request.prepared,
+                "publishing.release.prepare",
+                "publishing.release.prepared_astro",
+            )
+            .await?;
+        if operation_protocol::owner_content_hash(&payload) != admission.prepared_content_hash {
+            return Err(F::ContentMismatch.into());
+        }
+        let prepared: PreparedAstroReleaseV1 =
+            serde_json::from_slice(&payload).map_err(|_| F::ContentMismatch)?;
+        if prepared.selection.scope != admission.request.prepared.scope
+            || prepared.snapshot_hash != admission.request.prepared.snapshot_hash
+            || prepared.delivery_manifest_hash != admission.request.delivery_manifest_hash
+            || prepared.approval_hash != admission.approval_hash
+            || prepared.origin != admission.origin
+        {
+            return Err(F::IdentityMismatch.into());
+        }
+        let work = super::astro_build_adapter::private_work(
+            &self.root,
+            &admission.request.prepared.dispatch_key,
+        )?;
+        let tenant_owned = tenant.to_owned();
+        let files = tokio::task::spawn_blocking(move || {
+            super::astro_build_adapter::verified_delivery_files(&work, &tenant_owned, &prepared)
+        })
+        .await
+        .map_err(|_| F::StorageUnavailable)??;
+        Ok(super::sqlx_seo_cms_adapter::deliver_admitted_astro_release(
+            &self.runtime_pool,
+            tenant,
+            context,
+            &self.origin,
+            &self.root,
+            run,
+            admission,
+            &files,
+            &NativeCloudflareStaticDelivery,
+        )
+        .await?)
+    }
+
     pub async fn execute(
         &self,
         run: Uuid,
@@ -639,6 +707,13 @@ impl PublishingOwnerAdapter {
             return Ok(PublishingEffectOutputV1::AstroReleaseAdmission(Box::new(
                 admission,
             )));
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::AstroReleaseDeliver(admission) = &prepared {
+            let receipt = self
+                .deliver_astro_release(&authority.tenant_id, &authority.context_key, run, admission)
+                .await?;
+            return Ok(PublishingEffectOutputV1::AstroDelivery(Box::new(receipt)));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;

@@ -1360,3 +1360,18 @@ The existing reservation function accepts both page and site admissions;
 for Astro it reobserves exact snapshot and approvals under the origin lock.
 The same durable attempt fence rejects a second upload. This slice does
 not yet connect an external Astro delivery or site finalization operation.
+
+The typed `publishing.release.deliver_astro@1` accepts the exact admission
+returned by the check, with no caller-supplied path, origin override or file
+bodies. The full admission is stored unchanged in the existing SQL ledger.
+The owner recovers the confirmed preparation, independently verifies bytes,
+and requires installed `SEO_STATIC_SITE_KEY` to match the site served by
+the existing Cloudflare configuration. The explicit `publication.deliver`
+effect must be allowed by the installed policy. The existing reservation,
+origin lock, immutable writer, activation, transport and delivery receipt
+are reused; retries never authorize a second upload. Site journal identity
+is distinct from a legacy page identity. An acknowledged delivery is not a
+verified publication. Site finalization and its startup reconciliation
+remain to be implemented; do not authorize actual public delivery until
+those are accepted. CI tests exact typed receipt shape in a discarded
+transaction and refusal before reservation when the site binding is absent.
