@@ -136,12 +136,39 @@ fn terminal(failure: PublishingFailureV1) -> ActivityError {
 
     // The closed enum supplies a bounded public code, never a provider
     // message, private path, SQL text or input data.
-    let code = match serde_json::to_value(failure) {
-        Ok(serde_json::Value::String(code)) => format!("publishing.{code}"),
-        _ => "publishing.failure".into(),
+    let code = match failure {
+        PublishingFailureV1::InvalidInput => "invalid_input",
+        PublishingFailureV1::InputTooLarge => "input_too_large",
+        PublishingFailureV1::InvalidPath => "invalid_path",
+        PublishingFailureV1::IdentityMismatch => "identity_mismatch",
+        PublishingFailureV1::ContentMismatch => "content_mismatch",
+        PublishingFailureV1::AuthorityMissing => "authority_missing",
+        PublishingFailureV1::StaleRelease => "stale_release",
+        PublishingFailureV1::StorageUnavailable => "storage_unavailable",
+        PublishingFailureV1::DeliveryUnavailable => "delivery_unavailable",
+        PublishingFailureV1::ReadbackMismatch => "readback_mismatch",
+        PublishingFailureV1::BrowserUnavailable => "browser_unavailable",
+        PublishingFailureV1::BrowserDriverUnavailable => "browser_driver_unavailable",
+        PublishingFailureV1::BrowserNotInstalled => "browser_not_installed",
+        PublishingFailureV1::BrowserSandboxUnavailable => "browser_sandbox_unavailable",
+        PublishingFailureV1::BrowserProtocolMismatch => "browser_protocol_mismatch",
+        PublishingFailureV1::BrowserTimedOut => "browser_timed_out",
+        PublishingFailureV1::BrowserNavigationFailed => "browser_navigation_failed",
+        PublishingFailureV1::BrowserMeasurementFailed => "browser_measurement_failed",
+        PublishingFailureV1::BrowserCleanupFailed => "browser_cleanup_failed",
+        PublishingFailureV1::BrowserNetworkNotAdmitted => "browser_network_not_admitted",
+        PublishingFailureV1::BrowserNetworkCaptureFailed => "browser_network_capture_failed",
+        PublishingFailureV1::BrowserDnsUnavailable => "browser_dns_unavailable",
+        PublishingFailureV1::BrowserUnsafeDestination => "browser_unsafe_destination",
+        PublishingFailureV1::BrowserTlsPeerMismatch => "browser_tls_peer_mismatch",
+        PublishingFailureV1::BrowserRobotsDenied => "browser_robots_denied",
+        PublishingFailureV1::BrowserNetworkBudgetExceeded => "browser_network_budget_exceeded",
+        PublishingFailureV1::BrowserRedirectRejected => "browser_redirect_rejected",
+        PublishingFailureV1::BrowserResponseRejected => "browser_response_rejected",
+        PublishingFailureV1::BrowserContentIntegrityFailed => "browser_content_integrity_failed",
     };
     let diagnostic = OwnerFailureDiagnosticV1 {
-        code,
+        code: format!("publishing.{code}"),
         item_index: None,
     };
     eprintln!("PUBLISHING_OWNER_FAILURE={}", diagnostic.code);
