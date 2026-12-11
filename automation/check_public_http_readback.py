@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from check_public_static_output import validate_origin
+from check_public_static_output import manifest_assets, validate_origin, verify_manifest_assets
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +36,7 @@ def public_paths(manifest: dict) -> list[tuple[str, str]]:
             raise ValueError("unsafe public page route")
         path = "index.html" if route == "/" else route.strip("/") + "/index.html"
         paths.append((path, route))
+    paths.extend((name, "/" + name) for name in manifest_assets(manifest))
     if len({p for p, _ in paths}) != len(paths):
         raise ValueError("duplicate routes in public manifest")
     return paths
@@ -49,6 +50,9 @@ def verify(output_dir: Path, *, timeout: float) -> dict:
     problems = validate_origin(origin)
     if problems:
         raise ValueError("; ".join(problems))
+    if (output_dir / "_alegria-private-preview").exists():
+        raise ValueError("private Astro preview is not a public release")
+    verify_manifest_assets(output_dir, manifest)
     origin_parts = urlparse(origin)
     results = []
     for relative_file, route in public_paths(manifest):
@@ -66,7 +70,10 @@ def verify(output_dir: Path, *, timeout: float) -> dict:
             final_url = urlparse(response.geturl())
             if final_url.scheme != "https" or final_url.netloc != origin_parts.netloc:
                 raise ValueError(f"cross-origin or non-HTTPS redirect at {route}")
-            remote_bytes = response.read()
+            # Bound readback by the exact expected bytes, including binaries.
+            remote_bytes = response.read(len(local_bytes) + 1)
+            if len(remote_bytes) != len(local_bytes):
+                raise ValueError(f"public content length mismatch at {route}")
             remote_hash = hashlib.sha256(remote_bytes).hexdigest()
         expected_hash = hashlib.sha256(local_bytes).hexdigest()
         if remote_hash != expected_hash:

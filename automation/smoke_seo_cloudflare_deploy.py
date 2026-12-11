@@ -2,6 +2,7 @@
 """Regression tests for the staging-only Cloudflare deployment boundary."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -156,6 +157,75 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
             (self.release / "index.html").unlink()
             with self.assertRaisesRegex(ValueError, "exactly match"):
                 prepare_public_assets(self.release, Path(directory) / "missing")
+
+    def add_astro_assets(self) -> dict[str, bytes]:
+        assets = {
+            "_astro/site.ab12.css": b"body { margin: 0; }",
+            "_alegria/media/" + "a" * 64 + ".webp": b"RIFF\x00\x80\xffWEBP",
+            "_alegria/media/" + "b" * 64 + ".woff2": b"wOF2\x00\xff",
+        }
+        self.manifest["assets"] = []
+        for name, body in assets.items():
+            path = self.release / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+            self.manifest["assets"].append({
+                "relative_path": name, "byte_length": len(body),
+                "sha256": hashlib.sha256(body).hexdigest(),
+            })
+        self.persist_manifest()
+        return assets
+
+    def test_astro_css_and_binary_assets_use_existing_public_manifest(self) -> None:
+        from check_public_http_readback import public_paths
+
+        assets = self.add_astro_assets()
+        preflight(validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN))
+        routes = dict(public_paths(self.manifest))
+        with tempfile.TemporaryDirectory() as directory:
+            public = prepare_public_assets(self.release, Path(directory) / "public")
+            for name, body in assets.items():
+                self.assertEqual(routes[name], "/" + name)
+                self.assertEqual((public / name).read_bytes(), body)
+
+    def test_tampered_astro_binary_and_unlisted_css_are_rejected(self) -> None:
+        assets = self.add_astro_assets()
+        name, body = next(iter(assets.items()))
+        path = self.release / name
+        path.write_bytes(b"x" * len(body))
+        with self.assertRaisesRegex(ValueError, "asset hash mismatch"):
+            validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+        path.write_bytes(body)
+        (self.release / "_astro/extra.css").write_bytes(b"body{}")
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "exactly match"):
+                prepare_public_assets(self.release, Path(directory) / "public")
+
+    def test_static_asset_inventory_rejects_traversal_duplicate_and_wrong_type(self) -> None:
+        from check_public_http_readback import public_paths
+
+        self.add_astro_assets()
+        original = self.manifest["assets"]
+        for invalid in (
+            original + [original[0]],
+            [{"relative_path": "../private.css", "byte_length": 1, "sha256": "a" * 64}],
+            [{"relative_path": "_astro/evil.js", "byte_length": 1, "sha256": "a" * 64}],
+            [{"relative_path": "_astro/a.css", "byte_length": True, "sha256": "a" * 64}],
+            None,
+        ):
+            with self.subTest(invalid=invalid):
+                self.manifest["assets"] = invalid
+                with self.assertRaises(ValueError):
+                    public_paths(self.manifest)
+
+    def test_private_astro_marker_denies_delivery_even_with_public_manifest(self) -> None:
+        self.add_astro_assets()
+        (self.release / "_alegria-private-preview").write_bytes(b"private")
+        with self.assertRaisesRegex(ValueError, "private Astro preview"):
+            validate_release(self.release, root=self.root, expected_origin=EXPECTED_ORIGIN)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "private Astro preview"):
+                prepare_public_assets(self.release, Path(directory) / "public")
 
     def test_native_cf_build_prebuilt_deploy_only(self) -> None:
         commands = []

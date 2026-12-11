@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -41,6 +42,73 @@ def validate_origin(origin: str) -> list[str]:
 
 def opaque_path(path: str) -> bool:
     return any(OPAQUE_SEGMENT.fullmatch(part or "") for part in path.split("/"))
+
+
+# Static assets share the existing release manifest. The filename for media
+# is the CMS content address (BLAKE3); the SHA-256 field is an independent
+# transport byte digest, never inferred from the name.
+ASTRO_ASSET = re.compile(r"_astro/[A-Za-z0-9][A-Za-z0-9._-]{0,255}\.css")
+MEDIA_ASSET = re.compile(
+    r"_alegria/media/[0-9a-f]{64}\.(?:png|jpg|gif|webp|avif|pdf|woff|woff2|wav|ogg|bmff)"
+)
+MAX_ASSET_BYTES = 32 * 1024 * 1024
+MAX_RELEASE_ASSET_BYTES = 512 * 1024 * 1024
+
+
+def manifest_assets(manifest: dict) -> dict[str, tuple[int, str]]:
+    """Only explicit, bounded CSS and content-addressed CMS media routes."""
+    assets = manifest.get("assets", [])
+    if not isinstance(assets, list) or len(assets) > 4096:
+        raise ValueError("invalid static asset inventory")
+    result: dict[str, tuple[int, str]] = {}
+    total = 0
+    for asset in assets:
+        if not isinstance(asset, dict) or set(asset) != {"relative_path", "byte_length", "sha256"}:
+            raise ValueError("invalid static asset entry")
+        name, size, digest = asset["relative_path"], asset["byte_length"], asset["sha256"]
+        if (
+            not isinstance(name, str)
+            or not (ASTRO_ASSET.fullmatch(name) or MEDIA_ASSET.fullmatch(name))
+            or name in result
+            or type(size) is not int
+            or not 1 <= size <= MAX_ASSET_BYTES
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise ValueError("invalid or duplicate static asset identity")
+        total += size
+        if total > MAX_RELEASE_ASSET_BYTES:
+            raise ValueError("static asset inventory exceeds release budget")
+        result[name] = (size, digest)
+    return result
+
+
+def verify_manifest_assets(output_dir: Path, manifest: dict) -> set[Path]:
+    """Independently verify the exact bytes before staging or HTTPS readback."""
+    paths: set[Path] = set()
+    for name, (size, digest) in manifest_assets(manifest).items():
+        relative = Path(name)
+        current = output_dir
+        if current.is_symlink() or not current.is_dir():
+            raise ValueError("invalid static asset root")
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"symlink in static asset path: {name}")
+        if not current.is_file() or current.stat().st_size != size:
+            raise ValueError(f"static asset size or identity mismatch: {name}")
+        hasher = hashlib.sha256()
+        observed = 0
+        with current.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                observed += len(chunk)
+                if observed > size:
+                    raise ValueError(f"static asset size changed: {name}")
+                hasher.update(chunk)
+        if observed != size or hasher.hexdigest() != digest:
+            raise ValueError(f"static asset hash mismatch: {name}")
+        paths.add(relative)
+    return paths
 
 
 def main() -> int:
@@ -138,14 +206,19 @@ def main() -> int:
     if "User-agent:" not in robots:
         failures.append("robots.txt is malformed")
 
-    # The canonical renderer currently emits only HTML routes, robots,
-    # sitemap and one private manifest. Do not allow an arbitrary extra
-    # JSON/TXT/JS file to hitchhike into a Cloudflare public deployment.
+    # Explicitly listed Astro CSS and content-addressed CMS binary media
+    # are public assets. Arbitrary extra JSON/TXT/JS still cannot hitchhike.
     expected_files = set(expected_html) | {
         Path("alegria-static-manifest.json"),
         Path("sitemap.xml"),
         Path("robots.txt"),
     }
+    try:
+        expected_files.update(verify_manifest_assets(output_dir, manifest))
+    except (OSError, ValueError) as error:
+        failures.append(str(error))
+    if (output_dir / "_alegria-private-preview").exists():
+        failures.append("private Astro preview is not a public release")
     # Added only when a candidate is promoted to an immutable release.
     private_marker = Path(".alegria_static_site")
     for artifact in output_dir.rglob("*"):

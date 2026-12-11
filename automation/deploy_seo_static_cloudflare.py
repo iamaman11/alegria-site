@@ -18,7 +18,7 @@ import shutil
 import time
 
 from check_public_http_readback import public_paths, verify
-from check_public_static_output import validate_origin
+from check_public_static_output import validate_origin, verify_manifest_assets
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOUD_CONFIG = ROOT / "infra" / "cloudflare" / "seo-static"
@@ -33,6 +33,8 @@ def validate_release(directory: Path, *, root: Path, expected_origin: str) -> Pa
         raise ValueError("release must be an immediate immutable child of SEO_STATIC_RELEASE_ROOT")
     if not release.name.endswith("-published"):
         raise ValueError("only immutable -published releases may be deployed")
+    if (release / "_alegria-private-preview").exists():
+        raise ValueError("private Astro preview is not a public release")
     marker = release / ".alegria_static_site"
     if not marker.is_file() or marker.is_symlink() or marker.read_bytes() != b"alegria_immutable_release@1\n":
         raise ValueError("release is missing the canonical immutable marker")
@@ -50,6 +52,7 @@ def validate_release(directory: Path, *, root: Path, expected_origin: str) -> Pa
         raise ValueError("only pages with actual published status are permitted")
     if any(p.is_symlink() for p in release.rglob("*")):
         raise ValueError("release tree must not contain symlinks")
+    verify_manifest_assets(release, manifest)
     return release
 
 
@@ -64,6 +67,10 @@ def preflight(release: Path) -> None:
 
 def prepare_public_assets(release: Path, destination: Path) -> Path:
     """Copy only website assets: release ledger/marker are never public."""
+    if (release / "_alegria-private-preview").exists():
+        raise ValueError("private Astro preview is not a public release")
+    manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
+    verify_manifest_assets(release, manifest)
     destination.mkdir(parents=True, exist_ok=False)
     for item in release.rglob("*"):
         relative = item.relative_to(release)
@@ -81,11 +88,11 @@ def prepare_public_assets(release: Path, destination: Path) -> Path:
             raise ValueError(f"unsupported asset in immutable release: {relative}")
     # The release manifest owns the public route set. Incremental publication
     # may start at a nested route; never add an unapproved synthetic homepage.
-    manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
     expected = {Path(relative) for relative, _ in public_paths(manifest)}
     actual = {item.relative_to(destination) for item in destination.rglob("*") if item.is_file()}
     if actual != expected:
         raise ValueError("public assets must exactly match the published manifest routes")
+    verify_manifest_assets(destination, manifest)
     return destination
 
 
