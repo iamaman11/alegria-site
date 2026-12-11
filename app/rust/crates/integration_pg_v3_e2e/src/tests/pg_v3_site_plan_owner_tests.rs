@@ -4277,7 +4277,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
                             .bind(sqlx::types::Json(&canonical)).bind(Uuid::new_v4())
                             .fetch_one(&mut *reservation).await.unwrap();
-                        assert_eq!(repeated,(first.0,false));
+                        assert_eq!(repeated,(first.0.clone(),false));
                         // Exercise the shared SQL receipt shape without an external
                         // effect or durable delivery claim. The transaction is discarded.
                         let recorded:serde_json::Value=sqlx::query_scalar(
