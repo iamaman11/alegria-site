@@ -123,8 +123,7 @@ mod execution {
         astro_snapshot::{
             AstroBuildRequestV1, AstroFileObservationV1, AstroReleaseAdmissionV1,
             AstroReleaseCheckRequestV1, AstroRouteEffectV1, PreparedAstroReleaseV1,
-            PrivateAstroCandidateV1,
-            PrivateAstroPageReadV1, PrivateAstroPageV1,
+            PrivateAstroCandidateV1, PrivateAstroPageReadV1, PrivateAstroPageV1,
         },
         check_astro_page, check_private_astro_page,
     };

@@ -74,7 +74,11 @@ fn public_route_path(path: &str) -> Result<String, AstroSnapshotFailureV1> {
     } else {
         path.trim_end_matches('/')
     };
-    let first = canonical.trim_start_matches('/').split('/').next().unwrap_or("");
+    let first = canonical
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("");
     if first.starts_with('_')
         || first.starts_with('.')
         || matches!(
@@ -612,10 +616,7 @@ impl AstroSiteSnapshotV1 {
     /// receipts and selected pages. No caller-provided rules, redirect
     /// chains, foreign origin, or implicit removal of an authored page.
     /// The public admission gate still owns freshness and effect authority.
-    pub fn release_route_effects(
-        &self,
-        tenant: &str,
-    ) -> Result<Vec<AstroRouteEffectV1>, Failure> {
+    pub fn release_route_effects(&self, tenant: &str) -> Result<Vec<AstroRouteEffectV1>, Failure> {
         self.validate(tenant)?;
         let mut live_paths = BTreeSet::new();
         let mut selected = BTreeMap::new();
