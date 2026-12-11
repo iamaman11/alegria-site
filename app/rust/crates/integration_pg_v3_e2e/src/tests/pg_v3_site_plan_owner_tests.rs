@@ -3744,8 +3744,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         "source":{"content_hash":png_hash,"byte_length":png.len(),"content":{"kind":"inline","bytes":png}}}})).await;
                 assert_eq!(accepted["status"],"accepted","{accepted}");
                 let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&inspect_id));
-                let completed=timeout(Duration::from_secs(90),
-                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let completion=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                if let Err(error)=&completion {
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&inspect_id,json!({})).await;
+                    let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
+                        .bind(Uuid::parse_str(&inspect_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                    panic!("Native private media inspect failed: {error:?}; attempts={attempts}; observation={observed}");
+                }
+                let completed=completion.unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
                 let inspection:MediaInspectionV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(inspection.format,MediaFormatV1::Png);

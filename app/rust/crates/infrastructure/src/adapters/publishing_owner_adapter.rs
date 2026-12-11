@@ -31,8 +31,10 @@ impl From<F> for PublishingOwnerError {
 }
 
 fn sql_error(error: sqlx::Error) -> PublishingOwnerError {
+    let code = error.as_database_error().and_then(|error| error.code());
+    tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "publication owner SQL rejected");
     if matches!(
-        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        code.as_deref(),
         Some("P0002" | "40001" | "40P01" | "55P03")
     ) {
         PublishingOwnerError::AuthorityPending
@@ -164,7 +166,10 @@ impl PublishingOwnerAdapter {
         .fetch_one(&mut *tx)
         .await
         .map_err(sql_error)?;
-        authority.verify(invocation)?;
+        authority.verify(invocation).map_err(|failure| {
+            tracing::warn!(?failure, "publication owner exact authority mismatch");
+            failure
+        })?;
         let readback_context = authority.context_key.clone();
         let decision = match (permit, stored, digest) {
             (Some(permit), None, None) if !permit.is_nil() => {

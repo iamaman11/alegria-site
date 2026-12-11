@@ -429,19 +429,40 @@ mod tests {
                 .count(),
             9
         );
-        let exported = trusted_owner_catalog::decode_trusted_catalog(document.as_bytes()).unwrap();
+        #[derive(serde::Deserialize)]
+        struct ExportedCatalog {
+            entries: Vec<ExportedEntry>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ExportedEntry {
+            contract: OperationContract,
+            native_effect_admission: Option<trusted_owner_catalog::NativeEffectAdmissionV1>,
+        }
+        let expected_operations = contracts
+            .iter()
+            .map(|contract| contract.reference.clone())
+            .collect::<Vec<_>>();
+        let assembled = trusted_owner_catalog::assemble_v3_owner_catalog(
+            &[document.as_bytes().to_vec()],
+            &expected_operations,
+            &build,
+        )
+        .unwrap();
+        let exported: ExportedCatalog = serde_json::from_slice(&assembled).unwrap();
         for contract in contracts {
-            use trusted_owner_catalog::NativeStartModeV1;
+            use trusted_owner_catalog::NativeEffectAdmissionV1;
             let expected = match contract.reference.id.as_str() {
                 "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
-                    NativeStartModeV1::InstalledPolicy
+                    Some(NativeEffectAdmissionV1::LocalPolicyV1)
                 }
-                _ => NativeStartModeV1::Unavailable,
+                _ => None,
             };
-            assert_eq!(
-                exported.native_start_mode(&contract.reference),
-                Some(expected)
-            );
+            let entry = exported
+                .entries
+                .iter()
+                .find(|entry| entry.contract.reference == contract.reference)
+                .unwrap();
+            assert_eq!(entry.native_effect_admission, expected);
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
                 route(&contract, &build).unwrap().task_queue,

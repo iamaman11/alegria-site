@@ -58,7 +58,14 @@ pub async fn execute_native_publication_runtime(
     use seo_steps::publishing_operations::{
         PreparedPublishingEffectV1 as P, PublishingEffectOutputV1 as O, PublishingFailureV1 as F,
     };
-    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    // Local, site-scoped media does not have a public origin yet. Keep
+    // external publication checks on the other operations, not on file I/O.
+    if !matches!(
+        &prepared,
+        P::InspectMedia(_) | P::MaterializeMedia(_) | P::ImageRendition(_)
+    ) {
+        publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    }
     match prepared {
         P::ObserveBrowser(input) => {
             let observed = crate::adapters::playwright_rs_adapter::observe(&input, tenant, browser_egress).await?;
