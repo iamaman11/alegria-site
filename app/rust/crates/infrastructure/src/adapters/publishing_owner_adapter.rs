@@ -394,7 +394,9 @@ impl PublishingOwnerAdapter {
         }
         let candidate: PrivateAstroCandidateV1 =
             serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
-        if candidate.selection.scope != request.scope || candidate.snapshot_hash != request.snapshot_hash {
+        if candidate.selection.scope != request.scope
+            || candidate.snapshot_hash != request.snapshot_hash
+        {
             return Err(F::IdentityMismatch.into());
         }
         Ok(candidate)
@@ -410,7 +412,9 @@ impl PublishingOwnerAdapter {
         seo_steps::publishing_operations::astro_snapshot::PrivateAstroPageV1,
         PublishingOwnerError,
     > {
-        let candidate = self.confirmed_astro_candidate(tenant, context, request).await?;
+        let candidate = self
+            .confirmed_astro_candidate(tenant, context, request)
+            .await?;
         let work = super::astro_build_adapter::private_work(&self.root, &request.dispatch_key)?;
         let tenant = tenant.to_owned();
         let request = request.clone();
@@ -470,18 +474,28 @@ impl PublishingOwnerAdapter {
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroObserve(request) = &prepared {
             let candidate = self
-                .confirmed_astro_candidate(&authority.tenant_id, &authority.context_key, &request.page)
+                .confirmed_astro_candidate(
+                    &authority.tenant_id,
+                    &authority.context_key,
+                    &request.page,
+                )
                 .await?;
-            let work = super::astro_build_adapter::private_work(&self.root, &request.page.dispatch_key)?;
+            let work =
+                super::astro_build_adapter::private_work(&self.root, &request.page.dispatch_key)?;
             let tenant = authority.tenant_id.clone();
             let page = request.page.clone();
             let verified = tokio::task::spawn_blocking(move || {
-                super::astro_build_adapter::prepare_private_browser_page(&work, &tenant, &page, &candidate)
+                super::astro_build_adapter::prepare_private_browser_page(
+                    &work, &tenant, &page, &candidate,
+                )
             })
             .await
             .map_err(|_| F::StorageUnavailable)??;
-            let observation = super::playwright_rs_adapter::observe_private(request, verified).await?;
-            return Ok(PublishingEffectOutputV1::AstroObservation(Box::new(observation)));
+            let observation =
+                super::playwright_rs_adapter::observe_private(request, verified).await?;
+            return Ok(PublishingEffectOutputV1::AstroObservation(Box::new(
+                observation,
+            )));
         }
         let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
             let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;

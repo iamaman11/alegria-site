@@ -989,26 +989,30 @@ async fn observe_with_document(
     };
     let loaded = document.counts.loaded.load(Ordering::Relaxed);
     let blocked = document.counts.blocked.load(Ordering::Relaxed);
-    Ok((BrowserObservationV1 {
-        source: document.source,
-        url: document.observed_url,
-        viewport_width_css_px: measured.viewport_width,
-        viewport_height_css_px: measured.viewport_height,
-        document_scroll_width_css_px: Some(measured.scroll_width),
-        document_client_width_css_px: Some(measured.client_width),
-        // Only live modes have actual HTTPS status. Timings and error
-        // counts are bounded mediated-render observations, not field data.
-        http_status,
-        dom_content_loaded_ms: measured.dom_content_loaded_ms,
-        load_event_ms: measured.load_event_ms,
-        largest_contentful_paint_ms: lab.largest_contentful_paint_ms,
-        cumulative_layout_shift_millionths: lab
-            .largest_contentful_paint_ms
-            .map(|_| lab.cumulative_layout_shift_millionths),
-        console_error_count: scripts_requested.then_some(lab.console_error_count),
-        request_failure_count: Some(lab.request_failure_count),
-        images_missing_alt: Some(measured.images_missing_alt),
-    }, loaded, blocked))
+    Ok((
+        BrowserObservationV1 {
+            source: document.source,
+            url: document.observed_url,
+            viewport_width_css_px: measured.viewport_width,
+            viewport_height_css_px: measured.viewport_height,
+            document_scroll_width_css_px: Some(measured.scroll_width),
+            document_client_width_css_px: Some(measured.client_width),
+            // Only live modes have actual HTTPS status. Timings and error
+            // counts are bounded mediated-render observations, not field data.
+            http_status,
+            dom_content_loaded_ms: measured.dom_content_loaded_ms,
+            load_event_ms: measured.load_event_ms,
+            largest_contentful_paint_ms: lab.largest_contentful_paint_ms,
+            cumulative_layout_shift_millionths: lab
+                .largest_contentful_paint_ms
+                .map(|_| lab.cumulative_layout_shift_millionths),
+            console_error_count: scripts_requested.then_some(lab.console_error_count),
+            request_failure_count: Some(lab.request_failure_count),
+            images_missing_alt: Some(measured.images_missing_alt),
+        },
+        loaded,
+        blocked,
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -1058,7 +1062,9 @@ pub(super) async fn observe_private(
         document_client_width_css_px: observed
             .document_client_width_css_px
             .ok_or(Failure::BrowserMeasurementFailed)?,
-        images_missing_alt: observed.images_missing_alt.ok_or(Failure::BrowserMeasurementFailed)?,
+        images_missing_alt: observed
+            .images_missing_alt
+            .ok_or(Failure::BrowserMeasurementFailed)?,
         loaded_resources: loaded,
         blocked_resources: blocked,
         request_failure_count: observed

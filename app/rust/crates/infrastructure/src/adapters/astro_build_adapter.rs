@@ -518,7 +518,8 @@ mod execution {
         let root = work.join("output");
         let verified = |name: &str, expected: &AstroFileObservationV1| {
             let bytes = regular_bytes(&root.join(name), MAX_ASSET_BYTES as u64)?;
-            if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash {
+            if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash
+            {
                 return Err(F::ReadbackMismatch);
             }
             Ok(bytes)
@@ -549,12 +550,17 @@ mod execution {
                 Some("woff2") => "font/woff2",
                 _ => continue,
             };
-            total = total.checked_add(expected.byte_length).ok_or(F::InputTooLarge)?;
+            total = total
+                .checked_add(expected.byte_length)
+                .ok_or(F::InputTooLarge)?;
             if total > 64 * 1024 * 1024 {
                 return Err(F::InputTooLarge);
             }
             let bytes = verified(name, expected)?;
-            resources.insert(format!("https://preview.invalid/{name}"), (mime.into(), bytes));
+            resources.insert(
+                format!("https://preview.invalid/{name}"),
+                (mime.into(), bytes),
+            );
         }
         Ok(VerifiedPrivateBrowserPage {
             page,
