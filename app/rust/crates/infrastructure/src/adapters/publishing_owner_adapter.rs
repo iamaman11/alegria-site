@@ -521,7 +521,7 @@ impl PublishingOwnerAdapter {
         }
         let work =
             super::astro_build_adapter::private_work(&self.root, &request.prepared.dispatch_key)?;
-        super::astro_build_adapter::check_prepared_release(
+        let admission_key = super::astro_build_adapter::check_prepared_release(
             &self.runtime_pool,
             &work,
             tenant,
@@ -529,6 +529,7 @@ impl PublishingOwnerAdapter {
         )
         .await?;
         Ok(AstroReleaseAdmissionV1 {
+            admission_key,
             request: request.clone(),
             approval_hash: prepared.approval_hash,
             prepared_content_hash: operation_protocol::owner_content_hash(&payload),

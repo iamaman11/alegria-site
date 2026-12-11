@@ -498,10 +498,21 @@ mod execution {
         selection: &AstroBuildRequestV1,
         snapshot: &AstroSiteSnapshotV1,
     ) -> Result<String, F> {
+        current_approval_state(pool, tenant, selection, snapshot)
+            .await
+            .map(|(hash, _)| hash)
+    }
+
+    async fn current_approval_state(
+        pool: &PgPool,
+        tenant: &str,
+        selection: &AstroBuildRequestV1,
+        snapshot: &AstroSiteSnapshotV1,
+    ) -> Result<(String, serde_json::Value), F> {
         use postgres_store::cms_evidence::{release_approval_hash, ApprovedState};
 
         let revision = i64::try_from(selection.design_revision).map_err(|_| F::InvalidInput)?;
-        let Json(approvals): Json<Vec<ApprovedState>> =
+        let Json(approvals): Json<serde_json::Value> =
             sqlx::query_scalar("SELECT pipeline.read_astro_release_preflight_v1($1,$2,$3,$4,$5)")
                 .bind(tenant)
                 .bind(&selection.scope.site_key)
@@ -524,7 +535,9 @@ mod execution {
                         _ => F::StorageUnavailable,
                     }
                 })?;
-        release_approval_hash(snapshot, approvals, tenant)
+        let typed: Vec<ApprovedState> =
+            serde_json::from_value(approvals.clone()).map_err(|_| F::ContentMismatch)?;
+        Ok((release_approval_hash(snapshot, typed, tenant)?, approvals))
     }
 
     /// Render public-mode files only from an already confirmed preview.
@@ -587,13 +600,13 @@ mod execution {
     }
 
     /// Current exact approval, physical artifact and manifest must all
-    /// agree. No upload or write is performed by this admission check.
+    /// agree. Record the admission in the existing journal, without upload.
     pub async fn check_prepared_release(
         pool: &PgPool,
         work: &Path,
         tenant: &str,
         receipt: &PreparedAstroReleaseV1,
-    ) -> Result<(), F> {
+    ) -> Result<String, F> {
         verify_prepared_release(work, tenant, receipt)?;
         let bytes = regular_bytes(&work.join("snapshot.json"), MAX_SNAPSHOT_BYTES as u64)?;
         if digest(&bytes) != receipt.snapshot_hash {
@@ -601,11 +614,51 @@ mod execution {
         }
         let snapshot: AstroSiteSnapshotV1 =
             serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
-        let current = current_approval_hash(pool, tenant, &receipt.selection, &snapshot).await?;
+        let (current, approvals) =
+            current_approval_state(pool, tenant, &receipt.selection, &snapshot).await?;
         if current != receipt.approval_hash {
             return Err(F::StaleRelease);
         }
-        Ok(())
+        let expected: Vec<_> = receipt
+            .files
+            .iter()
+            .filter(|(name, _)| name.as_str() != "_alegria-private-preview")
+            .map(|(name, file)| seo_steps::publishing_operations::PublicFileObservationV1 {
+                relative_path: name.clone(),
+                content_hash: file.content_hash.clone(),
+                byte_len: file.byte_length,
+                http_status: 200,
+            })
+            .collect();
+        let context = format!("site|{}", receipt.selection.scope.site_key);
+        sqlx::query_scalar(
+            "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        )
+        .bind(tenant)
+        .bind(context)
+        .bind(&receipt.origin)
+        .bind(&receipt.delivery_manifest_hash)
+        .bind(&receipt.snapshot_hash)
+        .bind(&receipt.approval_hash)
+        .bind(Json(&receipt.selection))
+        .bind(Json(&snapshot))
+        .bind(Json(&approvals))
+        .bind(Json(&expected))
+        .fetch_one(pool)
+        .await
+        .map_err(|error| {
+            let code = error.as_database_error().and_then(|error| error.code());
+            tracing::warn!(
+                sqlstate = code.as_deref().unwrap_or("unavailable"),
+                "Astro admission rejected"
+            );
+            match code.as_deref() {
+                Some("AV005") => F::StaleRelease,
+                Some("AV003") => F::ContentMismatch,
+                Some("AV001" | "42501") => F::AuthorityMissing,
+                _ => F::StorageUnavailable,
+            }
+        })
     }
 
     /// Independently verify the exact prepared files, including on replay.

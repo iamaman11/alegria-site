@@ -4249,6 +4249,26 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(admission.origin,prepared.origin);
                         assert_eq!(admission.request.delivery_manifest_hash,prepared.delivery_manifest_hash);
                         assert_eq!(admission.prepared_content_hash.len(),64);
+                        let canonical:serde_json::Value=sqlx::query_scalar(
+                            "SELECT result_payload FROM pipeline.publishing_release_admissions_v1
+                             WHERE admission_key=$1 AND page_node_key IS NULL AND revision_id IS NULL")
+                            .bind(&admission.admission_key).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(canonical["delivery_manifest_hash"],prepared.delivery_manifest_hash);
+                        let mut reservation=pg.pool.begin().await.unwrap();
+                        let run=Uuid::new_v4();
+                        let reserve_sql="SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
+                        let first:(String,bool)=sqlx::query_as(reserve_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&canonical)).bind(run)
+                            .fetch_one(&mut *reservation).await.unwrap();
+                        assert!(first.1);
+                        let repeated:(String,bool)=sqlx::query_as(reserve_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&canonical)).bind(Uuid::new_v4())
+                            .fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(repeated,(first.0,false));
+                        // Exercise the reservation contract without any external effect.
+                        reservation.rollback().await.unwrap();
                         let mut wrong=check_request.clone();
                         wrong["delivery_manifest_hash"]=json!("0".repeat(64));
                         let bad_id=Uuid::new_v4().to_string();

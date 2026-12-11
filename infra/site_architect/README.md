@@ -1353,3 +1353,10 @@ Its hash therefore binds every public file. Existing Cloudflare preflight,
 asset staging and HTTPS acceptance verify these observations through the
 same manifest validation code. The legacy manifest remains supported only
 until the planned removal of its renderer. This is not a delivery reservation.
+
+The Astro release check persists its site-wide admission in the existing
+`publishing_release_admissions_v1` ledger and returns its admission key.
+The existing reservation function accepts both page and site admissions;
+for Astro it reobserves exact snapshot and approvals under the origin lock.
+The same durable attempt fence rejects a second upload. This slice does
+not yet connect an external Astro delivery or site finalization operation.

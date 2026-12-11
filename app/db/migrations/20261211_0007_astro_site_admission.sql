@@ -1,0 +1,147 @@
+-- Extend the existing immutable admission and origin reservation to a site release.
+-- No additional publication ledger, transport or automatic external effect.
+BEGIN;
+SET LOCAL lock_timeout='5s';
+
+ALTER TABLE pipeline.publishing_release_admissions_v1
+    DROP CONSTRAINT publishing_release_admissions_v1_context_key_fkey,
+    ADD FOREIGN KEY(context_key) REFERENCES pipeline.tenant_context_ownership(context_key),
+    ALTER COLUMN scope_signature DROP NOT NULL,
+    ALTER COLUMN page_node_key DROP NOT NULL,
+    ALTER COLUMN revision_id DROP NOT NULL,
+    ALTER COLUMN materialization_key DROP NOT NULL,
+    ADD CONSTRAINT publishing_admission_release_shape CHECK(
+        (scope_signature IS NOT NULL AND page_node_key IS NOT NULL
+            AND revision_id IS NOT NULL AND materialization_key IS NOT NULL)
+        OR (scope_signature IS NULL AND page_node_key IS NULL AND revision_id IS NULL
+            AND materialization_key IS NULL AND context_key LIKE 'site|%'
+            AND approved_payload ? 'selection'));
+
+CREATE FUNCTION pipeline.record_astro_publishing_admission_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_manifest_hash TEXT,
+    p_snapshot_hash TEXT,p_approval_hash TEXT,p_selection JSONB,
+    p_snapshot JSONB,p_approvals JSONB,p_expected JSONB)
+RETURNS TEXT LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    v_site TEXT;v_current JSONB;v_payload JSONB;v_result JSONB;v_key TEXT;
+    prior pipeline.publishing_release_admissions_v1%ROWTYPE;
+BEGIN
+    v_site:=p_selection#>>'{scope,site_key}';
+    IF current_setting('transaction_isolation')<>'read committed'
+        OR p_tenant IS NULL OR p_context IS DISTINCT FROM 'site|'||v_site
+        OR p_selection#>>'{scope,tenant_id}' IS DISTINCT FROM p_tenant
+        OR coalesce(v_site,'') !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+        OR coalesce(p_origin,'') !~ '^https://[a-zA-Z0-9.-]+$'
+        OR coalesce(p_manifest_hash,'') !~ '^[0-9a-f]{64}$'
+        OR coalesce(p_snapshot_hash,'') !~ '^[0-9a-f]{64}$'
+        OR coalesce(p_approval_hash,'') !~ '^[0-9a-f]{64}$'
+        OR jsonb_typeof(p_expected) IS DISTINCT FROM 'array'
+        OR jsonb_array_length(p_expected) NOT BETWEEN 1 AND 1024
+        OR octet_length(p_expected::text)>524288
+    THEN RAISE EXCEPTION 'Astro admission input denied' USING ERRCODE='AV001'; END IF;
+    IF NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership o
+        WHERE o.context_key=p_context AND o.tenant_id=p_tenant)
+    THEN RAISE EXCEPTION 'Astro admission scope denied' USING ERRCODE='AV001'; END IF;
+    -- The trusted owner verifies typed approval evidence and physical bytes.
+    -- Reobserve the exact SQL state before recording its immutable admission.
+    v_current:=pipeline.read_astro_release_preflight_v1(p_tenant,v_site,
+        (p_selection->>'design_revision')::bigint,p_selection->'pages',p_snapshot);
+    IF v_current IS DISTINCT FROM p_approvals
+    THEN RAISE EXCEPTION 'Astro admission approval changed' USING ERRCODE='AV005'; END IF;
+    v_payload:=jsonb_build_object('selection',p_selection,
+        'snapshot_sha256',encode(public.digest(p_snapshot::text,'sha256'),'hex'),
+        'approvals_sha256',encode(public.digest(v_current::text,'sha256'),'hex'));
+    v_key:=encode(public.digest(jsonb_build_array(
+        'publishing-admission-v1',p_tenant,p_context,p_manifest_hash)::text,'sha256'),'hex');
+    v_result:=jsonb_build_object('admission_key',v_key,'origin',p_origin,
+        'delivery_manifest_hash',p_manifest_hash,'snapshot_hash',p_snapshot_hash,
+        'approval_hash',p_approval_hash);
+    PERFORM pg_advisory_xact_lock(hashtextextended('publishing-admission|'||v_key,0));
+    SELECT * INTO prior FROM pipeline.publishing_release_admissions_v1
+        WHERE admission_key=v_key;
+    IF FOUND THEN
+        IF prior.tenant_id IS DISTINCT FROM p_tenant
+            OR prior.context_key IS DISTINCT FROM p_context
+            OR prior.origin IS DISTINCT FROM p_origin
+            OR prior.candidate_hash IS DISTINCT FROM p_manifest_hash
+            OR prior.approved_payload IS DISTINCT FROM v_payload
+            OR prior.expected_observations IS DISTINCT FROM p_expected
+            OR prior.result_payload IS DISTINCT FROM v_result
+        THEN RAISE EXCEPTION 'Astro admission replay mismatch' USING ERRCODE='AV003'; END IF;
+        RETURN v_key;
+    END IF;
+    INSERT INTO pipeline.publishing_release_admissions_v1(
+        admission_key,tenant_id,context_key,origin,candidate_hash,
+        approved_payload,expected_observations,result_payload)
+    VALUES(v_key,p_tenant,p_context,p_origin,p_manifest_hash,v_payload,p_expected,v_result);
+    RETURN v_key;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.record_astro_publishing_admission_v1(
+    TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,JSONB,JSONB,JSONB,JSONB) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION pipeline.reserve_publishing_delivery_v1(
+    p_tenant TEXT,p_context TEXT,p_origin TEXT,p_admission JSONB,p_run UUID)
+RETURNS TABLE(delivery_key TEXT,newly_reserved BOOLEAN)
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    a pipeline.publishing_release_admissions_v1%ROWTYPE;
+    v_key TEXT;v_existing TEXT;v_selected JSONB;v_previous TEXT;
+    v_selection JSONB;v_snapshot JSONB;
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed'
+       OR p_run IS NULL OR p_admission IS NULL OR jsonb_typeof(p_admission)<>'object'
+    THEN RAISE EXCEPTION 'publishing delivery input denied' USING ERRCODE='AV001'; END IF;
+    SELECT * INTO a FROM pipeline.publishing_release_admissions_v1
+        WHERE admission_key=p_admission->>'admission_key';
+    IF NOT FOUND OR a.tenant_id IS DISTINCT FROM p_tenant
+       OR a.context_key IS DISTINCT FROM p_context OR a.origin IS DISTINCT FROM p_origin
+       OR a.result_payload IS DISTINCT FROM p_admission
+    THEN RAISE EXCEPTION 'publishing exact admission missing' USING ERRCODE='AV001'; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
+    IF a.page_node_key IS NULL THEN
+        v_selection:=a.approved_payload->'selection';
+        v_snapshot:=pipeline.read_astro_snapshot_v1(p_tenant,
+            v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
+            v_selection->'pages');
+        IF encode(public.digest(v_snapshot::text,'sha256'),'hex')
+            IS DISTINCT FROM a.approved_payload->>'snapshot_sha256'
+        THEN RAISE EXCEPTION 'Astro snapshot no longer current' USING ERRCODE='AV005'; END IF;
+        v_selected:=pipeline.read_astro_release_preflight_v1(p_tenant,
+            v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
+            v_selection->'pages',v_snapshot);
+        IF encode(public.digest(v_selected::text,'sha256'),'hex')
+            IS DISTINCT FROM a.approved_payload->>'approvals_sha256'
+        THEN RAISE EXCEPTION 'Astro approval no longer current' USING ERRCODE='AV005'; END IF;
+    ELSE
+        v_selected:=pipeline.select_cms_approved_revision_v1(
+            p_tenant,p_context,a.approved_payload->'revision',a.approved_payload->'decision');
+        IF v_selected IS DISTINCT FROM a.approved_payload
+        THEN RAISE EXCEPTION 'publishing approval no longer current' USING ERRCODE='AV001'; END IF;
+    END IF;
+    SELECT d.delivery_key INTO v_existing FROM pipeline.publishing_delivery_attempts_v1 d
+        WHERE d.admission_key=a.admission_key;
+    IF FOUND THEN RETURN QUERY SELECT v_existing,FALSE; RETURN; END IF;
+    IF EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+        WHERE d.origin=p_origin AND (
+            (NOT EXISTS (SELECT 1 FROM pipeline.publishing_finalizations_v1 f WHERE f.delivery_key=d.delivery_key)
+             AND NOT EXISTS (SELECT 1 FROM pipeline.publishing_rollback_receipts_v1 r WHERE r.delivery_key=d.delivery_key))
+            OR EXISTS (SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 ra
+                WHERE ra.delivery_key=d.delivery_key AND NOT EXISTS (
+                    SELECT 1 FROM pipeline.publishing_rollback_receipts_v1 rr WHERE rr.delivery_key=d.delivery_key))))
+    THEN RAISE EXCEPTION 'publishing delivery outcome unresolved' USING ERRCODE='AV001'; END IF;
+    -- Pin the actual predecessor at reservation, never accept a caller's
+    -- arbitrary historical release. The runtime also checks the live pointer.
+    SELECT CASE WHEN rr.delivery_key IS NOT NULL THEN d.previous_delivery_key ELSE d.delivery_key END
+        INTO v_previous FROM pipeline.publishing_delivery_attempts_v1 d
+        LEFT JOIN pipeline.publishing_rollback_receipts_v1 rr ON rr.delivery_key=d.delivery_key
+        WHERE d.origin=p_origin ORDER BY d.reserved_at DESC,d.delivery_key DESC LIMIT 1;
+    v_key:=encode(public.digest('publishing-delivery-v1|'||a.admission_key,'sha256'),'hex');
+    INSERT INTO pipeline.publishing_delivery_attempts_v1(
+        delivery_key,admission_key,origin,publication_run_id,previous_delivery_key)
+        VALUES(v_key,a.admission_key,p_origin,p_run,v_previous);
+    RETURN QUERY SELECT v_key,TRUE;
+END;
+$$;
+
+COMMIT;

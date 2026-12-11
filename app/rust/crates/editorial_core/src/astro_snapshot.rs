@@ -249,6 +249,7 @@ impl AstroReleaseCheckRequestV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AstroReleaseAdmissionV1 {
+    pub admission_key: String,
     pub request: AstroReleaseCheckRequestV1,
     pub approval_hash: String,
     pub prepared_content_hash: String,
