@@ -2456,6 +2456,17 @@ jobs:
           sudo install -d -o root -g root -m 0755 /etc/alegria
           test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        if: matrix.shard == 'pg_effect_cms_planning'
+        with:
+          node-version: "26"
+      - name: Provision exact Astro builder for native preview acceptance
+        if: matrix.shard == 'pg_effect_cms_planning'
+        run: |
+          set -euo pipefail
+          npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+          echo "ALEGRIA_ASTRO_NODE=$(command -v node)" >> "$GITHUB_ENV"
+          echo "ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs" >> "$GITHUB_ENV"
       - name: Provision exact Playwright browser for native QA observation
         if: matrix.shard == 'pg_effect_cms_planning'
         shell: bash

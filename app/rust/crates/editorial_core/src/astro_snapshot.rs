@@ -3,6 +3,7 @@
 //! publication owner must independently verify physical bytes before building.
 use std::collections::{BTreeMap, BTreeSet};
 
+use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -137,12 +138,12 @@ pub struct PrivateAstroCandidateV1 {
 
 pub struct BuildPrivateAstroPreview;
 
-impl operation_protocol::Operation for BuildPrivateAstroPreview {
+impl Operation for BuildPrivateAstroPreview {
     type Input = AstroBuildRequestV1;
     type Output = PrivateAstroCandidateV1;
     type Failure = crate::publishing_contracts::PublishingFailureV1;
 
-    fn contract() -> operation_protocol::OperationContract {
+    fn contract() -> OperationContract {
         crate::publishing_contracts::publishing_contract(
             "publishing.preview.build",
             "publication_runtime",

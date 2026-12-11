@@ -1205,7 +1205,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
+    let astro_node=env::var_os("ALEGRIA_ASTRO_NODE")
+        .expect("exact installed Astro Node executable required");
+    let astro_entrypoint=env::var_os("ALEGRIA_ASTRO_ENTRYPOINT")
+        .expect("exact installed Astro builder required");
     let _publication_process=ChildGuard {child:Command::new(&publishing_bin)
+        .env("ALEGRIA_ASTRO_NODE",&astro_node)
+        .env("ALEGRIA_ASTRO_ENTRYPOINT",&astro_entrypoint)
         .args(["--publishing-owner","publication_runtime"])
         .env("ALEGRIA_ENABLE_PUBLISHING_OWNER_V1","true")
         .env("PUBLISHING_AUTHORITY_DATABASE_URL_FILE",&files.publication_dsn)
@@ -4465,6 +4471,66 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(counts,(4,0,0));
                 eprintln!("CI_NATIVE_SITE_URL_NAMESPACE=PASS cross_topic cross_locale slash_alias typed_conflict atomic_no_residue");
 
+                // Build two existing authored pages through the installed
+                // publication owner, before the independent route fixture.
+                let paris_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&paris_id,
+                    json!({"operation":commit_operation,"input":{
+                        "page":{"tenant_id":tenant,"site_key":"ci-native-travel","page_key":"ci-travel-paris"},
+                        "expected_revision_id":null,"reason":"Private preview link target",
+                        "content":{"title":"Paris","meta_description":"City detail",
+                        "blocks":[{"key":"intro","body":{"kind":"text","runs":[{"kind":"text","text":"Visit Paris"}]},"evidence":[]}]}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&paris_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let paris:editorial_core::cms_content::CmsContentReceiptV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+
+                use editorial_core::astro_snapshot::{BuildPrivateAstroPreview,PrivateAstroCandidateV1};
+                let preview_request=json!({"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
+                    "design_revision":2,"pages":[
+                        {"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]},
+                        {"page_key":"ci-travel-paris","revision_id":paris.revision_id}]});
+                let preview_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&preview_id,
+                    json!({"operation":BuildPrivateAstroPreview::contract().reference,"input":preview_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&preview_id));
+                let completed=timeout(Duration::from_secs(150),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                let completed=match completed {
+                    Ok(value)=>value,
+                    Err(error)=>{
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
+                        panic!("native Astro preview failed: {error:?}; {observed}");
+                    }
+                };
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let candidate:PrivateAstroCandidateV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(candidate.selection.design_revision,2);
+                assert_eq!(candidate.selection.pages.len(),2);
+                assert_eq!(candidate.builder_version,"7.5.0");
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
+                let dispatch=observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap();
+                let output=files.media_root.join(format!("astro-private-{dispatch}")).join("output");
+                let page_path="en/ci-native-travel/cities/index.html";
+                let html=fs::read_to_string(output.join(page_path)).unwrap();
+                assert!(html.contains("Cities") && html.contains("Paris") && html.contains("noindex,nofollow"));
+                assert_eq!(candidate.files[page_path].content_hash,owner_content_hash(html.as_bytes()));
+                let media_path=format!("_alegria/media/{}.webp",rendition.rendition.inspection.content_hash);
+                assert_eq!(fs::read(output.join(&media_path)).unwrap(),variant_bytes);
+                assert_eq!(candidate.files[&media_path].content_hash,rendition.rendition.inspection.content_hash);
+                assert!(!files.media_root.join("public").exists());
+                let attempts:(i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
+                    .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(attempts,(1,1));
+                eprintln!("CI_NATIVE_ASTRO_PREVIEW=PASS signed_mcp exact_postgres real_astro binary_readback private_dispatch");
+
                 // Authoritative CMS fixture, not a claim of external delivery.
                 // Route planning must keep this published revision and path
                 // intact until the later release/verification operation.
@@ -4484,7 +4550,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     VALUES ($1,$2,'ci-route-draft','ci-route-brief','Paris','Paris','ci-route-blueprint','published')")
                     .bind(public_revision).bind(route_page).execute(&pg.pool).await.unwrap();
                 sqlx::query("INSERT INTO site.cms_pages (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status,published_at)
-                    VALUES ($1,$2,$3,'en','detail_page','informational','ci-route-document',$4,'published',now())")
+                    VALUES ($1,$2,$3,'en','detail_page','informational','ci-route-document',$4,'published',now())
+                    ON CONFLICT(page_node_key) DO UPDATE SET canonical_url_path=EXCLUDED.canonical_url_path,
+                        current_revision_id=EXCLUDED.current_revision_id,current_status='published',published_at=EXCLUDED.published_at")
                     .bind(route_page).bind(&first_signature).bind(public_path).bind(public_revision)
                     .execute(&pg.pool).await.unwrap();
                 sqlx::query("UPDATE site.page_nodes SET lifecycle_state='published' WHERE page_node_key=$1")
