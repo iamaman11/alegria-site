@@ -1311,7 +1311,9 @@ pub fn publishing_effect_owner_schemas(
         schema::<crate::astro_snapshot::ReadPrivateAstroPage>(BTreeMap::from([port::<
             crate::astro_snapshot::ReadPrivateAstroPage,
             crate::astro_snapshot::PrivateAstroPageReadV1,
-        >("input")?]))?,
+        >(
+            "input"
+        )?]))?,
         schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
             ObserveBrowserQuality,
             BrowserObserveRequestV1,
