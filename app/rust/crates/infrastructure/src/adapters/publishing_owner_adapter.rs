@@ -32,11 +32,11 @@ impl From<F> for PublishingOwnerError {
 
 fn sql_error(error: sqlx::Error) -> PublishingOwnerError {
     let code = error.as_database_error().and_then(|error| error.code());
-    tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "publication owner SQL rejected");
-    if matches!(
-        code.as_deref(),
-        Some("P0002" | "40001" | "40P01" | "55P03")
-    ) {
+    tracing::warn!(
+        sqlstate = code.as_deref().unwrap_or("unavailable"),
+        "publication owner SQL rejected"
+    );
+    if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01" | "55P03")) {
         PublishingOwnerError::AuthorityPending
     } else {
         F::AuthorityMissing.into()
