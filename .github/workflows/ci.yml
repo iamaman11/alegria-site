@@ -2908,6 +2908,13 @@ jobs:
           path: infra/cloudflare/seo-static/astro/package-lock.json
           if-no-files-found: error
           retention-days: 3
+      # One-time export of the public npm lock for repository pinning.
+      # The connector can read job logs but cannot forward ZIP contents to Git.
+      - name: Export resolved Astro lock for canonical source pinning
+        run: |
+          echo CI_ASTRO_LOCK_BEGIN
+          cat infra/cloudflare/seo-static/astro/package-lock.json
+          echo CI_ASTRO_LOCK_END
       - name: Type-check native Astro templates
         run: npm run check --prefix infra/cloudflare/seo-static/astro
       - name: Build private Astro candidates and check actual output

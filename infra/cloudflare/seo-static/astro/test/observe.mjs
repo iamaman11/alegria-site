@@ -29,29 +29,44 @@ try {
     try {
       const unexpected = [];
       const served = new Set();
-      await context.route("**/*", async route => {
-        const url = new URL(route.request().url());
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      // Use the same page-scoped CDP Fetch mechanism as the native
+      // Browser owner. Never continue a request to the network.
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.setCacheDisabled", {cacheDisabled:true});
+      const requests = [];
+      cdp.on("Fetch.requestPaused", async event => {
+        const {requestId, request, resourceType} = event;
+        const url = new URL(request.url);
         let target = routes.get(url.pathname);
         if (!target && /^\/_astro\/[A-Za-z0-9._-]+\.css$/.test(url.pathname)) {
           target = [url.pathname.slice(1), "text/css; charset=utf-8"];
         }
-        if (url.origin !== origin || url.search || route.request().method() !== "GET" || !target) {
+        requests.push(resourceType + " " + request.method + " " + url.href);
+        if (url.origin !== origin || url.search || request.method !== "GET" || !target) {
           unexpected.push(url.href);
-          await route.abort();
+          await cdp.send("Fetch.failRequest", {requestId, errorReason:"BlockedByClient"})
+            .catch(error => unexpected.push(error.message));
           return;
         }
         try {
           const body = await readFile(join(root, target[0]));
-          await route.fulfill({status:200, contentType:target[1], body});
+          await cdp.send("Fetch.fulfillRequest", {
+            requestId, responseCode:200,
+            responseHeaders:[{name:"Content-Type",value:target[1]}],
+            body:body.toString("base64"),
+          });
           served.add(url.pathname);
         } catch (error) {
           unexpected.push(url.pathname + ": " + error.message);
-          await route.abort();
+          await cdp.send("Fetch.failRequest", {requestId,errorReason:"Failed"})
+            .catch(failure => unexpected.push(failure.message));
         }
       });
-      const page = await context.newPage();
-      page.setDefaultTimeout(10000);
-      page.on("requestfailed", request => unexpected.push(request.url()));
+      await cdp.send("Fetch.enable", {patterns:[{urlPattern:"*",requestStage:"Request"}]});
+      page.on("requestfailed", request => unexpected.push(request.url() + ": " + request.failure()?.errorText));
       const response = await page.goto(origin + cities, {waitUntil:"load"});
       assert.equal(response?.status(), 200);
       assert.equal(await page.getByRole("heading", {level:1}).textContent(), "Cities — travel guide");
@@ -74,10 +89,17 @@ try {
       assert.equal(layout.padding, "24px");
       assert.ok(layout.width > 0 && layout.width <= Math.min(width, 720), JSON.stringify(layout));
       assert.ok(layout.scroll <= layout.client, JSON.stringify(layout));
-      await Promise.all([
-        page.waitForURL(origin + paris),
-        page.getByRole("navigation").getByRole("link", {name:"Paris", exact:true}).click(),
-      ]);
+      const parisLink = page.getByRole("navigation").getByRole("link", {name:"Paris", exact:true});
+      assert.equal(await parisLink.getAttribute("href"), paris);
+      try {
+        await Promise.all([
+          page.waitForURL(origin + paris, {waitUntil:"load"}),
+          parisLink.click(),
+        ]);
+      } catch (error) {
+        throw new Error("Navigation failed; CDP requests=" + JSON.stringify(requests) +
+          "; denied/failed=" + JSON.stringify(unexpected), {cause:error});
+      }
       assert.equal(await page.getByRole("heading", {level:1}).textContent(), "Paris");
       assert.ok(served.has(cities) && served.has(paris));
       assert.deepEqual(unexpected, []);
