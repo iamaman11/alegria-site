@@ -802,6 +802,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0001_site_media_installed_policy.sql",include_str!("../../../../../db/migrations/20261211_0001_site_media_installed_policy.sql")),
         ("20261211_0002_publication_dispatch_ledger.sql",include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql")),
         ("20261211_0003_image_rendition.sql",include_str!("../../../../../db/migrations/20261211_0003_image_rendition.sql")),
+        ("20261211_0004_astro_snapshot.sql",include_str!("../../../../../db/migrations/20261211_0004_astro_snapshot.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -3989,6 +3990,36 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert!(!usage.entries[0].cms_publication_pointer);
                 assert_eq!(usage.entries[0].bindings.len(),1);
                 eprintln!("CI_NATIVE_MEDIA_CMS_BINDING=PASS exact_asset_revision usage no_publication");
+
+                // One private, exact source snapshot, using actual previously
+                // authored rows. No publication or new mutable CMS copy.
+                use editorial_core::astro_snapshot::AstroSiteSnapshotV1;
+                let selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
+                let sql="SELECT pipeline.read_astro_snapshot_v1($1,$2,$3,$4)";
+                let sqlx::types::Json(snapshot):sqlx::types::Json<AstroSiteSnapshotV1>=sqlx::query_scalar(sql)
+                    .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selection))
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(snapshot.validate(tenant),Ok(()));
+                assert_eq!(snapshot.design,versions[1]);
+                assert_eq!(snapshot.pages.len(),1);
+                assert_eq!(serde_json::to_value(&snapshot.pages[0].revision).unwrap(),second_content);
+                assert_eq!(snapshot.pages[0].url_path,"/en/ci-native-travel/cities/");
+                assert_eq!(snapshot.pages[0].media_bindings,usage.entries[0].bindings);
+                assert_eq!(snapshot.media,vec![library.clone()]);
+                for (site_key,design_revision,pages) in [
+                    ("furniture-shop",2i64,selection.clone()),
+                    ("ci-native-travel",999i64,selection.clone()),
+                    ("ci-native-travel",2i64,json!([{"page_key":"ci-travel-cities","revision_id":"missing"}])),
+                    ("ci-native-travel",2i64,json!([selection[0],selection[0]])),
+                ] {
+                    assert!(sqlx::query_scalar::<_,serde_json::Value>(sql)
+                        .bind(tenant).bind(site_key).bind(design_revision).bind(sqlx::types::Json(pages))
+                        .fetch_one(&pg.pool).await.is_err());
+                }
+                assert!(sqlx::query_scalar::<_,serde_json::Value>(sql)
+                    .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(selection))
+                    .fetch_one(&pool_for(publication_owner)).await.is_err());
+                eprintln!("CI_ASTRO_PRIVATE_SNAPSHOT=PASS exact_design_cms_media foreign_missing_duplicate_denied no_public_grant");
                 let stale_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
                     json!({"operation":commit_operation,"input":cms_commit})).await;
