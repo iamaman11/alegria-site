@@ -344,8 +344,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(publishing_export.status.success(),"publication catalog export failed");
     let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
+    let publication_entries=publishing_document["entries"].as_array().unwrap();
+    for entry in publication_entries {
+        let local=matches!(entry["contract"]["reference"]["id"].as_str(),
+            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"));
+        assert_eq!(entry.get("native_effect_admission").and_then(Value::as_str),
+            if local {Some("local_policy_v1")} else {None});
+    }
     document["entries"].as_array_mut().unwrap()
-        .extend(publishing_document["entries"].as_array().unwrap().iter().cloned());
+        .extend(publication_entries.iter().cloned());
 
     let vector_bin=PathBuf::from(env::var_os("INTEGRATION_KNOWLEDGE_VECTOR_OWNER_BIN").unwrap());
     let vector_export=Command::new(&vector_bin).arg("--export-trusted-catalog-v3")

@@ -80,6 +80,8 @@ struct CatalogEntry {
     owner_schema: PinnedOwnerOperationSchemaV3,
     contract: OperationContract,
     parameter_schema: ParameterSchema,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_effect_admission: Option<trusted_owner_catalog::NativeEffectAdmissionV1>,
 }
 
 #[derive(Serialize)]
@@ -96,6 +98,12 @@ fn export_catalog(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schemas[&contract.reference].clone(),
+                native_effect_admission: match contract.reference.id.as_str() {
+                    "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
+                        Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1)
+                    }
+                    _ => None,
+                },
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -419,9 +427,27 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            8
+            9
         );
+        let exported: serde_json::Value = serde_json::from_str(&document).unwrap();
         for contract in contracts {
+            let entry = exported["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| {
+                    entry["contract"]["reference"]["id"] == contract.reference.id.as_str()
+                })
+                .unwrap();
+            let local = matches!(
+                contract.reference.id.as_str(),
+                "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
+            );
+            if local {
+                assert_eq!(entry["native_effect_admission"], "local_policy_v1");
+            } else {
+                assert!(entry.get("native_effect_admission").is_none());
+            }
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
                 route(&contract, &build).unwrap().task_queue,
