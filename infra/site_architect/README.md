@@ -1298,3 +1298,13 @@ next offset. It exposes no arbitrary filesystem path, new public URL,
 permission to publish, or browser screenshot. CI proves exact HTML readback
 and rejection of wrong candidate, foreign site, missing page and offset
 when the new native scenario passes.
+
+The independent `quality.browser.observe_private@1` operation accepts
+the same confirmed page reference (offset zero) plus viewport dimensions.
+The existing publication owner resolves the same ledger and verifies the
+complete private artifact. The existing native Playwright/CDP browser
+loads exact local HTML, CSS, image and font bytes from an offline synthetic
+origin, not from HTTPS. It reports scoped page identity and actual geometry,
+resource and alt observations; no public network status or permission to
+publish is inferred. The native MCP fixture covers 390 and 1280 px viewports.
+This does not yet expose screenshots in ChatGPT.

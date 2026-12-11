@@ -347,7 +347,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     let publication_entries=publishing_document["entries"].as_array().unwrap();
     for entry in publication_entries {
         let local=matches!(entry["contract"]["reference"]["id"].as_str(),
-            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"));
+            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"));
         assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
             if local {Some("local_policy_v1")} else {None});
     }
@@ -988,7 +988,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -4767,6 +4767,29 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }
                 assert_eq!(actual_html,html);
                 eprintln!("CI_NATIVE_ASTRO_PAGE_READ=PASS confirmed_dispatch exact_html foreign_hash_page_offset_denied");
+                use editorial_core::astro_snapshot::{ObservePrivateAstroPage,PrivateAstroBrowserObservationV1};
+                for width in [390,1280] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":ObservePrivateAstroPage::contract().reference,
+                            "input":{"page":read_request,"viewport_width_css_px":width,"viewport_height_css_px":800}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                        operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(120),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let result:PrivateAstroBrowserObservationV1=serde_json::from_slice(
+                        &receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(result.content_hash,candidate.files[page_path].content_hash);
+                    assert_eq!(result.request.viewport_width_css_px,width);
+                    assert_eq!(result.document_client_width_css_px,width);
+                    assert_eq!(result.document_scroll_width_css_px,width);
+                    assert_eq!(result.images_missing_alt,0);
+                    assert!(result.loaded_resources>=1);
+                    assert_eq!(result.request_failure_count,0);
+                }
+                eprintln!("CI_NATIVE_ASTRO_MCP_BROWSER=PASS exact_candidate native_browser two_viewports physical_resources");
 
 
                 // Fresh independent catalog read, no manual scope hash.

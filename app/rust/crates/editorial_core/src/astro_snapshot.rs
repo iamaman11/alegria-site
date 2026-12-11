@@ -227,6 +227,63 @@ impl Operation for ReadPrivateAstroPage {
     }
 }
 
+/// An actual sandboxed observation of one confirmed local Astro page.
+/// No public URL, network permission, or caller HTML is accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateAstroBrowserRequestV1 {
+    pub page: PrivateAstroPageReadV1,
+    pub viewport_width_css_px: u32,
+    pub viewport_height_css_px: u32,
+}
+
+impl PrivateAstroBrowserRequestV1 {
+    pub fn validate(&self) -> Result<(), crate::publishing_contracts::PublishingFailureV1> {
+        use crate::publishing_contracts::PublishingFailureV1 as F;
+        self.page.validate()?;
+        if self.page.byte_offset != 0
+            || !(1..=3840).contains(&self.viewport_width_css_px)
+            || !(1..=2160).contains(&self.viewport_height_css_px)
+        {
+            return Err(F::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateAstroBrowserObservationV1 {
+    pub request: PrivateAstroBrowserRequestV1,
+    pub url_path: String,
+    pub revision_id: String,
+    pub content_hash: String,
+    pub document_scroll_width_css_px: u32,
+    pub document_client_width_css_px: u32,
+    pub images_missing_alt: u32,
+    pub loaded_resources: u32,
+    pub blocked_resources: u32,
+    pub request_failure_count: u32,
+}
+
+pub struct ObservePrivateAstroPage;
+
+impl Operation for ObservePrivateAstroPage {
+    type Input = PrivateAstroBrowserRequestV1;
+    type Output = PrivateAstroBrowserObservationV1;
+    type Failure = crate::publishing_contracts::PublishingFailureV1;
+
+    fn contract() -> OperationContract {
+        crate::publishing_contracts::publishing_contract(
+            "quality.browser.observe_private",
+            "publication_runtime",
+            &[("input", "quality.browser.private_request")],
+            ("output", "quality.browser.private_observation"),
+            Some("publication.browser.observe_private"),
+        )
+    }
+}
+
 type Failure = AstroSnapshotFailureV1;
 type AssetIdentity = (String, u64);
 type MediaIdentity = (String, String, Option<String>);

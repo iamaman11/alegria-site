@@ -496,6 +496,73 @@ mod execution {
         })
     }
 
+    /// Only actual verified static resources may enter the offline browser.
+    /// No receipt or private snapshot is copied to the browser.
+    pub struct VerifiedPrivateBrowserPage {
+        pub page: PrivateAstroPageV1,
+        pub html: String,
+        pub resources: std::collections::HashMap<String, (String, Vec<u8>)>,
+    }
+
+    pub fn prepare_private_browser_page(
+        work: &Path,
+        tenant: &str,
+        request: &PrivateAstroPageReadV1,
+        candidate: &PrivateAstroCandidateV1,
+    ) -> Result<VerifiedPrivateBrowserPage, F> {
+        if request.byte_offset != 0 {
+            return Err(F::InvalidInput);
+        }
+        let page = read_private_page(work, tenant, request, candidate)?;
+        verify_private_candidate(work, tenant, candidate)?;
+        let root = work.join("output");
+        let verified = |name: &str, expected: &AstroFileObservationV1| {
+            let bytes = regular_bytes(&root.join(name), MAX_ASSET_BYTES as u64)?;
+            if bytes.len() as u64 != expected.byte_length || digest(&bytes) != expected.content_hash {
+                return Err(F::ReadbackMismatch);
+            }
+            Ok(bytes)
+        };
+        let name = page_file(&page.url_path);
+        let html = String::from_utf8(verified(
+            &name,
+            candidate.files.get(&name).ok_or(F::ReadbackMismatch)?,
+        )?)
+        .map_err(|_| F::ContentMismatch)?;
+        if digest(html.as_bytes()) != page.content_hash {
+            return Err(F::ReadbackMismatch);
+        }
+        let mut resources = std::collections::HashMap::new();
+        let mut total = html.len() as u64;
+        for (name, expected) in &candidate.files {
+            if !(name.starts_with("_astro/") || name.starts_with("_alegria/media/")) {
+                continue;
+            }
+            let mime = match name.rsplit('.').next() {
+                Some("css") => "text/css",
+                Some("png") => "image/png",
+                Some("jpg") => "image/jpeg",
+                Some("gif") => "image/gif",
+                Some("webp") => "image/webp",
+                Some("avif") => "image/avif",
+                Some("woff") => "font/woff",
+                Some("woff2") => "font/woff2",
+                _ => continue,
+            };
+            total = total.checked_add(expected.byte_length).ok_or(F::InputTooLarge)?;
+            if total > 64 * 1024 * 1024 {
+                return Err(F::InputTooLarge);
+            }
+            let bytes = verified(name, expected)?;
+            resources.insert(format!("https://preview.invalid/{name}"), (mime.into(), bytes));
+        }
+        Ok(VerifiedPrivateBrowserPage {
+            page,
+            html,
+            resources,
+        })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -520,5 +587,6 @@ mod execution {
 
 #[cfg(target_os = "linux")]
 pub use execution::{
-    build_private_candidate, read_private_page, verify_private_candidate, InstalledAstroBuilder,
+    build_private_candidate, prepare_private_browser_page, read_private_page,
+    verify_private_candidate, InstalledAstroBuilder, VerifiedPrivateBrowserPage,
 };

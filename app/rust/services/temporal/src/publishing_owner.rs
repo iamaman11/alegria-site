@@ -103,7 +103,8 @@ fn build_catalog(build: &str) -> Result<Catalog> {
                     | "media.asset.materialize"
                     | "media.asset.rendition"
                     | "publishing.preview.build"
-                    | "publishing.preview.read" => {
+                    | "publishing.preview.read"
+                    | "quality.browser.observe_private" => {
                         Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1)
                     }
                     _ => None,
@@ -441,7 +442,7 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            11
+            12
         );
         let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts
@@ -464,7 +465,8 @@ mod tests {
                 | "media.asset.materialize"
                 | "media.asset.rendition"
                 | "publishing.preview.build"
-                | "publishing.preview.read" => Some(NativeEffectAdmissionV1::LocalPolicyV1),
+                | "publishing.preview.read"
+                | "quality.browser.observe_private" => Some(NativeEffectAdmissionV1::LocalPolicyV1),
                 _ => None,
             };
             let entry = exported
