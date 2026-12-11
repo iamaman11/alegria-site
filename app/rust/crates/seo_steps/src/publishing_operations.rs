@@ -42,6 +42,16 @@ pub fn check_private_astro_page(
     page: &astro_snapshot::AstroPageSnapshotV1,
     html: &str,
 ) -> Result<(), PublishingFailureV1> {
+    check_astro_page(snapshot, page, html, None)
+}
+
+/// Inspect actual public-mode HTML with the same authored-block checks.
+pub fn check_astro_page(
+    snapshot: &astro_snapshot::AstroSiteSnapshotV1,
+    page: &astro_snapshot::AstroPageSnapshotV1,
+    html: &str,
+    origin: Option<&str>,
+) -> Result<(), PublishingFailureV1> {
     use PublishingFailureV1 as F;
     let document = Html::parse_document(html);
     let select = |value: &str| Selector::parse(value).expect("static Astro selector");
@@ -51,7 +61,26 @@ pub fn check_private_astro_page(
         .next()
         .ok_or(F::ContentMismatch)?;
     let design_revision = snapshot.design.summary.revision.to_string();
-    if body.value().attr("data-site") != Some(snapshot.design.scope.site_key.as_str())
+    if let Some(origin) = origin {
+        let path = if page.url_path == "/" {
+            "/"
+        } else {
+            page.url_path.trim_end_matches('/')
+        };
+        let canonical = format!("{origin}{path}");
+        let links = document
+            .select(&select("head link[rel=canonical]"))
+            .collect::<Vec<_>>();
+        if links.len() != 1
+            || links[0].value().attr("href") != Some(canonical.as_str())
+            || document.select(&select("head meta[name=robots]")).next().is_some()
+            || ["data-site", "data-revision", "data-design-revision"]
+                .iter()
+                .any(|name| body.value().attr(name).is_some())
+        {
+            return Err(F::IdentityMismatch);
+        }
+    } else if body.value().attr("data-site") != Some(snapshot.design.scope.site_key.as_str())
         || body.value().attr("data-revision") != Some(page.revision.revision_id.as_str())
         || body.value().attr("data-design-revision") != Some(design_revision.as_str())
         || !document

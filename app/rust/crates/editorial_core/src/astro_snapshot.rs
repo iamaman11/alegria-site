@@ -154,6 +154,19 @@ impl Operation for BuildPrivateAstroPreview {
     }
 }
 
+/// Public-mode bytes, still privately staged and not authorized for delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedAstroReleaseV1 {
+    pub preview_dispatch_key: String,
+    pub snapshot_hash: String,
+    pub selection: AstroBuildRequestV1,
+    pub origin: String,
+    pub builder_version: String,
+    pub builder_source_sha: String,
+    pub files: BTreeMap<String, AstroFileObservationV1>,
+}
+
 /// Read one exact, confirmed private page without a filesystem path or
 /// a public URL. Bounded chunks preserve the original UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

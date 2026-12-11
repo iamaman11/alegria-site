@@ -121,9 +121,9 @@ mod execution {
     use seo_steps::publishing_operations::{
         astro_snapshot::{
             AstroBuildRequestV1, AstroFileObservationV1, PrivateAstroCandidateV1,
-            PrivateAstroPageReadV1, PrivateAstroPageV1,
+            PreparedAstroReleaseV1, PrivateAstroPageReadV1, PrivateAstroPageV1,
         },
-        check_private_astro_page,
+        check_astro_page, check_private_astro_page,
     };
     use sqlx::{types::Json, PgPool};
     use std::{
@@ -244,6 +244,7 @@ mod execution {
         root: &Path,
         tenant: &str,
         snapshot: &AstroSiteSnapshotV1,
+        origin: Option<&str>,
     ) -> Result<BTreeMap<String, AstroFileObservationV1>, F> {
         let files = inventory(root)?;
         let mut expected = std::collections::BTreeSet::new();
@@ -251,7 +252,7 @@ mod execution {
             let name = page_file(&page.url_path);
             let bytes = regular_bytes(&root.join(&name), MAX_ASSET_BYTES as u64)?;
             let html = std::str::from_utf8(&bytes).map_err(|_| F::ContentMismatch)?;
-            check_private_astro_page(snapshot, page, html)?;
+            check_astro_page(snapshot, page, html, origin)?;
             expected.insert(name);
         }
         for (name, manifest) in snapshot
@@ -266,8 +267,38 @@ mod execution {
             }
             expected.insert(name);
         }
+        let robots = match origin {
+            Some(origin) => {
+                let mut sitemap = String::from(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+                );
+                for page in &snapshot.pages {
+                    let path = if page.url_path == "/" {
+                        "/"
+                    } else {
+                        page.url_path.trim_end_matches('/')
+                    };
+                    let url = format!("{origin}{path}")
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+                        .replace('"', "&quot;")
+                        .replace('\'', "&apos;");
+                    sitemap.push_str(&format!("  <url><loc>{url}</loc></url>\n"));
+                }
+                sitemap.push_str("</urlset>\n");
+                if regular_bytes(&root.join("sitemap.xml"), MAX_ASSET_BYTES as u64)?
+                    != sitemap.as_bytes()
+                {
+                    return Err(F::ReadbackMismatch);
+                }
+                expected.insert("sitemap.xml".into());
+                format!("User-agent: *\nAllow: /\nSitemap: {origin}/sitemap.xml\n")
+            }
+            None => "User-agent: *\nDisallow: /\n".into(),
+        };
         for (name, content) in [
-            ("robots.txt", &b"User-agent: *\nDisallow: /\n"[..]),
+            ("robots.txt", robots.as_bytes()),
             ("_alegria-private-preview", MARKER),
         ] {
             if regular_bytes(&root.join(name), 1024)? != content {
@@ -326,7 +357,26 @@ mod execution {
         if !request.matches(&snapshot, tenant) {
             return Err(F::IdentityMismatch);
         }
-        let paths = prepare_private_build(work, media_root, tenant, &snapshot)?;
+        render_candidate(request, &snapshot, tenant, work, media_root, builder, None).await
+    }
+
+    async fn render_candidate(
+        request: &AstroBuildRequestV1,
+        snapshot: &AstroSiteSnapshotV1,
+        tenant: &str,
+        work: &Path,
+        media_root: &Path,
+        builder: &InstalledAstroBuilder,
+        origin: Option<&str>,
+    ) -> Result<PrivateAstroCandidateV1, F> {
+        if !request.matches(snapshot, tenant)
+            || !builder.node.is_absolute()
+            || !builder.entrypoint.is_absolute()
+            || !valid_sha(&builder.source_sha)
+        {
+            return Err(F::IdentityMismatch);
+        }
+        let paths = prepare_private_build(work, media_root, tenant, snapshot)?;
         let snapshot_hash = digest(&regular_bytes(
             &paths.snapshot_path,
             MAX_SNAPSHOT_BYTES as u64,
@@ -370,6 +420,9 @@ mod execution {
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(error_log))
             .kill_on_drop(true);
+        if let Some(origin) = origin {
+            child.env("ALEGRIA_ASTRO_RELEASE_ORIGIN", origin);
+        }
         let mut child = child.spawn().map_err(|_| F::StorageUnavailable)?;
         let status = match tokio::time::timeout(Duration::from_secs(120), child.wait()).await {
             Ok(result) => result.map_err(|_| F::StorageUnavailable)?,
@@ -383,7 +436,7 @@ mod execution {
             tracing::warn!(exit_code = status.code(), "private Astro build failed");
             return Err(F::InvalidInput);
         }
-        let files = observe_output(&paths.output_path, tenant, &snapshot)?;
+        let files = observe_output(&paths.output_path, tenant, snapshot, origin)?;
         Ok(PrivateAstroCandidateV1 {
             selection: request.clone(),
             snapshot_hash,
@@ -410,7 +463,7 @@ mod execution {
             || !valid_sha(&receipt.builder_source_sha)
             || !receipt.selection.matches(&snapshot, tenant)
             || snapshot.validate(tenant).is_err()
-            || observe_output(&work.join("output"), tenant, &snapshot)? != receipt.files
+            || observe_output(&work.join("output"), tenant, &snapshot, None)? != receipt.files
         {
             return Err(F::ReadbackMismatch);
         }
@@ -461,6 +514,55 @@ mod execution {
                 })?;
         verify_release_approvals(&snapshot, approvals, tenant)?;
         Ok(snapshot)
+    }
+
+    /// Render public-mode files only from an already confirmed preview.
+    /// A distinct dispatch owns the output; no public marker or upload.
+    pub async fn prepare_release_candidate(
+        pool: &PgPool,
+        tenant: &str,
+        preview_dispatch: &str,
+        candidate: &PrivateAstroCandidateV1,
+        root: &Path,
+        dispatch: &str,
+        builder: &InstalledAstroBuilder,
+        origin: &str,
+    ) -> Result<PreparedAstroReleaseV1, F> {
+        if candidate.builder_source_sha != builder.source_sha
+            || !origin.starts_with("https://")
+            || origin.trim_end_matches('/') != origin
+            || preview_dispatch == dispatch
+        {
+            return Err(F::IdentityMismatch);
+        }
+        let preview_work = private_work(root, preview_dispatch)?;
+        let work = private_work(root, dispatch)?;
+        let snapshot = read_release_snapshot(pool, &preview_work, tenant, candidate).await?;
+        let rendered = render_candidate(
+            &candidate.selection,
+            &snapshot,
+            tenant,
+            &work,
+            root,
+            builder,
+            Some(origin),
+        )
+        .await?;
+        if rendered.snapshot_hash != candidate.snapshot_hash {
+            return Err(F::IdentityMismatch);
+        }
+        // Reobserve approval, routes and rights after the actual build, not
+        // just before it. This still does not grant delivery.
+        read_release_snapshot(pool, &preview_work, tenant, candidate).await?;
+        Ok(PreparedAstroReleaseV1 {
+            preview_dispatch_key: preview_dispatch.to_owned(),
+            snapshot_hash: rendered.snapshot_hash,
+            selection: rendered.selection,
+            origin: origin.to_owned(),
+            builder_version: rendered.builder_version,
+            builder_source_sha: rendered.builder_source_sha,
+            files: rendered.files,
+        })
     }
 
     /// Independently observe the requested page, not a caller-supplied path.
@@ -639,7 +741,7 @@ mod execution {
 
 #[cfg(target_os = "linux")]
 pub use execution::{
-    build_private_candidate, prepare_private_browser_page, read_private_page,
-    read_release_snapshot, verify_private_candidate, InstalledAstroBuilder,
+    build_private_candidate, prepare_private_browser_page, prepare_release_candidate,
+    read_private_page, read_release_snapshot, verify_private_candidate, InstalledAstroBuilder,
     VerifiedPrivateBrowserPage,
 };
