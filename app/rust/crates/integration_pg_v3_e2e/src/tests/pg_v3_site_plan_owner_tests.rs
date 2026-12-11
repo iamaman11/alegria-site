@@ -4504,6 +4504,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     Ok(value)=>value,
                     Err(error)=>{
                         let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
+                        // Disposable authored fixture only: distinguish admission
+                        // failure, process failure and output/receipt rejection.
+                        let attempt:Option<String>=sqlx::query_scalar(
+                            "SELECT dispatch_key FROM pipeline.publishing_owner_attempts_v1
+                             WHERE run_id=$1 AND instance='one_step'")
+                            .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_optional(&pg.pool).await.unwrap();
+                        if let Some(dispatch)=attempt.as_deref() {
+                            assert!(dispatch.len()==64 && dispatch.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                            let work=files.media_root.join(format!("astro-private-{dispatch}"));
+                            let log=work.join("build.log");
+                            eprintln!("CI_ASTRO_FAILURE_STAGE work={} snapshot={} output={} log={}",
+                                work.is_dir(),work.join("snapshot.json").is_file(),work.join("output").is_dir(),log.is_file());
+                            if let Ok(file)=fs::File::open(log) {
+                                use std::io::Read;
+                                let mut bytes=Vec::new();
+                                file.take(8192).read_to_end(&mut bytes).unwrap();
+                                eprintln!("CI_ASTRO_FIXTURE_BUILD_LOG: {}",String::from_utf8_lossy(&bytes));
+                            }
+                        } else {
+                            eprintln!("CI_ASTRO_FAILURE_STAGE no_admitted_dispatch");
+                        }
                         panic!("native Astro preview failed: {error:?}; {observed}");
                     }
                 };

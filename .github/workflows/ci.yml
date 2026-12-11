@@ -2901,6 +2901,13 @@ jobs:
         run: npm install --prefix infra/cloudflare/seo-static --no-audit --no-fund
       - name: Install pinned Astro builder dependencies
         run: npm install --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+      - name: Preserve resolved Astro dependency lock for exact-source packaging
+        uses: actions/upload-artifact@v7
+        with:
+          name: astro-resolved-lock-${{ github.sha }}
+          path: infra/cloudflare/seo-static/astro/package-lock.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Type-check native Astro templates
         run: npm run check --prefix infra/cloudflare/seo-static/astro
       - name: Build private Astro candidates and check actual output
