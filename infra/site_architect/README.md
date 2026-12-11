@@ -1308,3 +1308,13 @@ origin, not from HTTPS. It reports scoped page identity and actual geometry,
 resource and alt observations; no public network status or permission to
 publish is inferred. The native MCP fixture covers 390 and 1280 px viewports.
 This does not yet expose screenshots in ChatGPT.
+
+The installed Astro builder supports the owner-supplied internal
+`ALEGRIA_ASTRO_RELEASE_ORIGIN` mode for preparing indexable release bytes.
+Both modes use the same templates and exact selected resources. Release mode
+emits canonical links, sitemap and robots for the configured HTTPS origin;
+private preview remains noindex and disallows crawling. Neither mode may
+write the immutable public marker or claim published CMS state. Both retain
+the private staging marker; the existing deployment adapter rejects it.
+The next owner slice must verify the public-mode artifact and admission
+before delivery. The Astro test exercises both modes without network access.

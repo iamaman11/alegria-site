@@ -119,6 +119,42 @@ export function href(snapshot: Snapshot, link: Link): string {
   return url.href;
 }
 
+// The runtime, not a CMS field or a caller path, supplies the configured
+// release origin. Absence always means a private, non-indexable preview.
+// Even release-mode output remains private until the owner admits it.
+export function releaseOrigin(): string | undefined {
+  const raw = process.env.ALEGRIA_ASTRO_RELEASE_ORIGIN;
+  if (raw === undefined) return undefined;
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || url.origin !== raw || url.username ||
+      url.password || url.port || !url.hostname.includes(".") ||
+      ["localhost", "example.com", "www.example.com", "127.0.0.1"].includes(url.hostname) ||
+      /^\d+(?:\.\d+){3}$/.test(url.hostname)) {
+    throw new Error("Configured HTTPS release origin required");
+  }
+  return url.origin;
+}
+
+// Match the existing delivery owner's canonical route contract: root retains
+// its slash, nested canonical URLs omit the final slash. Files stay directory
+// index.html assets, with authored navigation unchanged.
+export function canonicalUrl(origin: string, page: Page): string {
+  return origin + (page.url_path === "/" ? "/" : page.url_path.slice(0, -1));
+}
+
+function xmlEscape(value: string): string {
+  return value.replace(/[&<>"']/g, ch =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[ch] ?? ch));
+}
+
+export function releaseSitemap(snapshot: Snapshot, origin: string): string {
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+    snapshot.pages.map(page => "  <url><loc>" +
+      xmlEscape(canonicalUrl(origin, page)) + "</loc></url>\n").join("") +
+    "</urlset>\n";
+}
+
 export function validateRoutes(snapshot: Snapshot): void {
   const paths = new Set<string>();
   for (const page of snapshot.pages) {

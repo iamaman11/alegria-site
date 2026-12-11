@@ -1,7 +1,7 @@
 ---
 import ContentBlock from "../components/ContentBlock.astro";
 import { pageStyle } from "../lib/design";
-import { loadSnapshot, validateRoutes, type Page } from "../lib/snapshot";
+import { canonicalUrl, loadSnapshot, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
 export function getStaticPaths() {
   const snapshot = loadSnapshot();
   validateRoutes(snapshot);
@@ -16,19 +16,23 @@ const snapshot = loadSnapshot();
 const content = page.revision.content;
 const template = snapshot.design.design.templates[page.template ?? snapshot.design.design.default_template];
 const css = pageStyle(snapshot, page.template);
+const origin = releaseOrigin();
 ---
 <!doctype html>
 <html lang={page.locale}>
   <head>
     <meta charset="utf-8"/>
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
-    <meta name="robots" content="noindex,nofollow"/>
+    {origin
+      ? <link rel="canonical" href={canonicalUrl(origin, page)}/>
+      : <meta name="robots" content="noindex,nofollow"/>}
     <title>{content.title}</title>
     {content.meta_description && <meta name="description" content={content.meta_description}/>}
     <style is:inline set:text={css}></style>
   </head>
-  <body data-site={snapshot.design.scope.site_key} data-revision={page.revision.revision_id}
-    data-design-revision={String(snapshot.design.summary.revision)}>
+  <body data-site={origin ? undefined : snapshot.design.scope.site_key}
+    data-revision={origin ? undefined : page.revision.revision_id}
+    data-design-revision={origin ? undefined : String(snapshot.design.summary.revision)}>
     <div class="site-shell">
       {template.header && <header><span>{snapshot.design.scope.site_key}</span></header>}
       {template.navigation && <nav aria-label="Site">{snapshot.pages.map(target =>

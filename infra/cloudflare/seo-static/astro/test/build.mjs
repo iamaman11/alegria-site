@@ -52,11 +52,13 @@ try {
     media:[{asset:{draft:{site:scope,asset_key:"photo"},revision:1,variants:{},
       original:{manifest:{storage_key,inspection:{content_hash:hash,format:"png",byte_length:png.length,dimensions:{width:1,height:1}}}}}}]};
   const input = join(root,"snapshot.json");
-  const run = async (name, value, succeed=true) => {
+  const run = async (name, value, succeed=true, origin=undefined) => {
     const output=join(root,name);
     await writeFile(input,JSON.stringify(value));
-    const child=spawnSync(process.execPath,[builder],{stdio:"pipe",encoding:"utf8",
-      env:{...process.env,ALEGRIA_ASTRO_SNAPSHOT:input,ALEGRIA_ASTRO_OUTPUT:output,ALEGRIA_ASTRO_STAGED_ASSETS:staged,ASTRO_TELEMETRY_DISABLED:"1"}});
+    const env={...process.env,ALEGRIA_ASTRO_SNAPSHOT:input,ALEGRIA_ASTRO_OUTPUT:output,ALEGRIA_ASTRO_STAGED_ASSETS:staged,ASTRO_TELEMETRY_DISABLED:"1"};
+    delete env.ALEGRIA_ASTRO_RELEASE_ORIGIN;
+    if (origin !== undefined) env.ALEGRIA_ASTRO_RELEASE_ORIGIN=origin;
+    const child=spawnSync(process.execPath,[builder],{stdio:"pipe",encoding:"utf8",env});
     if (succeed) assert.equal(child.status,0,child.stdout+"\n"+child.stderr);
     else assert.notEqual(child.status,0,"invalid build unexpectedly succeeded");
     return output;
@@ -93,6 +95,38 @@ try {
   foreign.media[0].asset.draft.site.site_key="foreign";
   await run("foreign",foreign,false);
   console.log("CI_ASTRO_PRIVATE_BUILD=PASS all_blocks responsive_design binary_media links escaped_text no_public_delivery");
+  const origin="https://alegria-seo-staging.alegria-site.workers.dev";
+  const release=await run("release-candidate",snapshot,true,origin);
+  const releaseHome=await readFile(join(release,"index.html"),"utf8");
+  const releaseDetails=await readFile(join(release,"details/index.html"),"utf8");
+  assert.ok(releaseHome.includes('rel="canonical" href="'+origin+'/"'));
+  assert.ok(releaseDetails.includes('rel="canonical" href="'+origin+'/details"'));
+  for (const rendered of [releaseHome,releaseDetails]) {
+    assert.ok(!rendered.includes("noindex,nofollow"));
+    assert.ok(!rendered.includes("data-revision="));
+    assert.ok(!rendered.includes("data-site="));
+    assert.ok(!rendered.includes("data-design-revision="));
+  }
+  for (const block of blocks) assert.ok(releaseHome.includes('data-kind="'+block.body.kind+'"'),block.body.kind);
+  assert.ok(releaseHome.includes('href="/details/"'));
+  assert.ok(releaseHome.includes("font-size:16px"));
+  assert.deepEqual(await readFile(join(release,relativePath)),png);
+  assert.equal(await readFile(join(release,"robots.txt"),"utf8"),
+    "User-agent: *\nAllow: /\nSitemap: "+origin+"/sitemap.xml\n");
+  assert.equal(await readFile(join(release,"sitemap.xml"),"utf8"),
+    '<?xml version="1.0" encoding="UTF-8"?>\n'+
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+
+    '  <url><loc>'+origin+'/</loc></url>\n'+
+    '  <url><loc>'+origin+'/details</loc></url>\n</urlset>\n');
+  const files=await readdir(release);
+  assert.ok(files.includes("_alegria-private-preview"));
+  assert.ok(!files.includes(".alegria_static_site"));
+  assert.ok(!files.includes("alegria-static-manifest.json"));
+  assert.ok(!(await readdir(output)).includes("sitemap.xml"));
+  for (const [index,invalid] of ["http://localhost","https://example.com","https://site.test/path","https://user@site.test",""].entries()) {
+    await run("invalid-origin-"+index,snapshot,false,invalid);
+  }
+  console.log("CI_ASTRO_RELEASE_BYTES=PASS same_templates exact_media canonical sitemap robots private_staging invalid_origin_denied");
 } finally {
   await rm(root,{recursive:true,force:true});
 }

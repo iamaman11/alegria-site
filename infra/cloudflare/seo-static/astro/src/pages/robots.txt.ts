@@ -1,4 +1,9 @@
-// Private candidates are never public delivery artifacts.
+import { releaseOrigin } from "../lib/snapshot";
+
 export function GET() {
-  return new Response("User-agent: *\nDisallow: /\n", {headers: {"Content-Type": "text/plain"}});
+  const origin = releaseOrigin();
+  const robots = origin
+    ? "User-agent: *\nAllow: /\nSitemap: " + origin + "/sitemap.xml\n"
+    : "User-agent: *\nDisallow: /\n";
+  return new Response(robots, {headers: {"Content-Type": "text/plain"}});
 }
