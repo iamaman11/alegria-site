@@ -317,6 +317,18 @@ BEGIN
           AND NOT EXISTS(SELECT 1 FROM site.page_route_revisions_v1 later
               WHERE later.page_key=m.page_key AND later.revision>m.revision)
     ) THEN RAISE EXCEPTION 'site plan URL reserved by pending route' USING ERRCODE='AV006'; END IF;
+    -- Old public paths are permanently reserved by the same stable identity.
+    -- Existing pages may retain their current path; a new page may not reuse
+    -- an address already promised as a redirect or retirement.
+    IF v_scope ? 'site_key' AND EXISTS(
+        SELECT 1 FROM jsonb_array_elements(v_changes#>'{tree,page_nodes}') n
+        JOIN site.page_route_revisions_v1 m
+          ON lower(rtrim(m.public_path,'/'))=lower(rtrim(n->>'canonical_url_path','/'))
+        WHERE m.site_context='site|'||(v_scope->>'site_key')
+          AND NOT EXISTS(SELECT 1 FROM site.page_nodes p
+              WHERE p.page_node_key=n->>'page_node_key' AND p.page_node_key=m.page_key
+                AND lower(rtrim(p.canonical_url_path,'/'))=lower(rtrim(m.public_path,'/')))
+    ) THEN RAISE EXCEPTION 'site plan URL reserved by route history' USING ERRCODE='AV006'; END IF;
     RETURN QUERY INSERT INTO pipeline.site_plan_commit_receipts_v1 AS staged(
         run_id,instance_id,tenant_id,context_key,parent_run,scope_signature,changes_sha256)
     VALUES(p_run,p_instance,p_tenant,v_context,p_parent_run,p_scope,v_hash)

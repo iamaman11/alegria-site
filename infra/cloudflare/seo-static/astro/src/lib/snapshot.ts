@@ -51,17 +51,19 @@ export type Page = {
     content: { title: string; meta_description: string | null; blocks: Block[] } };
   media_bindings: Binding[];
 };
+type RoutePlan = {
+  page: { tenant_id: string; site_key: string; page_key: string };
+  plan: { revision: number | bigint; public_path: string; content_revision: string;
+    action: { kind: "keep" | "retire" } | { kind: "move"; to_path: string } };
+  dispatch_key: string;
+};
 export type Snapshot = {
   design: { scope: { tenant_id: string; site_key: string }; summary: { revision: number | bigint }; design: Design };
   design_media: Binding[];
   pages: Page[];
   media: { asset: Asset }[];
-  route_plans: {
-    page: { tenant_id: string; site_key: string; page_key: string };
-    plan: { revision: number | bigint; public_path: string; content_revision: string;
-      action: { kind: "keep" | "retire" } | { kind: "move"; to_path: string } };
-    dispatch_key: string;
-  }[];
+  route_plans: RoutePlan[];
+  published_route_plans: RoutePlan[];
 };
 
 export function loadSnapshot(): Snapshot {

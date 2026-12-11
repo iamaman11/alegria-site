@@ -9,7 +9,7 @@ CREATE FUNCTION pipeline.read_astro_snapshot_v1(
 RETURNS JSONB LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE v_site TEXT:='site|'||p_site_key;
     v_scope JSONB;v_design JSONB;v_design_media JSONB;
-    v_pages JSONB;v_media JSONB;v_routes JSONB;v_result JSONB;
+    v_pages JSONB;v_media JSONB;v_routes JSONB;v_history JSONB;v_result JSONB;
     v_requested BIGINT;v_resolved BIGINT;v_assets BIGINT;v_found BIGINT;
 BEGIN
     IF coalesce(octet_length(p_tenant),0) NOT BETWEEN 1 AND 128
@@ -40,6 +40,21 @@ BEGIN
         FROM site.site_design_revisions_v1 d
         WHERE d.site_context=v_site AND d.revision=p_design_revision;
     IF NOT FOUND THEN RAISE EXCEPTION 'Astro design revision unavailable' USING ERRCODE='AV005'; END IF;
+    -- Recover only applied decisions from the existing finalized release
+    -- ledger; a planning row or upload acknowledgement alone is not history.
+    SELECT coalesce(jsonb_agg(h.receipt ORDER BY
+        (h.receipt#>>'{page,page_key}') COLLATE "C",
+        (h.receipt#>>'{plan,revision}')::bigint),'[]'::jsonb)
+        INTO v_history
+        FROM (
+            SELECT DISTINCT route.value AS receipt
+            FROM pipeline.publishing_finalizations_v1 f
+            JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
+            JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
+            CROSS JOIN LATERAL jsonb_array_elements(a.approved_payload->'route_plans') route
+            WHERE a.tenant_id=p_tenant AND a.context_key=v_site AND a.page_node_key IS NULL
+              AND route.value#>>'{plan,action,kind}' IN ('move','retire')
+        ) h;
     SELECT count(*),coalesce(jsonb_agg(jsonb_build_object(
         'url_path',effective.url_path,'locale',scope.locale,
         'template',NULL,'revision',jsonb_build_object(
@@ -57,11 +72,13 @@ BEGIN
             AND r.revision_id=s->>'revision_id' AND r.authored_schema_revision=1
         CROSS JOIN LATERAL pipeline.authored_cms_page_scope_v1(v_site,n.page_node_key,p_tenant) scope
         LEFT JOIN LATERAL (
-            SELECT m.public_path,m.content_revision,m.action
+            SELECT m.revision,m.public_path,m.content_revision,m.action
             FROM site.page_route_revisions_v1 m
             WHERE m.site_context=v_site AND m.page_key=n.page_node_key
             ORDER BY m.revision DESC LIMIT 1
-        ) route ON TRUE
+        ) route ON NOT EXISTS(SELECT 1 FROM jsonb_array_elements(v_history) h
+            WHERE h#>>'{page,page_key}'=n.page_node_key
+              AND (h#>>'{plan,revision}')::bigint=route.revision)
         CROSS JOIN LATERAL (
             SELECT rtrim(CASE WHEN route.action->>'kind'='move'
                 THEN route.action->>'to_path' ELSE n.canonical_url_path END,'/')||'/' AS url_path
@@ -107,9 +124,13 @@ BEGIN
                 page_key,revision,public_path,content_revision,action,dispatch_key
             FROM site.page_route_revisions_v1 WHERE site_context=v_site
             ORDER BY page_key COLLATE "C",revision DESC
-        ) r;
+        ) r
+        WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(v_history) h
+            WHERE h#>>'{page,page_key}'=r.page_key
+              AND (h#>>'{plan,revision}')::bigint=r.revision);
     v_result:=jsonb_build_object('design',v_design,'design_media',v_design_media,
-        'pages',v_pages,'media',v_media,'route_plans',v_routes);
+        'pages',v_pages,'media',v_media,'route_plans',v_routes,
+        'published_route_plans',v_history);
     IF octet_length(v_result::text)>16777216
     THEN RAISE EXCEPTION 'Astro snapshot exceeds private build budget' USING ERRCODE='AV004'; END IF;
     RETURN v_result;

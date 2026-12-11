@@ -62,6 +62,7 @@ BEGIN
     IF p_route_effects IS DISTINCT FROM '[]'::jsonb
     THEN RAISE EXCEPTION 'Astro route delivery not yet admitted' USING ERRCODE='AV001'; END IF;
     v_payload:=jsonb_build_object('selection',p_selection,'route_effects',p_route_effects,
+        'route_plans',p_snapshot->'route_plans',
         'snapshot_sha256',encode(public.digest(p_snapshot::text,'sha256'),'hex'),
         'approvals_sha256',encode(public.digest(v_current::text,'sha256'),'hex'));
     v_key:=encode(public.digest(jsonb_build_array(
