@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use editorial_core::astro_snapshot;
-pub use editorial_core::site_design::SiteDesignScopeV1;
 pub use editorial_core::browser_quality;
 pub use editorial_core::cms_review_contracts::{CmsApprovedRevisionV1, CmsRevisionIdentityV1};
 pub use editorial_core::media_asset;
@@ -28,6 +27,7 @@ pub use editorial_core::publishing_contracts::{
     ReleaseDeliverInputV1, ReleasePreviewPageV1, ReleaseRollbackInputV1, ReleaseVerificationV1,
     ReleaseVerifyInputV1, RenderedCandidateV1, RenderedReleaseFileV1, RollbackReceiptV1,
 };
+pub use editorial_core::site_design::SiteDesignScopeV1;
 pub use operation_protocol::owner_content_hash as publishing_content_hash;
 #[cfg(test)]
 use operation_protocol::owner_content_hash;

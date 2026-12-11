@@ -1,8 +1,8 @@
 //! Canonical transactional Outbox enqueue; no provider transport.
 use crate::sqlx_error::classify_sqlx;
 use crate::sqlx_outbox_adapter::OutboxEnvelope;
-use primitives::errors::DomainError;
 use contracts::generated::alegria::sync::v1::SeoCmsEventPayload;
+use primitives::errors::DomainError;
 use prost::Message;
 use sqlx::PgPool;
 
