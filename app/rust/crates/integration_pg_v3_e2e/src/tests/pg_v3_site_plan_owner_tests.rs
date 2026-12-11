@@ -4026,6 +4026,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert!(sqlx::query_scalar::<_,serde_json::Value>(sql)
                     .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(selection))
                     .fetch_one(&pool_for(publication_owner)).await.is_err());
+                // The exact same draft snapshot is readable but not release eligible.
+                let draft_selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
+                let preflight_sql="SELECT pipeline.read_astro_release_preflight_v1($1,$2,$3,$4,$5)";
+                let exact_snapshot=serde_json::to_value(&snapshot).unwrap();
+                assert!(sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)
+                    .bind(tenant).bind("ci-native-travel").bind(2i64)
+                    .bind(sqlx::types::Json(&draft_selection)).bind(sqlx::types::Json(&exact_snapshot))
+                    .fetch_one(&pg.pool).await.is_err());
                 eprintln!("CI_ASTRO_PRIVATE_SNAPSHOT=PASS exact_design_cms_media foreign_missing_duplicate_denied no_public_grant");
                 let stale_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
@@ -4171,6 +4179,34 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(actual["principal"],"ci-native-principal");
                     }
                     if success && matches!(action,"approve"|"block") {
+                        // Same approval reader, exercised against exact persisted
+                        // snapshots, without granting delivery or modifying CMS.
+                        let release_selection=json!([{"page_key":"ci-travel-cities","revision_id":revision}]);
+                        let release_snapshot:serde_json::Value=sqlx::query_scalar(sql)
+                            .bind(tenant).bind("ci-native-travel").bind(2i64)
+                            .bind(sqlx::types::Json(&release_selection))
+                            .fetch_one(&pg.pool).await.unwrap();
+                        let release_result=sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)
+                            .bind(tenant).bind("ci-native-travel").bind(2i64)
+                            .bind(sqlx::types::Json(&release_selection))
+                            .bind(sqlx::types::Json(&release_snapshot))
+                            .fetch_one(&pg.pool).await;
+                        assert_eq!(release_result.is_ok(),action=="approve","{release_result:?}");
+                        if let Ok(approvals)=release_result {
+                            assert_eq!(approvals.as_array().unwrap().len(),1);
+                            assert_eq!(approvals[0]["revision"],release_snapshot["pages"][0]["revision"]);
+                            assert_eq!(approvals[0]["decision"]["review_number"],number+1);
+                            let mut modified=release_snapshot.clone();
+                            modified["pages"][0]["url_path"]=json!("/foreign/");
+                            assert!(sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)
+                                .bind(tenant).bind("ci-native-travel").bind(2i64)
+                                .bind(sqlx::types::Json(&release_selection)).bind(sqlx::types::Json(modified))
+                                .fetch_one(&pg.pool).await.is_err());
+                            assert!(sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)
+                                .bind(tenant).bind("ci-native-travel").bind(2i64)
+                                .bind(sqlx::types::Json(&release_selection)).bind(sqlx::types::Json(&release_snapshot))
+                                .fetch_one(&pool_for(publication_owner)).await.is_err());
+                        }
                         let select_id=Uuid::new_v4().to_string();
                         let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&select_id,
                             json!({"operation":{"id":"cms.content.approved","revision":1},"input":{
@@ -4200,6 +4236,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                      FROM site.cms_page_revisions r WHERE r.revision_id=$1")
                     .bind(&revision).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(review_state,("blocked".into(),5,0));
+                eprintln!("CI_NATIVE_ASTRO_RELEASE_PREFLIGHT=PASS exact_snapshot approved_latest revoked_decision modified_route denied_restricted_login");
                 eprintln!("CI_NATIVE_CMS_REVIEW=PASS exact_revision request approve reopen stale_sequence block immutable_events no_publish");
 
                 // A fresh user session can open a page by URL without first
