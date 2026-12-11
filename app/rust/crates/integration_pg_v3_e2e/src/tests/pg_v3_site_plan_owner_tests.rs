@@ -5274,6 +5274,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(moved_snapshot.route_plans[0].plan.revision,4);
                 assert_eq!(moved_snapshot.pages.iter().find(|p|p.revision.page.page_key=="ci-travel-paris")
                     .unwrap().url_path,new_path);
+                assert_eq!(moved_snapshot.release_route_effects(tenant).unwrap(),
+                    vec![editorial_core::astro_snapshot::AstroRouteEffectV1::PermanentRedirect {
+                        from_path:old_path.trim_end_matches('/').into(),
+                        to_path:new_path.trim_end_matches('/').into(),
+                    }]);
                 let live:(String,String,String)=sqlx::query_as(
                     "SELECT n.canonical_url_path,c.canonical_url_path,c.current_revision_id
                      FROM site.page_nodes n JOIN site.cms_pages c USING(page_node_key)

@@ -142,6 +142,11 @@ def manifest_documents(manifest: dict) -> dict[str, tuple[int, str]]:
 def verify_manifest_assets(output_dir: Path, manifest: dict) -> set[Path]:
     """Independently verify the exact bytes before staging or HTTPS readback."""
     paths: set[Path] = set()
+    # The Rust manifest binds the expected route effects. Until the native
+    # Worker and exact HTTP status proof are connected, do not allow even
+    # a directly invoked transport to publish such a candidate.
+    if "route_effects" in manifest and manifest["route_effects"] != []:
+        raise ValueError("route effects require native publication and HTTP proof")
     inventory = manifest_assets(manifest)
     documents = manifest_documents(manifest)
     if inventory.keys() & documents.keys():

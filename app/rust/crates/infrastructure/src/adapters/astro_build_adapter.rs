@@ -122,7 +122,8 @@ mod execution {
     use seo_steps::publishing_operations::{
         astro_snapshot::{
             AstroBuildRequestV1, AstroFileObservationV1, AstroReleaseAdmissionV1,
-            AstroReleaseCheckRequestV1, PreparedAstroReleaseV1, PrivateAstroCandidateV1,
+            AstroReleaseCheckRequestV1, AstroRouteEffectV1, PreparedAstroReleaseV1,
+            PrivateAstroCandidateV1,
             PrivateAstroPageReadV1, PrivateAstroPageV1,
         },
         check_astro_page, check_private_astro_page,
@@ -790,12 +791,16 @@ mod execution {
         if !routes.is_empty() {
             return Err(F::ContentMismatch);
         }
+        let route_effects = snapshot
+            .release_route_effects(tenant)
+            .map_err(|_| F::ContentMismatch)?;
         let manifest = TransportManifest {
             base_url: &receipt.origin,
             page_count: pages.len(),
             pages,
             assets,
             documents,
+            route_effects,
             snapshot_hash: &receipt.snapshot_hash,
             approval_hash: &receipt.approval_hash,
             builder_source_sha: &receipt.builder_source_sha,
@@ -834,6 +839,7 @@ mod execution {
         pages: Vec<TransportPage<'a>>,
         assets: Vec<TransportAsset<'a>>,
         documents: Vec<TransportAsset<'a>>,
+        route_effects: Vec<AstroRouteEffectV1>,
         snapshot_hash: &'a str,
         approval_hash: &'a str,
         builder_source_sha: &'a str,

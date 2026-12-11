@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{Operation, OperationContract};
-use planning_contracts::page_route::PageRouteReceiptV1;
+use planning_contracts::page_route::{PageRouteActionV1, PageRouteReceiptV1};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,38 @@ pub enum AstroSnapshotFailureV1 {
     MediaReceipt,
     MediaBinding,
     UnusedMedia,
+}
+
+/// The HTTP effect required by an exact route decision, not an observed
+/// provider response. The whole-site manifest binds this ordered projection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AstroRouteEffectV1 {
+    PermanentRedirect { from_path: String, to_path: String },
+    Gone { path: String },
+}
+
+fn public_route_path(path: &str) -> Result<String, AstroSnapshotFailureV1> {
+    use AstroSnapshotFailureV1 as F;
+    if !content_url_path_valid(path) {
+        return Err(F::RoutePlan);
+    }
+    let canonical = if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    };
+    let first = canonical.trim_start_matches('/').split('/').next().unwrap_or("");
+    if first.starts_with('_')
+        || first.starts_with('.')
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "robots.txt" | "sitemap.xml" | "index.html" | "alegria-static-manifest.json"
+        )
+    {
+        return Err(F::RoutePlan);
+    }
+    Ok(canonical.to_owned())
 }
 
 /// Small, exact source selection; the owner loads the content and media.
@@ -576,6 +608,57 @@ fn validate_bindings(
 }
 
 impl AstroSiteSnapshotV1 {
+    /// Derive the exact required effects from the existing typed planning
+    /// receipts and selected pages. No caller-provided rules, redirect
+    /// chains, foreign origin, or implicit removal of an authored page.
+    /// The public admission gate still owns freshness and effect authority.
+    pub fn release_route_effects(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<AstroRouteEffectV1>, Failure> {
+        self.validate(tenant)?;
+        let mut live_paths = BTreeSet::new();
+        let mut selected = BTreeMap::new();
+        for page in &self.pages {
+            let path = public_route_path(&page.url_path)?;
+            if !live_paths.insert(path.to_lowercase()) {
+                return Err(Failure::DuplicatePage);
+            }
+            selected.insert(&page.revision.page.page_key, path);
+        }
+        let mut effects = BTreeMap::new();
+        for receipt in &self.route_plans {
+            let from = public_route_path(&receipt.plan.public_path)?;
+            let effect = match &receipt.plan.action {
+                PageRouteActionV1::Keep => continue,
+                PageRouteActionV1::Move { to_path } => {
+                    let to = public_route_path(to_path)?;
+                    if selected.get(&receipt.page.page_key) != Some(&to) {
+                        return Err(Failure::RoutePlan);
+                    }
+                    AstroRouteEffectV1::PermanentRedirect {
+                        from_path: from.clone(),
+                        to_path: to,
+                    }
+                }
+                PageRouteActionV1::Retire => {
+                    if selected.contains_key(&receipt.page.page_key) {
+                        return Err(Failure::RoutePlan);
+                    }
+                    AstroRouteEffectV1::Gone { path: from.clone() }
+                }
+            };
+            // Source paths must be absent from all live pages and unique.
+            // Every redirect target is a live page, so chains and cycles
+            // cannot be introduced by this release.
+            let key = from.to_lowercase();
+            if live_paths.contains(&key) || effects.insert(key, effect).is_some() {
+                return Err(Failure::RoutePlan);
+            }
+        }
+        Ok(effects.into_values().collect())
+    }
+
     /// Exact selected files, deduplicated by public content address. Private
     /// storage paths are retained only for the owner's physical readback.
     pub fn selected_manifests(
@@ -906,6 +989,80 @@ mod tests {
         snapshot.route_plans[0].dispatch_key = "a".repeat(64);
         snapshot.route_plans[0].page.site_key = "foreign".into();
         assert_eq!(snapshot.validate("tenant"), Err(Failure::Scope));
+    }
+
+    #[test]
+    fn release_routes_bind_live_destination_and_absent_retired_page() {
+        use planning_contracts::page_route::{PageRouteRevisionV1, PageRouteSelectorV1};
+
+        let mut snapshot = fixture();
+        let route = |page_key: &str, path: &str, action| PageRouteReceiptV1 {
+            page: PageRouteSelectorV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                page_key: page_key.into(),
+            },
+            plan: PageRouteRevisionV1 {
+                revision: 1,
+                public_path: path.into(),
+                content_revision: "live-revision".into(),
+                action,
+            },
+            dispatch_key: "a".repeat(64),
+        };
+        snapshot.route_plans = vec![
+            route("retired", "/removed/", PageRouteActionV1::Retire),
+            route(
+                "catalog-home",
+                "/old/",
+                PageRouteActionV1::Move {
+                    to_path: "/catalog/".into(),
+                },
+            ),
+        ];
+        assert_eq!(
+            snapshot.release_route_effects("tenant").unwrap(),
+            vec![
+                AstroRouteEffectV1::PermanentRedirect {
+                    from_path: "/old".into(),
+                    to_path: "/catalog".into(),
+                },
+                AstroRouteEffectV1::Gone {
+                    path: "/removed".into(),
+                },
+            ]
+        );
+        let mut changed = snapshot.clone();
+        changed.route_plans[1].plan.action = PageRouteActionV1::Move {
+            to_path: "/unselected/".into(),
+        };
+        assert_eq!(
+            changed.release_route_effects("tenant"),
+            Err(Failure::RoutePlan)
+        );
+        let mut changed = snapshot.clone();
+        changed.route_plans[0].plan.public_path = "/CATALOG/".into();
+        assert_eq!(
+            changed.release_route_effects("tenant"),
+            Err(Failure::RoutePlan)
+        );
+        let mut changed = snapshot.clone();
+        changed.route_plans[0].plan.public_path = "/OLD/".into();
+        assert_eq!(
+            changed.release_route_effects("tenant"),
+            Err(Failure::RoutePlan)
+        );
+        let mut changed = snapshot.clone();
+        changed.route_plans[0].plan.public_path = "/_astro/".into();
+        assert_eq!(
+            changed.release_route_effects("tenant"),
+            Err(Failure::RoutePlan)
+        );
+        snapshot.route_plans[1].plan.action = PageRouteActionV1::Retire;
+        assert_eq!(
+            snapshot.release_route_effects("tenant"),
+            Err(Failure::RoutePlan)
+        );
     }
 
     #[test]
