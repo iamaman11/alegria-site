@@ -139,7 +139,7 @@ impl PublishingOwnerAdapter {
         // publication effects still have their existing single-node admission.
         let authority_sources = if matches!(
             checked.operation.id.as_str(),
-            "media.asset.inspect" | "media.asset.materialize"
+            "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition"
         ) {
             serde_json::json!({"instance": checked.instance.as_str(), "ports": &sources})
         } else {
@@ -221,6 +221,46 @@ impl PublishingOwnerAdapter {
                         &readback_context,
                         &manifest,
                     )
+                })
+                .await
+                .map_err(|_| F::StorageUnavailable)??;
+            }
+        }
+        if checked.operation.id.as_str() == "media.asset.rendition" {
+            if let PublishingOwnerDecision::Confirmed(result) = &decision {
+                use seo_steps::publishing_operations::media_asset::{
+                    ImageRenditionRequestV1, ImageRenditionV1,
+                };
+                let output = result
+                    .outputs
+                    .get(&PortId::from("output"))
+                    .ok_or(F::ContentMismatch)?;
+                let rendition: ImageRenditionV1 =
+                    serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
+                let request: ImageRenditionRequestV1 = serde_json::from_slice(
+                    sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?,
+                )
+                .map_err(|_| F::ContentMismatch)?;
+                if rendition.request != request || request.site.context() != readback_context {
+                    return Err(F::ContentMismatch.into());
+                }
+                rendition
+                    .validate_identity(&checked.scope.tenant_id)
+                    .map_err(F::from)?;
+                let root = self.root.clone();
+                let tenant = checked.scope.tenant_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    for manifest in [&rendition.request.original, &rendition.rendition] {
+                        super::media_asset_adapter::verify_manifest(
+                            &root,
+                            &tenant,
+                            &readback_context,
+                            manifest,
+                        )?;
+                    }
+                    Ok::<(), F>(())
                 })
                 .await
                 .map_err(|_| F::StorageUnavailable)??;

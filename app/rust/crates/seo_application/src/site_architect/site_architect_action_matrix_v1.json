@@ -403,6 +403,13 @@
       ]
     },
     {
+      "id": "MED-07",
+      "decision": "KEEP",
+      "operations": [
+        "media.asset.rendition@1"
+      ]
+    },
+    {
       "id": "QA-01",
       "decision": "KEEP",
       "operations": [
@@ -1101,6 +1108,7 @@
     "media.library.usage@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.asset.inspect@2": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.materialize@2": "app/rust/crates/editorial_core/src/media_asset.rs",
+    "media.asset.rendition@1": "app/rust/crates/editorial_core/src/media_asset.rs",
     "quality.technical.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
     "quality.browser.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
     "quality.browser.observe@1": "app/rust/crates/editorial_core/src/browser_quality.rs",

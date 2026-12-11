@@ -8,8 +8,9 @@ use operation_protocol::{
 use crate::publishing_contracts::PublishingFailureV1 as Failure;
 
 pub use media_asset_contracts::{
-    MediaContentV1, MediaDimensionsV1, MediaFormatV1, MediaInspectionLevelV1, MediaInspectionV1,
-    MediaManifestV1, MediaSiteV1, MediaSourceV1, SiteMediaSourceV2,
+    ImageRenditionFormatV1, ImageRenditionRequestV1, ImageRenditionV1, MediaContentV1,
+    MediaDimensionsV1, MediaFormatV1, MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1,
+    MediaSiteV1, MediaSourceV1, SiteMediaSourceV2,
 };
 
 pub struct InspectMediaAsset;
@@ -77,6 +78,41 @@ impl Operation for MaterializeMediaAsset {
             )]),
             invalidates: BTreeSet::new(),
             effects: BTreeSet::from(["publication.media.materialize".into()]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
+}
+
+pub struct RenderImageRendition;
+
+impl Operation for RenderImageRendition {
+    type Input = ImageRenditionRequestV1;
+    type Output = ImageRenditionV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "media.asset.rendition".into(),
+                revision: 1,
+            },
+            owner: "publication_runtime".into(),
+            inputs: BTreeMap::from([(
+                "input".into(),
+                ArtifactSchema {
+                    id: "media.asset.rendition_request".into(),
+                    revision: 1,
+                },
+            )]),
+            outputs: BTreeMap::from([(
+                "output".into(),
+                ArtifactSchema {
+                    id: "media.asset.rendition".into(),
+                    revision: 1,
+                },
+            )]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from(["publication.media.rendition".into()]),
             idempotency: IdempotencyPolicy::AtMostOnce,
         }
     }

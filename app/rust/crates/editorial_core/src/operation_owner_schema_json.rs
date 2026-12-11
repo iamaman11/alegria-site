@@ -1216,7 +1216,10 @@ pub fn publishing_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
     use crate::cms_review_contracts::CmsApprovedRevisionV1;
-    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2};
+    use crate::media_asset::{
+        ImageRenditionRequestV1, InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition,
+        SiteMediaSourceV2,
+    };
     use crate::publishing_contracts::*;
     fn schema<O: Operation>(
         inputs: BTreeMap<PortId, OwnerDtoDescriptorV3>,
@@ -1295,6 +1298,10 @@ pub fn publishing_effect_owner_schemas(
             MaterializeMediaAsset,
             SiteMediaSourceV2,
         >("input")?]))?,
+        schema::<RenderImageRendition>(BTreeMap::from([port::<
+            RenderImageRendition,
+            ImageRenditionRequestV1,
+        >("input")?]))?,
         schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
             ObserveBrowserQuality,
             BrowserObserveRequestV1,
@@ -1318,6 +1325,7 @@ pub enum PreparedPublishingEffectV1 {
     Rollback(Box<crate::publishing_contracts::ReleaseRollbackInputV1>),
     InspectMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
+    ImageRendition(Box<crate::media_asset::ImageRenditionRequestV1>),
     ObserveBrowser(Box<crate::browser_quality::BrowserObserveRequestV1>),
 }
 
@@ -1326,7 +1334,10 @@ pub fn prepare_publishing_effect(
     inputs: &BTreeMap<PortId, &[u8]>,
 ) -> Result<PreparedPublishingEffectV1, crate::publishing_contracts::PublishingFailureV1> {
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
-    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, SiteMediaSourceV2};
+    use crate::media_asset::{
+        ImageRenditionRequestV1, InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition,
+        SiteMediaSourceV2,
+    };
     use crate::publishing_contracts::*;
     use PreparedPublishingEffectV1 as Prepared;
     use PublishingFailureV1 as F;
@@ -1360,6 +1371,11 @@ pub fn prepare_publishing_effect(
         let input: SiteMediaSourceV2 = decode(inputs, "input")?;
         input.validate()?;
         return Ok(Prepared::MaterializeMedia(Box::new(input)));
+    }
+    if operation == &RenderImageRendition::contract().reference && inputs.len() == 1 {
+        let input: ImageRenditionRequestV1 = decode(inputs, "input")?;
+        input.validate(&input.site.tenant_id)?;
+        return Ok(Prepared::ImageRendition(Box::new(input)));
     }
     if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
         let input = decode(inputs, "approved")?;
@@ -1408,9 +1424,9 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 9] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 10] {
     use crate::browser_quality::ObserveBrowserQuality;
-    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset};
+    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
     use crate::publishing_contracts::*;
     [
         RenderPublishingCandidate::contract(),
@@ -1421,6 +1437,7 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         RollbackPublishingRelease::contract(),
         InspectMediaAsset::contract(),
         MaterializeMediaAsset::contract(),
+        RenderImageRendition::contract(),
         ObserveBrowserQuality::contract(),
     ]
 }
@@ -1543,6 +1560,7 @@ impl PublishingStartAuthorityV1 {
         let media_site = match &prepared {
             PreparedPublishingEffectV1::InspectMedia(input)
             | PreparedPublishingEffectV1::MaterializeMedia(input) => Some(&input.site),
+            PreparedPublishingEffectV1::ImageRendition(input) => Some(&input.site),
             _ => None,
         };
         if self.site_media != media_site.is_some()
@@ -1609,6 +1627,7 @@ pub enum PublishingEffectOutputV1 {
     Rollback(Box<crate::publishing_contracts::RollbackReceiptV1>),
     MediaInspection(Box<crate::media_asset::MediaInspectionV1>),
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
+    ImageRendition(Box<crate::media_asset::ImageRenditionV1>),
     BrowserObservation(Box<crate::browser_quality::BrowserObservationV1>),
 }
 
@@ -1618,7 +1637,7 @@ impl PublishingEffectOutputV1 {
         operation: &OperationRef,
     ) -> Result<(PortId, Vec<u8>), crate::publishing_contracts::PublishingFailureV1> {
         use crate::browser_quality::ObserveBrowserQuality;
-        use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset};
+        use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
         use crate::publishing_contracts::*;
         use PublishingFailureV1 as F;
         let (expected, port, bytes) = match self {
@@ -1634,6 +1653,11 @@ impl PublishingEffectOutputV1 {
             ),
             Self::MediaManifest(value) => (
                 MaterializeMediaAsset::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::ImageRendition(value) => (
+                RenderImageRendition::contract(),
                 "output",
                 serde_json::to_vec(value),
             ),
@@ -1729,7 +1753,7 @@ mod publishing_effect_tests {
             Err(PublishingFailureV1::IdentityMismatch)
         );
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 9);
+        assert_eq!(contracts.len(), 10);
         assert_eq!(
             contracts
                 .iter()
@@ -1742,7 +1766,7 @@ mod publishing_effect_tests {
     #[test]
     fn exact_effect_schemas_and_verification_to_rollback_port() {
         let schemas = publishing_effect_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 9);
+        assert_eq!(schemas.len(), 10);
         let verification = VerifyPublishingRelease::contract();
         let rollback = RollbackPublishingRelease::contract();
         assert_eq!(

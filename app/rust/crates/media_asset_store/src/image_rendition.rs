@@ -86,7 +86,10 @@ struct Decoded {
     icc_profile: Option<Vec<u8>>,
 }
 
-fn decode(mut decoder: impl ImageDecoder, observed: &MediaDimensionsV1) -> Result<Decoded, Failure> {
+fn decode(
+    mut decoder: impl ImageDecoder,
+    observed: &MediaDimensionsV1,
+) -> Result<Decoded, Failure> {
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
     if width != observed.width || height != observed.height {
@@ -256,7 +259,8 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("media-rendition-{}", uuid::Uuid::new_v4()));
+            let root =
+                std::env::temp_dir().join(format!("media-rendition-{}", uuid::Uuid::new_v4()));
             fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
             Self(root)
         }
@@ -308,7 +312,10 @@ mod tests {
         let result = render_image_rendition(&root.0, "tenant", &request).unwrap();
         assert_eq!(
             result.rendition.inspection.dimensions,
-            Some(MediaDimensionsV1 { width: 4, height: 2 })
+            Some(MediaDimensionsV1 {
+                width: 4,
+                height: 2
+            })
         );
         let bytes = read_manifest_bytes(
             &root.0,
@@ -340,7 +347,10 @@ mod tests {
                 .rendition
                 .inspection
                 .dimensions,
-            Some(MediaDimensionsV1 { width: 8, height: 4 })
+            Some(MediaDimensionsV1 {
+                width: 8,
+                height: 4
+            })
         );
         request.format = ImageRenditionFormatV1::Jpeg { quality: 80 };
         assert_eq!(
@@ -358,7 +368,10 @@ mod tests {
         assert_eq!(result.rendition.inspection.format, MediaFormatV1::Jpeg);
         assert_eq!(
             result.rendition.inspection.dimensions,
-            Some(MediaDimensionsV1 { width: 4, height: 2 })
+            Some(MediaDimensionsV1 {
+                width: 4,
+                height: 2
+            })
         );
         request.max_width = 4097;
         assert!(render_image_rendition(&root.0, "tenant", &request).is_err());
@@ -367,7 +380,10 @@ mod tests {
         assert!(decode_image(
             malformed,
             MediaFormatV1::Png,
-            &MediaDimensionsV1 { width: 1, height: 1 }
+            &MediaDimensionsV1 {
+                width: 1,
+                height: 1
+            }
         )
         .is_err());
     }

@@ -285,7 +285,8 @@ impl ImageRenditionRequestV1 {
         {
             return Err(Failure::InvalidInput);
         }
-        self.original.validate_identity(tenant, &self.site.context())
+        self.original
+            .validate_identity(tenant, &self.site.context())
     }
 }
 

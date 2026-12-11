@@ -80,7 +80,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     assert!(publishing_export.status.success(),"Publishing catalog export failed: {}",String::from_utf8_lossy(&publishing_export.stderr));
     let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
     let publishing_entries=publishing_document["entries"].as_array().unwrap();
-    assert_eq!(publishing_entries.len(),9);
+    assert_eq!(publishing_entries.len(),publishing_effect_contracts().len());
     let publishing_schemas=publishing_effect_owner_schemas().unwrap();
     for contract in publishing_effect_contracts() {
         let entry=publishing_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();

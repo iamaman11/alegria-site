@@ -6,10 +6,10 @@ pub use media_asset_contracts::{
     MediaInspectionV1, MediaManifestV1, MediaSourceV1,
 };
 
-#[cfg(any(unix, windows))]
-mod store;
 #[cfg(unix)]
 mod image_rendition;
+#[cfg(any(unix, windows))]
+mod store;
 #[cfg(unix)]
 pub use image_rendition::{render_image_rendition, ImageRenditionFailureV1};
 #[cfg(windows)]

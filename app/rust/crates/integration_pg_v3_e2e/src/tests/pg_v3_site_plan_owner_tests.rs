@@ -794,6 +794,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261210_0017_media_usage.sql",include_str!("../../../../../db/migrations/20261210_0017_media_usage.sql")),
         ("20261211_0001_site_media_installed_policy.sql",include_str!("../../../../../db/migrations/20261211_0001_site_media_installed_policy.sql")),
         ("20261211_0002_publication_dispatch_ledger.sql",include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql")),
+        ("20261211_0003_image_rendition.sql",include_str!("../../../../../db/migrations/20261211_0003_image_rendition.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -978,7 +979,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,5,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -3834,12 +3835,54 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 eprintln!("CI_TEMPORAL_MEDIA_MATERIALIZE=PASS");
                 eprintln!("CI_TEMPORAL_MEDIA_UNGRANTED_WRITE_DENIED=PASS");
 
+                let rendition_id=Uuid::new_v4().to_string();
+                let rendition_request=editorial_core::media_asset::ImageRenditionRequestV1 {
+                    site:serde_json::from_value(media_site.clone()).unwrap(),
+                    original:manifest.clone(),max_width:1,max_height:1,
+                    format:editorial_core::media_asset::ImageRenditionFormatV1::WebpLossless,
+                };
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&rendition_id,
+                    json!({"operation":{"id":"media.asset.rendition","revision":1},"input":rendition_request})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&rendition_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let rendition:editorial_core::media_asset::ImageRenditionV1=serde_json::from_slice(
+                    &receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(rendition.request,rendition_request);
+                assert_eq!(rendition.rendition.inspection.format,MediaFormatV1::Webp);
+                assert_eq!(rendition.rendition.inspection.dimensions,Some(MediaDimensionsV1{width:1,height:1}));
+                let variant_bytes=fs::read(files.media_root.join(&rendition.rendition.storage_key)).unwrap();
+                assert_eq!(owner_content_hash(&variant_bytes),rendition.rendition.inspection.content_hash);
+                assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
+                let rendition_dispatch=receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&rendition_id,json!({})).await;
+                assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                eprintln!("CI_NATIVE_IMAGE_RENDITION=PASS original immutable output exact_history");
+
+                // Independently materialized bytes are not proof of derivation.
+                let invalid_variant_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&invalid_variant_id,
+                    json!({"operation":media_write,"input":{"site":media_site,"asset_key":"city-photo",
+                        "expected_revision":0,"title":"City photo","source":"CI authored PNG","reason":"Invalid variant",
+                        "rights":{"kind":"owned","evidence":"CI generated fixture"},
+                        "original":{"run_id":dag_id,"dispatch_key":dispatch},
+                        "variants":{"web":{"run_id":physical_id,"dispatch_key":single_dispatch}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&invalid_variant_id));
+                assert!(timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.media_library_revisions_v1 WHERE run_id=$1")
+                    .bind(Uuid::parse_str(&invalid_variant_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(count,0);
                 let library_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&library_id,
                     json!({"operation":media_write,"input":{"site":media_site,"asset_key":"city-photo",
                         "expected_revision":0,"title":"City photo","source":"CI authored PNG","reason":"Register actual bytes",
                         "rights":{"kind":"owned","evidence":"CI generated fixture"},
-                        "original":{"run_id":dag_id,"dispatch_key":dispatch},"variants":{}}})).await;
+                        "original":{"run_id":dag_id,"dispatch_key":dispatch},
+                        "variants":{"web":{"run_id":rendition_id,"dispatch_key":rendition_dispatch}}}})).await;
                 assert_eq!(accepted["status"],"accepted","{accepted}");
                 let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&library_id));
                 let completed=timeout(Duration::from_secs(90),
@@ -3848,6 +3891,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let library:MediaLibraryReceiptV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(library.asset.revision,1);
                 assert_eq!(library.asset.original.manifest,manifest);
+                assert_eq!(library.asset.variants["web"].manifest,rendition.rendition);
                 let read_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
                     json!({"operation":media_read,"input":{"site":media_site,"asset_key":"city-photo","revision":1}})).await;
@@ -3892,8 +3936,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 cms_commit["content"]["title"]=json!("Cities — travel guide");
                 cms_commit["reason"]=json!("Improve title and add media");
                 cms_commit["content"]["blocks"].as_array_mut().unwrap().push(json!({
-                    "key":"city-photo","body":{"kind":"media","media":{"storage_key":manifest.storage_key,
-                        "content_hash":manifest.inspection.content_hash,"alt":"City photo","decorative":false,"caption":null}},"evidence":[]}));
+                    "key":"city-photo","body":{"kind":"media","media":{"storage_key":rendition.rendition.storage_key,
+                        "content_hash":rendition.rendition.inspection.content_hash,"alt":"City photo","decorative":false,"caption":null}},"evidence":[]}));
 
                 let second_content_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&second_content_id,
