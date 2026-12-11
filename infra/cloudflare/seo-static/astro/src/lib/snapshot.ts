@@ -112,7 +112,7 @@ export function href(snapshot: Snapshot, link: Link): string {
   if (link.kind === "page") {
     const page = snapshot.pages.find(page => page.revision.page.page_key === link.page_key);
     if (!page) throw new Error("Internal link target absent from candidate: " + link.page_key);
-    return page.url_path;
+    return pageHref(page);
   }
   const url = new URL(link.url);
   if (url.protocol !== "https:" || url.username || url.password) throw new Error("Unsafe external link");
@@ -137,9 +137,17 @@ export function releaseOrigin(): string | undefined {
 
 // Match the existing delivery owner's canonical route contract: root retains
 // its slash, nested canonical URLs omit the final slash. Files stay directory
-// index.html assets, with authored navigation unchanged.
+// index.html assets. Private preview retains its directory-style paths.
+function canonicalPath(page: Page): string {
+  return page.url_path === "/" ? "/" : page.url_path.slice(0, -1);
+}
+
+export function pageHref(page: Page): string {
+  return releaseOrigin() === undefined ? page.url_path : canonicalPath(page);
+}
+
 export function canonicalUrl(origin: string, page: Page): string {
-  return origin + (page.url_path === "/" ? "/" : page.url_path.slice(0, -1));
+  return origin + canonicalPath(page);
 }
 
 function xmlEscape(value: string): string {

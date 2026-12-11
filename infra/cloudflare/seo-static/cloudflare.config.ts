@@ -15,7 +15,8 @@ export default defineConfig({
     compatibilityDate: "2026-11-08",
     workersDev: true,
     assets: {
-      htmlHandling: "auto-trailing-slash",
+      // Match the canonical non-root URLs in the immutable release manifest.
+      htmlHandling: "drop-trailing-slash",
       notFoundHandling: "none",
     },
   },

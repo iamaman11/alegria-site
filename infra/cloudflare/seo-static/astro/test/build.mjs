@@ -108,7 +108,8 @@ try {
     assert.ok(!rendered.includes("data-design-revision="));
   }
   for (const block of blocks) assert.ok(releaseHome.includes('data-kind="'+block.body.kind+'"'),block.body.kind);
-  assert.ok(releaseHome.includes('href="/details/"'));
+  assert.ok(releaseHome.includes('href="/details"'));
+  assert.ok(!releaseHome.includes('href="/details/"'));
   assert.ok(releaseHome.includes("font-size:16px"));
   assert.deepEqual(await readFile(join(release,relativePath)),png);
   assert.equal(await readFile(join(release,"robots.txt"),"utf8"),
@@ -126,6 +127,36 @@ try {
   for (const [index,invalid] of ["http://localhost","https://example.com","https://site.test/path","https://user@site.test",""].entries()) {
     await run("invalid-origin-"+index,snapshot,false,invalid);
   }
+  // Stable page identity, changed path: every generated authored link and
+  // navigation target must follow it, without an old HTML or sitemap entry.
+  const moved=structuredClone(snapshot);
+  moved.pages[1].url_path="/guide/";
+  const movedOutput=await run("moved-route",moved,true,origin);
+  const movedHome=await readFile(join(movedOutput,"index.html"),"utf8");
+  const movedPage=await readFile(join(movedOutput,"guide/index.html"),"utf8");
+  const movedSitemap=await readFile(join(movedOutput,"sitemap.xml"),"utf8");
+  assert.ok(movedHome.includes('href="/guide"'));
+  assert.ok(!movedHome.includes('href="/details'));
+  assert.ok(movedPage.includes('rel="canonical" href="'+origin+'/guide"'));
+  assert.ok(movedSitemap.includes("<loc>"+origin+"/guide</loc>"));
+  assert.ok(!movedSitemap.includes(origin+"/details"));
+  assert.ok(!(await readdir(movedOutput)).includes("details"));
+
+  // Removing a page must not silently discard authored links. The editor
+  // supplies the corrected content, then the same renderer removes it from
+  // navigation, sitemap and static output. HTTP 410 is a separate proof.
+  const retired=structuredClone(moved);
+  retired.pages.pop();
+  await run("retired-with-links",retired,false,origin);
+  retired.pages[0].revision.content.blocks=retired.pages[0].revision.content.blocks
+    .filter(block=>!["text","cards","call_to_action"].includes(block.body.kind));
+  const retiredOutput=await run("retired-route",retired,true,origin);
+  const retiredHome=await readFile(join(retiredOutput,"index.html"),"utf8");
+  const retiredSitemap=await readFile(join(retiredOutput,"sitemap.xml"),"utf8");
+  assert.ok(!retiredHome.includes('href="/guide'));
+  assert.ok(!retiredSitemap.includes(origin+"/guide"));
+  assert.ok(!(await readdir(retiredOutput)).includes("guide"));
+  console.log("CI_ASTRO_ROUTE_RENDER=PASS moved_stable_page canonical_links navigation sitemap removed_html dangling_links_denied no_http_effect");
   console.log("CI_ASTRO_RELEASE_BYTES=PASS same_templates exact_media canonical sitemap robots private_staging invalid_origin_denied");
 } finally {
   await rm(root,{recursive:true,force:true});
