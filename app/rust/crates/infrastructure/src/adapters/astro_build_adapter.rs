@@ -487,7 +487,8 @@ mod execution {
         }
         let snapshot: AstroSiteSnapshotV1 =
             serde_json::from_slice(&bytes).map_err(|_| F::ReadbackMismatch)?;
-        let approval_hash = current_approval_hash(pool, tenant, &candidate.selection, &snapshot).await?;
+        let approval_hash =
+            current_approval_hash(pool, tenant, &candidate.selection, &snapshot).await?;
         Ok((snapshot, approval_hash))
     }
 

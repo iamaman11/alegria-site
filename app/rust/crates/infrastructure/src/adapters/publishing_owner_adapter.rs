@@ -519,10 +519,8 @@ impl PublishingOwnerAdapter {
         {
             return Err(F::IdentityMismatch.into());
         }
-        let work = super::astro_build_adapter::private_work(
-            &self.root,
-            &request.prepared.dispatch_key,
-        )?;
+        let work =
+            super::astro_build_adapter::private_work(&self.root, &request.prepared.dispatch_key)?;
         super::astro_build_adapter::check_prepared_release(
             &self.runtime_pool,
             &work,
