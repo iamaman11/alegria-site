@@ -1391,3 +1391,15 @@ revision with its original, independently revalidated editorial approval.
 The ordinary CMS approved-working-revision selector remains strict. This
 allows subsequent site releases without reapproving unchanged live pages;
 stale historical revisions and missing/currently invalid evidence still fail.
+
+Whole-site CMS finalization uses the existing immutable
+`pipeline.publishing_finalizations_v1` record. The restricted SQL transaction
+locks the exact authored state, rechecks snapshot and approval identity,
+records all selected revisions, their artifacts and canonical CMS events.
+A deferred constraint checks every page's exact protobuf Outbox identity
+before commit, not only the first page. Existing verified graph link
+evidence remains attached to the same release. The test exercises the
+private SQL transaction and refusal to commit without Outbox. The runtime
+must still supply the real independently extracted evidence and Outbox,
+commit them in this transaction, and reconcile the filesystem journal;
+this SQL core alone does not authorize public publication.

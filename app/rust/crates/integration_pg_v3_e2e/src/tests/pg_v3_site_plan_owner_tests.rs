@@ -4309,6 +4309,56 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&observations))
                             .fetch_one(&mut *reservation).await.unwrap();
                         assert_eq!(repeated_proof,proof);
+                        // Private SQL transaction fixture only: use exact stored
+                        // receipt and fixture HTML hash. No HTTPS effect is claimed.
+                        assert_eq!(prepared.selection.pages.len(),1);
+                        let selected=&prepared.selection.pages[0];
+                        let route:String=sqlx::query_scalar(
+                            "SELECT canonical_url_path FROM site.cms_pages WHERE page_node_key=$1")
+                            .bind(&selected.page_key).fetch_one(&mut *reservation).await.unwrap();
+                        let route=if route=="/" {route} else {route.trim_end_matches('/').to_owned()};
+                        let page_path=if route=="/" {"index.html".to_owned()}
+                            else {format!("{}/index.html",route.trim_matches('/'))};
+                        let observed=verification.observations.iter()
+                            .find(|file|file.relative_path==page_path).unwrap();
+                        let links=json!({"delivery_key":typed.delivery_key,
+                            "verification_key":verification.release.verification_key,
+                            "candidate_hash":prepared.delivery_manifest_hash,"origin":prepared.origin,
+                            "pages":[{"page_node_key":selected.page_key,"revision_id":selected.revision_id,
+                                "canonical_url_path":route,"html_sha256":observed.content_hash,
+                                "targets":[],"inline_style_hashes":[],"media_files":[]}]});
+                        let event_key=format!("cms-published-{}",typed.delivery_key);
+                        let events=json!([{"page_key":selected.page_key,"revision_id":selected.revision_id,
+                            "event_key":event_key,"outbox_idempotency_key":"fixture-outbox-not-emitted",
+                            "outbox_payload_hash":"a".repeat(64)}]);
+                        let finalize_sql="SELECT * FROM pipeline.finalize_astro_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+                        let artifact_uri=format!("/fixture/{}",typed.release_key);
+                        let finalize_run=Uuid::new_v4().to_string();
+                        sqlx::query("SAVEPOINT astro_finalize").execute(&mut *reservation).await.unwrap();
+                        let finalized:(String,bool)=sqlx::query_as(finalize_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&proof))
+                            .bind(&artifact_uri).bind(sqlx::types::Json(&links)).bind(&finalize_run)
+                            .bind(sqlx::types::Json(&events)).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(finalized,(event_key.clone(),true));
+                        let current:(String,String)=sqlx::query_as(
+                            "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
+                            .bind(&selected.page_key).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(current,(selected.revision_id.clone(),"published".into()));
+                        let again:(String,bool)=sqlx::query_as(finalize_sql)
+                            .bind(tenant).bind("site|ci-native-travel").bind(&prepared.origin)
+                            .bind(sqlx::types::Json(&typed)).bind(sqlx::types::Json(&proof))
+                            .bind(&artifact_uri).bind(sqlx::types::Json(&links)).bind(&finalize_run)
+                            .bind(sqlx::types::Json(&events)).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(again,(event_key,false));
+                        // Missing outbox must prevent commitment of the whole site.
+                        assert!(sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                            .execute(&mut *reservation).await.is_err());
+                        sqlx::query("ROLLBACK TO SAVEPOINT astro_finalize").execute(&mut *reservation).await.unwrap();
+                        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
+                            .bind(&typed.delivery_key).fetch_one(&mut *reservation).await.unwrap();
+                        assert_eq!(count,0);
+                        eprintln!("CI_NATIVE_ASTRO_FINALIZATION_SQL=PASS exact_revision replay missing_outbox_denied");
                         let mut wrong_observations=observations.clone();
                         wrong_observations.as_array_mut().unwrap()[0]["content_hash"]=json!("0".repeat(64));
                         assert!(sqlx::query_scalar::<_,serde_json::Value>(verification_sql)
