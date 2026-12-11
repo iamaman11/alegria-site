@@ -225,8 +225,7 @@ impl PublishingOwnerAdapter {
                 .await
                 .map_err(|_| F::StorageUnavailable)??;
             }
-        }
-        if checked.operation.id.as_str() == "media.asset.rendition" {
+        } else if checked.operation.id.as_str() == "media.asset.rendition" {
             if let PublishingOwnerDecision::Confirmed(result) = &decision {
                 use seo_steps::publishing_operations::media_asset::{
                     ImageRenditionRequestV1, ImageRenditionV1,

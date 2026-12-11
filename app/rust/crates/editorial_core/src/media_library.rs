@@ -125,8 +125,8 @@ pub struct MediaAssetDraftV1 {
     pub reason: String,
     pub rights: MediaRightsV1,
     pub original: MaterializedMediaRefV1,
-    /// Author-declared variants, not a claim that transformation has occurred.
-    /// Each has its own independently materialized identity.
+    /// Each variant references an independently confirmed rendition of the
+    /// exact original. The catalogue owner resolves that lineage in SQL.
     pub variants: BTreeMap<String, MaterializedMediaRefV1>,
 }
 
