@@ -8,7 +8,7 @@ export default defineConfig({
   output: "static",
   trailingSlash: "always",
   build: { format: "directory" },
-  publicDir: false,
+  publicDir: "private-empty-public",
   ...(output ? { outDir: pathToFileURL(output + "/") } : {}),
   devToolbar: { enabled: false },
 });

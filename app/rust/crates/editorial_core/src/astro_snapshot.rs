@@ -10,7 +10,7 @@ use crate::{
     cms_content::{
         content_url_path_valid, CmsContentCommitV1, CmsContentReceiptV1, ContentBlockBodyV1,
     },
-    media_asset::MediaFormatV1,
+    media_asset::{MediaFormatV1, MediaManifestV1},
     media_library::{MediaLibraryReceiptV1, MediaUsageBindingV1},
     site_design::{DesignFontV2, SiteDesignRevisionV1},
 };
@@ -111,6 +111,56 @@ fn validate_bindings(
 }
 
 impl AstroSiteSnapshotV1 {
+    /// Exact selected files, deduplicated by public content address. Private
+    /// storage paths are retained only for the owner's physical readback.
+    pub fn selected_manifests(
+        &self,
+        tenant: &str,
+    ) -> Result<BTreeMap<String, &MediaManifestV1>, Failure> {
+        self.validate(tenant)?;
+        let assets: BTreeMap<_, _> = self
+            .media
+            .iter()
+            .map(|receipt| {
+                (
+                    (&receipt.asset.draft.asset_key, receipt.asset.revision),
+                    &receipt.asset,
+                )
+            })
+            .collect();
+        let mut files = BTreeMap::new();
+        for binding in self
+            .design_media
+            .iter()
+            .chain(self.pages.iter().flat_map(|page| &page.media_bindings))
+        {
+            let asset = assets
+                .get(&(&binding.asset_key, binding.revision))
+                .ok_or(Failure::MediaBinding)?;
+            let material = if binding.variant == "original" {
+                &asset.original
+            } else {
+                asset
+                    .variants
+                    .get(&binding.variant)
+                    .ok_or(Failure::MediaBinding)?
+            };
+            let manifest = &material.manifest;
+            let name = format!(
+                "_alegria/media/{}.{}",
+                manifest.inspection.content_hash,
+                manifest.inspection.format.extension()
+            );
+            if files
+                .insert(name, manifest)
+                .is_some_and(|previous| previous != manifest)
+            {
+                return Err(Failure::MediaBinding);
+            }
+        }
+        Ok(files)
+    }
+
     pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
         let scope = &self.design.scope;
         if !scope.valid_for(tenant) {

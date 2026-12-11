@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod astro_build_adapter;
 pub mod dataforseo_serp_adapter;
 #[cfg(windows)]
 pub mod docker_named_pipe;

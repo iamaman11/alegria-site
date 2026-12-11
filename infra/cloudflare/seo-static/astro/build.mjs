@@ -15,6 +15,15 @@ try {
 } catch (error) {
   if (error?.code !== "ENOENT") throw error;
 }
+// Astro 7 requires a string publicDir. No arbitrary public directory may
+// contribute files to a candidate, even if the installed tree is modified.
+const publicDir = fileURLToPath(new URL("./private-empty-public", import.meta.url));
+try {
+  await lstat(publicDir);
+  throw new Error("Unmanaged Astro public directory is forbidden");
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+}
 const snapshot = loadSnapshot();
 validateRoutes(snapshot);
 const assets = new Map([...selectedAssets(snapshot).values()].map(asset => [asset.relativePath, asset]));
