@@ -104,9 +104,20 @@ BEGIN
        OR a.context_key IS DISTINCT FROM p_context OR a.origin IS DISTINCT FROM p_origin
        OR a.result_payload IS DISTINCT FROM p_admission
     THEN RAISE EXCEPTION 'publishing exact admission missing' USING ERRCODE='AV001'; END IF;
+    -- An installed site's origin is not a mutable caller choice. Serialize
+    -- first reservations of the same site even if configurations differ.
+    IF a.page_node_key IS NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('publishing-site|'||p_context,0));
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
     IF a.page_node_key IS NULL THEN
         v_selection:=a.approved_payload->'selection';
+        IF EXISTS(
+            SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+            JOIN pipeline.publishing_release_admissions_v1 other ON other.admission_key=d.admission_key
+            WHERE other.page_node_key IS NULL AND other.context_key=p_context
+              AND other.tenant_id=p_tenant AND d.origin IS DISTINCT FROM p_origin)
+        THEN RAISE EXCEPTION 'Astro site has another reserved public origin' USING ERRCODE='AV001'; END IF;
         -- The same origin cannot be reserved by another site or tenant.
         -- Existing page admissions must resolve to this canonical site.
         IF EXISTS(

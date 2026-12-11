@@ -1533,6 +1533,7 @@ async fn activate_reserved_native_release(
 ) -> Result<(), seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::PublishingFailureV1 as F;
     let release = &expected.new_release;
+    let exact_site_predecessor = matches!(&expected.subject, PendingPublicationSubject::Site { .. });
     match std::fs::symlink_metadata(journal_path) {
         Ok(_) => {
             let journal = read_pending_publication(journal_path).map_err(|_| F::StorageUnavailable)?;
@@ -1540,7 +1541,8 @@ async fn activate_reserved_native_release(
                 || journal.artifact_key != expected.artifact_key
                 || journal.subject != expected.subject
                 || std::fs::read_link(public).ok().as_deref() != Some(release.as_path())
-                || expected.previous.as_ref().is_some_and(|p| journal.previous.as_ref() != Some(p))
+                || ((exact_site_predecessor || expected.previous.is_some())
+                    && journal.previous != expected.previous)
             {
                 return Err(F::StaleRelease);
             }
@@ -1550,7 +1552,7 @@ async fn activate_reserved_native_release(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
             write_immutable_release(release, files).map_err(|_| F::StorageUnavailable)?;
             let previous = prepare_public_pointer(public, allow_first).map_err(|_| F::StorageUnavailable)?;
-            if expected.previous.as_ref().is_some_and(|p| previous.as_ref() != Some(p)) {
+            if (exact_site_predecessor || expected.previous.is_some()) && previous != expected.previous {
                 return Err(F::StaleRelease);
             }
             let pending = PendingPublication {

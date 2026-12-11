@@ -150,17 +150,19 @@ separate explicit staging publication authorization remain operator-provided.
 
 ### Native destination identity
 
-The native `--upload-only` adapter takes its exact destination from the
-installed `SEO_STATIC_BASE_URL` (not from page content or a caller's deployment
-argument). A Workers.dev name must be in the dedicated `alegria-seo-*`
+The native `--upload-only` adapter receives the exact installed site's
+origin via its child-local `SEO_STATIC_BASE_URL` (not from page content or a
+caller's deployment argument). A Workers.dev name must be in the dedicated `alegria-seo-*`
 namespace of the `alegria-site.workers.dev` subdomain. The owner checks the
 account, exact origin, installed site identity and pinned CLI before delivery
 reservation. The same origin selects the native cf Worker name and must match
 the immutable release manifest. Missing/mismatched destinations fail closed;
 there is no native staging fallback. The separate MCP Worker is not a static
 publication destination. This allows different authorized installed static
-destinations without changing source code. Simultaneous multi-site routing
-inside one installed owner and physical provider acceptance remain open.
+destinations without changing source code. One Publishing owner selects
+the exact binding from `SEO_STATIC_SITE_DESTINATIONS_JSON`, and uses separate
+site-output directories and pending journals. Physical provider acceptance
+and explicit changes to an already reserved site's public origin remain open.
 
 Native cf build output is invocation-local. The deployment adapter copies
 only the four pinned project inputs into a private temporary project and
