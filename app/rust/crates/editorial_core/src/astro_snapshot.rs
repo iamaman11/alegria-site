@@ -7,7 +7,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cms_content::{content_url_path_valid, CmsContentCommitV1, CmsContentReceiptV1, ContentBlockBodyV1},
+    cms_content::{
+        content_url_path_valid, CmsContentCommitV1, CmsContentReceiptV1, ContentBlockBodyV1,
+    },
     media_asset::MediaFormatV1,
     media_library::{MediaLibraryReceiptV1, MediaUsageBindingV1},
     site_design::{DesignFontV2, SiteDesignRevisionV1},
@@ -72,7 +74,11 @@ fn validate_bindings(
         let material = if binding.variant == "original" {
             &receipt.asset.original
         } else {
-            receipt.asset.variants.get(&binding.variant).ok_or(Failure::MediaBinding)?
+            receipt
+                .asset
+                .variants
+                .get(&binding.variant)
+                .ok_or(Failure::MediaBinding)?
         };
         let manifest = &material.manifest;
         let format = manifest.inspection.format;
@@ -81,13 +87,19 @@ fn validate_bindings(
             || if binding.font.is_some() {
                 !matches!(format, MediaFormatV1::Woff | MediaFormatV1::Woff2)
             } else {
-                matches!(format, MediaFormatV1::Woff | MediaFormatV1::Woff2 | MediaFormatV1::Unknown)
+                matches!(
+                    format,
+                    MediaFormatV1::Woff | MediaFormatV1::Woff2 | MediaFormatV1::Unknown
+                )
             }
         {
             return Err(Failure::MediaBinding);
         }
         let key = binding_identity(binding);
-        if actual.insert(key, binding).is_some_and(|previous| previous != binding) {
+        if actual
+            .insert(key, binding)
+            .is_some_and(|previous| previous != binding)
+        {
             return Err(Failure::MediaBinding);
         }
         used.insert(identity);
@@ -116,17 +128,31 @@ impl AstroSiteSnapshotV1 {
                 return Err(Failure::Scope);
             }
             if receipt.validate().is_err()
-                || assets.insert((asset.draft.asset_key.clone(), asset.revision), receipt).is_some()
+                || assets
+                    .insert((asset.draft.asset_key.clone(), asset.revision), receipt)
+                    .is_some()
             {
                 return Err(Failure::MediaReceipt);
             }
         }
-        let fonts = self.design.design.fonts.iter().filter_map(|(name, font)| match font {
-            DesignFontV2::System { .. } => None,
-            DesignFontV2::Asset { storage_key, content_hash, .. } => {
-                Some((storage_key.clone(), content_hash.clone(), Some(name.clone())))
-            }
-        }).collect();
+        let fonts = self
+            .design
+            .design
+            .fonts
+            .iter()
+            .filter_map(|(name, font)| match font {
+                DesignFontV2::System { .. } => None,
+                DesignFontV2::Asset {
+                    storage_key,
+                    content_hash,
+                    ..
+                } => Some((
+                    storage_key.clone(),
+                    content_hash.clone(),
+                    Some(name.clone()),
+                )),
+            })
+            .collect();
         let mut used = BTreeSet::new();
         validate_bindings(&self.design_media, fonts, &assets, &mut used)?;
         let mut paths = BTreeSet::new();
@@ -149,10 +175,19 @@ impl AstroSiteSnapshotV1 {
                 || !page.url_path.ends_with('/')
                 || page.locale.is_empty()
                 || page.locale.len() > 35
-                || !page.locale.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                || self.design.design.template(page.template.as_deref()).is_err()
+                || !page
+                    .locale
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                || self
+                    .design
+                    .design
+                    .template(page.template.as_deref())
+                    .is_err()
                 || request.validate(tenant).is_err()
-                || revision.validate_for(&request, &revision.dispatch_key, &revision.input_sha256).is_err()
+                || revision
+                    .validate_for(&request, &revision.dispatch_key, &revision.input_sha256)
+                    .is_err()
             {
                 return Err(Failure::Page);
             }
@@ -188,14 +223,26 @@ mod tests {
     use super::*;
     use crate::{
         cms_content::{CmsContentPageV1, ContentBlockV1, ContentMediaV1, PageContentV1},
-        media_asset::{MediaDimensionsV1, MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1, MediaSiteV1},
-        media_library::{MaterializedMediaRefV1, MaterializedMediaV1, MediaAssetDraftV1, MediaAssetRevisionV1, MediaRightsV1},
+        media_asset::{
+            MediaDimensionsV1, MediaInspectionLevelV1, MediaInspectionV1, MediaManifestV1,
+            MediaSiteV1,
+        },
+        media_library::{
+            MaterializedMediaRefV1, MaterializedMediaV1, MediaAssetDraftV1, MediaAssetRevisionV1,
+            MediaRightsV1,
+        },
         site_design::{SiteDesignRevisionSummaryV1, SiteDesignScopeV1},
     };
 
     fn fixture() -> AstroSiteSnapshotV1 {
-        let scope = SiteDesignScopeV1 { tenant_id: "tenant".into(), site_key: "catalog".into() };
-        let site = MediaSiteV1 { tenant_id: scope.tenant_id.clone(), site_key: scope.site_key.clone() };
+        let scope = SiteDesignScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "catalog".into(),
+        };
+        let site = MediaSiteV1 {
+            tenant_id: scope.tenant_id.clone(),
+            site_key: scope.site_key.clone(),
+        };
         let reference = MaterializedMediaRefV1 {
             run_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
             dispatch_key: "a".repeat(64),
@@ -205,7 +252,10 @@ mod tests {
             byte_length: 256,
             format: MediaFormatV1::Png,
             level: MediaInspectionLevelV1::RasterHeader,
-            dimensions: Some(MediaDimensionsV1 { width: 100, height: 50 }),
+            dimensions: Some(MediaDimensionsV1 {
+                width: 100,
+                height: 50,
+            }),
         };
         let manifest = MediaManifestV1 {
             storage_key: inspection.storage_key(&site.tenant_id, &site.context()),
@@ -219,13 +269,19 @@ mod tests {
                 title: "Photo".into(),
                 source: "Fixture".into(),
                 reason: "Register".into(),
-                rights: MediaRightsV1::Owned { evidence: "Fixture".into() },
+                rights: MediaRightsV1::Owned {
+                    evidence: "Fixture".into(),
+                },
                 original: reference.clone(),
                 variants: BTreeMap::new(),
             },
-            MaterializedMediaV1 { reference, manifest: manifest.clone() },
+            MaterializedMediaV1 {
+                reference,
+                manifest: manifest.clone(),
+            },
             BTreeMap::new(),
-        ).unwrap();
+        )
+        .unwrap();
         AstroSiteSnapshotV1 {
             design: SiteDesignRevisionV1 {
                 scope: scope.clone(),
@@ -244,7 +300,11 @@ mod tests {
                 locale: "en".into(),
                 template: None,
                 revision: CmsContentReceiptV1 {
-                    page: CmsContentPageV1 { tenant_id: scope.tenant_id, site_key: scope.site_key, page_key: "catalog-home".into() },
+                    page: CmsContentPageV1 {
+                        tenant_id: scope.tenant_id,
+                        site_key: scope.site_key,
+                        page_key: "catalog-home".into(),
+                    },
                     revision_id: "revision-1".into(),
                     number: 1,
                     base_revision_id: None,
