@@ -1227,6 +1227,28 @@ where
         {
             return Err(F::IdentityMismatch.into());
         }
+        if newly_reserved {
+            // Validate the actual local predecessor before the reservation
+            // becomes durable. A known local refusal is not an unknown
+            // provider outcome and must not strand an unsent reservation.
+            let previous_key: Option<String> = sqlx::query_scalar(
+                "SELECT previous_delivery_key FROM pipeline.publishing_delivery_attempts_v1
+                 WHERE delivery_key=$1 AND admission_key=$2 AND origin=$3",
+            ).bind(&key).bind(&admission.admission_key).bind(origin)
+                .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+            let previous = previous_key.as_deref()
+                .map(|key| native_release_key(key).map(|name| root.join(name))).transpose()?;
+            let allow_first: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages p JOIN site.site_scopes s
+                 ON s.scope_signature=p.scope_signature WHERE s.site_key=$1 AND p.published_at IS NOT NULL)",
+            ).bind(&scope.site_key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+            if let Err(failure) = check_astro_public_predecessor(&public_path, previous.as_deref(), allow_first) {
+                tracing::warn!(site_key = %scope.site_key, reason = %failure,
+                    "Astro local predecessor refused before durable reservation");
+                tx.rollback().await.map_err(astro_delivery_sql_failure)?;
+                return Err(failure.into());
+            }
+        }
         tx.commit().await.map_err(|_| F::StorageUnavailable)?;
         break (files, key, newly_reserved);
     };
@@ -1746,6 +1768,53 @@ async fn cleanup_native_publication_journal(
     }.await;
     if let Err(error) = cleanup {
         tracing::warn!(reason = %error, "committed native publication journal awaits reconciliation");
+    }
+}
+
+// Read-only preflight under the same output lock as the durable reservation.
+// Do not remove even an empty bootstrap directory before the reservation
+// commits. Activation repeats the pointer check before any external effect.
+#[cfg(unix)]
+fn check_astro_public_predecessor(
+    public: &ReleasePath,
+    expected: Option<&ReleasePath>,
+    allow_first: bool,
+) -> Result<(), seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    match std::fs::symlink_metadata(public) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let actual = std::fs::read_link(public).map_err(|_| F::StorageUnavailable)?;
+            if Some(actual.as_path()) != expected {
+                return Err(F::StaleRelease);
+            }
+            let target = std::fs::symlink_metadata(&actual).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    F::StaleRelease
+                } else {
+                    F::StorageUnavailable
+                }
+            })?;
+            if !target.is_dir() || target.file_type().is_symlink() {
+                return Err(F::StaleRelease);
+            }
+            Ok(())
+        }
+        Ok(meta) if meta.is_dir() && allow_first && expected.is_none() => {
+            let mut entries = std::fs::read_dir(public).map_err(|_| F::StorageUnavailable)?;
+            match entries.next().transpose().map_err(|_| F::StorageUnavailable)? {
+                None => Ok(()),
+                Some(_) => Err(F::StaleRelease),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if allow_first && expected.is_none() {
+                Ok(())
+            } else {
+                Err(F::StaleRelease)
+            }
+        }
+        Ok(_) => Err(F::StaleRelease),
+        Err(_) => Err(F::StorageUnavailable),
     }
 }
 
@@ -4035,6 +4104,46 @@ mod publication_release_tests {
         assert!(!pending_first_identity_matches(&journal, ReleasePath::new("/other"), "page", "revision", "artifact"));
         journal.previous = Some(ReleasePathBuf::from("/previous"));
         assert!(!pending_first_identity_matches(&journal, &release, "page", "revision", "artifact"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn astro_predecessor_preflight_is_read_only_and_refuses_unmanaged_state() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("alegria-astro-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let public = root.join("public");
+        let previous = root.join("previous");
+        let other = root.join("other");
+        std::fs::create_dir(&previous).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        assert_eq!(check_astro_public_predecessor(&public, None, true), Ok(()));
+        assert!(std::fs::symlink_metadata(&public).is_err());
+        assert_eq!(check_astro_public_predecessor(&public, Some(&previous), false), Err(F::StaleRelease));
+
+        std::fs::create_dir(&public).unwrap();
+        assert_eq!(check_astro_public_predecessor(&public, None, true), Ok(()));
+        assert!(public.is_dir(), "preflight must not remove bootstrap directory");
+        std::fs::write(public.join("keep.txt"), b"keep").unwrap();
+        assert_eq!(check_astro_public_predecessor(&public, None, true), Err(F::StaleRelease));
+        assert_eq!(std::fs::read(public.join("keep.txt")).unwrap(), b"keep");
+        std::fs::remove_file(public.join("keep.txt")).unwrap();
+        std::fs::remove_dir(&public).unwrap();
+
+        symlink(&other, &public).unwrap();
+        assert_eq!(check_astro_public_predecessor(&public, Some(&previous), false), Err(F::StaleRelease));
+        assert_eq!(check_astro_public_predecessor(&public, None, true), Err(F::StaleRelease));
+        assert_eq!(std::fs::read_link(&public).unwrap(), other);
+        std::fs::remove_file(&public).unwrap();
+        symlink(&previous, &public).unwrap();
+        assert_eq!(check_astro_public_predecessor(&public, Some(&previous), false), Ok(()));
+        assert_eq!(std::fs::read_link(&public).unwrap(), previous);
+        std::fs::remove_dir(&previous).unwrap();
+        assert_eq!(check_astro_public_predecessor(&public, Some(&previous), false), Err(F::StaleRelease));
+        assert_eq!(std::fs::read_link(&public).unwrap(), previous);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
