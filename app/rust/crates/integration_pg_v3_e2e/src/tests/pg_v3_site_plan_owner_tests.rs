@@ -807,6 +807,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0006_astro_release_preflight.sql",include_str!("../../../../../db/migrations/20261211_0006_astro_release_preflight.sql")),
         ("20261211_0007_astro_site_admission.sql",include_str!("../../../../../db/migrations/20261211_0007_astro_site_admission.sql")),
         ("20261211_0008_astro_site_finalization.sql",include_str!("../../../../../db/migrations/20261211_0008_astro_site_finalization.sql")),
+        ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
