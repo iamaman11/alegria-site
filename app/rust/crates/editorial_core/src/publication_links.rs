@@ -84,7 +84,7 @@ pub fn extract_verified_release_links<'a>(
     release_files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     proof_observations: &[PublicFileObservationV1],
 ) -> Result<crate::publishing_contracts::PublishedReleaseLinksV1, PublishingFailureV1> {
-    use editorial_core::publishing_contracts::{
+    use crate::publishing_contracts::{
         PublishedLinkTargetV1, PublishedMediaFileV1, PublishedPageLinksV1, PublishedReleaseLinksV1,
     };
     use PublishingFailureV1 as F;
