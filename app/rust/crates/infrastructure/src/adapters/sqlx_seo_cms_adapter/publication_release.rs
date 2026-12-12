@@ -3486,6 +3486,104 @@ mod publication_release_tests {
         }
     }
 
+    #[tokio::test]
+    async fn astro_public_readback_requires_complete_files_and_route_aliases() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        // Each attempt is an independent physical HTTP observation of one
+        // immutable site release. Never infer completeness from upload ACK,
+        // the first successful page, or the canonical route alone.
+        for fault in ["missing_asset", "short_asset", "stale_asset", "wrong_alias", "none"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let manifest = json!({
+                "base_url": origin.as_str().trim_end_matches('/'),
+                "route_effects": [
+                    {"kind":"permanent_redirect","from_path":"/old","to_path":"/guide"},
+                    {"kind":"gone","path":"/retired"}
+                ]
+            });
+            let files = vec![
+                ReleaseArtifact {
+                    relative_path: "guide/index.html".into(),
+                    public_route: "/guide".into(),
+                    bytes: b"<h1>Guide</h1>".to_vec(),
+                },
+                ReleaseArtifact {
+                    relative_path: "media/photo.png".into(),
+                    public_route: "/media/photo.png".into(),
+                    bytes: vec![0x89, 0x50, 0x4e, 0x47, 0xff],
+                },
+                ReleaseArtifact {
+                    relative_path: "alegria-static-manifest.json".into(),
+                    public_route: String::new(),
+                    bytes: serde_json::to_vec(&manifest).unwrap(),
+                },
+            ];
+            let expected = expected_public_file_observations(&files);
+            let location = format!("Location: {}\r\n", origin.join("guide").unwrap());
+            let mut responses = vec![
+                ("/guide", "200 OK", String::new(), files[0].bytes.clone()),
+                ("/media/photo.png", "200 OK", String::new(), files[1].bytes.clone()),
+            ];
+            match fault {
+                "missing_asset" => responses[1].1 = "404 Not Found",
+                "short_asset" => { responses[1].3.pop(); }
+                "stale_asset" => responses[1].3[4] = 0,
+                _ => {
+                    responses.push(("/old", "301 Moved Permanently", location.clone(), Vec::new()));
+                    if fault == "wrong_alias" {
+                        responses.push(("/old/", "404 Not Found", String::new(), Vec::new()));
+                    } else {
+                        responses.push(("/old/", "301 Moved Permanently", location, Vec::new()));
+                        responses.push(("/retired", "410 Gone", String::new(), Vec::new()));
+                        responses.push(("/retired/", "410 Gone", String::new(), Vec::new()));
+                    }
+                }
+            }
+
+            // Use the existing readback implementation against real loopback
+            // HTTP, not a delivery mock returning success. Shutdown is tied
+            // to the expected requests, with a bounded join on failure.
+            let listener = tokio::net::TcpListener::from_std({
+                listener.set_nonblocking(true).unwrap();
+                listener
+            }).unwrap();
+            let server = tokio::spawn(async move {
+                for (path, status, headers, body) in responses {
+                    let (stream, _) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5), listener.accept(),
+                    ).await.expect("expected readback request").unwrap();
+                    tokio::task::spawn_blocking(move || {
+                        let mut stream = stream.into_std().unwrap();
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                        let mut reader = BufReader::new(&stream);
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+                        loop {
+                            line.clear();
+                            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                            if line == "\r\n" { break; }
+                        }
+                        drop(reader);
+                        write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                        stream.write_all(&body).unwrap();
+                    }).await.unwrap();
+                }
+            });
+            let observed = observe_live_release(&origin, &files).await;
+            server.await.unwrap();
+            if fault == "none" {
+                assert_eq!(observed.unwrap(), expected);
+            } else {
+                assert!(observed.is_err(), "incomplete site accepted: {fault}");
+            }
+        }
+    }
+
     #[test]
     fn rejects_placeholder_and_unsafe_origins() {
         for origin in [
