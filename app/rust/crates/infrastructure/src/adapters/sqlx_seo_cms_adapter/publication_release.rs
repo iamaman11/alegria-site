@@ -1362,12 +1362,11 @@ pub(crate) async fn verify_admitted_astro_release(
     root: &ReleasePath,
     run: uuid::Uuid,
     receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
-    files: &[PublicReleaseFile],
     delivery: &dyn PublicReleaseDelivery,
 ) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroReleaseVerificationV1,
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::{
-        astro_snapshot::AstroReleaseVerificationV1, publishing_content_hash,
+        astro_snapshot::AstroReleaseVerificationV1,
         PublicFileObservationV1, PublishingFailureV1 as F,
     };
     receipt.validate()?;
@@ -1399,14 +1398,6 @@ pub(crate) async fn verify_admitted_astro_release(
         "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
          WHERE admission_key=$1 AND page_node_key IS NULL AND result_payload=$2",
     ).bind(&key).bind(Json(admission)).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-    if expected != expected_public_file_observations(files) {
-        return Err(F::ContentMismatch);
-    }
-    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
-        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
-    if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
-        return Err(F::ContentMismatch);
-    }
     let finalized: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1)",
     ).bind(&receipt.delivery_key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
@@ -1429,10 +1420,21 @@ pub(crate) async fn verify_admitted_astro_release(
     if std::fs::read_link(&public).ok().as_deref() != Some(release.as_path()) {
         return Err(F::StaleRelease);
     }
-    verify_existing_immutable_release(&release, files).map_err(|_| F::ContentMismatch)?;
+    // Verification is an independent operation on the admitted, delivered
+    // release. Reconstruct the exact immutable files under the site lock,
+    // from the SQL admission and manifest, just as startup reconciliation
+    // does. The private preparation/build directory is not an input here.
+    let files = read_admitted_astro_deployment(
+        &release, origin, &admission.request.delivery_manifest_hash, &expected,
+    ).map_err(|detail| {
+        tracing::warn!(reason = %detail, "admitted Astro delivery readback failed");
+        F::ContentMismatch
+    })?;
+    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
+        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
     // The existing port checks every HTTP status and compares every byte.
     // Upload acknowledgement, local hashes and caller evidence are insufficient.
-    let observations = observe_native_verified_bytes(origin, files, delivery).await?;
+    let observations = observe_native_verified_bytes(origin, &files, delivery).await?;
     if observations != expected {
         return Err(F::ReadbackMismatch);
     }
@@ -3519,6 +3521,7 @@ mod publication_release_tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn astro_public_readback_requires_complete_files_and_route_aliases() {
         use std::io::{BufRead, BufReader, Write};
@@ -3532,6 +3535,10 @@ mod publication_release_tests {
             let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
             let manifest = json!({
                 "base_url": origin.as_str().trim_end_matches('/'),
+                "page_count": 1,
+                "pages": [
+                    {"page_node_key":"guide","revision_id":"r1","canonical_url_path":"/guide","status":"published"}
+                ],
                 "route_effects": [
                     {"kind":"permanent_redirect","from_path":"/old","to_path":"/guide"},
                     {"kind":"gone","path":"/retired"}
@@ -3549,12 +3556,32 @@ mod publication_release_tests {
                     bytes: vec![0x89, 0x50, 0x4e, 0x47, 0xff],
                 },
                 ReleaseArtifact {
+                    relative_path: "robots.txt".into(),
+                    public_route: "/robots.txt".into(),
+                    bytes: b"User-agent: *".to_vec(),
+                },
+                ReleaseArtifact {
+                    relative_path: "sitemap.xml".into(),
+                    public_route: "/sitemap.xml".into(),
+                    bytes: b"<urlset/>".to_vec(),
+                },
+                ReleaseArtifact {
                     relative_path: "alegria-static-manifest.json".into(),
                     public_route: String::new(),
                     bytes: serde_json::to_vec(&manifest).unwrap(),
                 },
             ];
             let expected = expected_public_file_observations(&files);
+            let root = std::env::temp_dir().join(format!("alegria-astro-observe-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let release = root.join(native_release_key(&"a".repeat(64)).unwrap());
+            let manifest_hash = seo_steps::publishing_operations::publishing_content_hash(
+                &files.last().unwrap().bytes,
+            );
+            write_immutable_release(&release, &files).unwrap();
+            let deployed = read_admitted_astro_deployment(
+                &release, origin.as_str().trim_end_matches('/'), &manifest_hash, &expected,
+            ).unwrap();
             let location = format!("Location: {}\r\n", origin.join("guide").unwrap());
             let mut responses = vec![
                 ("/guide", "200 OK", String::new(), files[0].bytes.clone()),
@@ -3565,6 +3592,8 @@ mod publication_release_tests {
                 "short_asset" => { responses[1].3.pop(); }
                 "stale_asset" => responses[1].3[4] = 0,
                 _ => {
+                    responses.push(("/robots.txt", "200 OK", String::new(), files[2].bytes.clone()));
+                    responses.push(("/sitemap.xml", "200 OK", String::new(), files[3].bytes.clone()));
                     responses.push(("/old", "301 Moved Permanently", location.clone(), Vec::new()));
                     if fault == "wrong_alias" {
                         responses.push(("/old/", "404 Not Found", String::new(), Vec::new()));
@@ -3607,8 +3636,11 @@ mod publication_release_tests {
                     }).await.unwrap();
                 }
             });
-            let observed = observe_live_release(&origin, &files).await;
+            // Observe the recovered delivery tree, not the preparation
+            // fixture. Missing/short/stale responses must still fail.
+            let observed = observe_live_release(&origin, &deployed).await;
             server.await.unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
             if fault == "none" {
                 assert_eq!(observed.unwrap(), expected);
             } else {

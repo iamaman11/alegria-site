@@ -707,9 +707,6 @@ impl PublishingOwnerAdapter {
                 return Ok(proof);
             }
         }
-        let files = self
-            .admitted_astro_files(tenant, context, &receipt.admission)
-            .await?;
         let delivery = NativeCloudflareStaticDelivery::new(&destination.origin);
         Ok(super::sqlx_seo_cms_adapter::verify_admitted_astro_release(
             &self.runtime_pool,
@@ -719,7 +716,6 @@ impl PublishingOwnerAdapter {
             &self.root,
             run,
             receipt,
-            &files,
             &delivery,
         )
         .await?)
