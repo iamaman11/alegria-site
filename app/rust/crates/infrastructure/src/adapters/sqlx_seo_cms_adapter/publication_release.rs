@@ -1101,120 +1101,135 @@ where
         destination.validate_public_parent(root, false).map_err(|_| F::InvalidPath)?;
     }
     let journal_path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
-    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
-        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-    let Json(observations): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
-        "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
-         WHERE admission_key=$1 AND tenant_id=$2 AND context_key=$3 AND origin=$4
-           AND page_node_key IS NULL AND result_payload=$5",
-    ).bind(&admission.admission_key).bind(tenant).bind(context).bind(origin)
-        .bind(Json(admission)).fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
-    let prior: Option<Json<AstroDeliveryReceiptV1>> = sqlx::query_scalar(
-        "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
-         JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=r.delivery_key
-         WHERE d.admission_key=$1",
-    ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-    if let Some(Json(receipt)) = prior {
-        if receipt.admission != *admission || receipt.release_key != native_release_key(&receipt.delivery_key)? {
+    let mut pending_loader = Some(load_prepared_files);
+    let mut prepared_files = None;
+    let (files, key, newly_reserved) = loop {
+        let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+            .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+        let Json(observations): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
+            "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
+             WHERE admission_key=$1 AND tenant_id=$2 AND context_key=$3 AND origin=$4
+               AND page_node_key IS NULL AND result_payload=$5",
+        ).bind(&admission.admission_key).bind(tenant).bind(context).bind(origin)
+            .bind(Json(admission)).fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
+        let prior: Option<Json<AstroDeliveryReceiptV1>> = sqlx::query_scalar(
+            "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
+             JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=r.delivery_key
+             WHERE d.admission_key=$1",
+        ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+        if let Some(Json(receipt)) = prior {
+            if receipt.admission != *admission || receipt.release_key != native_release_key(&receipt.delivery_key)? {
+                return Err(F::IdentityMismatch.into());
+            }
+            tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+            return Ok(receipt);
+        }
+        let reserved: Option<String> = sqlx::query_scalar(
+            "SELECT delivery_key FROM pipeline.publishing_delivery_attempts_v1
+             WHERE admission_key=$1 AND origin=$2",
+        ).bind(&admission.admission_key).bind(origin)
+            .fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+        if reconcile_only && reserved.is_none() {
+            return Err(F::DeliveryUnavailable.into());
+        }
+        // Fresh preparation uses the same runtime pool. Do not retain a
+        // connection or site lock while awaiting a second pool checkout or
+        // reading private files. Reobserve exact admission, receipt, reservation
+        // and journal after loading, including if another run won the race.
+        if reserved.is_none() && prepared_files.is_none() {
+            tx.rollback().await.map_err(|_| F::StorageUnavailable)?;
+            let loader = pending_loader.take().ok_or(F::IdentityMismatch)?;
+            prepared_files = Some(loader.await);
+            continue;
+        }
+        match std::fs::symlink_metadata(&journal_path) {
+            Ok(_) => {
+                let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
+                if reserved.as_ref().map(|key| format!("publishing-{key}")).as_deref()
+                    != Some(journal.artifact_key.as_str())
+                {
+                    if reserved.is_some() {
+                        return Err(F::StaleRelease.into());
+                    }
+                    // A new admission may encounter the previous committed
+                    // release's journal after cleanup was interrupted. Reuse
+                    // startup reconciliation under this same output lock.
+                    // Acquire site before origin, as the reservation SQL does.
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('publishing-site|'||$1,0))")
+                        .bind(context).execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+                    let cleared = reconcile_native_publication_journal_in_tx(
+                        &mut tx, &public_path, &journal_path, &journal,
+                        Some((destination, root)), delivery,
+                    ).await.map_err(|error| {
+                        tracing::warn!(reason = %error, site_key = %scope.site_key,
+                            "previous Astro publication journal could not be reconciled");
+                        F::StaleRelease
+                    })?;
+                    if !cleared {
+                        return Err(F::StaleRelease.into());
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if reserved.is_some() {
+                    return Err(F::DeliveryUnavailable.into());
+                }
+            }
+            Err(_) => return Err(F::StorageUnavailable.into()),
+        }
+        let renderer_journal = renderer_refresh_journal(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+        match std::fs::symlink_metadata(renderer_journal) {
+            Ok(_) => return Err(F::StaleRelease.into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(F::StorageUnavailable.into()),
+        }
+        // Under the existing site-output lock, distinguish a new effect from
+        // an already reserved one even when the caller uses a new authorized run.
+        // Readback of a durable attempt must not depend on upload tooling or
+        // create an output directory. The journal and SQL admission still fence
+        // the exact effect; an absent journal never permits a second upload.
+        let files = match reserved.as_deref() {
+            Some(key) => {
+                // Recover only the already staged, SQL-admitted immutable
+                // release. No preparation directory or upload tooling is needed.
+                let release = root.join(native_release_key(key)?);
+                read_admitted_astro_deployment(
+                    &release, origin, &admission.request.delivery_manifest_hash, &observations,
+                ).map_err(|detail| {
+                    tracing::warn!(reason = %detail, "reserved Astro delivery readback failed");
+                    F::ContentMismatch
+                })?
+            }
+            None => {
+                // A new effect still requires the exact confirmed preparation.
+                let files = prepared_files.take().ok_or(F::IdentityMismatch)??;
+                validate_immutable_release_paths(&files).map_err(|_| F::InvalidPath)?;
+                let manifest = files.iter().find(|file| file.relative_path == "alegria-static-manifest.json"
+                    && file.public_route.is_empty()).ok_or(F::ContentMismatch)?;
+                if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash
+                    || expected_public_file_observations(&files) != observations
+                {
+                    return Err(F::ContentMismatch.into());
+                }
+                delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+                files
+            }
+        };
+        destination.validate_public_parent(root, reserved.is_none()).map_err(|_| F::StorageUnavailable)?;
+        let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
+        let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
+            .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
+            .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+        if newly_reserved != reserved.is_none()
+            || reserved.as_deref().is_some_and(|existing| existing != key.as_str())
+            || (reconcile_only && newly_reserved)
+        {
             return Err(F::IdentityMismatch.into());
         }
         tx.commit().await.map_err(|_| F::StorageUnavailable)?;
-        return Ok(receipt);
-    }
-    let reserved: Option<String> = sqlx::query_scalar(
-        "SELECT delivery_key FROM pipeline.publishing_delivery_attempts_v1
-         WHERE admission_key=$1 AND origin=$2",
-    ).bind(&admission.admission_key).bind(origin)
-        .fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-    if reconcile_only && reserved.is_none() {
-        return Err(F::DeliveryUnavailable.into());
-    }
-    match std::fs::symlink_metadata(&journal_path) {
-        Ok(_) => {
-            let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
-            if reserved.as_ref().map(|key| format!("publishing-{key}")).as_deref()
-                != Some(journal.artifact_key.as_str())
-            {
-                if reserved.is_some() {
-                    return Err(F::StaleRelease.into());
-                }
-                // A new admission may encounter the previous committed
-                // release's journal after cleanup was interrupted. Reuse
-                // startup reconciliation under this same output lock.
-                // Acquire site before origin, as the reservation SQL does.
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('publishing-site|'||$1,0))")
-                    .bind(context).execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-                let cleared = reconcile_native_publication_journal_in_tx(
-                    &mut tx, &public_path, &journal_path, &journal,
-                    Some((destination, root)), delivery,
-                ).await.map_err(|error| {
-                    tracing::warn!(reason = %error, site_key = %scope.site_key,
-                        "previous Astro publication journal could not be reconciled");
-                    F::StaleRelease
-                })?;
-                if !cleared {
-                    return Err(F::StaleRelease.into());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if reserved.is_some() {
-                return Err(F::DeliveryUnavailable.into());
-            }
-        }
-        Err(_) => return Err(F::StorageUnavailable.into()),
-    }
-    let renderer_journal = renderer_refresh_journal(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
-    match std::fs::symlink_metadata(renderer_journal) {
-        Ok(_) => return Err(F::StaleRelease.into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(F::StorageUnavailable.into()),
-    }
-    // Under the existing site-output lock, distinguish a new effect from
-    // an already reserved one even when the caller uses a new authorized run.
-    // Readback of a durable attempt must not depend on upload tooling or
-    // create an output directory. The journal and SQL admission still fence
-    // the exact effect; an absent journal never permits a second upload.
-    let files = match reserved.as_deref() {
-        Some(key) => {
-            // Recover only the already staged, SQL-admitted immutable
-            // release. No preparation directory or upload tooling is needed.
-            let release = root.join(native_release_key(key)?);
-            read_admitted_astro_deployment(
-                &release, origin, &admission.request.delivery_manifest_hash, &observations,
-            ).map_err(|detail| {
-                tracing::warn!(reason = %detail, "reserved Astro delivery readback failed");
-                F::ContentMismatch
-            })?
-        }
-        None => {
-            // A new effect still requires the exact confirmed preparation.
-            let files = load_prepared_files.await?;
-            validate_immutable_release_paths(&files).map_err(|_| F::InvalidPath)?;
-            let manifest = files.iter().find(|file| file.relative_path == "alegria-static-manifest.json"
-                && file.public_route.is_empty()).ok_or(F::ContentMismatch)?;
-            if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash
-                || expected_public_file_observations(&files) != observations
-            {
-                return Err(F::ContentMismatch.into());
-            }
-            delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
-            files
-        }
+        break (files, key, newly_reserved);
     };
-    destination.validate_public_parent(root, reserved.is_none()).map_err(|_| F::StorageUnavailable)?;
-    let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
-    let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
-        .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
-        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-    if newly_reserved != reserved.is_none()
-        || reserved.as_deref().is_some_and(|existing| existing != key.as_str())
-        || (reconcile_only && newly_reserved)
-    {
-        return Err(F::IdentityMismatch.into());
-    }
-    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
 
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
     sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
