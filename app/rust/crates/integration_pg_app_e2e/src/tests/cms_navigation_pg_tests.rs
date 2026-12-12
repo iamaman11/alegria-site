@@ -1,83 +1,13 @@
-/// Navigation-only changes must refresh the physically published HTML, without
-/// minting or changing CMS revisions. The delivery port makes this a real
-/// PostgreSQL → static files → atomic live symlink → readback/rollback test.
+/// Navigation changes are durable planning state, not publication authority.
+/// Keep the existing public release and CMS revisions immutable until a new
+/// explicitly admitted Astro release is built and independently verified.
 #[cfg(all(feature = "e2e", unix))]
 #[tokio::test]
 #[serial]
-async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_from_readback_failure(
-) {
+async fn cms_revision_navigation_change_preserves_existing_public_release() {
     use infrastructure::adapters::{
         sqlx_seo_adapter, sqlx_seo_cms_adapter, static_site_builder_adapter,
     };
-    use seo_ports::{
-        PublicReleaseDelivery, PublicReleaseFile, ReleaseDeliveryError, ReleaseDeliveryStage,
-    };
-    use std::{
-        collections::HashMap,
-        path::Path,
-        sync::{Arc, Mutex},
-    };
-
-    struct LocalPublicDelivery {
-        routes: Vec<(String, String)>,
-        remote: Mutex<HashMap<String, Vec<u8>>>,
-        deploys: Mutex<usize>,
-        fail_next_readback: Mutex<bool>,
-    }
-
-    #[async_trait::async_trait]
-    impl PublicReleaseDelivery for LocalPublicDelivery {
-        fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
-            Ok(())
-        }
-
-        fn deploy(
-            &self,
-            release: &Path,
-            _previous: Option<&Path>,
-        ) -> Result<(), ReleaseDeliveryError> {
-            let mut served = HashMap::new();
-            for (file, route) in &self.routes {
-                let bytes =
-                    std::fs::read(release.join(file)).map_err(|err| ReleaseDeliveryError {
-                        stage: ReleaseDeliveryStage::Upload,
-                        detail: err.to_string(),
-                    })?;
-                served.insert(route.clone(), bytes);
-            }
-            *self.remote.lock().unwrap() = served;
-            *self.deploys.lock().unwrap() += 1;
-            Ok(())
-        }
-
-        async fn verify(
-            &self,
-            origin: &str,
-            files: &[PublicReleaseFile],
-        ) -> Result<(), ReleaseDeliveryError> {
-            if origin != "https://staging.alegria.by/"
-                || std::mem::take(&mut *self.fail_next_readback.lock().unwrap())
-            {
-                return Err(ReleaseDeliveryError {
-                    stage: ReleaseDeliveryStage::Readback,
-                    detail: "injected public readback fault".to_string(),
-                });
-            }
-            let served = self.remote.lock().unwrap();
-            for artifact in files
-                .iter()
-                .filter(|artifact| !artifact.public_route.is_empty())
-            {
-                if served.get(&artifact.public_route) != Some(&artifact.bytes) {
-                    return Err(ReleaseDeliveryError {
-                        stage: ReleaseDeliveryStage::Readback,
-                        detail: format!("public route {} does not match", artifact.public_route),
-                    });
-                }
-            }
-            Ok(())
-        }
-    }
 
     let pg = PostgresHarness::start().await.unwrap();
     let pool = &pg.pool;
@@ -139,10 +69,6 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
     manifest["publication_run_id"] = serde_json::json!(Uuid::new_v4().to_string());
     manifest["publication_page_node_key"] = serde_json::json!(parent);
     manifest["publication_revision_id"] = serde_json::json!(original_revisions[0]);
-    let initial_fingerprint = manifest["navigation_fingerprint"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     std::fs::write(
         &manifest_path,
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -169,27 +95,11 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
             "https://staging.alegria.by".to_owned(),
         ),
     ]);
-    let delivery = Arc::new(LocalPublicDelivery {
-        routes: vec![
-            (
-                format!("{}/index.html", parent_path.trim_matches('/')),
-                parent_path.trim_end_matches('/').to_string(),
-            ),
-            (
-                format!("{}/index.html", child_path.trim_matches('/')),
-                child_path.trim_end_matches('/').to_string(),
-            ),
-            ("sitemap.xml".into(), "/sitemap.xml".into()),
-            ("robots.txt".into(), "/robots.txt".into()),
-        ],
-        remote: Mutex::new(HashMap::new()),
-        deploys: Mutex::new(0),
-        fail_next_readback: Mutex::new(false),
-    });
-    delivery.deploy(&baseline, None).unwrap();
+    let original_manifest = std::fs::read(&manifest_path).unwrap();
+    let original_pointer = std::fs::read_link(&live).unwrap();
 
     // A separately published market is in the same PostgreSQL instance, but
-    // not in this site's release. A navigation refresh must never turn the
+    // not in this site's release. A navigation change must never turn the
     // cross-scope CMS catalog into a global filesystem deployment.
     let foreign_scope = format!("navigation-foreign-scope-{marker}");
     let foreign_page = format!("navigation-foreign-page-{marker}");
@@ -218,8 +128,8 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
     let foreign_html = live.join(foreign_path.trim_matches('/')).join("index.html");
     assert!(!foreign_html.exists());
 
-    // Production's PostgreSQL NOTIFY is the actual trigger consumed by the
-    // Temporal Worker listener. Identical reconciliation should be silent.
+    // PostgreSQL NOTIFY remains a planning change signal, not release authority.
+    // Identical reconciliation should be silent.
     let mut listener = sqlx::postgres::PgListener::connect(&pg.database_url)
         .await
         .unwrap();
@@ -237,36 +147,6 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
         "identical navigation triggered a redundant rebuild"
     );
 
-    // Use the same long-running NOTIFY/catch-up loop as the Temporal Worker,
-    // with the existing delivery port bound to our local public HTTP fixture.
-    // PostgreSQL exposes the last LISTEN statement, so this is a real
-    // readiness barrier rather than a guessed startup sleep.
-    let listener_name = format!("alegria_navigation_e2e_{marker}");
-    let listener_url = format!("{}&application_name={listener_name}", pg.database_url);
-    let refresh_delivery: Arc<dyn PublicReleaseDelivery> = delivery.clone();
-    let refresh_loop = tokio::spawn(sqlx_seo_cms_adapter::run_published_navigation_refresh_loop(
-        Arc::new(pool.clone()),
-        listener_url.clone(),
-        refresh_delivery,
-    ));
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let listening: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
-                 WHERE application_name=$1 AND state='idle' AND query LIKE 'LISTEN%')",
-            )
-            .bind(&listener_name)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if listening {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("published navigation refresh listener did not become ready");
 
     let child_html_path = live.join(child_path.trim_matches('/')).join("index.html");
     let original_html = std::fs::read_to_string(&child_html_path).unwrap();
@@ -285,175 +165,17 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
             .unwrap();
     let event = tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv())
         .await
-        .expect("navigation change must notify the Worker")
+        .expect("navigation change must be observable")
         .unwrap();
     assert_eq!(event.payload(), changed.navigation_tree_key);
-    // No direct refresh call: the background listener must publish and
-    // finish its atomic commit before this test observes the real HTML.
-    let updated_html = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        loop {
-            let html = std::fs::read_to_string(&child_html_path).unwrap();
-            if html.contains("Visitor Visa")
-                && !html.contains("Tourist Visa")
-                && !root.join(".alegria-pending-render-refresh.json").exists()
-            {
-                break html;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("automatic Worker navigation refresh did not publish updated HTML");
-    assert!(updated_html.contains("Visitor Visa"));
-    assert!(!updated_html.contains("Tourist Visa"));
-    let updated_manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(live.join("alegria-static-manifest.json")).unwrap())
-            .unwrap();
-    assert_ne!(
-        updated_manifest["navigation_fingerprint"],
-        initial_fingerprint
-    );
-    assert!(
-        !foreign_html.exists(),
-        "foreign scope HTML leaked into this release"
-    );
-    assert!(
-        updated_manifest["pages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|page| { page["page_node_key"] != foreign_page }),
-        "foreign published CMS revision leaked into release manifest"
-    );
-    assert_eq!(
-        updated_manifest["publication_revision_id"],
-        original_revisions[0]
-    );
-    for (page, revision) in [
-        (&parent, &original_revisions[0]),
-        (&child, &original_revisions[1]),
-    ] {
-        let current: String = sqlx::query_scalar(
-            "SELECT current_revision_id FROM site.cms_pages WHERE page_node_key=$1",
-        )
-        .bind(page)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            &current, revision,
-            "navigation-only refresh changed approved CMS revision"
-        );
-    }
-    let count_after_change = *delivery.deploys.lock().unwrap();
-    assert!(
-        !sqlx_seo_cms_adapter::refresh_published_renderer_if_stale_with_delivery(
-            pool,
-            delivery.as_ref(),
-        )
-        .await
-        .unwrap()
-    );
-    assert_eq!(*delivery.deploys.lock().unwrap(), count_after_change);
-    let release_before_failure = std::fs::read_link(&live).unwrap();
-
-    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
-        .await
-        .unwrap();
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(100), listener.recv())
-            .await
-            .is_err(),
-        "unchanged menu must not trigger another release"
-    );
-
-    // Failure after upload but before HTTPS confirmation must be rolled back
-    // by the live Worker listener itself, without a test-driven refresh call.
-    // A restarted listener must catch up from PostgreSQL even if the original
-    // notification was already consumed by the failed attempt.
-    let deployments_before_failure = *delivery.deploys.lock().unwrap();
-    *delivery.fail_next_readback.lock().unwrap() = true;
-    sqlx::query("UPDATE site.page_nodes SET canonical_slug='updated' WHERE page_node_key=$1")
-        .bind(&child)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
-        .await
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        loop {
-            let deployments = *delivery.deploys.lock().unwrap();
-            let local = std::fs::read_to_string(&child_html_path).unwrap();
-            let rolled_back = {
-                let remote = delivery.remote.lock().unwrap();
-                remote
-                    .get(child_path.trim_end_matches('/'))
-                    .is_some_and(|bytes| bytes == updated_html.as_bytes())
-            };
-            if deployments >= deployments_before_failure + 2
-                && local == updated_html
-                && rolled_back
-                && !root.join(".alegria-pending-render-refresh.json").exists()
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("navigation listener did not roll back failed public readback");
-    assert_eq!(std::fs::read_link(&live).unwrap(), release_before_failure);
+    assert!(sqlx_seo_cms_adapter::require_no_pending_legacy_publication().is_ok());
+    assert_eq!(std::fs::read_link(&live).unwrap(), original_pointer);
     assert_eq!(
         std::fs::read_to_string(&child_html_path).unwrap(),
-        updated_html
+        original_html
     );
-    assert_eq!(
-        delivery
-            .remote
-            .lock()
-            .unwrap()
-            .get(child_path.trim_end_matches('/'))
-            .unwrap()
-            .as_slice(),
-        updated_html.as_bytes()
-    );
-    refresh_loop.abort();
-    let _ = refresh_loop.await;
-
-    let resumed_delivery: Arc<dyn PublicReleaseDelivery> = delivery.clone();
-    let resumed_loop = tokio::spawn(sqlx_seo_cms_adapter::run_published_navigation_refresh_loop(
-        Arc::new(pool.clone()),
-        listener_url,
-        resumed_delivery,
-    ));
-    let recovered_html = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        loop {
-            let html = std::fs::read_to_string(&child_html_path).unwrap();
-            if html.contains("Updated Visa")
-                && !root.join(".alegria-pending-render-refresh.json").exists()
-            {
-                break html;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("restarted navigation listener did not catch up the missed release");
-    resumed_loop.abort();
-    let _ = resumed_loop.await;
-    assert!(!recovered_html.contains("Visitor Visa"));
-    assert_ne!(std::fs::read_link(&live).unwrap(), release_before_failure);
-    assert_eq!(
-        delivery
-            .remote
-            .lock()
-            .unwrap()
-            .get(child_path.trim_end_matches('/'))
-            .unwrap()
-            .as_slice(),
-        recovered_html.as_bytes()
-    );
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), original_manifest);
+    assert!(!foreign_html.exists());
     for (page, revision) in [
         (&parent, &original_revisions[0]),
         (&child, &original_revisions[1]),
@@ -467,10 +189,11 @@ async fn cms_revision_navigation_only_refreshes_real_public_html_and_recovers_fr
         .unwrap();
         assert_eq!(
             &current, revision,
-            "navigation recovery invented a CMS revision"
+            "navigation change modified published CMS revision"
         );
     }
     assert!(!root.join(".alegria-pending-render-refresh.json").exists());
+    assert!(!root.join(".alegria-pending-publication.json").exists());
     drop(_env);
     std::fs::remove_dir_all(&root).unwrap();
 }

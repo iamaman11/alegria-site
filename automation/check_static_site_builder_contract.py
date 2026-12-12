@@ -228,9 +228,9 @@ def main() -> int:
             ("keep_published_content_provenance", "original approval provenance retention"),
             ('manifest["publication_run_id"]', "originating Temporal workflow identity"),
             ('manifest["publication_revision_id"]', "originating published revision identity"),
-            ("pub async fn run_published_navigation_refresh_loop", "navigation refresh loop owner"),
-            ("refresh_published_renderer_if_stale_with_delivery(&pool", "navigation refresh invokes real publication"),
-            ("NAVIGATION_NOTIFY_CHANNEL", "navigation change notification listener"),
+            ("pub fn require_no_pending_legacy_publication", "read-only legacy journal guard"),
+            ("std::fs::symlink_metadata(&path)", "pending journal detection without mutation"),
+            ("legacy_startup_refuses_both_pending_journals_without_modifying_them", "journal preservation regression"),
         ]:
             failures += require(renderer_refresh, needle, label)
         for needle, label in [
@@ -241,12 +241,28 @@ def main() -> int:
             ("verify_live_release", "public HTTPS verification"),
         ]:
             failures += require(publication_release, needle, label)
-        for needle, label in [
-            ("recover_pending_renderer_refresh", "worker startup publication recovery"),
-            ("run_published_navigation_refresh_loop(", "automatic renderer refresh invocation"),
-            ("tokio::spawn(", "automatic renderer refresh background execution"),
+        failures += require(
+            temporal_worker, "require_no_pending_legacy_publication()",
+            "legacy startup preserves unresolved journals",
+        )
+        for needle in [
+            "recover_pending_publication(",
+            "recover_pending_renderer_refresh(",
+            "run_published_navigation_refresh_loop(",
+            "refresh_published_renderer_if_stale_with_delivery(",
         ]:
-            failures += require(temporal_worker, needle, label)
+            failures += forbid(temporal_worker, needle, "legacy automatic publication")
+        failures += forbid(
+            renderer_refresh, "pub async fn run_published_navigation_refresh_loop",
+            "retired background publication executor",
+        )
+        guard_text = renderer_refresh.read_text(encoding="utf-8").split(
+            "fn require_no_pending_legacy_publication_at(", 1
+        )[-1].split("#[cfg(unix)]", 1)[0]
+        for needle in ["delivery.deploy", "remove_file(", "restore_public_release(", "std::fs::write("]:
+            if needle in guard_text:
+                failures.append(f"legacy startup guard must be read-only: {needle}")
+
 
     if failures:
         print("STATIC_SITE_BUILDER_CONTRACT: FAILED")
