@@ -1273,61 +1273,8 @@ where
     Ok(receipt)
 }
 
-// The private transport manifest is hashed in the immutable admission.
-// Only its exact page identities and routes are needed by the common graph
-// extractor and the recovery reader, never arbitrary caller filesystem paths.
 #[cfg(unix)]
-fn astro_manifest_pages(
-    bytes: &[u8],
-    origin: &str,
-) -> Result<Vec<seo_steps::publishing_operations::ReleasePreviewPageV1>, String> {
-    #[derive(serde::Deserialize)]
-    struct Page {
-        page_node_key: String,
-        revision_id: String,
-        canonical_url_path: String,
-        status: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct Manifest {
-        base_url: String,
-        page_count: usize,
-        pages: Vec<Page>,
-    }
-    let manifest: Manifest = serde_json::from_slice(bytes)
-        .map_err(|err| format!("Astro manifest decode: {err}"))?;
-    if manifest.base_url != origin || manifest.page_count != manifest.pages.len()
-        || manifest.pages.is_empty() || manifest.pages.len() > 512
-    {
-        return Err("Astro manifest site identity or page coverage differs".into());
-    }
-    let mut keys = std::collections::BTreeSet::new();
-    let mut routes = std::collections::BTreeSet::new();
-    let mut pages = Vec::with_capacity(manifest.pages.len());
-    for page in manifest.pages {
-        let path = &page.canonical_url_path;
-        if page.status != "published" || page.page_node_key.is_empty() || page.revision_id.is_empty()
-            || !path.starts_with('/') || path.starts_with("//")
-            || (path != "/" && path.ends_with('/'))
-            || path.contains(['?', '#', '\\'])
-            || path.chars().any(char::is_control)
-            || !keys.insert(page.page_node_key.clone()) || !routes.insert(path.clone())
-        {
-            return Err("Astro manifest page identity invalid".into());
-        }
-        let relative_path = if path == "/" { "index.html".to_owned() }
-            else { format!("{}/index.html", path.trim_matches('/')) };
-        pages.push(seo_steps::publishing_operations::ReleasePreviewPageV1 {
-            page_node_key: page.page_node_key,
-            revision_id: page.revision_id,
-            canonical_url_path: page.canonical_url_path,
-            relative_path,
-            required_link_paths: Vec::new(),
-        });
-    }
-    pages.sort_by(|a,b| a.page_node_key.cmp(&b.page_node_key));
-    Ok(pages)
-}
+use seo_steps::publishing_operations::astro_manifest_pages;
 
 /// Reconstruct the exact deployed file set from the admitted manifest and
 /// observations after restart. Never re-render or send another upload.

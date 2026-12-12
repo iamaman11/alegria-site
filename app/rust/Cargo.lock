@@ -1226,6 +1226,7 @@ dependencies = [
  "planning_contracts",
  "primitives",
  "schemars 1.2.3",
+ "scraper",
  "serde",
  "serde_json",
  "sha2",
