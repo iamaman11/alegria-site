@@ -1597,9 +1597,19 @@ async fn activate_reserved_native_release(
             };
             write_pending_publication(journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
             swap_public_release(public, release).map_err(|_| F::StorageUnavailable)?;
-            // No speculative second upload or automatic restore. Keep the
-            // journal even when transport cannot acknowledge the effect.
-            delivery.deploy(release, previous.as_deref()).map_err(|_| F::DeliveryUnavailable)?;
+            // An error may mean the provider committed the upload but its
+            // acknowledgement was lost. For the canonical site release,
+            // independently observe the exact effect in this same invocation.
+            // Never resend or restore. Partial/unavailable readback retains
+            // the journal and leaves the delivery outcome unresolved.
+            if let Err(error) = delivery.deploy(release, previous.as_deref()) {
+                tracing::warn!(reason = %error, "publication delivery acknowledgement unavailable");
+                if !exact_site_predecessor {
+                    return Err(F::DeliveryUnavailable);
+                }
+                observe_native_verified_bytes(origin, files, delivery).await?;
+                tracing::info!("Astro delivery corroborated by independent public readback");
+            }
         }
         _ => return Err(F::DeliveryUnavailable),
     }
@@ -3729,6 +3739,7 @@ mod publication_release_tests {
         struct LostAcknowledgement {
             uploads: AtomicUsize,
             readbacks: AtomicUsize,
+            complete: std::sync::atomic::AtomicBool,
         }
 
         #[async_trait::async_trait]
@@ -3751,7 +3762,14 @@ mod publication_release_tests {
                 -> Result<(), ReleaseDeliveryError> {
                 assert_eq!(files.len(), 3);
                 self.readbacks.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                if self.complete.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err(ReleaseDeliveryError {
+                        stage: ReleaseDeliveryStage::Readback,
+                        detail: "test partial public release".into(),
+                    })
+                }
             }
         }
 
@@ -3775,7 +3793,11 @@ mod publication_release_tests {
             ReleaseArtifact { relative_path: "_astro/main.css".into(), public_route: "/_astro/main.css".into(), bytes: b"body{margin:0}".to_vec() },
             ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(), bytes: vec![0,255,128,42] },
         ];
-        let delivery = LostAcknowledgement { uploads: AtomicUsize::new(0), readbacks: AtomicUsize::new(0) };
+        let delivery = LostAcknowledgement {
+            uploads: AtomicUsize::new(0),
+            readbacks: AtomicUsize::new(0),
+            complete: std::sync::atomic::AtomicBool::new(false),
+        };
         let origin = "https://example.test";
         assert!(matches!(
             activate_reserved_native_release(&public, &journal, &expected, false, true, origin, &files, &delivery).await,
@@ -3785,21 +3807,23 @@ mod publication_release_tests {
         assert!(!journal.exists());
         assert!(matches!(
             activate_reserved_native_release(&public, &journal, &expected, true, true, origin, &files, &delivery).await,
-            Err(F::DeliveryUnavailable)
+            Err(F::ReadbackMismatch)
         ));
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
         assert!(journal.is_file());
         assert_eq!(std::fs::read_link(&public).unwrap(), release);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        delivery.complete.store(true, Ordering::SeqCst);
         activate_reserved_native_release(&public, &journal, &expected, false, false, origin, &files, &delivery).await.unwrap();
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
-        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
         std::fs::write(release.join("media/photo.png"), b"changed").unwrap();
         assert!(matches!(
             activate_reserved_native_release(&public, &journal, &expected, false, false, origin, &files, &delivery).await,
             Err(F::ContentMismatch)
         ));
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
-        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
         assert!(journal.is_file());
 
         // Restore the exact first release and represent a completed journal
@@ -3833,17 +3857,17 @@ mod publication_release_tests {
             assert!(!journal.exists());
             assert_eq!(std::fs::read_link(&public).unwrap(), release);
             assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
-            assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+            assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
         }
 
         // The correct predecessor permits one upload. Losing its
         // acknowledgement must not restore or send the previous release.
         second.previous = Some(release.clone());
-        assert!(matches!(
-            activate_reserved_native_release(&public, &journal, &second, true, false,
-                origin, &second_files, &delivery).await,
-            Err(F::DeliveryUnavailable)
-        ));
+        activate_reserved_native_release(&public, &journal, &second, true, false,
+            origin, &second_files, &delivery).await.unwrap();
+        // The second upload lost its ACK too, but exact readback in the
+        // original invocation succeeded, so delivery can now be recorded.
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 3);
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
         assert_eq!(std::fs::read_link(&public).unwrap(), second_release);
         assert_eq!(read_pending_publication(&journal).unwrap().previous, Some(release.clone()));
@@ -3852,7 +3876,7 @@ mod publication_release_tests {
         activate_reserved_native_release(&public, &journal, &second, false, false,
             origin, &second_files, &delivery).await.unwrap();
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
-        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 4);
         assert!(journal.is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
