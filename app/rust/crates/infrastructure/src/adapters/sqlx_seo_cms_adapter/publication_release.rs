@@ -3899,6 +3899,142 @@ mod publication_release_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn astro_delivery_process_loss_reconciles_existing_effect_only() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+
+        // Only this test process receives the fixture path. The installed
+        // delivery port has no test mode, alternate destination or override.
+        const CHILD_ROOT: &str = "ALEGRIA_TEST_CRASHED_ASTRO_DELIVERY_ROOT";
+        const CHILD_MODE: &str = "ALEGRIA_TEST_CRASHED_ASTRO_DELIVERY_MODE";
+        const LOST_PROCESS: i32 = 73;
+
+        struct FixtureDelivery {
+            root: ReleasePathBuf,
+            child_mode: Option<String>,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for FixtureDelivery {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                Ok(())
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                let mode = self.child_mode.as_deref().expect("recovery must never upload");
+                if mode == "before_effect" {
+                    // Journal and local pointer already exist, but no
+                    // provider effect has been observed.
+                    std::process::exit(LOST_PROCESS);
+                }
+                assert_eq!(mode, "after_effect");
+                let provider = self.root.join("fixture-provider");
+                std::fs::create_dir(&provider).unwrap();
+                // Real persistent bytes, not a mock successful return. A
+                // second upload would fail the exclusive directory creation.
+                for name in ["index.html", "media/photo.png"] {
+                    let target = provider.join(name);
+                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    std::fs::copy(release.join(name), &target).unwrap();
+                }
+                // Abrupt termination: no ACK and no Rust destructors.
+                std::process::exit(LOST_PROCESS);
+            }
+
+            async fn verify(&self, _origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                assert!(self.child_mode.is_none(), "crashed process returned");
+                let provider = self.root.join("fixture-provider");
+                for file in files {
+                    let actual = std::fs::read(provider.join(&file.relative_path));
+                    if actual.as_deref().ok() != Some(file.bytes.as_slice()) {
+                        return Err(ReleaseDeliveryError {
+                            stage: ReleaseDeliveryStage::Readback,
+                            detail: "fixture public bytes not confirmed".into(),
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let release_files = vec![
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(),
+                bytes: b"<h1>Astro release</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(),
+                bytes: vec![0,255,128,42] },
+        ];
+        let identity = |root: &ReleasePath| {
+            let key = "a".repeat(64);
+            PendingPublication {
+                new_release: root.join(native_release_key(&key).unwrap()),
+                previous: None,
+                subject: PendingPublicationSubject::Site {
+                    site_context: "site|test".into(),
+                    manifest_hash: "b".repeat(64),
+                },
+                artifact_key: format!("publishing-{key}"),
+            }
+        };
+        let origin = "https://example.test";
+
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = ReleasePathBuf::from(root);
+            let public = root.join("live");
+            let journal = pending_publication_path(&public).unwrap();
+            let delivery = FixtureDelivery {
+                root: root.clone(),
+                child_mode: Some(std::env::var(CHILD_MODE).unwrap()),
+            };
+            activate_reserved_native_release(&public, &journal, &identity(&root),
+                true, true, origin, &release_files, &delivery).await.unwrap();
+            panic!("test child did not terminate at delivery boundary");
+        }
+
+        let test_name = format!("{}::astro_delivery_process_loss_reconciles_existing_effect_only",
+            module_path!().split_once("::").unwrap().1);
+        for mode in ["before_effect", "after_effect"] {
+            let root = std::env::temp_dir().join(format!("alegria-astro-crash-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD_ROOT, &root)
+                .env(CHILD_MODE, mode)
+                .output().unwrap();
+            assert_eq!(child.status.code(), Some(LOST_PROCESS),
+                "child must exit inside deployment: {} {}", String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr));
+            let expected = identity(&root);
+            let public = root.join("live");
+            let journal = pending_publication_path(&public).unwrap();
+            let journal_bytes = std::fs::read(&journal).unwrap();
+            assert_eq!(std::fs::read_link(&public).unwrap(), expected.new_release);
+            let persisted = read_pending_publication(&journal).unwrap();
+            assert_eq!(persisted.artifact_key, expected.artifact_key);
+            assert_eq!(persisted.subject, expected.subject);
+            let delivery = FixtureDelivery { root: root.clone(), child_mode: None };
+
+            // The new process sees only the durable reservation and journal.
+            // No in-memory send flag or result from the old process survives.
+            for _ in 0..2 {
+                let result = activate_reserved_native_release(&public, &journal, &expected,
+                    false, false, origin, &release_files, &delivery).await;
+                if mode == "after_effect" {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(result, Err(F::ReadbackMismatch)));
+                    assert!(!root.join("fixture-provider").exists());
+                }
+                assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
+                assert_eq!(std::fs::read_link(&public).unwrap(), expected.new_release);
+                verify_existing_immutable_release(&expected.new_release, &release_files).unwrap();
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn immutable_writer_rejects_private_and_escaping_paths_before_staging() {
         let root = std::env::temp_dir().join(format!("alegria-release-paths-{}", uuid::Uuid::new_v4()));
