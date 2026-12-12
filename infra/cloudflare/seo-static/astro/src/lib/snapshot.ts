@@ -158,6 +158,51 @@ export function canonicalUrl(origin: string, page: Page): string {
   return origin + canonicalPath(page);
 }
 
+// Breadcrumbs are a projection of actual pages in this immutable
+// snapshot, not inferred non-existent folders or mutable navigation rows.
+export function breadcrumbPages(snapshot: Snapshot, page: Page): Page[] {
+  return [...snapshot.pages.filter(candidate => candidate.url_path !== page.url_path &&
+      page.url_path.startsWith(candidate.url_path))
+      .sort((a, b) => a.url_path.length - b.url_path.length), page];
+}
+
+// Derive only structured facts represented by the same rendered content.
+// FAQ answers contain the visible text of every typed inline run. No
+// guessed Article/Product type, Markdown heuristics or raw schema input.
+export function pageStructuredData(snapshot: Snapshot, page: Page, origin: string): string {
+  const graph: object[] = [{
+    "@type": "WebPage",
+    name: page.revision.content.title,
+    url: canonicalUrl(origin, page),
+    inLanguage: page.locale,
+    ...(page.revision.content.meta_description ? {description: page.revision.content.meta_description} : {}),
+  }];
+  const breadcrumbs = breadcrumbPages(snapshot, page);
+  const template = snapshot.design.design.templates[page.template ?? snapshot.design.design.default_template];
+  if (template.navigation && breadcrumbs.length > 1) {
+    graph.push({
+      "@type": "BreadcrumbList",
+      itemListElement: breadcrumbs.map((entry, index) => ({
+        "@type": "ListItem",
+        position: index + 1,
+        name: entry.revision.content.title,
+        item: canonicalUrl(origin, entry),
+      })),
+    });
+  }
+  const questions = page.revision.content.blocks.flatMap(({body}) =>
+    body.kind === "faq" ? body.items.map(item => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {"@type": "Answer", text: item.answer.map(run => run.text).join("")},
+    })) : []);
+  if (questions.length > 0) graph.push({"@type": "FAQPage", mainEntity: questions});
+  // JSON-LD script content is raw HTML text; escape script delimiters even
+  // when authored titles, questions or answers include closing tags.
+  return JSON.stringify({"@context": "https://schema.org", "@graph": graph})
+    .replace(/[<>&]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
 function xmlEscape(value: string): string {
   return value.replace(/[&<>"']/g, ch =>
     ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[ch] ?? ch));

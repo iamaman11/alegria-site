@@ -27,7 +27,7 @@ try {
     {kind:"table",columns:[{label:"Size",unit:"cm"}],rows:[["42"]]},
     {kind:"media",media},
     {kind:"cards",cards:[{title:"Details",description:"Description",target:link,media}]},
-    {kind:"faq",items:[{question:"Question?",answer:[text("Answer")]}]},
+    {kind:"faq",items:[{question:"Question </script>?",answer:[text("Answer "),{kind:"strong",text:"<script> & details"}]}]},
     {kind:"quote",text:"Quote",source:{}},
     {kind:"chart",categories:["A"],series:[{label:"Value",unit:"EUR",decimal_places:2,values:[12345]}]},
     {kind:"call_to_action",label:"Open details",target:link},
@@ -72,6 +72,10 @@ try {
   assert.ok(html.includes("font-size:16px"));
   assert.ok(html.includes("min-width:960px"));
   assert.ok(html.includes("noindex,nofollow"));
+  assert.ok(!html.includes('type="application/ld+json"'));
+  const previewDetails=await readFile(join(output,"details/index.html"),"utf8");
+  assert.ok(previewDetails.includes('aria-label="Breadcrumb"'));
+  assert.ok(previewDetails.includes('href="/"' ));
   assert.ok(!html.includes("<script>not executable</script>"));
   assert.ok(!html.includes(storage_key));
   assert.deepEqual(await readFile(join(output,relativePath)),png);
@@ -94,6 +98,9 @@ try {
   const foreign=structuredClone(snapshot);
   foreign.media[0].asset.draft.site.site_key="foreign";
   await run("foreign",foreign,false);
+  const foreignPage=structuredClone(snapshot);
+  foreignPage.pages[1].revision.page.site_key="other-site";
+  await run("foreign-page",foreignPage,false);
   console.log("CI_ASTRO_PRIVATE_BUILD=PASS all_blocks responsive_design binary_media links escaped_text no_public_delivery");
   const origin="https://alegria-seo-staging.alegria-site.workers.dev";
   const release=await run("release-candidate",snapshot,true,origin);
@@ -111,6 +118,31 @@ try {
   assert.ok(releaseHome.includes('href="/details"'));
   assert.ok(!releaseHome.includes('href="/details/"'));
   assert.ok(releaseHome.includes("font-size:16px"));
+  const structured = rendered => {
+    const scripts = [...rendered.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length,1,"one exact JSON-LD script");
+    assert.ok(!/[<>&]/.test(scripts[0][1]),"script delimiters must be escaped");
+    return JSON.parse(scripts[0][1])["@graph"];
+  };
+  const homeGraph=structured(releaseHome);
+  assert.deepEqual(homeGraph.find(item=>item["@type"]==="WebPage"),{
+    "@type":"WebPage",name:"home",url:origin+"/",inLanguage:"en",description:"Description"
+  });
+  const faq=homeGraph.find(item=>item["@type"]==="FAQPage");
+  assert.deepEqual(faq.mainEntity,[{
+    "@type":"Question",name:"Question </script>?",
+    acceptedAnswer:{"@type":"Answer",text:"Answer <script> & details"}
+  }]);
+  assert.ok(!homeGraph.some(item=>item["@type"]==="BreadcrumbList"));
+  const detailsGraph=structured(releaseDetails);
+  const trail=detailsGraph.find(item=>item["@type"]==="BreadcrumbList");
+  assert.deepEqual(trail.itemListElement,[
+    {"@type":"ListItem",position:1,name:"home",item:origin+"/"},
+    {"@type":"ListItem",position:2,name:"details",item:origin+"/details"},
+  ]);
+  assert.ok(releaseDetails.includes('aria-label="Breadcrumb"'));
+  assert.ok(!detailsGraph.some(item=>item["@type"]==="FAQPage"));
+  console.log("CI_ASTRO_STRUCTURED_DATA=PASS visible_typed_faq canonical_breadcrumb script_safe private_no_schema");
   assert.deepEqual(await readFile(join(release,relativePath)),png);
   assert.equal(await readFile(join(release,"robots.txt"),"utf8"),
     "User-agent: *\nAllow: /\nSitemap: "+origin+"/sitemap.xml\n");
@@ -138,6 +170,7 @@ try {
   assert.ok(movedHome.includes('href="/guide"'));
   assert.ok(!movedHome.includes('href="/details'));
   assert.ok(movedPage.includes('rel="canonical" href="'+origin+'/guide"'));
+  assert.equal(structured(movedPage).find(item=>item["@type"]==="BreadcrumbList").itemListElement.at(-1).item,origin+"/guide");
   assert.ok(movedSitemap.includes("<loc>"+origin+"/guide</loc>"));
   assert.ok(!movedSitemap.includes(origin+"/details"));
   assert.ok(!(await readdir(movedOutput)).includes("details"));
