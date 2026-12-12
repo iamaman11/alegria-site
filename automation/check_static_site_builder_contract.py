@@ -222,16 +222,6 @@ def main() -> int:
         ]:
             failures += require(builder, needle, label)
         for needle, label in [
-            ("published_renderer_files", "published-only release manifest"),
-            ("recover_pending_renderer_refresh", "crash-safe renderer recovery"),
-            ("pg_advisory_xact_lock", "shared atomic publication lock"),
-            ("create_immutable_release", "immutable renderer release"),
-            ("delivery.deploy", "public release upload via production delivery port"),
-            ("delivery.verify", "public HTTPS readback via delivery port"),
-            ("PublicationActivation", "automatic rollback"),
-            ("keep_published_content_provenance", "original approval provenance retention"),
-            ('manifest["publication_run_id"]', "originating Temporal workflow identity"),
-            ('manifest["publication_revision_id"]', "originating published revision identity"),
             ("pub fn require_no_pending_legacy_publication", "read-only legacy journal guard"),
             ("std::fs::symlink_metadata(&path)", "pending journal detection without mutation"),
             ("legacy_startup_refuses_both_pending_journals_without_modifying_them", "journal preservation regression"),
@@ -256,14 +246,19 @@ def main() -> int:
             "refresh_published_renderer_if_stale_with_delivery(",
         ]:
             failures += forbid(temporal_worker, needle, "legacy automatic publication")
-        failures += forbid(
-            renderer_refresh, "pub async fn run_published_navigation_refresh_loop",
-            "retired background publication executor",
-        )
-        guard_text = renderer_refresh.read_text(encoding="utf-8").split(
-            "fn require_no_pending_legacy_publication_at(", 1
-        )[-1].split("#[cfg(unix)]", 1)[0]
-        for needle in ["delivery.deploy", "remove_file(", "restore_public_release(", "std::fs::write("]:
+        for needle in [
+            "pub async fn run_published_navigation_refresh_loop",
+            "pub async fn recover_pending_renderer_refresh",
+            "pub async fn refresh_published_renderer_if_stale_with_delivery",
+            "fn published_renderer_files(",
+            "fn keep_published_content_provenance(",
+        ]:
+            failures += forbid(renderer_refresh, needle, "retired renderer implementation")
+        guard_text = renderer_refresh.read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
+        for needle in [
+            "delivery.deploy", "remove_file(", "restore_public_release(",
+            "std::fs::write(", "create_immutable_release(", "swap_public_release(",
+        ]:
             if needle in guard_text:
                 failures.append(f"legacy startup guard must be read-only: {needle}")
 

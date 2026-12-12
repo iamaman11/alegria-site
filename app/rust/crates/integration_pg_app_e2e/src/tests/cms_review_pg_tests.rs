@@ -742,9 +742,10 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_published'")
             .bind(page).fetch_one(pool).await.unwrap();
         assert_eq!(count,i64::from(ordinal));
-        // A second publication mechanism must never replace a native
-        // immutable release, even after its pending journal was removed.
-        assert!(!cms::refresh_published_renderer_if_stale_with_delivery(pool,&transport).await.unwrap());
+        // The retired renderer has no executable entrypoint. The remaining
+        // legacy finalizer must still refuse to replace a native release,
+        // even after its pending journal was removed.
+        assert!(cms::require_no_pending_legacy_publication().is_ok());
         use contracts::generated::alegria::temporal::v1::{
             FinalizePublishInputPayload, RenderPreviewValidateOutputPayload,
         };
