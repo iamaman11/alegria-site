@@ -128,6 +128,8 @@ route lifecycle source tests (including discarded SQL transactions and
 native Cloudflare dry-run), not an external deployment. The six old
 page-publication effects have been removed from the native owner catalog,
 typed decoder, execution adapter and planning matrix; SQL start rejects
-them. The remaining old renderer, legacy CLI/workflow paths and shared
+them. The empty former admission worker is removed; the same publication
+runtime owns all eleven current effects while PostgreSQL retains the
+transactional admission invariants. The remaining old renderer, legacy CLI/workflow paths and shared
 file contracts must still be audited and removed or narrowed to their
 actual Astro use under issue #150. Do not maintain a second user workflow. See [runtime setup](../../site_architect/README.md).

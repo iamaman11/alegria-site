@@ -1,6 +1,6 @@
 //! Native Publishing owner mode of the existing Temporal runtime.
-//! Separate queues preserve logical operation ownership; no route is installed
-//! by compilation or catalog export. The narrow authority LOGIN is distinct
+//! One native publication queue owns Astro and media effects; no route is
+//! installed by compilation or catalog export. The narrow authority LOGIN is distinct
 //! from the existing trusted infrastructure executor. Never grant raw private
 //! SQL to the authority LOGIN.
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
@@ -32,7 +32,6 @@ use temporalio_sdk::{
 use uuid::Uuid;
 
 const PUBLICATION_QUEUE: &str = "alegria-publication-owner-v1";
-const ADMISSION_QUEUE: &str = "alegria-publication-admission-v1";
 
 fn contract(operation: &OperationRef) -> Result<OperationContract> {
     publishing_effect_contracts()
@@ -41,15 +40,11 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
         .context("unknown Publishing effect")
 }
 
-fn queue(contract: &OperationContract) -> &'static str {
-    if contract.owner.as_str() == "postgres_store" {
-        ADMISSION_QUEUE
-    } else {
-        PUBLICATION_QUEUE
-    }
-}
-
 fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
+    ensure!(
+        contract.owner.as_str() == "publication_runtime",
+        "invalid Publishing contract owner"
+    );
     ensure!(
         build.len() == 40
             && build.bytes().all(|b| b.is_ascii_hexdigit())
@@ -61,7 +56,7 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
         owner: contract.owner.clone(),
         contract_hash: contract.fingerprint()?,
         workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: queue(contract).into(),
+        task_queue: PUBLICATION_QUEUE.into(),
         build_id: build.into(),
     })
 }
@@ -215,7 +210,7 @@ impl PublishingActivities {
         let info = ctx.info();
         if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
             || info.task_queue != self.task_queue
-            || queue(&operation) != self.task_queue
+            || operation.owner.as_str() != "publication_runtime"
         {
             return Err(terminal(F::AuthorityMissing));
         }
@@ -372,7 +367,6 @@ impl AlegriaOwnerOperationV1Workflow {
 fn parse_queue(value: &str) -> Result<&'static str> {
     match value {
         "publication_runtime" => Ok(PUBLICATION_QUEUE),
-        "postgres_store" => Ok(ADMISSION_QUEUE),
         _ => anyhow::bail!("unknown Publishing owner"),
     }
 }
@@ -389,10 +383,7 @@ async fn run_worker(task_queue: &'static str) -> Result<()> {
     );
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(&path)?;
     let schemas = publishing_effect_owner_schemas()?;
-    for contract in publishing_effect_contracts()
-        .into_iter()
-        .filter(|c| queue(c) == task_queue)
-    {
+    for contract in publishing_effect_contracts() {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
@@ -474,20 +465,9 @@ mod tests {
         let build = "a".repeat(40);
         let document = export_catalog(&build).unwrap();
         let contracts = publishing_effect_contracts();
-        assert_eq!(
-            contracts
-                .iter()
-                .filter(|c| queue(c) == ADMISSION_QUEUE)
-                .count(),
-            0
-        );
-        assert_eq!(
-            contracts
-                .iter()
-                .filter(|c| queue(c) == PUBLICATION_QUEUE)
-                .count(),
-            11
-        );
+        assert_eq!(contracts.len(), 11);
+        assert!(parse_queue("postgres_store").is_err());
+        assert_eq!(parse_queue("publication_runtime").unwrap(), PUBLICATION_QUEUE);
         let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts
             .iter()
@@ -526,7 +506,7 @@ mod tests {
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
                 route(&contract, &build).unwrap().task_queue,
-                queue(&contract)
+                PUBLICATION_QUEUE
             );
             assert!(route(&contract, "dev").is_err());
         }
