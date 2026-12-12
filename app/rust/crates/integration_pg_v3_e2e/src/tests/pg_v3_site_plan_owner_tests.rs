@@ -4818,6 +4818,94 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 eprintln!("CI_NATIVE_CMS_COMPARE_REVIEW_HISTORY=PASS title_only compact_diff historical_decisions cursor exact_history");
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=content_history");
+                // First actual publication before the legacy Paris fixture.
+                // Keep the same signed preparation path and one HTTP/PG test
+                // executable for the first release and both later updates.
+                use editorial_core::astro_snapshot::{PrivateAstroCandidateV1,PreparedAstroReleaseV1,AstroReleaseVerificationV1};
+                let pool=&pg.pool;
+                let temporal=&client;
+                let signing=key.as_str();
+                let invoke=|op:&'static str,input:serde_json::Value| async move {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(pool,address,signing,NativeMcpAction::Execute,&id,
+                        json!({"operation":{"id":op,"revision":1},"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{op}: {accepted}");
+                    let handle=temporal.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
+                        .await.unwrap();
+                    let observed=signed_call(pool,address,signing,NativeMcpAction::GetRun,&id,json!({})).await;
+                    let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("{op}: {error:?}; {observed}"))
+                        .to_value(&PayloadConverter::serde_json());
+                    let value:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    (id,observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap().to_owned(),value)
+                };
+                let city_revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_number=4").fetch_one(pool).await.unwrap();
+                let physical=std::env::var_os("ALEGRIA_ASTRO_PHYSICAL_TEST_BIN")
+                    .expect("exact infrastructure acceptance executable required");
+                let run_physical=|mode:&str, marker:&str, admission:&serde_json::Value,
+                    prepared:&PreparedAstroReleaseV1, run_id:&str| {
+                    let result=Command::new(&physical)
+                        .args(["--ignored","--exact","--nocapture",
+                            "adapters::sqlx_seo_cms_adapter::publication_release_tests::astro_site_delivery_joint_pg_http"])
+                        .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
+                        .env("ALEGRIA_TEST_ASTRO_DATABASE_URL",&pg.database_url)
+                        .env("ALEGRIA_TEST_ASTRO_TENANT",tenant)
+                        .env("ALEGRIA_TEST_ASTRO_CONTEXT","site|ci-native-travel")
+                        .env("ALEGRIA_TEST_ASTRO_ADMISSION",admission.to_string())
+                        .env("ALEGRIA_TEST_ASTRO_PREPARED",serde_json::to_string(prepared).unwrap())
+                        .env("ALEGRIA_TEST_ASTRO_RUN",run_id)
+                        .env("ALEGRIA_TEST_ASTRO_MODE",mode)
+                        .output().unwrap();
+                    let stdout=String::from_utf8_lossy(&result.stdout);
+                    let stderr=String::from_utf8_lossy(&result.stderr);
+                    assert!(result.status.success(),"physical Astro fixture failed: {stdout} {stderr}");
+                    assert!(stdout.contains("1 passed; 0 failed"),"{stdout}");
+                    assert!(stderr.contains(marker),"{stderr}");
+                    eprintln!("{stderr}");
+                };
+                let first_release=Box::pin(async {
+                    for (action,number) in [("request",0),("approve",1)] {
+                        invoke("cms.content.review",json!({
+                            "page":{"tenant_id":tenant,"site_key":"ci-native-travel","page_key":"ci-travel-cities"},
+                            "revision_id":city_revision,"expected_review_number":number,
+                            "action":action,"reason":"First publication fixture"})).await;
+                    }
+                    let site_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
+                    let (id,dispatch,value)=invoke("publishing.preview.build",json!({
+                        "scope":site_scope,"design_revision":2,
+                        "pages":[{"page_key":"ci-travel-cities","revision_id":city_revision}]})).await;
+                    let candidate:PrivateAstroCandidateV1=serde_json::from_value(value).unwrap();
+                    let (id,dispatch,value)=invoke("publishing.release.prepare",json!({
+                        "scope":site_scope,"build_run_id":id,"dispatch_key":dispatch,
+                        "snapshot_hash":candidate.snapshot_hash})).await;
+                    let prepared:PreparedAstroReleaseV1=serde_json::from_value(value).unwrap();
+                    let (_,_,admission)=invoke("publishing.release.check_astro",json!({
+                        "prepared":{"scope":site_scope,"build_run_id":id,"dispatch_key":dispatch,
+                            "snapshot_hash":prepared.snapshot_hash},
+                        "delivery_manifest_hash":prepared.delivery_manifest_hash})).await;
+                    let run_id=Uuid::new_v4().to_string();
+                    run_physical("first","CI_ASTRO_FIRST_PG_HTTP=PASS",&admission,&prepared,&run_id);
+                    let (sqlx::types::Json(receipt),sqlx::types::Json(proof)):
+                        (sqlx::types::Json<editorial_core::astro_snapshot::AstroDeliveryReceiptV1>,
+                         sqlx::types::Json<AstroReleaseVerificationV1>)=sqlx::query_as(
+                        "SELECT r.result_payload,v.result_payload
+                         FROM pipeline.publishing_delivery_receipts_v1 r
+                         JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
+                         JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
+                         WHERE d.admission_key=$1 AND d.previous_delivery_key IS NULL")
+                        .bind(admission["admission_key"].as_str().unwrap()).fetch_one(pool).await.unwrap();
+                    assert_eq!(proof.release.candidate_hash,prepared.delivery_manifest_hash);
+                    let state:(String,String)=sqlx::query_as(
+                        "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key='ci-travel-cities'")
+                        .fetch_one(pool).await.unwrap();
+                    assert_eq!(state,(city_revision.clone(),"published".into()));
+                    let outbox:i64=sqlx::query_scalar(
+                        "SELECT count(*) FROM system.sync_outbox WHERE run_id=$1 AND event_type='seo_page_published'")
+                        .bind(&run_id).fetch_one(pool).await.unwrap();
+                    assert_eq!(outbox,1);
+                    (receipt,proof,run_id)
+                }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=route_and_legacy_adoption");
                 let adopted_revision=Box::pin(async {
                 // Second topic and locale of the same site, created through
@@ -5394,32 +5482,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 use editorial_core::publishing_contracts::PublishedMediaFileV1;
                 use postgres_store::cms_publication::{AstroFinalizationError,finalize_astro_site_in_tx};
 
-                // Use actual signed native owner operations for planning,
-                // review, Astro builds and admission. Commit both releases
-                // in the disposable PostgreSQL harness so the second uses
-                // actual persisted history. Provider observations remain
-                // a local fixture, never a claim of external delivery.
-                let pool=&pg.pool;
-                let temporal=&client;
-                let signing=key.as_str();
-                let invoke=|op:&'static str,input:serde_json::Value| async move {
-                    let id=Uuid::new_v4().to_string();
-                    let accepted=signed_call(pool,address,signing,NativeMcpAction::Execute,&id,
-                        json!({"operation":{"id":op,"revision":1},"input":input})).await;
-                    assert_eq!(accepted["status"],"accepted","{op}: {accepted}");
-                    let handle=temporal.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
-                    let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
-                        .await.unwrap();
-                    let observed=signed_call(pool,address,signing,NativeMcpAction::GetRun,&id,json!({})).await;
-                    let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("{op}: {error:?}; {observed}"))
-                        .to_value(&PayloadConverter::serde_json());
-                    let value:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
-                    (id,observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap().to_owned(),value)
-                };
-                let city_revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
-                    WHERE page_node_key='ci-travel-cities' AND authored_number=4").fetch_one(pool).await.unwrap();
                 let paris_revision=adopted_revision.as_ref().unwrap();
-                for (page_key,revision_id) in [("ci-travel-cities",city_revision.as_str()),("ci-travel-paris",paris_revision.as_str())] {
+                for (page_key,revision_id) in [("ci-travel-paris",paris_revision.as_str())] {
                     for (action,number) in [("request",0),("approve",1)] {
                         invoke("cms.content.review",json!({
                             "page":{"tenant_id":tenant,"site_key":"ci-native-travel","page_key":page_key},
@@ -5433,7 +5497,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let context="site|ci-native-travel";
                 let site_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
                 let mut previous:Option<(editorial_core::astro_snapshot::AstroDeliveryReceiptV1,
-                    AstroReleaseVerificationV1,String)>=None;
+                    AstroReleaseVerificationV1,String)>=Some(first_release);
                 for retire in [false,true] {
                     if retire {
                         invoke("planning.page_route.commit",json!(PageRouteCommitV1 {
@@ -5648,56 +5712,22 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     ).await.unwrap().is_none());
                     eprintln!("CI_NATIVE_ASTRO_COMMITTED_PROOF_REPLAY=PASS retire={retire} exact_run exact_receipt wrong_scope_denied");
 
-                    // Reuse the exact infrastructure test executable already
-                    // installed by this shard. No provider override is exposed
-                    // by the installed publishing worker. The first release is
-                    // fixture history; the second is delivered and verified by
-                    // the actual owner core against real loopback HTTP.
-                    let physical=std::env::var_os("ALEGRIA_ASTRO_PHYSICAL_TEST_BIN")
-                        .expect("exact infrastructure acceptance executable required");
-                    let run_physical=|mode:&str, marker:&str| {
-                        let result=Command::new(&physical)
-                            .args(["--ignored","--exact","--nocapture",
-                                "adapters::sqlx_seo_cms_adapter::publication_release_tests::astro_site_delivery_joint_pg_http"])
-                            .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
-                            .env("ALEGRIA_TEST_ASTRO_DATABASE_URL",&pg.database_url)
-                            .env("ALEGRIA_TEST_ASTRO_TENANT",tenant)
-                            .env("ALEGRIA_TEST_ASTRO_CONTEXT",context)
-                            .env("ALEGRIA_TEST_ASTRO_ADMISSION",admission.to_string())
-                            .env("ALEGRIA_TEST_ASTRO_PREPARED",serde_json::to_string(&prepared).unwrap())
-                            .env("ALEGRIA_TEST_ASTRO_RUN",&run_id)
-                            .env("ALEGRIA_TEST_ASTRO_MODE",mode)
-                            .output().unwrap();
-                        let stdout=String::from_utf8_lossy(&result.stdout);
-                        let stderr=String::from_utf8_lossy(&result.stderr);
-                        assert!(result.status.success(),"physical Astro fixture failed: {stdout} {stderr}");
-                        assert!(stdout.contains("1 passed; 0 failed"),"{stdout}");
-                        assert!(stderr.contains(marker),"{stderr}");
-                        eprintln!("{stderr}");
-                    };
-                    let (delivery_typed,typed)=if retire {
-                        // Retain every SQL negative and positive check above,
-                        // but discard simulated effects before executing the
-                        // real delivery/verification core for this update.
-                        tx.rollback().await.unwrap();
-                        run_physical("deliver_verify","CI_ASTRO_JOINT_PG_HTTP=PASS");
-                        let (sqlx::types::Json(receipt),sqlx::types::Json(verified)):
-                            (sqlx::types::Json<editorial_core::astro_snapshot::AstroDeliveryReceiptV1>,
-                             sqlx::types::Json<AstroReleaseVerificationV1>)=sqlx::query_as(
-                            "SELECT r.result_payload,v.result_payload
-                             FROM pipeline.publishing_delivery_receipts_v1 r
-                             JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
-                             WHERE r.delivery_key=$1")
-                            .bind(&delivery_key).fetch_one(pool).await.unwrap();
-                        assert_eq!(verified.observations,typed.observations);
-                        assert_eq!(verified.route_effects,typed.route_effects);
-                        assert_eq!(receipt.admission,delivery_typed.admission);
-                        (receipt,verified)
-                    } else {
-                        tx.commit().await.unwrap();
-                        run_physical("seed_predecessor","CI_ASTRO_PHYSICAL_PREDECESSOR_FIXTURE=PASS");
-                        (delivery_typed,typed)
-                    };
+                    // SQL negative/positive checks above are discarded;
+                    // both updates commit through the actual owner core.
+                    tx.rollback().await.unwrap();
+                    run_physical("deliver_verify","CI_ASTRO_JOINT_PG_HTTP=PASS",&admission,&prepared,&run_id);
+                    let (sqlx::types::Json(receipt),sqlx::types::Json(verified)):
+                        (sqlx::types::Json<editorial_core::astro_snapshot::AstroDeliveryReceiptV1>,
+                         sqlx::types::Json<AstroReleaseVerificationV1>)=sqlx::query_as(
+                        "SELECT r.result_payload,v.result_payload
+                         FROM pipeline.publishing_delivery_receipts_v1 r
+                         JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
+                         WHERE r.delivery_key=$1")
+                        .bind(&delivery_key).fetch_one(pool).await.unwrap();
+                    assert_eq!(verified.observations,typed.observations);
+                    assert_eq!(verified.route_effects,typed.route_effects);
+                    assert_eq!(receipt.admission,delivery_typed.admission);
+                    let (delivery_typed,typed)=(receipt,verified);
                     let mut committed=pool.acquire().await.unwrap();
                     assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
                         &mut committed,&delivery_key,&uri,
@@ -5722,11 +5752,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                                AND revision_id=$1 AND artifact_type='static_manifest'
                              ORDER BY created_at,artifact_key")
                             .bind(&city_revision).fetch_all(&mut *committed).await.unwrap();
-                        assert_eq!(artifacts.len(),2);
+                        assert_eq!(artifacts.len(),if retire {3} else {2});
                         assert!(artifacts.contains(&(prior.delivery_key.clone(),
                             files.media_root.join(&prior.release_key).to_str().unwrap().to_owned())));
                         assert!(artifacts.contains(&(delivery_key.clone(),uri.clone())));
-                        eprintln!("CI_NATIVE_ASTRO_REUSED_REVISION=PASS two_immutable_release_artifacts");
+                        eprintln!("CI_NATIVE_ASTRO_REUSED_REVISION=PASS sequential_immutable_release_artifacts");
                         eprintln!("CI_NATIVE_ASTRO_JOURNAL_SUCCESSOR=PASS retire={retire} exact_predecessor old_journal_denied historical_receipt_retained committed_sequential_releases");
                     }
                     drop(committed);

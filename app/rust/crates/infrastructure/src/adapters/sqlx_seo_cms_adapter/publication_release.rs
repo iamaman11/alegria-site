@@ -3038,7 +3038,7 @@ mod publication_release_tests {
     #[ignore = "requires the existing PG site planning acceptance fixture"]
     async fn astro_site_delivery_joint_pg_http() {
         use seo_steps::publishing_operations::{
-            astro_snapshot::{AstroDeliveryReceiptV1, AstroReleaseAdmissionV1, AstroRouteEffectV1, PreparedAstroReleaseV1},
+            astro_snapshot::{AstroReleaseAdmissionV1, AstroRouteEffectV1, PreparedAstroReleaseV1},
             PublishingFailureV1 as F,
         };
         use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
@@ -3068,31 +3068,24 @@ mod publication_release_tests {
         let journal = pending_publication_path(&public).unwrap();
         let origin = &destination.origin;
 
-        if std::env::var("ALEGRIA_TEST_ASTRO_MODE").unwrap() == "seed_predecessor" {
-            // The first release is the existing SQL acceptance fixture. Give
-            // that already committed proof its exact physical predecessor.
-            // This branch is explicitly fixture setup, NOT a delivery proof.
-            let Json(receipt): Json<AstroDeliveryReceiptV1> = sqlx::query_scalar(
-                "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
-                 JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
-                 WHERE d.admission_key=$1",
-            ).bind(&admission.admission_key).fetch_one(&pool).await.unwrap();
-            let release = root.join(native_release_key(&receipt.delivery_key).unwrap());
-            let mut connection = pool.acquire().await.unwrap();
-            assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
-                &mut connection, &receipt.delivery_key, release.to_str().unwrap(),
-            ).await.unwrap());
-            destination.validate_public_parent(&root, true).unwrap();
+        let mode = std::env::var("ALEGRIA_TEST_ASTRO_MODE").unwrap();
+        let first = mode == "first";
+        assert!(first || mode == "deliver_verify");
+        let previous = if first {
             assert!(std::fs::symlink_metadata(&public).is_err());
             assert!(!journal.exists());
-            write_immutable_release(&release, &files).unwrap();
-            assert!(swap_public_release(&public, &release).unwrap().is_none());
-            eprintln!("CI_ASTRO_PHYSICAL_PREDECESSOR_FIXTURE=PASS");
-            return;
-        }
-        assert_eq!(std::env::var("ALEGRIA_TEST_ASTRO_MODE").unwrap(), "deliver_verify");
-        let previous = std::fs::read_link(&public).unwrap();
-        let previous_manifest = std::fs::read(previous.join("alegria-static-manifest.json")).unwrap();
+            let published: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM site.cms_pages p JOIN site.site_scopes s
+                 ON s.scope_signature=p.scope_signature WHERE s.site_key=$1 AND p.published_at IS NOT NULL)",
+            ).bind(&destination.scope.site_key).fetch_one(&pool).await.unwrap();
+            assert!(!published, "first release must start without published CMS pages");
+            destination.validate_public_parent(&root, true).unwrap();
+            None
+        } else {
+            Some(std::fs::read_link(&public).unwrap())
+        };
+        let previous_manifest = previous.as_ref().map(|path|
+            std::fs::read(path.join("alegria-static-manifest.json")).unwrap());
 
         // Independent local provider storage and real loopback HTTP. Only the
         // private manifest's origin is translated for the production HTTP
@@ -3210,14 +3203,18 @@ mod publication_release_tests {
         assert_eq!(port.uploads.load(Ordering::SeqCst), 0);
         assert!(!journal.exists());
         assert_eq!(std::fs::read_link(&public).unwrap(), foreign);
-        swap_public_release(&public, &previous).unwrap();
+        if let Some(previous) = &previous {
+            swap_public_release(&public, previous).unwrap();
+        } else {
+            std::fs::remove_file(&public).unwrap();
+        }
         std::fs::remove_dir(&foreign).unwrap();
 
         let lost = deliver_admitted_astro_release::<F>(&pool, &tenant, &context, &destination, &root,
             run, &admission, async { Ok(files) }, &port, false).await;
         assert_eq!(lost.unwrap_err(), F::ReadbackMismatch);
         let pending = read_pending_publication(&journal).unwrap();
-        assert_eq!(pending.previous.as_ref(), Some(&previous));
+        assert_eq!(pending.previous, previous);
         let key = pending.artifact_key.strip_prefix("publishing-").unwrap();
         let counts = || sqlx::query_as::<_, (i64,i64,i64)>(
             "SELECT (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1),
@@ -3247,7 +3244,10 @@ mod publication_release_tests {
         assert_eq!(port.preflights.load(Ordering::SeqCst), 2);
         assert!(!journal.exists());
         assert_eq!(std::fs::read_link(&public).unwrap(), pending.new_release);
-        assert_eq!(std::fs::read(previous.join("alegria-static-manifest.json")).unwrap(), previous_manifest);
+        if let Some(previous) = &previous {
+            assert_eq!(std::fs::read(previous.join("alegria-static-manifest.json")).unwrap(),
+                previous_manifest.unwrap());
+        }
         let replay = verify_admitted_astro_release(&pool, &tenant, &context, &destination, &root,
             run, &receipt, &port).await.unwrap();
         assert_eq!(replay, proof);
@@ -3260,7 +3260,11 @@ mod publication_release_tests {
             &mut connection, &tenant, &context, origin, &run.to_string(), &receipt,
         ).await.unwrap(), Some(proof));
         server.abort();
-        eprintln!("CI_ASTRO_JOINT_PG_HTTP=PASS local_refusal lost_ack readback_denial single_upload committed_cms journal_cleanup replay");
+        if first {
+            eprintln!("CI_ASTRO_FIRST_PG_HTTP=PASS empty_site local_refusal lost_ack readback_denial single_upload committed_cms journal_cleanup replay");
+        } else {
+            eprintln!("CI_ASTRO_JOINT_PG_HTTP=PASS local_refusal lost_ack readback_denial single_upload committed_cms journal_cleanup replay");
+        }
     }
 
     #[cfg(unix)]
