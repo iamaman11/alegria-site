@@ -195,56 +195,31 @@ pub async fn recover_pending_renderer_refresh_with_delivery(
     Ok(())
 }
 
-/// One owner for navigation signals and the resulting published HTML refresh.
-/// LISTEN is the prompt path; the bounded poll also catches missed events on
-/// disconnect or restart. The production Worker supplies Cloudflare delivery,
-/// while integration tests use the existing delivery port to verify real HTML.
+/// Read-only cutover guard. Never deploy, restore, remove or rewrite a
+/// legacy journal on worker startup. Astro site journals are reconciled
+/// independently by the native publication owner.
 #[cfg(unix)]
-pub async fn run_published_navigation_refresh_loop(
-    pool: std::sync::Arc<PgPool>,
-    database_url: String,
-    delivery: std::sync::Arc<dyn PublicReleaseDelivery>,
-) {
-    use sqlx::postgres::PgListener;
-    use tokio::time::{timeout, Duration};
+pub fn require_no_pending_legacy_publication() -> Result<(), DomainError> {
+    let public = ReleasePathBuf::from(std::env::var_os("SEO_STATIC_OUTPUT_DIR")
+        .unwrap_or_else(|| "app/rust/dist/static-site".into()));
+    require_no_pending_legacy_publication_at(&public)
+}
 
-    const FALLBACK: Duration = Duration::from_secs(60);
-    let mut listener: Option<PgListener> = None;
-    loop {
-        if listener.is_none() {
-            match PgListener::connect(&database_url).await {
-                Ok(mut connection) => {
-                    match connection
-                        .listen(super::sqlx_seo_adapter::NAVIGATION_NOTIFY_CHANNEL)
-                        .await
-                    {
-                        Ok(()) => listener = Some(connection),
-                        Err(err) => tracing::warn!(reason = %err, "navigation LISTEN unavailable"),
-                    }
-                }
-                Err(err) => tracing::warn!(reason = %err, "navigation LISTEN disconnected"),
-            }
-        }
-
-        match refresh_published_renderer_if_stale_with_delivery(&pool, delivery.as_ref()).await {
-            Ok(true) => {
-                tracing::info!("published static HTML refreshed for navigation or renderer change")
-            }
-            Ok(false) => {}
-            Err(err) => tracing::warn!(reason = %err, "published static HTML refresh deferred"),
-        }
-        if let Some(connection) = listener.as_mut() {
-            match timeout(FALLBACK, connection.recv()).await {
-                Ok(Ok(_)) | Err(_) => {}
-                Ok(Err(err)) => {
-                    tracing::warn!(reason = %err, "navigation notification lost; reconnecting");
-                    listener = None;
-                }
-            }
-        } else {
-            tokio::time::sleep(FALLBACK).await;
+#[cfg(unix)]
+fn require_no_pending_legacy_publication_at(public: &ReleasePath) -> Result<(), DomainError> {
+    for path in [pending_publication_path(public), renderer_refresh_journal(public)] {
+        let path = path.map_err(validation_failure)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Err(validation_failure(
+                "pending legacy publication requires explicit reconciliation; automatic deployment disabled",
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(validation_failure(format!(
+                "inspect legacy publication journal: {error}"
+            ))),
         }
     }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -362,6 +337,33 @@ pub async fn refresh_published_renderer_if_stale_with_delivery(
 #[cfg(test)]
 mod renderer_refresh_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_startup_refuses_both_pending_journals_without_modifying_them() {
+        let dir = std::env::temp_dir().join(format!(
+            "alegria-legacy-publication-cutover-{}", uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let public = dir.join("public");
+        assert!(require_no_pending_legacy_publication_at(&public).is_ok());
+        for path in [
+            pending_publication_path(&public).unwrap(),
+            renderer_refresh_journal(&public).unwrap(),
+        ] {
+            std::fs::write(&path, b"unresolved original journal").unwrap();
+            assert!(require_no_pending_legacy_publication_at(&public).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"unresolved original journal");
+            std::fs::remove_file(&path).unwrap();
+        }
+        let path = renderer_refresh_journal(&public).unwrap();
+        std::os::unix::fs::symlink(dir.join("missing"), &path).unwrap();
+        assert!(require_no_pending_legacy_publication_at(&public).is_err());
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        std::fs::remove_file(&path).unwrap();
+        assert!(require_no_pending_legacy_publication_at(&public).is_ok());
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn refresh_accepts_only_existing_published_revisions() {
