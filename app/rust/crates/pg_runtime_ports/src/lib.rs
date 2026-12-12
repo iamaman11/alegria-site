@@ -10,10 +10,10 @@ use contracts::generated::alegria::temporal::v1::{
     CmsPublishInputPayload, CmsPublishOutputPayload, ContentContractValidateInputPayload,
     ContentContractValidateOutputPayload, DraftAssembleOutputPayload, DraftNormalizeInputPayload,
     DraftNormalizeOutputPayload, DraftQaInputPayload, DraftQaOutputPayload,
-    FinalizePublishInputPayload, FinalizePublishOutputPayload, GlobalSiteReconcileInputPayload,
+    GlobalSiteReconcileInputPayload,
     GlobalSiteReconcileOutputPayload, IaBuildInputPayload, IaBuildOutputPayload,
     LinkRecommendInputPayload, LinkRecommendOutputPayload, OpportunityBuildInputPayload,
-    OpportunityBuildOutputPayload, PublishMaterializeInputPayload, PublishMaterializeOutputPayload,
+    OpportunityBuildOutputPayload, 
     SeoSiteBuildInputPayload, SeoVerifiedFactSupportState, SerpIngestInputPayload,
     SerpIngestOutputPayload, SerpNormalizeInputPayload, SerpNormalizeOutputPayload,
 };
@@ -28,7 +28,7 @@ use seo_ports::knowledge::{VerifiedRule, VerifiedRulesQuery, VerifiedRulesView};
 use seo_ports::{
     CmsApproval, CmsReviewDecisionOutcome, CmsReviewDecisionPort, CmsReviewDecisionRequest,
     CmsReviewPort, DraftRepository, OrganicSerpResponse, PlanningRepository,
-    ProjectionBarrierStatus, ProjectionStatusRepository, PublishArtifactRepository,
+    ProjectionBarrierStatus, ProjectionStatusRepository, 
     SectionTemplate, SectionTemplateRepository, SeoBuildInputRepository,
     SeoBuildRegistrationRepository, SeoSiteBuildRegistrationRequest, SerpIngestRepository,
     VerifiedRulesReader, VerifiedSupportBundleRequest, VerifiedSupportRepository,

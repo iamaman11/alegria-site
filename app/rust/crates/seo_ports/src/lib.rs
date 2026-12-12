@@ -6,11 +6,11 @@ use contracts::generated::alegria::temporal::v1::{
     ContentContractValidateOutputPayload, CrawlSourcesInputPayload, CrawlSourcesOutputPayload,
     DraftAssembleOutputPayload, DraftNormalizeInputPayload, DraftNormalizeOutputPayload,
     DraftQaInputPayload, DraftQaOutputPayload, EditorialDraftGenerateInputPayload,
-    EditorialDraftGenerateOutputPayload, FinalizePublishInputPayload, FinalizePublishOutputPayload,
+    EditorialDraftGenerateOutputPayload, 
     GlobalSiteReconcileInputPayload, GlobalSiteReconcileOutputPayload, IaBuildInputPayload,
     IaBuildOutputPayload, LinkRecommendInputPayload, LinkRecommendOutputPayload,
-    OpportunityBuildInputPayload, OpportunityBuildOutputPayload, PublishMaterializeInputPayload,
-    PublishMaterializeOutputPayload, RawKnowledgeIngestionInputPayload,
+    OpportunityBuildInputPayload, OpportunityBuildOutputPayload, 
+    RawKnowledgeIngestionInputPayload,
     RawKnowledgeIngestionOutputPayload, SeoSiteBuildInputPayload, SeoVerifiedFactSupportState,
     SerpIngestInputPayload, SerpIngestOutputPayload, SerpNormalizeInputPayload,
     SerpNormalizeOutputPayload,
@@ -489,28 +489,6 @@ pub trait CmsReviewDecisionPort: Send + Sync {
 #[async_trait]
 pub trait SeoWorkflowControlPort: Send + Sync {
     async fn signal_resume(&self, workflow_id: &str) -> Result<(), DomainError>;
-}
-
-#[async_trait]
-pub trait PublishArtifactRepository: Send + Sync {
-    /// Resolve deployment-only settings before the pure materialization gate.
-    /// Unconfigured values stay empty so the gate fails closed.
-    fn resolve_publish_materialize_input(
-        &self,
-        input: &PublishMaterializeInputPayload,
-    ) -> PublishMaterializeInputPayload;
-
-    async fn persist_publish_materialize_output(
-        &self,
-        input: &PublishMaterializeInputPayload,
-        output: &PublishMaterializeOutputPayload,
-    ) -> Result<PublishMaterializeOutputPayload, DomainError>;
-
-    async fn persist_finalize_publish_output(
-        &self,
-        input: &FinalizePublishInputPayload,
-        output: &FinalizePublishOutputPayload,
-    ) -> Result<FinalizePublishOutputPayload, DomainError>;
 }
 
 #[async_trait]
