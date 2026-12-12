@@ -5394,9 +5394,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 use postgres_store::cms_publication::{AstroFinalizationError,finalize_astro_site_in_tx};
 
                 // Use actual signed native owner operations for planning,
-                // review, Astro builds and admission. Only the private SQL
-                // delivery/verification transaction below is a disposable
-                // fixture, never a claim of external delivery.
+                // review, Astro builds and admission. Commit both releases
+                // in the disposable PostgreSQL harness so the second uses
+                // actual persisted history. Provider observations remain
+                // a local fixture, never a claim of external delivery.
                 let pool=&pg.pool;
                 let temporal=&client;
                 let signing=key.as_str();
@@ -5430,13 +5431,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let origin="https://alegria-seo-ci-travel.alegria-site.workers.dev";
                 let context="site|ci-native-travel";
                 let site_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
+                let mut previous:Option<(editorial_core::astro_snapshot::AstroDeliveryReceiptV1,
+                    AstroReleaseVerificationV1,String)>=None;
                 for retire in [false,true] {
                     if retire {
                         invoke("planning.page_route.commit",json!(PageRouteCommitV1 {
                             page:PageRouteSelectorV1 {tenant_id:tenant.into(),site_key:"ci-native-travel".into(),
                                 page_key:"ci-travel-paris".into()},
-                            expected_route_revision:4,expected_public_path:old.into(),
-                            expected_content_revision:"ci-travel-paris-public-revision".into(),
+                            expected_route_revision:4,expected_public_path:moved.into(),
+                            expected_content_revision:paris_revision.clone(),
                             action:PageRouteActionV1::Retire,
                         })).await;
                     }
@@ -5458,8 +5461,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let work=files.media_root.join(format!("astro-private-{dispatch}"));
                     let snapshot:AstroSiteSnapshotV1=serde_json::from_slice(&fs::read(work.join("snapshot.json")).unwrap()).unwrap();
                     let output=work.join("output");
-                    let effects=if retire {vec![AstroRouteEffectV1::Gone {path:old.trim_end_matches('/').into()}]}
-                        else {vec![AstroRouteEffectV1::PermanentRedirect {
+                    let effects=if retire {vec![
+                        AstroRouteEffectV1::Gone {path:old.trim_end_matches('/').into()},
+                        AstroRouteEffectV1::Gone {path:moved.trim_end_matches('/').into()},
+                    ]} else {vec![AstroRouteEffectV1::PermanentRedirect {
                             from_path:old.trim_end_matches('/').into(),to_path:moved.trim_end_matches('/').into()}]};
                     assert_eq!(snapshot.release_route_effects(tenant).unwrap(),effects);
                     assert_eq!(output.join("en/ci-native-travel/paris-guide/index.html").exists(),!retire);
@@ -5485,7 +5490,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     ).await.unwrap().expect("exact reserved journal");
                     assert!(!evidence.finalized);
                     assert_eq!(json!(evidence.observations),observations);
-                    assert_eq!(evidence.previous_delivery_key,None);
+                    assert_eq!(evidence.previous_delivery_key.as_deref(),
+                        previous.as_ref().map(|(receipt,_,_)|receipt.delivery_key.as_str()));
+                    if let Some((prior,prior_proof,prior_run))=&previous {
+                        assert!(postgres_store::cms_evidence::read_astro_journal_evidence(
+                            &mut *tx,&prior.delivery_key,origin,context,&prior.admission.request.delivery_manifest_hash,tenant,
+                        ).await.unwrap().is_none(),"old journal is not the latest reservation");
+                        assert_eq!(postgres_store::cms_evidence::read_committed_astro_verification(
+                            &mut *tx,tenant,context,origin,prior_run,prior,
+                        ).await.unwrap().as_ref(),Some(prior_proof));
+                    }
                     assert!(!postgres_store::cms_evidence::astro_finalization_matches_current_state(
                         &mut *tx,&delivery_key,"/fixture/not-finalized",
                     ).await.unwrap());
@@ -5572,7 +5586,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         "SELECT p.canonical_url_path,n.canonical_url_path,p.current_status,n.lifecycle_state
                          FROM site.cms_pages p JOIN site.page_nodes n USING(page_node_key) WHERE p.page_node_key='ci-travel-paris'")
                         .fetch_one(&mut *tx).await.unwrap();
-                    let path=if retire {old} else {moved};
+                    let path=moved;
                     let status=if retire {"deprecated"} else {"published"};
                     assert_eq!(state,(path.into(),path.into(),status.into(),status.into()));
                     // Use the exact production journal recovery predicate.
@@ -5585,7 +5599,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         &mut *tx,&delivery_key,origin,context,manifest_hash,tenant,
                     ).await.unwrap().expect("exact finalized journal");
                     assert!(evidence.finalized);
-                    assert_eq!(evidence.previous_delivery_key,None);
+                    assert_eq!(evidence.previous_delivery_key.as_deref(),
+                        previous.as_ref().map(|(receipt,_,_)|receipt.delivery_key.as_str()));
                     assert_eq!(json!(evidence.observations),observations);
                     eprintln!("CI_NATIVE_ASTRO_JOURNAL_EVIDENCE=PASS retire={retire} reserved_not_finalized exact_finalization foreign_identity_denied");
                     assert!(!postgres_store::cms_evidence::astro_finalization_matches_current_state(
@@ -5598,9 +5613,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selections))
                         .fetch_one(&mut *tx).await.unwrap();
                     assert!(history.route_plans.is_empty());
-                    assert_eq!(history.published_route_plans,snapshot.route_plans);
+                    let mut applied=snapshot.published_route_plans.clone();
+                    applied.extend(snapshot.route_plans.iter().cloned());
+                    assert_eq!(history.published_route_plans,applied);
                     assert_eq!(history.release_route_effects(tenant).unwrap(),effects);
-                    let current_approvals:serde_json::Value=sqlx::query_scalar(preflight_sql)
+                    let _:serde_json::Value=sqlx::query_scalar(preflight_sql)
                         .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selections))
                         .bind(sqlx::types::Json(&history)).fetch_one(&mut *tx).await.unwrap();
                     assert!(!finalize_astro_site_in_tx(
@@ -5630,49 +5647,30 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     ).await.unwrap().is_none());
                     eprintln!("CI_NATIVE_ASTRO_COMMITTED_PROOF_REPLAY=PASS retire={retire} exact_run exact_receipt wrong_scope_denied");
 
-                    // A second disposable SQL admission represents a new
-                    // prepared manifest after the first finalization. Use
-                    // the actual current snapshot, approvals and route
-                    // effects; synthetic manifest identity is a fixture
-                    // only, not a second Astro build or provider effect.
-                    let next_manifest=owner_content_hash(format!("journal-successor|{delivery_key}").as_bytes());
-                    let snapshot_hash=owner_content_hash(&serde_json::to_vec(&history).unwrap());
-                    let approval_hash=owner_content_hash(&serde_json::to_vec(&current_approvals).unwrap());
-                    let mut next_request=admission["request"].clone();
-                    next_request["prepared"]["snapshot_hash"]=json!(snapshot_hash);
-                    next_request["delivery_manifest_hash"]=json!(next_manifest);
-                    let selection=serde_json::to_value(&request).unwrap();
-                    let next_admission:serde_json::Value=sqlx::query_scalar(
-                        "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
-                        .bind(tenant).bind(context).bind(origin)
-                        .bind(&next_manifest).bind(&snapshot_hash).bind(&approval_hash)
-                        .bind(sqlx::types::Json(&selection)).bind(sqlx::types::Json(&history))
-                        .bind(sqlx::types::Json(&current_approvals)).bind(sqlx::types::Json(&observations))
-                        .bind(sqlx::types::Json(&next_request))
-                        .bind(owner_content_hash(b"disposable successor preparation"))
-                        .bind(sqlx::types::Json(&effects))
-                        .fetch_one(&mut *tx).await.unwrap();
-                    let (next_key,newly_reserved):(String,bool)=sqlx::query_as(
-                        "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)")
-                        .bind(tenant).bind(context).bind(origin).bind(sqlx::types::Json(&next_admission))
-                        .bind(Uuid::new_v4()).fetch_one(&mut *tx).await.unwrap();
-                    assert!(newly_reserved);
-                    assert_ne!(next_key,delivery_key);
-                    let next_evidence=postgres_store::cms_evidence::read_astro_journal_evidence(
-                        &mut *tx,&next_key,origin,context,&next_manifest,tenant,
-                    ).await.unwrap().expect("successor reservation is latest");
-                    assert!(!next_evidence.finalized);
-                    assert_eq!(next_evidence.previous_delivery_key.as_deref(),Some(delivery_key.as_str()));
-                    assert!(postgres_store::cms_evidence::read_astro_journal_evidence(
-                        &mut *tx,&delivery_key,origin,context,manifest_hash,tenant,
-                    ).await.unwrap().is_none(),"old journal is not the latest reservation");
-                    // Historical exact-run receipt remains available but
-                    // does not authorize clearing a different live journal.
+                    // Commit the actual selected Astro release in the
+                    // disposable harness. A separate connection must see
+                    // the finalized CMS and receipt, not uncommitted rows.
+                    tx.commit().await.unwrap();
+                    let mut committed=pool.acquire().await.unwrap();
+                    assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
+                        &mut committed,&delivery_key,&uri,
+                    ).await.unwrap());
                     assert_eq!(postgres_store::cms_evidence::read_committed_astro_verification(
-                        &mut *tx,tenant,context,origin,&run_id,&delivery_typed,
-                    ).await.unwrap(),Some(typed.clone()));
-                    eprintln!("CI_NATIVE_ASTRO_JOURNAL_SUCCESSOR=PASS retire={retire} exact_predecessor old_journal_denied historical_receipt_retained");
-                    tx.rollback().await.unwrap();
+                        &mut committed,tenant,context,origin,&run_id,&delivery_typed,
+                    ).await.unwrap().as_ref(),Some(&typed));
+                    let outbox_count:i64=sqlx::query_scalar(
+                        "SELECT count(*) FROM system.sync_outbox WHERE run_id=$1
+                         AND event_type IN ('seo_page_published','seo_page_deprecated')")
+                        .bind(&run_id).fetch_one(&mut *committed).await.unwrap();
+                    assert_eq!(outbox_count,(snapshot.pages.len()+usize::from(retire)) as i64);
+                    if let Some((prior,prior_proof,prior_run))=&previous {
+                        assert_eq!(postgres_store::cms_evidence::read_committed_astro_verification(
+                            &mut committed,tenant,context,origin,prior_run,prior,
+                        ).await.unwrap().as_ref(),Some(prior_proof));
+                        eprintln!("CI_NATIVE_ASTRO_JOURNAL_SUCCESSOR=PASS retire={retire} exact_predecessor old_journal_denied historical_receipt_retained committed_sequential_releases");
+                    }
+                    drop(committed);
+                    previous=Some((delivery_typed,typed,run_id));
                     assert!(!files.media_root.join("public").exists());
                     eprintln!("CI_NATIVE_ASTRO_ROUTE_FINALIZATION_SQL=PASS retire={retire} signed_prepare exact_route_proof canonical_cms outbox replay retained_history no_external_effect");
                 }
