@@ -123,8 +123,11 @@ Never publish disposable CI data. Do not reset a live database or release
 root, redeploy a previous version automatically, or claim success when
 provider acknowledgement or independent proof is absent.
 
-**Physical publication acceptance remains open.** Legacy renderer and
-page-publication operations still exist in the source pending cutover;
-they are not the Astro user workflow. Complete their removal and accept
-the new route lifecycle under issue #150 rather than maintaining a second
-user workflow. See [runtime setup](../../site_architect/README.md).
+**Physical publication acceptance remains open.** CI #2038 accepted the
+route lifecycle source tests (including discarded SQL transactions and
+native Cloudflare dry-run), not an external deployment. The six old
+page-publication effects have been removed from the native owner catalog,
+typed decoder, execution adapter and planning matrix; SQL start rejects
+them. The remaining old renderer, legacy CLI/workflow paths and shared
+file contracts must still be audited and removed or narrowed to their
+actual Astro use under issue #150. Do not maintain a second user workflow. See [runtime setup](../../site_architect/README.md).

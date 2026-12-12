@@ -15,8 +15,7 @@ use uuid::Uuid;
 
 use super::sqlx_seo_cms_adapter::{
     execute_native_publication_runtime, parse_astro_destinations, recover_astro_site_journal,
-    AstroPublicationDestination,
-    NativeCloudflareStaticDelivery,
+    AstroPublicationDestination, NativeCloudflareStaticDelivery,
 };
 
 #[derive(Debug)]
