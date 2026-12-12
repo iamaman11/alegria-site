@@ -11,10 +11,11 @@ ALTER TABLE pipeline.publishing_finalizations_v1
 -- event. The site guard additionally requires the entire exact event set.
 CREATE FUNCTION pipeline.assert_astro_site_outbox_v1()
 RETURNS TRIGGER LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE v_selection JSONB;v_site TEXT;v_event JSONB;
+DECLARE v_selection JSONB;v_site TEXT;v_event JSONB;v_plans JSONB;
+    v_retired BIGINT;v_type TEXT;v_count BIGINT;
 BEGIN
-    SELECT a.approved_payload->'selection',a.context_key
-      INTO v_selection,v_site
+    SELECT a.approved_payload->'selection',a.context_key,a.approved_payload->'route_plans'
+      INTO v_selection,v_site,v_plans
       FROM pipeline.publishing_delivery_attempts_v1 d
       JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
       WHERE d.delivery_key=NEW.delivery_key AND a.page_node_key IS NULL;
@@ -23,19 +24,28 @@ BEGIN
         THEN RAISE EXCEPTION 'page release cannot carry site events' USING ERRCODE='AV001'; END IF;
         RETURN NULL;
     END IF;
+    SELECT count(*) INTO v_retired FROM jsonb_array_elements(v_plans) r
+        WHERE r#>>'{plan,action,kind}'='retire';
+    v_count:=jsonb_array_length(v_selection->'pages')+v_retired;
     IF jsonb_typeof(NEW.site_events_v1) IS DISTINCT FROM 'array'
-       OR jsonb_array_length(NEW.site_events_v1) IS DISTINCT FROM
-          jsonb_array_length(v_selection->'pages')
+       OR jsonb_array_length(NEW.site_events_v1) IS DISTINCT FROM v_count
        OR NEW.site_events_v1->0->>'event_key' IS DISTINCT FROM NEW.event_key
        OR (SELECT count(DISTINCT e->>'page_key') FROM jsonb_array_elements(NEW.site_events_v1) e)
-          <>jsonb_array_length(v_selection->'pages')
+          <>v_count
        OR (SELECT count(DISTINCT e->>'outbox_idempotency_key') FROM jsonb_array_elements(NEW.site_events_v1) e)
-          <>jsonb_array_length(v_selection->'pages')
+          <>v_count
     THEN RAISE EXCEPTION 'Astro finalization event coverage differs' USING ERRCODE='AV001'; END IF;
     FOR v_event IN SELECT value FROM jsonb_array_elements(NEW.site_events_v1) LOOP
-        IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(v_selection->'pages') p
+        IF EXISTS(SELECT 1 FROM jsonb_array_elements(v_selection->'pages') p
                 WHERE p->>'page_key'=v_event->>'page_key' AND p->>'revision_id'=v_event->>'revision_id')
-           OR NOT EXISTS(
+        THEN v_type:='seo_page_published';
+        ELSIF EXISTS(SELECT 1 FROM jsonb_array_elements(v_plans) r
+            WHERE r#>>'{plan,action,kind}'='retire'
+              AND r#>>'{page,page_key}'=v_event->>'page_key'
+              AND r#>>'{plan,content_revision}'=v_event->>'revision_id')
+        THEN v_type:='seo_page_deprecated';
+        ELSE RAISE EXCEPTION 'Astro finalization event not admitted' USING ERRCODE='AV001'; END IF;
+        IF NOT EXISTS(
                SELECT 1 FROM site.cms_publish_events e
                JOIN site.site_scopes s ON s.scope_signature=e.scope_signature
                JOIN system.sync_outbox o ON o.aggregate_key=e.page_node_key
@@ -43,7 +53,7 @@ BEGIN
                  AND e.page_node_key=v_event->>'page_key'
                  AND e.revision_id=v_event->>'revision_id'
                  AND 'site|'||s.site_key=v_site
-                 AND e.event_type='seo_page_published'
+                 AND e.event_type=v_type
                  AND e.event_payload->>'delivery_key'=NEW.delivery_key
                  AND o.aggregate_type='cms_page' AND o.target_system='cms'
                  AND o.event_type=e.event_type
@@ -74,9 +84,9 @@ LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE a pipeline.publishing_release_admissions_v1%ROWTYPE;
     prior pipeline.publishing_finalizations_v1%ROWTYPE;
     v_admission TEXT;v_delivery TEXT;v_selection JSONB;v_snapshot JSONB;v_approvals JSONB;
-    v_page JSONB;v_event JSONB;v_link JSONB;v_page_key TEXT;v_revision TEXT;v_scope TEXT;
+    v_page JSONB;v_event JSONB;v_link JSONB;v_plan JSONB;v_page_key TEXT;v_revision TEXT;v_scope TEXT;
     v_root_event TEXT;v_event_key TEXT;v_artifact TEXT;v_path TEXT;v_run UUID;
-    v_before JSONB:='[]'::jsonb;v_after JSONB:='[]'::jsonb;v_index INTEGER:=0;
+    v_before JSONB:='[]'::jsonb;v_after JSONB:='[]'::jsonb;v_index INTEGER:=0;v_retired BIGINT;
 BEGIN
     v_admission:=pipeline.require_publishing_delivery_v1(p_tenant,p_context,p_origin,p_delivery);
     SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
@@ -98,11 +108,13 @@ BEGIN
         RETURN QUERY SELECT v_root_event,FALSE; RETURN;
     END IF;
     v_selection:=a.approved_payload->'selection';
+    SELECT count(*) INTO v_retired FROM jsonb_array_elements(a.approved_payload->'route_plans') r
+        WHERE r#>>'{plan,action,kind}'='retire';
     IF coalesce(btrim(p_artifact_uri),'')=''
        OR right(p_artifact_uri,length(p_delivery->>'release_key')+1) IS DISTINCT FROM '/'||(p_delivery->>'release_key')
        OR coalesce(btrim(p_run),'')=''
        OR jsonb_typeof(p_events) IS DISTINCT FROM 'array'
-       OR jsonb_array_length(p_events) IS DISTINCT FROM jsonb_array_length(v_selection->'pages')
+       OR jsonb_array_length(p_events) IS DISTINCT FROM (jsonb_array_length(v_selection->'pages')+v_retired)
        OR jsonb_typeof(p_links) IS DISTINCT FROM 'object'
        OR jsonb_typeof(p_links->'pages') IS DISTINCT FROM 'array'
        OR jsonb_array_length(p_links->'pages') IS DISTINCT FROM jsonb_array_length(v_selection->'pages')
@@ -152,6 +164,22 @@ BEGIN
             JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
             WHERE p.page_node_key=v_page_key AND 'site|'||s.site_key=p_context AND o.tenant_id=p_tenant;
         v_before:=v_before||jsonb_build_array(pipeline.lock_publishing_cms_state_v1(v_page_key,v_revision));
+        SELECT value INTO v_plan FROM jsonb_array_elements(v_snapshot->'route_plans')
+            WHERE value#>>'{page,page_key}'=v_page_key AND value#>>'{plan,action,kind}'='move';
+        IF FOUND THEN
+            IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(p_verification->'route_effects') e
+                WHERE e->>'kind'='permanent_redirect'
+                  AND rtrim(e->>'from_path','/')=rtrim(v_plan#>>'{plan,public_path}','/')
+                  AND e->>'to_path'=v_link->>'canonical_url_path')
+            THEN RAISE EXCEPTION 'Astro move HTTP proof missing' USING ERRCODE='AV001'; END IF;
+            UPDATE site.cms_pages SET canonical_url_path=v_page->>'url_path',updated_at=clock_timestamp()
+                WHERE page_node_key=v_page_key;
+            UPDATE site.page_nodes SET canonical_url_path=v_page->>'url_path',
+                canonical_slug=CASE WHEN v_page->>'url_path'='/' THEN 'home'
+                    ELSE regexp_replace(rtrim(v_page->>'url_path','/'),'^.*/','') END,
+                updated_at=clock_timestamp()
+                WHERE page_node_key=v_page_key;
+        END IF;
         INSERT INTO site.publish_artifacts(artifact_key,page_node_key,revision_id,
             artifact_type,artifact_uri,manifest_json,status)
         VALUES(v_artifact,v_page_key,v_revision,'static_manifest',p_artifact_uri,
@@ -181,6 +209,45 @@ BEGIN
         VALUES(v_event_key,'seo_page_published',v_page_key,v_scope,v_revision,
             'seo_system','publishing.release.verify_astro','seo_cms_event@1',
             jsonb_build_object('verdict','published','delivery_key',v_delivery,
+                'verification_key',p_verification#>>'{release,verification_key}'));
+        v_after:=v_after||jsonb_build_array(pipeline.lock_publishing_cms_state_v1(v_page_key,v_revision));
+        v_index:=v_index+1;
+    END LOOP;
+    -- A retired page has no HTML in this release. Its original published
+    -- revision and stable node remain in the canonical history, now deprecated.
+    FOR v_plan IN SELECT value FROM jsonb_array_elements(v_snapshot->'route_plans')
+        WHERE value#>>'{plan,action,kind}'='retire'
+        ORDER BY (value#>>'{page,page_key}') COLLATE "C"
+    LOOP
+        v_page_key:=v_plan#>>'{page,page_key}';
+        v_revision:=v_plan#>>'{plan,content_revision}';
+        v_event:=p_events->v_index;
+        v_event_key:=v_root_event||'-'||v_index::text;
+        IF v_event->>'page_key' IS DISTINCT FROM v_page_key
+           OR v_event->>'revision_id' IS DISTINCT FROM v_revision
+           OR v_event->>'event_key' IS DISTINCT FROM v_event_key
+           OR coalesce(btrim(v_event->>'outbox_idempotency_key'),'')=''
+           OR coalesce(v_event->>'outbox_payload_hash','') !~ '^[0-9a-f]{64}$'
+           OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(p_verification->'route_effects') e
+                WHERE e->>'kind'='gone'
+                  AND rtrim(e->>'path','/')=rtrim(v_plan#>>'{plan,public_path}','/'))
+        THEN RAISE EXCEPTION 'Astro retirement identity or HTTP proof missing' USING ERRCODE='AV001'; END IF;
+        SELECT p.scope_signature INTO STRICT v_scope FROM site.cms_pages p
+            JOIN site.site_scopes s USING(scope_signature)
+            JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+            WHERE p.page_node_key=v_page_key AND 'site|'||s.site_key=p_context AND o.tenant_id=p_tenant;
+        v_before:=v_before||jsonb_build_array(pipeline.lock_publishing_cms_state_v1(v_page_key,v_revision));
+        UPDATE site.cms_page_revisions SET revision_status='deprecated',updated_at=clock_timestamp()
+            WHERE revision_id=v_revision AND page_node_key=v_page_key;
+        UPDATE site.cms_pages SET current_status='deprecated',deprecated_at=clock_timestamp(),updated_at=clock_timestamp()
+            WHERE page_node_key=v_page_key;
+        UPDATE site.page_nodes SET lifecycle_state='deprecated',updated_at=clock_timestamp()
+            WHERE page_node_key=v_page_key;
+        INSERT INTO site.cms_publish_events(event_key,event_type,page_node_key,scope_signature,
+            revision_id,actor_role,causal_step,payload_version,event_payload)
+        VALUES(v_event_key,'seo_page_deprecated',v_page_key,v_scope,v_revision,
+            'seo_system','publishing.release.verify_astro','seo_cms_event@1',
+            jsonb_build_object('verdict','deprecated','delivery_key',v_delivery,
                 'verification_key',p_verification#>>'{release,verification_key}'));
         v_after:=v_after||jsonb_build_array(pipeline.lock_publishing_cms_state_v1(v_page_key,v_revision));
         v_index:=v_index+1;

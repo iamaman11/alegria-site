@@ -104,14 +104,27 @@ BEGIN
           AND c.current_status='published' AND c.published_at IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(p_pages) x
               WHERE x->>'page_key'=c.page_node_key)
+          AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(v_snapshot->'route_plans') r
+              WHERE r#>>'{page,page_key}'=c.page_node_key
+                AND r#>>'{plan,action,kind}'='retire')
     ) THEN RAISE EXCEPTION 'Astro release omits an existing published page' USING ERRCODE='AV005'; END IF;
+    -- The pending decision must still bind the actual live page/revision.
+    -- A move requires its selected destination, a retire requires omission.
     IF EXISTS(
-        SELECT 1 FROM (
-            SELECT DISTINCT ON (page_key) page_key,action
-            FROM site.page_route_revisions_v1 WHERE site_context=v_site
-            ORDER BY page_key,revision DESC
-        ) r WHERE r.action->>'kind' IN ('move','retire')
-    ) THEN RAISE EXCEPTION 'Astro release requires explicit pending route resolution' USING ERRCODE='AV005'; END IF;
+        SELECT 1 FROM jsonb_array_elements(v_snapshot->'route_plans') r
+        WHERE r#>>'{plan,action,kind}' IN ('move','retire') AND (
+            NOT EXISTS(SELECT 1 FROM pipeline.page_route_public_state_v1(
+                    v_site,r#>>'{page,page_key}',p_tenant) live
+                WHERE live.public_path=r#>>'{plan,public_path}'
+                  AND live.content_revision=r#>>'{plan,content_revision}')
+            OR (r#>>'{plan,action,kind}'='move' AND NOT EXISTS(
+                SELECT 1 FROM jsonb_array_elements(v_snapshot->'pages') p
+                WHERE p#>>'{revision,page,page_key}'=r#>>'{page,page_key}'
+                  AND rtrim(p->>'url_path','/')=rtrim(r#>>'{plan,action,to_path}','/')))
+            OR (r#>>'{plan,action,kind}'='retire' AND EXISTS(
+                SELECT 1 FROM jsonb_array_elements(p_pages) p
+                WHERE p->>'page_key'=r#>>'{page,page_key}'))))
+    THEN RAISE EXCEPTION 'Astro release route selection or live base differs' USING ERRCODE='AV005'; END IF;
 
     FOR v_page IN SELECT value FROM jsonb_array_elements(v_snapshot->'pages')
     LOOP

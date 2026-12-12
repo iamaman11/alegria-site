@@ -57,10 +57,36 @@ BEGIN
         (p_selection->>'design_revision')::bigint,p_selection->'pages',p_snapshot);
     IF v_current IS DISTINCT FROM p_approvals
     THEN RAISE EXCEPTION 'Astro admission approval changed' USING ERRCODE='AV005'; END IF;
-    -- The exact typed projection is computed by the trusted Rust owner.
-    -- While route preflight remains closed, require an empty effect set.
-    IF p_route_effects IS DISTINCT FROM '[]'::jsonb
-    THEN RAISE EXCEPTION 'Astro route delivery not yet admitted' USING ERRCODE='AV001'; END IF;
+    -- Verify coverage of the Rust owner's typed effect projection against
+    -- the exact applied history and pending decisions before admitting it.
+    -- This is a private database invariant, not another renderer.
+    IF EXISTS(
+        WITH routes AS (
+            SELECT value AS r FROM jsonb_array_elements(
+                (p_snapshot->'published_route_plans')||(p_snapshot->'route_plans'))
+            WHERE value#>>'{plan,action,kind}' IN ('move','retire')
+        ), expected AS (
+            SELECT CASE WHEN EXISTS(SELECT 1 FROM routes t
+                WHERE t.r#>>'{page,page_key}'=r.r#>>'{page,page_key}'
+                  AND t.r#>>'{plan,action,kind}'='retire')
+            THEN jsonb_build_object('kind','gone','path',
+                CASE WHEN r.r#>>'{plan,public_path}'='/' THEN '/'
+                    ELSE rtrim(r.r#>>'{plan,public_path}','/') END)
+            ELSE jsonb_build_object('kind','permanent_redirect','from_path',
+                CASE WHEN r.r#>>'{plan,public_path}'='/' THEN '/'
+                    ELSE rtrim(r.r#>>'{plan,public_path}','/') END,
+                'to_path',(SELECT CASE WHEN p->>'url_path'='/' THEN '/'
+                    ELSE rtrim(p->>'url_path','/') END
+                    FROM jsonb_array_elements(p_snapshot->'pages') p
+                    WHERE p#>>'{revision,page,page_key}'=r.r#>>'{page,page_key}'))
+            END AS effect FROM routes r
+        )
+        SELECT 1 FROM (
+            (SELECT effect FROM expected EXCEPT ALL SELECT value FROM jsonb_array_elements(p_route_effects))
+            UNION ALL
+            (SELECT value FROM jsonb_array_elements(p_route_effects) EXCEPT ALL SELECT effect FROM expected)
+        ) mismatch)
+    THEN RAISE EXCEPTION 'Astro route effect coverage differs' USING ERRCODE='AV001'; END IF;
     v_payload:=jsonb_build_object('selection',p_selection,'route_effects',p_route_effects,
         'route_plans',p_snapshot->'route_plans',
         'snapshot_sha256',encode(public.digest(p_snapshot::text,'sha256'),'hex'),
