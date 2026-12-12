@@ -1579,11 +1579,16 @@ async fn activate_reserved_native_release(
             delivery.verify(origin, files).await.map_err(|_| F::ReadbackMismatch)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
-            write_immutable_release(release, files).map_err(|_| F::StorageUnavailable)?;
-            let previous = prepare_public_pointer(public, allow_first).map_err(|_| F::StorageUnavailable)?;
+            // Validate the admitted predecessor before creating any immutable
+            // candidate tree. A stale release must not stage another tree or
+            // replace the public pointer. Only a genuine first publication
+            // may remove an empty unmanaged bootstrap directory.
+            let previous = prepare_public_pointer(public, allow_first && expected.previous.is_none())
+                .map_err(|_| F::StorageUnavailable)?;
             if (exact_site_predecessor || expected.previous.is_some()) && previous != expected.previous {
                 return Err(F::StaleRelease);
             }
+            write_immutable_release(release, files).map_err(|_| F::StorageUnavailable)?;
             let pending = PendingPublication {
                 new_release: release.clone(),
                 previous: previous.clone(),
@@ -3712,6 +3717,59 @@ mod publication_release_tests {
         ));
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
         assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        assert!(journal.is_file());
+
+        // Restore the exact first release and represent a completed journal
+        // cleanup. The next admitted site release has a specific predecessor.
+        std::fs::write(release.join("media/photo.png"), [0, 255, 128, 42]).unwrap();
+        std::fs::remove_file(&journal).unwrap();
+        let second_key = "c".repeat(64);
+        let second_release = root.join(native_release_key(&second_key).unwrap());
+        let mut second = PendingPublication {
+            new_release: second_release.clone(),
+            previous: Some(root.join("foreign-predecessor")),
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|test".into(),
+                manifest_hash: "d".repeat(64),
+            },
+            artifact_key: format!("publishing-{second_key}"),
+        };
+        let mut second_files = files.clone();
+        second_files[0].bytes = b"<h1>Astro updated</h1>".to_vec();
+
+        // A wrong or absent admitted predecessor cannot stage a release,
+        // alter the active pointer, write a journal, or call the provider.
+        for wrong in [Some(root.join("foreign-predecessor")), None] {
+            second.previous = wrong;
+            assert!(matches!(
+                activate_reserved_native_release(&public, &journal, &second, true, false,
+                    origin, &second_files, &delivery).await,
+                Err(F::StaleRelease)
+            ));
+            assert!(!second_release.exists());
+            assert!(!journal.exists());
+            assert_eq!(std::fs::read_link(&public).unwrap(), release);
+            assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+            assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        }
+
+        // The correct predecessor permits one upload. Losing its
+        // acknowledgement must not restore or send the previous release.
+        second.previous = Some(release.clone());
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &second, true, false,
+                origin, &second_files, &delivery).await,
+            Err(F::DeliveryUnavailable)
+        ));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read_link(&public).unwrap(), second_release);
+        assert_eq!(read_pending_publication(&journal).unwrap().previous, Some(release.clone()));
+        assert_eq!(std::fs::read(release.join("index.html")).unwrap(), b"<h1>Astro</h1>");
+        assert_eq!(std::fs::read(second_release.join("index.html")).unwrap(), b"<h1>Astro updated</h1>");
+        activate_reserved_native_release(&public, &journal, &second, false, false,
+            origin, &second_files, &delivery).await.unwrap();
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
         assert!(journal.is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
