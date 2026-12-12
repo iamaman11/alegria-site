@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 
 use super::sqlx_static_site_adapter::{
     load_native_publishing_snapshot, load_static_site_candidate_snapshot,
-    load_static_site_scope_snapshot, load_static_site_snapshot, navigation_fingerprint,
-    StaticCmsLinkRow, StaticCmsPageRow, StaticNavigationItemRow, StaticPublishedLinkTargetRow,
-    StaticSiteSnapshot,
+    load_static_site_snapshot, navigation_fingerprint, StaticCmsLinkRow, StaticCmsPageRow,
+    StaticNavigationItemRow, StaticPublishedLinkTargetRow, StaticSiteSnapshot,
 };
 
 // Bump only when published HTML/layout semantics change. The Worker uses this
@@ -798,56 +797,12 @@ fn write_static_artifacts(output_dir: &Path, artifacts: &[StaticArtifact]) -> Re
     Ok(())
 }
 
-fn ensure_output_dir_ready(output_dir: &Path) -> Result<()> {
-    let marker = output_dir.join(".alegria_static_site");
-    if output_dir.exists() {
-        let mut entries = fs::read_dir(output_dir)
-            .with_context(|| format!("read output dir failed: {}", output_dir.display()))?;
-        if !marker.exists() && entries.next().is_some() {
-            anyhow::bail!(
-                "output dir is not empty and was not created by Alegria: {}",
-                output_dir.display()
-            );
-        }
-    }
-    fs::create_dir_all(output_dir)
-        .with_context(|| format!("create output dir failed: {}", output_dir.display()))?;
-    fs::write(&marker, format!("{STATIC_SITE_BUILDER_VERSION}\n"))
-        .with_context(|| format!("write marker failed: {}", marker.display()))?;
-    Ok(())
-}
-
-fn write_partial_artifacts(output_dir: &Path, artifacts: &[StaticArtifact]) -> Result<()> {
-    ensure_output_dir_ready(output_dir)?;
-    for artifact in artifacts {
-        let path = output_dir.join(&artifact.relative_path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create artifact dir failed: {}", parent.display()))?;
-        }
-        fs::write(&path, &artifact.bytes)
-            .with_context(|| format!("write artifact failed: {}", path.display()))?;
-    }
-    Ok(())
-}
-
 pub async fn build_static_site(
     pool: &PgPool,
     output_dir: &Path,
     base_url: &str,
 ) -> Result<StaticBuildResult> {
     let snapshot = load_static_site_snapshot(pool).await?;
-    build_static_site_from_snapshot(snapshot, output_dir, base_url)
-}
-
-/// Refresh exactly the scope carried by the currently public release.
-pub async fn build_static_site_for_scope(
-    pool: &PgPool,
-    output_dir: &Path,
-    base_url: &str,
-    scope_signature: &str,
-) -> Result<StaticBuildResult> {
-    let snapshot = load_static_site_scope_snapshot(pool, Some(scope_signature)).await?;
     build_static_site_from_snapshot(snapshot, output_dir, base_url)
 }
 
@@ -869,68 +824,6 @@ fn build_static_site_from_snapshot(
         previews,
         output_dir: output_dir.to_path_buf(),
     })
-}
-
-fn build_incremental_from_snapshot(
-    snapshot: StaticSiteSnapshot,
-    output_dir: &Path,
-    base_url: &str,
-    target_page_keys: &[String],
-) -> Result<StaticBuildResult> {
-    let target_set = target_page_keys
-        .iter()
-        .filter(|key| !key.trim().is_empty())
-        .cloned()
-        .collect::<std::collections::HashSet<_>>();
-    let (all_artifacts, all_previews) = build_static_artifacts(
-        &snapshot.pages,
-        &snapshot.links,
-        &snapshot.published_link_targets,
-        &snapshot.navigation_items,
-        base_url,
-    )?;
-    let page_paths = snapshot
-        .pages
-        .iter()
-        .filter(|page| target_set.contains(&page.page_node_key))
-        .map(|page| output_path_for_url(&page.canonical_url_path))
-        .collect::<Result<std::collections::HashSet<_>>>()?;
-    if page_paths.is_empty() {
-        anyhow::bail!("incremental build target pages are not present in the selected snapshot");
-    }
-    let artifacts = all_artifacts
-        .into_iter()
-        .filter(|artifact| {
-            page_paths.contains(&artifact.relative_path)
-                || matches!(
-                    artifact.relative_path.as_str(),
-                    "sitemap.xml" | "robots.txt" | "alegria-static-manifest.json"
-                )
-        })
-        .collect::<Vec<_>>();
-    let previews = all_previews
-        .into_iter()
-        .filter(|preview| target_set.contains(&preview.page_node_key))
-        .collect::<Vec<_>>();
-    write_partial_artifacts(output_dir, &artifacts)?;
-    Ok(StaticBuildResult {
-        artifacts,
-        previews,
-        output_dir: output_dir.to_path_buf(),
-    })
-}
-
-pub async fn build_static_site_incremental(
-    pool: &PgPool,
-    output_dir: &Path,
-    base_url: &str,
-    target_page_keys: &[String],
-) -> Result<StaticBuildResult> {
-    if target_page_keys.is_empty() {
-        anyhow::bail!("incremental build requires at least one target page key");
-    }
-    let snapshot = load_static_site_snapshot(pool).await?;
-    build_incremental_from_snapshot(snapshot, output_dir, base_url, target_page_keys)
 }
 
 /// Render the entire scoped candidate using the existing canonical renderer,

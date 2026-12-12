@@ -144,6 +144,12 @@ def main() -> int:
 
         failures += require(adapter, "r.required_link_payload", "revision-owned public link source")
         failures += forbid(adapter, "site.link_recommendations", "mutable planning links in public release")
+        for retired in [
+            "fn build_static_site_for_scope(",
+            "fn build_static_site_incremental(",
+            "fn write_partial_artifacts(",
+        ]:
+            failures += forbid(builder, retired, "retired mutable renderer output")
         failures += require(builder, "build_static_site_candidate_incremental", "candidate builder")
         failures += require(
             builder,
