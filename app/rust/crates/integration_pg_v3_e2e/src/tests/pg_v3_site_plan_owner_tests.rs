@@ -5389,8 +5389,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 Box::pin(async {
                 use editorial_core::astro_snapshot::{AstroBuildRequestV1,AstroRouteEffectV1,
                     PrivateAstroCandidateV1,PreparedAstroReleaseV1,AstroReleaseVerificationV1};
-                use editorial_core::publishing_contracts::PublishedReleaseLinksV1;
-                use postgres_store::cms_publication::finalize_astro_site_in_tx;
+                use editorial_core::publishing_contracts::{PublishedMediaFileV1,PublishedReleaseLinksV1};
+                use postgres_store::cms_publication::{AstroFinalizationError,finalize_astro_site_in_tx};
 
                 // Use actual signed native owner operations for planning,
                 // review, Astro builds and admission. Only the private SQL
@@ -5517,9 +5517,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         .fetch_one(&mut *tx).await.unwrap();
                     let typed:AstroReleaseVerificationV1=serde_json::from_value(proof.clone()).unwrap();
                     assert_eq!(typed.route_effects,effects);
-                    // The actual SQL finalizer consumes exact file hashes
-                    // and canonical protobuf Outbox. This fixture simulates
-                    // provider proof only within its discarded transaction.
+                    // Reobserve every actual public-mode Astro file against
+                    // the admitted proof before invoking the same finalizer as
+                    // production. This remains a local fixture, not HTTPS.
+                    for observation in &typed.observations {
+                        let bytes=fs::read(output.join(&observation.relative_path)).unwrap();
+                        assert_eq!(bytes.len() as u64,observation.byte_len);
+                        assert_eq!(owner_content_hash(&bytes),observation.content_hash);
+                        assert_eq!(observation.http_status,200);
+                    }
                     let mut live_pages=snapshot.pages.clone();
                     live_pages.sort_by(|a,b|a.revision.page.page_key.cmp(&b.revision.page.page_key));
                     let mut links=Vec::new();
@@ -5538,9 +5544,28 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let uri=format!("/fixture/{}",typed.release.release_key);
                     let delivery_typed:editorial_core::astro_snapshot::AstroDeliveryReceiptV1=
                         serde_json::from_value(delivery.clone()).unwrap();
+                    // Refuse tampered graph evidence before any CMS or
+                    // Outbox mutation, even when the delivery proof is exact.
+                    let mut wrong=links.clone();
+                    wrong.pages[0].html_sha256="0".repeat(64);
+                    assert!(matches!(finalize_astro_site_in_tx(
+                        &mut tx,tenant,context,origin,&delivery_typed,&typed,&wrong,&uri,&run_id,false,
+                    ).await,Err(AstroFinalizationError::IdentityMismatch)));
+                    let mut wrong=links.clone();
+                    wrong.pages[0].media_files.push(PublishedMediaFileV1 {
+                        relative_path:"unobserved.png".into(),content_hash:"a".repeat(64),
+                    });
+                    assert!(matches!(finalize_astro_site_in_tx(
+                        &mut tx,tenant,context,origin,&delivery_typed,&typed,&wrong,&uri,&run_id,false,
+                    ).await,Err(AstroFinalizationError::IdentityMismatch)));
+                    let count:i64=sqlx::query_scalar(
+                        "SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
+                        .bind(&delivery_key).fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(count,0);
                     assert!(finalize_astro_site_in_tx(
                         &mut tx,tenant,context,origin,&delivery_typed,&typed,&links,&uri,&run_id,false,
                     ).await.unwrap());
+                    eprintln!("CI_NATIVE_ASTRO_GRAPH_PROOF_BYTES=PASS retire={retire} actual_astro_files tampered_html_denied unobserved_media_denied");
                     sqlx::query("SET CONSTRAINTS ALL IMMEDIATE").execute(&mut *tx).await.unwrap();
                     let state:(String,String,String,String)=sqlx::query_as(
                         "SELECT p.canonical_url_path,n.canonical_url_path,p.current_status,n.lifecycle_state

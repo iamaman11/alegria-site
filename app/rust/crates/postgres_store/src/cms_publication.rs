@@ -7,7 +7,7 @@ use editorial_core::astro_snapshot::{
 };
 use editorial_core::publishing_contracts::PublishedReleaseLinksV1;
 use sqlx::types::Json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AstroFinalizationError {
@@ -28,6 +28,54 @@ struct PageEvent {
     outbox_payload_hash: String,
 }
 
+// Validate graph evidence against the exact public byte proof before any
+// database mutation. Link extraction remains the responsibility of the
+// publication owner, which has independently corroborated the actual HTML.
+fn links_match_proof(links: &PublishedReleaseLinksV1, proof: &AstroReleaseVerificationV1) -> bool {
+    if links.delivery_key != proof.delivery_key
+        || links.verification_key != proof.release.verification_key
+        || links.candidate_hash != proof.release.candidate_hash
+        || links.pages.is_empty()
+    {
+        return false;
+    }
+    let observations: BTreeMap<_, _> = proof
+        .observations
+        .iter()
+        .map(|file| (file.relative_path.as_str(), file))
+        .collect();
+    let pages: BTreeMap<_, _> = links
+        .pages
+        .iter()
+        .map(|page| (page.page_node_key.as_str(), page.revision_id.as_str()))
+        .collect();
+    if observations.len() != proof.observations.len() || pages.len() != links.pages.len() {
+        return false;
+    }
+    let matches_file = |path: &str, hash: &str| {
+        observations.get(path).is_some_and(|file| {
+            file.http_status == 200 && file.byte_len > 0 && file.content_hash == hash
+        })
+    };
+    links.pages.iter().all(|page| {
+        let path = if page.canonical_url_path == "/" {
+            "index.html".to_owned()
+        } else {
+            format!("{}/index.html", page.canonical_url_path.trim_matches('/'))
+        };
+        matches_file(&path, &page.html_sha256)
+            && page
+                .media_files
+                .iter()
+                .all(|file| matches_file(&file.relative_path, &file.content_hash))
+            && page.targets.iter().all(|target| {
+                target.page_node_key != page.page_node_key
+                    && pages.get(target.page_node_key.as_str())
+                        == Some(&target.revision_id.as_str())
+            })
+    })
+}
+
 /// Persist the exact independently observed link evidence, CMS revisions and
 /// all canonical protobuf events in the caller's existing transaction.
 /// The caller owns provider readback and the site output lock. The SQL
@@ -45,6 +93,9 @@ pub async fn finalize_astro_site_in_tx(
     run_id: &str,
     already_finalized: bool,
 ) -> Result<bool, AstroFinalizationError> {
+    if !links_match_proof(links, proof) {
+        return Err(AstroFinalizationError::IdentityMismatch);
+    }
     let root_event = format!("cms-published-{}", receipt.delivery_key);
     let Json(plans): Json<Vec<PageRouteReceiptV1>> = sqlx::query_scalar(
         "SELECT approved_payload->'route_plans' FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$1",
