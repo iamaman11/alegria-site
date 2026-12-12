@@ -467,7 +467,10 @@ mod tests {
         let contracts = publishing_effect_contracts();
         assert_eq!(contracts.len(), 11);
         assert!(parse_queue("postgres_store").is_err());
-        assert_eq!(parse_queue("publication_runtime").unwrap(), PUBLICATION_QUEUE);
+        assert_eq!(
+            parse_queue("publication_runtime").unwrap(),
+            PUBLICATION_QUEUE
+        );
         let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts
             .iter()
