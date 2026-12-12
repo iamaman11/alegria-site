@@ -98,11 +98,6 @@ async fn main() -> Result<()> {
             );
             0
         }
-        Command::BuildStaticSite {
-            database_url,
-            output_dir,
-            base_url,
-        } => build_static_site(database_url, &output_dir, &base_url).await?,
         Command::RawReextractEmpty { database_url, page_id } => {
             raw_reextract_empty(database_url, page_id).await?
         }
@@ -281,6 +276,11 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod direct_site_command_cutover_tests {
     use super::*;
+
+    #[test]
+    fn standalone_static_build_command_is_removed() {
+        assert!(Cli::try_parse_from(["cli_tools", "build-static-site"]).is_err());
+    }
 
     #[test]
     fn previous_operator_commands_remain_discoverable_but_explicitly_disabled() {

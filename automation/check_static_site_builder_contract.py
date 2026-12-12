@@ -65,12 +65,16 @@ def main() -> int:
             renderer_cargo, "pulldown-cmark", "canonical markdown rendering dependency"
         )
         failures += forbid(cargo, "pulldown-cmark", "duplicate CLI markdown dependency")
-        failures += require(cli, "BuildStaticSite", "CLI command")
+        failures += forbid(cli, "BuildStaticSite", "retired standalone build command")
         cli_static = ROOT / "app/rust/services/cli_tools/src/cli/static_site.rs"
-        failures += require(
+        failures += forbid(
             cli_static,
             "static_site_builder_adapter::build_static_site(",
-            "CLI delegates to canonical builder",
+            "standalone CLI renderer bypass",
+        )
+        failures += require(
+            cli, "standalone_static_build_command_is_removed",
+            "CLI cutover regression",
         )
         failures += forbid(cli_static, "fn build_static_artifacts(", "duplicate CLI builder")
         failures += forbid(cli_static, "fn render_page(", "duplicate CLI HTML renderer")

@@ -31,29 +31,6 @@ fn evaluate_gate_status(report: &Value, blocking_reasons: &mut Vec<String>) {
     }
 }
 
-async fn build_static_site(
-    database_url: Option<String>,
-    output_dir: &str,
-    base_url: &str,
-) -> Result<i32> {
-    let database_url = database_url.unwrap_or_else(default_database_url);
-    let pool = connect_pg(&database_url).await?;
-    // One canonical renderer for CLI public export and workflow candidate builds.
-    let build = infrastructure::adapters::static_site_builder_adapter::build_static_site(
-        &pool,
-        Path::new(output_dir),
-        base_url,
-    )
-    .await?;
-    println!(
-        "STATIC_SITE_BUILD: OK pages={} artifacts={} output={}",
-        build.previews.len(),
-        build.artifacts.len(),
-        output_dir
-    );
-    Ok(0)
-}
-
 async fn raw_reextract_empty(database_url: Option<String>, page_id: i64) -> Result<i32> {
     let pool = connect_pg(&database_url.unwrap_or_else(default_database_url)).await?;
     let restored = raw_crawl_adapter::recover_empty_raw_sections(&pool, page_id).await?;

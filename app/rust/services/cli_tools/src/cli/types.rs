@@ -236,14 +236,6 @@ enum Command {
         #[arg(long, default_value_t = 15)]
         requeue_jitter_sec: i64,
     },
-    BuildStaticSite {
-        #[arg(long)]
-        database_url: Option<String>,
-        #[arg(long, default_value = "app/rust/dist/static-site")]
-        output_dir: String,
-        #[arg(long, default_value = "https://example.com")]
-        base_url: String,
-    },
     /// Recover missing semantic sections from existing HTML bytes; no network or LLM.
     RawReextractEmpty {
         #[arg(long)]
