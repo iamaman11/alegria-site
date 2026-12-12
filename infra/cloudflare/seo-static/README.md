@@ -32,8 +32,15 @@ or revoked evidence may invalidate preparation or admission.
 
 The current native browser observer supplies geometry, actual resource
 and alt observations; it does not yet return a screenshot to ChatGPT.
-The current release preflight refuses unresolved move/retire route plans
-and omitted existing published pages. Do not bypass these refusals.
+Use the existing planning route operation for Move or Retire. A private
+preview projects a Move at its planned destination; omit a retired page
+explicitly and remove its authored links. Release preflight requires exact
+live route base, current decisions and complete live-page coverage.
+The same native release manifest binds old-address effects; verification
+requires exact 301 Location or 410 before the existing CMS/Outbox transaction.
+Previously verified routes are recovered from finalized release evidence
+and projected directly to the current address or Gone, not a redirect chain.
+These new route paths require CI and controlled physical acceptance.
 
 ## One-time installed destination configuration
 
@@ -77,7 +84,7 @@ directly to claim a native operation result.
 
 The pinned native cf CLI and Cloudflare Vite plugin run `cf build` then
 `cf deploy --prebuilt --mode production` against invocation-local assets.
-Only the four pinned project inputs and installed dependencies are reused;
+Only the pinned project inputs and installed dependencies are reused;
 Vite caches and prebuilt outputs are private to the invocation. Private
 metadata, snapshots, build logs and `alegria-static-manifest.json` are
 not served. The full manifest binds all HTML, CSS, binary media, robots
@@ -85,10 +92,12 @@ and sitemap bytes. The existing reservation and origin lock fence upload;
 an ambiguous external effect is never automatically repeated. Startup
 reconciles journal and committed proof without uploading.
 
-Verify independently reads the exact public HTTP bytes, commits proof,
-CMS revisions, graph link evidence and canonical protobuf Outbox in the
-existing transaction, and only then clears the pending journal. Delivery
-acknowledgement alone is not proof of publication.
+Verify independently reads the exact public HTTP bytes and native route
+status/Location, commits proof, CMS revisions, graph link evidence and
+canonical protobuf Outbox in the existing transaction, and only then
+clears the pending journal. Delivery acknowledgement alone is not proof
+of publication. The old file-only readback must never certify a native
+release with route effects.
 
 ## Evidence and physical acceptance
 
@@ -116,6 +125,6 @@ provider acknowledgement or independent proof is absent.
 
 **Physical publication acceptance remains open.** Legacy renderer and
 page-publication operations still exist in the source pending cutover;
-they are not the Astro user workflow. Complete their removal and explicit
-route handling under issue #150 rather than maintaining a second user
-workflow. See [runtime setup](../../site_architect/README.md).
+they are not the Astro user workflow. Complete their removal and accept
+the new route lifecycle under issue #150 rather than maintaining a second
+user workflow. See [runtime setup](../../site_architect/README.md).

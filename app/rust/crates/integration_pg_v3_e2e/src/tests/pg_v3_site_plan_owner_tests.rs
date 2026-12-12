@@ -5306,6 +5306,192 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 eprintln!("CI_NATIVE_ASTRO_ROUTE_MOVE_PREVIEW=PASS planned_destination stable_identity updated_links unchanged_public_cms");
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=private_preview");
+                eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=route_finalization");
+                Box::pin(async {
+                use editorial_core::astro_snapshot::{AstroBuildRequestV1,AstroRouteEffectV1,
+                    PrivateAstroCandidateV1,PreparedAstroReleaseV1,AstroReleaseVerificationV1};
+                use contracts::generated::alegria::sync::v1::SeoCmsEventPayload;
+                use postgres_store::runtime_outbox_write::{cms_event_outbox,outbox_emit_many_in_tx};
+
+                // Use actual signed native owner operations for planning,
+                // review, Astro builds and admission. Only the private SQL
+                // delivery/verification transaction below is a disposable
+                // fixture, never a claim of external delivery.
+                let pool=&pg.pool;
+                let temporal=&client;
+                let signing=key.as_str();
+                let invoke=|op:&'static str,input:serde_json::Value| async move {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(pool,address,signing,NativeMcpAction::Execute,&id,
+                        json!({"operation":{"id":op,"revision":1},"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{op}: {accepted}");
+                    let handle=temporal.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
+                        .await.unwrap();
+                    let observed=signed_call(pool,address,signing,NativeMcpAction::GetRun,&id,json!({})).await;
+                    let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("{op}: {error:?}; {observed}"))
+                        .to_value(&PayloadConverter::serde_json());
+                    let value:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    (id,observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap().to_owned(),value)
+                };
+                let city_revision:String=sqlx::query_scalar("SELECT revision_id FROM site.cms_page_revisions
+                    WHERE page_node_key='ci-travel-cities' AND authored_number=4").fetch_one(pool).await.unwrap();
+                let paris_revision=adopted_revision.as_ref().unwrap();
+                for (page_key,revision_id) in [("ci-travel-cities",city_revision.as_str()),("ci-travel-paris",paris_revision.as_str())] {
+                    for (action,number) in [("request",0),("approve",1)] {
+                        invoke("cms.content.review",json!({
+                            "page":{"tenant_id":tenant,"site_key":"ci-native-travel","page_key":page_key},
+                            "revision_id":revision_id,"expected_review_number":number,
+                            "action":action,"reason":"Route lifecycle fixture"})).await;
+                    }
+                }
+                let old="/en/ci-native-travel/destinations/paris/";
+                let moved="/en/ci-native-travel/paris-guide/";
+                let origin="https://alegria-seo-ci-travel.alegria-site.workers.dev";
+                let context="site|ci-native-travel";
+                let site_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel"});
+                for retire in [false,true] {
+                    if retire {
+                        invoke("planning.page_route.commit",json!(PageRouteCommitV1 {
+                            page:PageRouteSelectorV1 {tenant_id:tenant.into(),site_key:"ci-native-travel".into(),
+                                page_key:"ci-travel-paris".into()},
+                            expected_route_revision:4,expected_public_path:old.into(),
+                            expected_content_revision:"ci-travel-paris-public-revision".into(),
+                            action:PageRouteActionV1::Retire,
+                        })).await;
+                    }
+                    let mut selections=vec![json!({"page_key":"ci-travel-cities","revision_id":city_revision})];
+                    if !retire { selections.push(json!({"page_key":"ci-travel-paris","revision_id":paris_revision})); }
+                    let request:AstroBuildRequestV1=serde_json::from_value(json!({
+                        "scope":site_scope,"design_revision":2,"pages":selections})).unwrap();
+                    let (id,dispatch,value)=invoke("publishing.preview.build",serde_json::to_value(&request).unwrap()).await;
+                    let candidate:PrivateAstroCandidateV1=serde_json::from_value(value).unwrap();
+                    let reference=json!({"scope":site_scope,"build_run_id":id,"dispatch_key":dispatch,
+                        "snapshot_hash":candidate.snapshot_hash});
+                    let (id,dispatch,value)=invoke("publishing.release.prepare",reference).await;
+                    let prepared:PreparedAstroReleaseV1=serde_json::from_value(value).unwrap();
+                    assert_eq!(prepared.origin,origin);
+                    let (_,_,admission)=invoke("publishing.release.check_astro",json!({
+                        "prepared":{"scope":site_scope,"build_run_id":id,"dispatch_key":dispatch,
+                            "snapshot_hash":prepared.snapshot_hash},
+                        "delivery_manifest_hash":prepared.delivery_manifest_hash})).await;
+                    let work=files.media_root.join(format!("astro-private-{dispatch}"));
+                    let snapshot:AstroSiteSnapshotV1=serde_json::from_slice(&fs::read(work.join("snapshot.json")).unwrap()).unwrap();
+                    let output=work.join("output");
+                    let effects=if retire {vec![AstroRouteEffectV1::Gone {path:old.trim_end_matches('/').into()}]}
+                        else {vec![AstroRouteEffectV1::PermanentRedirect {
+                            from_path:old.trim_end_matches('/').into(),to_path:moved.trim_end_matches('/').into()}]};
+                    assert_eq!(snapshot.release_route_effects(tenant).unwrap(),effects);
+                    assert_eq!(output.join("en/ci-native-travel/paris-guide/index.html").exists(),!retire);
+                    assert!(!output.join("en/ci-native-travel/destinations/paris/index.html").exists());
+                    let sitemap=fs::read_to_string(output.join("sitemap.xml")).unwrap();
+                    assert_eq!(sitemap.contains(moved.trim_end_matches('/')),!retire);
+                    assert!(!sitemap.contains(old.trim_end_matches('/')));
+                    let mut tx=pool.begin().await.unwrap();
+                    let (observations,admitted):(serde_json::Value,serde_json::Value)=sqlx::query_as(
+                        "SELECT expected_observations,approved_payload->'route_effects'
+                         FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$1")
+                        .bind(admission["admission_key"].as_str().unwrap()).fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(admitted,json!(effects));
+                    let run=Uuid::new_v4();
+                    let (delivery_key,reserved):(String,bool)=sqlx::query_as(
+                        "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)")
+                        .bind(tenant).bind(context).bind(origin).bind(sqlx::types::Json(&admission)).bind(run)
+                        .fetch_one(&mut *tx).await.unwrap();
+                    assert!(reserved);
+                    let delivery:serde_json::Value=sqlx::query_scalar(
+                        "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)")
+                        .bind(tenant).bind(context).bind(origin).bind(&delivery_key).bind(sqlx::types::Json(&admission))
+                        .fetch_one(&mut *tx).await.unwrap();
+                    let proof_sql="SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)";
+                    sqlx::query("SAVEPOINT missing_route").execute(&mut *tx).await.unwrap();
+                    let error=sqlx::query_scalar::<_,serde_json::Value>(proof_sql)
+                        .bind(tenant).bind(context).bind(origin).bind(sqlx::types::Json(&delivery))
+                        .bind(sqlx::types::Json(json!({"observations":observations,"route_effects":[]})))
+                        .fetch_one(&mut *tx).await.unwrap_err();
+                    assert_eq!(error.as_database_error().unwrap().code().as_deref(),Some("AV001"));
+                    sqlx::query("ROLLBACK TO SAVEPOINT missing_route").execute(&mut *tx).await.unwrap();
+                    let proof:serde_json::Value=sqlx::query_scalar(proof_sql)
+                        .bind(tenant).bind(context).bind(origin).bind(sqlx::types::Json(&delivery))
+                        .bind(sqlx::types::Json(json!({"observations":observations,"route_effects":effects})))
+                        .fetch_one(&mut *tx).await.unwrap();
+                    let typed:AstroReleaseVerificationV1=serde_json::from_value(proof.clone()).unwrap();
+                    assert_eq!(typed.route_effects,effects);
+                    // The actual SQL finalizer consumes exact file hashes
+                    // and canonical protobuf Outbox. This fixture simulates
+                    // provider proof only within its discarded transaction.
+                    let mut live_pages=snapshot.pages.clone();
+                    live_pages.sort_by(|a,b|a.revision.page.page_key.cmp(&b.revision.page.page_key));
+                    let mut links=Vec::new();
+                    let mut subjects=Vec::new();
+                    for page in &live_pages {
+                        let canonical=if page.url_path=="/" {"/"} else {page.url_path.trim_end_matches('/')};
+                        let name=if canonical=="/" {"index.html".into()} else {format!("{}/index.html",canonical.trim_matches('/'))};
+                        let file=typed.observations.iter().find(|f|f.relative_path==name).unwrap();
+                        links.push(json!({"page_node_key":page.revision.page.page_key,"revision_id":page.revision.revision_id,
+                            "canonical_url_path":canonical,"html_sha256":file.content_hash,"targets":[],
+                            "inline_style_hashes":[],"media_files":[]}));
+                        subjects.push((page.revision.page.page_key.as_str(),page.revision.revision_id.as_str(),
+                            "seo_page_published","published"));
+                    }
+                    if retire { subjects.push(("ci-travel-paris","ci-travel-paris-public-revision","seo_page_deprecated","deprecated")); }
+                    let links=json!({"delivery_key":delivery_key,"verification_key":typed.release.verification_key,
+                        "candidate_hash":prepared.delivery_manifest_hash,"origin":origin,"pages":links});
+                    let run_id=run.to_string();
+                    let mut events=Vec::new();
+                    let mut outbox=Vec::new();
+                    for (index,(page_key,revision_id,event_type,verdict)) in subjects.into_iter().enumerate() {
+                        let event_key=format!("cms-published-{delivery_key}{}",if index==0 {String::new()} else {format!("-{index}")});
+                        let scope_signature:String=sqlx::query_scalar("SELECT scope_signature FROM site.cms_pages WHERE page_node_key=$1")
+                            .bind(page_key).fetch_one(&mut *tx).await.unwrap();
+                        let payload=SeoCmsEventPayload {event_key:event_key.clone(),event_type:event_type.into(),
+                            page_node_key:page_key.into(),revision_id:revision_id.into(),scope_signature,
+                            actor_role:"seo_system".into(),causal_step:"publishing.release.verify_astro".into(),
+                            occurred_at:typed.release.verified_at.clone(),payload_version:"seo_cms_event@1".into(),
+                            metadata:std::collections::HashMap::from([("verdict".into(),verdict.into())])};
+                        let envelope=cms_event_outbox(&payload,&run_id);
+                        events.push(json!({"page_key":page_key,"revision_id":revision_id,"event_key":event_key,
+                            "outbox_idempotency_key":envelope.idempotency_key,
+                            "outbox_payload_hash":owner_content_hash(envelope.payload_bytes())}));
+                        outbox.push(envelope);
+                    }
+                    let events=json!(events);
+                    let uri=format!("/fixture/{}",typed.release.release_key);
+                    let finalize="SELECT * FROM pipeline.finalize_astro_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+                    let (_,inserted):(String,bool)=sqlx::query_as(finalize).bind(tenant).bind(context).bind(origin)
+                        .bind(sqlx::types::Json(&delivery)).bind(sqlx::types::Json(&proof)).bind(&uri)
+                        .bind(sqlx::types::Json(&links)).bind(&run_id).bind(sqlx::types::Json(&events))
+                        .fetch_one(&mut *tx).await.unwrap();
+                    assert!(inserted);
+                    assert_eq!(outbox_emit_many_in_tx(&mut tx,&outbox).await.unwrap(),outbox.len() as i64);
+                    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE").execute(&mut *tx).await.unwrap();
+                    let state:(String,String,String,String)=sqlx::query_as(
+                        "SELECT p.canonical_url_path,n.canonical_url_path,p.current_status,n.lifecycle_state
+                         FROM site.cms_pages p JOIN site.page_nodes n USING(page_node_key) WHERE p.page_node_key='ci-travel-paris'")
+                        .fetch_one(&mut *tx).await.unwrap();
+                    let path=if retire {old} else {moved};
+                    let status=if retire {"deprecated"} else {"published"};
+                    assert_eq!(state,(path.into(),path.into(),status.into(),status.into()));
+                    let sqlx::types::Json(history):sqlx::types::Json<AstroSiteSnapshotV1>=sqlx::query_scalar(sql)
+                        .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selections))
+                        .fetch_one(&mut *tx).await.unwrap();
+                    assert!(history.route_plans.is_empty());
+                    assert_eq!(history.published_route_plans,snapshot.route_plans);
+                    assert_eq!(history.release_route_effects(tenant).unwrap(),effects);
+                    let _:serde_json::Value=sqlx::query_scalar(preflight_sql)
+                        .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selections))
+                        .bind(sqlx::types::Json(&history)).fetch_one(&mut *tx).await.unwrap();
+                    let (_,replayed):(String,bool)=sqlx::query_as(finalize).bind(tenant).bind(context).bind(origin)
+                        .bind(sqlx::types::Json(&delivery)).bind(sqlx::types::Json(&proof)).bind(&uri)
+                        .bind(sqlx::types::Json(&links)).bind(&run_id).bind(sqlx::types::Json(&events))
+                        .fetch_one(&mut *tx).await.unwrap();
+                    assert!(!replayed);
+                    tx.rollback().await.unwrap();
+                    assert!(!files.media_root.join("public").exists());
+                    eprintln!("CI_NATIVE_ASTRO_ROUTE_FINALIZATION_SQL=PASS retire={retire} signed_prepare exact_route_proof canonical_cms outbox replay retained_history no_external_effect");
+                }
+                }).await;
+                eprintln!("CI_SITE_WORKSPACE_PHASE_END=route_finalization");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=research_and_source");
                 Box::pin(async {
                 // Fresh independent catalog read, no manual scope hash.

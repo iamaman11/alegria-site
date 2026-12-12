@@ -1170,7 +1170,9 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
-        snapshot.published_route_plans.append(&mut snapshot.route_plans);
+        snapshot
+            .published_route_plans
+            .append(&mut snapshot.route_plans);
         snapshot.route_plans = vec![route(
             "catalog-home",
             4,
@@ -1189,7 +1191,9 @@ mod tests {
             .map(|path| AstroRouteEffectV1::Gone { path: path.into() })
             .collect::<Vec<_>>();
         assert_eq!(snapshot.release_route_effects("tenant").unwrap(), gone);
-        snapshot.published_route_plans.append(&mut snapshot.route_plans);
+        snapshot
+            .published_route_plans
+            .append(&mut snapshot.route_plans);
         assert_eq!(snapshot.release_route_effects("tenant").unwrap(), gone);
     }
 

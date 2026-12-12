@@ -1258,8 +1258,11 @@ A latest move decision projects its exact destination into a private preview
 only while the original public path and revision still agree. The selected
 retired page can still be inspected privately; omit it explicitly for a
 prospective site preview. Neither preview changes public CMS state.
-The release preflight continues to reject pending move/retire decisions
-until their native HTTP effects and finalization are connected.
+The release preflight requires exact live route base and selected destination
+for Move, or explicit omission for Retire. The verified site release applies
+the route and its canonical Outbox in the existing transaction. Applied
+decisions are reconstructed from finalized admissions for subsequent releases.
+The route lifecycle still requires CI and controlled physical acceptance.
 The default authored design template is explicit until per-page selection
 is connected. The E2E uses the actual stage 7 authored CMS and media rows.
 Physical Astro build, link/navigation/SEO export, current rights and
