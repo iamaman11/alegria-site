@@ -37,10 +37,8 @@ def main() -> int:
     cli = ROOT / "app/rust/services/cli_tools/src/main.rs"
     adapter = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_static_site_adapter.rs"
     builder = ROOT / "app/rust/crates/infrastructure/src/adapters/static_site_builder_adapter.rs"
-    publish_materialize = (
-        ROOT
-        / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publish_materialize.rs"
-    )
+    cms_adapter = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter.rs"
+    astro_builder = ROOT / "app/rust/crates/infrastructure/src/adapters/astro_build_adapter.rs"
     renderer_refresh = (
         ROOT
         / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/renderer_refresh.rs"
@@ -54,7 +52,7 @@ def main() -> int:
     cargo = ROOT / "app/rust/services/cli_tools/Cargo.toml"
     compose = ROOT / "docker-compose.yml"
 
-    for path in [cli, adapter, builder, publish_materialize, renderer_refresh, publication_release, temporal_worker, adapter_mod, cargo, compose]:
+    for path in [cli, adapter, builder, cms_adapter, astro_builder, renderer_refresh, publication_release, temporal_worker, adapter_mod, cargo, compose]:
         if not path.exists():
             failures.append(f"missing required file: {path.relative_to(ROOT)}")
 
@@ -152,46 +150,23 @@ def main() -> int:
             "load_static_site_candidate_snapshot",
             "candidate snapshot consumption",
         )
-        failures += require(
-            publish_materialize,
-            "build_static_site_candidate_incremental",
-            "publish materialization candidate build",
-        )
-        failures += require(
-            publish_materialize,
-            '"public_snapshot_fallback_allowed": false',
-            "candidate/public fail-closed separation",
-        )
-        failures += require(
-            publish_materialize,
-            '"candidate_isolated_from_public_output": true',
-            "candidate/public filesystem isolation",
-        )
-        failures += require(
-            publish_materialize,
-            'std::env::var("SEO_STATIC_RELEASE_ROOT")',
-            "candidate release root",
-        )
-        failures += require(
-            publish_materialize,
-            'join(".alegria-static-releases")',
-            "default sibling release root",
-        )
-        failures += require(
-            publish_materialize,
-            "candidate_output_dir == public_output_dir",
-            "candidate/public path equality guard",
-        )
-        failures += forbid(
-            publish_materialize,
-            "build_static_site_incremental(",
-            "public incremental builder in candidate materialization",
-        )
-        failures += forbid(
-            publish_materialize,
-            "static_site_builder_adapter::build_static_site(",
-            "public full-build fallback in candidate materialization",
-        )
+        failures += forbid(cms_adapter, "publish_materialize.rs", "retired CMS renderer")
+        if (cms_adapter.parent / "sqlx_seo_cms_adapter/publish_materialize.rs").exists():
+            failures.append("retired CMS materialization source must be absent")
+        for needle, label in [
+            ('root.join(format!("astro-private-{dispatch}"))', "isolated dispatch work"),
+            ("private_dir(work)?", "private work directory creation"),
+            (".mode(0o700)", "private staging permissions"),
+            (".create_new(true)", "no overwrite of private files"),
+            ('output_path: work.join("output")', "private output root"),
+            ('SELECT pipeline.read_astro_snapshot_v1($1,$2,$3,$4)', "exact database snapshot"),
+            ("request.matches(&snapshot, tenant)", "scope and revision binding"),
+            ('.env("ALEGRIA_ASTRO_OUTPUT", &paths.output_path)', "builder output confinement"),
+            ("verify_private_candidate(work, tenant, candidate)?", "exact candidate verification"),
+        ]:
+            failures += require(astro_builder, needle, label)
+        for needle in ["build_static_site_incremental(", "static_site_builder_adapter::build_static_site("]:
+            failures += forbid(astro_builder, needle, "legacy renderer fallback")
 
         for needle, label in [
             ("fn safe_markdown_destination(", "Markdown URL allowlist"),

@@ -1,13 +1,3 @@
-pub async fn persist_finalize_publish_output(
-    pool: &PgPool,
-    input: &FinalizePublishInputPayload,
-    planned: &FinalizePublishOutputPayload,
-) -> Result<FinalizePublishOutputPayload, DomainError> {
-    persist_finalize_publish_output_with_delivery(
-        pool, input, planned, &CloudflareStaticDelivery,
-    ).await
-}
-
 pub async fn persist_finalize_publish_output_with_delivery(
     pool: &PgPool,
     input: &FinalizePublishInputPayload,
