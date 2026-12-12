@@ -1127,13 +1127,35 @@ where
          WHERE admission_key=$1 AND origin=$2",
     ).bind(&admission.admission_key).bind(origin)
         .fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if reconcile_only && reserved.is_none() {
+        return Err(F::DeliveryUnavailable.into());
+    }
     match std::fs::symlink_metadata(&journal_path) {
         Ok(_) => {
             let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
             if reserved.as_ref().map(|key| format!("publishing-{key}")).as_deref()
                 != Some(journal.artifact_key.as_str())
             {
-                return Err(F::StaleRelease.into());
+                if reserved.is_some() {
+                    return Err(F::StaleRelease.into());
+                }
+                // A new admission may encounter the previous committed
+                // release's journal after cleanup was interrupted. Reuse
+                // startup reconciliation under this same output lock.
+                // Acquire site before origin, as the reservation SQL does.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('publishing-site|'||$1,0))")
+                    .bind(context).execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+                let cleared = reconcile_native_publication_journal_in_tx(
+                    &mut tx, &public_path, &journal_path, &journal,
+                    Some((destination, root)), delivery,
+                ).await.map_err(|error| {
+                    tracing::warn!(reason = %error, site_key = %scope.site_key,
+                        "previous Astro publication journal could not be reconciled");
+                    F::StaleRelease
+                })?;
+                if !cleared {
+                    return Err(F::StaleRelease.into());
+                }
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1154,9 +1176,6 @@ where
     // Readback of a durable attempt must not depend on upload tooling or
     // create an output directory. The journal and SQL admission still fence
     // the exact effect; an absent journal never permits a second upload.
-    if reconcile_only && reserved.is_none() {
-        return Err(F::DeliveryUnavailable.into());
-    }
     let files = match reserved.as_deref() {
         Some(key) => {
             // Recover only the already staged, SQL-admitted immutable
@@ -2564,8 +2583,8 @@ async fn reconcile_native_publication_journal_in_tx(
         {
             return Err(validation_failure("Astro recovery site identity differs"));
         }
-        let row: Option<(Json<Vec<PublicFileObservationV1>>,bool)> = sqlx::query_as(
-            "SELECT a.expected_observations,f.delivery_key IS NOT NULL
+        let row: Option<(Json<Vec<PublicFileObservationV1>>,bool,Option<String>)> = sqlx::query_as(
+            "SELECT a.expected_observations,f.delivery_key IS NOT NULL,d.previous_delivery_key
              FROM pipeline.publishing_delivery_attempts_v1 d
              JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
              LEFT JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
@@ -2576,9 +2595,15 @@ async fn reconcile_native_publication_journal_in_tx(
                    WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))",
         ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash).bind(&destination.scope.tenant_id)
             .fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
-        let Some((Json(expected),finalized)) = row else {
+        let Some((Json(expected),finalized,previous_key)) = row else {
             return Err(validation_failure("Astro recovery reservation differs"));
         };
+        let previous = previous_key.as_deref()
+            .map(|key| native_release_key(key).map(|name| root.join(name)))
+            .transpose().map_err(|error| validation_failure(error.to_string()))?;
+        if journal.previous != previous {
+            return Err(validation_failure("Astro recovery predecessor differs"));
+        }
         if !finalized {
             tracing::warn!(delivery_key = key, "Astro publication awaits independent finalization");
             return Ok(false);
