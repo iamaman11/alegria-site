@@ -139,14 +139,59 @@ def manifest_documents(manifest: dict) -> dict[str, tuple[int, str]]:
     return result
 
 
+def manifest_route_effects(manifest: dict) -> list[dict]:
+    """Check the exact native route inventory without synthesizing rules."""
+    effects = manifest.get("route_effects", [])
+    if not isinstance(effects, list) or len(effects) > 1024:
+        raise ValueError("invalid native route effects inventory")
+    if not effects:
+        return effects
+    if not re.fullmatch(r"[a-f0-9]{64}", str(manifest.get("snapshot_hash", ""))):
+        raise ValueError("route effects require an exact Astro snapshot")
+    live = {route.casefold() for _, route in public_document_paths(manifest)}
+    live.update("/" + name.casefold() for name in manifest_assets(manifest))
+    pages = {route for name, route in public_document_paths(manifest) if name.endswith(".html")}
+    seen: set[str] = set()
+
+    def canonical(path: object) -> str:
+        if (
+            not isinstance(path, str) or not path.startswith("/")
+            or len(path.encode("utf-8")) > 512 or "//" in path
+            or any(c in path for c in ("?", "#", "%", "\\"))
+            or any(c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
+            or (path != "/" and path.endswith("/"))
+            or any(part in {".", ".."} for part in path.split("/"))
+        ):
+            raise ValueError("invalid canonical route effect path")
+        first = path.lstrip("/").split("/", 1)[0].casefold()
+        if first.startswith(("_", ".")) or first in {
+            "robots.txt", "sitemap.xml", "index.html", "alegria-static-manifest.json"
+        }:
+            raise ValueError("reserved route effect path")
+        return path
+
+    for effect in effects:
+        if not isinstance(effect, dict):
+            raise ValueError("invalid route effect")
+        if effect.get("kind") == "permanent_redirect" and set(effect) == {"kind", "from_path", "to_path"}:
+            source = canonical(effect["from_path"])
+            if canonical(effect["to_path"]) not in pages:
+                raise ValueError("route effect destination must be a live document")
+        elif effect.get("kind") == "gone" and set(effect) == {"kind", "path"}:
+            source = canonical(effect["path"])
+        else:
+            raise ValueError("invalid route effect shape")
+        key = source.casefold()
+        if key in live or key in seen:
+            raise ValueError("route effect source collides with live or retired path")
+        seen.add(key)
+    return effects
+
+
 def verify_manifest_assets(output_dir: Path, manifest: dict) -> set[Path]:
     """Independently verify the exact bytes before staging or HTTPS readback."""
     paths: set[Path] = set()
-    # The Rust manifest binds the expected route effects. Until the native
-    # Worker and exact HTTP status proof are connected, do not allow even
-    # a directly invoked transport to publish such a candidate.
-    if "route_effects" in manifest and manifest["route_effects"] != []:
-        raise ValueError("route effects require native publication and HTTP proof")
+    manifest_route_effects(manifest)
     inventory = manifest_assets(manifest)
     documents = manifest_documents(manifest)
     if inventory.keys() & documents.keys():

@@ -169,8 +169,8 @@ def run_cf_deploy(
         env["ALEGRIA_CF_PUBLIC_DIR"] = str(public)
         env["ALEGRIA_CF_WORKER_NAME"] = name
         # Derive only from the same immutable manifest, never ambient env.
-        # Nonempty route effects remain refused by the publication preflight
-        # until exact status readback and CMS finalization are connected.
+        # The native Rust publication owner independently verifies the
+        # resulting HTTP statuses before any CMS state is changed.
         env["ALEGRIA_CF_ROUTE_EFFECTS_JSON"] = json.dumps(manifest.get("route_effects", []))
         print("SEO_CLOUDFLARE_STAGE=build", flush=True)
         built = subprocess.run(
@@ -260,6 +260,9 @@ def main(argv: list[str] | None = None) -> int:
         static_worker_name(origin)
         release = validate_release(args.release, root=args.release_root, expected_origin=origin)
         preflight(release)
+        manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("route_effects") and args.deploy and not args.upload_only:
+            raise ValueError("native route effects require --upload-only and independent Rust verification")
         previous = None
         if args.previous_release is not None:
             previous = validate_release(

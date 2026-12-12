@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from check_public_static_output import (
-    manifest_assets, public_document_paths, validate_origin, verify_manifest_assets,
+    manifest_assets, manifest_route_effects, public_document_paths, validate_origin, verify_manifest_assets,
 )
 
 
@@ -45,6 +45,8 @@ def verify(output_dir: Path, *, timeout: float) -> dict:
     if (output_dir / "_alegria-private-preview").exists():
         raise ValueError("private Astro preview is not a public release")
     verify_manifest_assets(output_dir, manifest)
+    if manifest_route_effects(manifest):
+        raise ValueError("native route effects require the independent Rust publication verifier")
     opener = urllib.request.build_opener(NoRedirect())
     results = []
     for relative_file, route in public_paths(manifest):
