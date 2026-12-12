@@ -5543,7 +5543,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(observation.http_status,200);
                         observed_files.push((observation.relative_path.as_str(),bytes));
                     }
-                    let manifest=fs::read(output.join("alegria-static-manifest.json")).unwrap();
+                    let manifest=fs::read(work.join("alegria-static-manifest.json")).unwrap();
                     assert_eq!(owner_content_hash(&manifest),prepared.delivery_manifest_hash);
                     let pages=astro_manifest_pages(&manifest,origin).unwrap();
                     let links=extract_verified_release_links(
@@ -5554,7 +5554,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(links.pages.iter().all(|page| snapshot.pages.iter().any(|source|
                         source.revision.page.page_key==page.page_node_key && source.revision.revision_id==page.revision_id)));
                     assert_eq!(links.pages.iter().any(|page|page.page_node_key=="ci-travel-paris"),!retire);
-                    eprintln!("CI_NATIVE_ASTRO_GRAPH_EXTRACTOR=PASS retire={retire} actual_manifest actual_html actual_media shared_extractor");
+                    eprintln!("CI_NATIVE_ASTRO_GRAPH_EXTRACTOR=PASS retire={retire} persisted_transport_manifest actual_html actual_media shared_extractor");
                     let run_id=run.to_string();
                     let uri=format!("/fixture/{}",typed.release.release_key);
                     let delivery_typed:editorial_core::astro_snapshot::AstroDeliveryReceiptV1=

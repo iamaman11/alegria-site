@@ -595,7 +595,15 @@ mod execution {
             builder_source_sha: rendered.builder_source_sha,
             files: rendered.files,
         };
-        let (_, manifest_hash) = project_delivery_files(&work, tenant, &prepared)?;
+        let (files, manifest_hash) = project_delivery_files(&work, tenant, &prepared)?;
+        let manifest = files
+            .iter()
+            .find(|file| file.relative_path == "alegria-static-manifest.json")
+            .ok_or(F::ContentMismatch)?;
+        // Persist the exact transport manifest beside the private output,
+        // not inside it. The renderer inventory stays unchanged and the
+        // existing dispatch still owns the artifact.
+        write_new(&work.join("alegria-static-manifest.json"), &manifest.bytes)?;
         prepared.delivery_manifest_hash = manifest_hash;
         Ok(prepared)
     }
@@ -698,6 +706,17 @@ mod execution {
         let (files, hash) = project_delivery_files(work, tenant, receipt)?;
         if hash != receipt.delivery_manifest_hash {
             return Err(F::ContentMismatch);
+        }
+        let manifest = files
+            .iter()
+            .find(|file| file.relative_path == "alegria-static-manifest.json")
+            .ok_or(F::ContentMismatch)?;
+        if regular_bytes(
+            &work.join("alegria-static-manifest.json"),
+            MAX_ASSET_BYTES as u64,
+        )? != manifest.bytes
+        {
+            return Err(F::ReadbackMismatch);
         }
         Ok(files)
     }
