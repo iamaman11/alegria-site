@@ -15,21 +15,7 @@ pub fn astro_manifest_pages(
     bytes: &[u8],
     origin: &str,
 ) -> Result<Vec<ReleasePreviewPageV1>, String> {
-    #[derive(serde::Deserialize)]
-    struct Page {
-        page_node_key: String,
-        revision_id: String,
-        canonical_url_path: String,
-        status: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct Manifest {
-        base_url: String,
-        page_count: usize,
-        pages: Vec<Page>,
-    }
-    let manifest: Manifest =
-        serde_json::from_slice(bytes).map_err(|err| format!("Astro manifest decode: {err}"))?;
+    let manifest = crate::operation_owner_schema_json::decode_astro_publication_manifest(bytes)?;
     if manifest.base_url != origin
         || manifest.page_count != manifest.pages.len()
         || manifest.pages.is_empty()

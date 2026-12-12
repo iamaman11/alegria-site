@@ -17,6 +17,31 @@ use crate::editorial_effect_contracts::{
 };
 use crate::owner_pure_operations::EditorialDraftInputV1;
 
+/// Typed projection of the existing transport manifest. Other manifest
+/// fields belong to the immutable provider artifact, not link extraction.
+#[derive(serde::Deserialize)]
+pub(crate) struct AstroPublicationManifestPage {
+    pub(crate) page_node_key: String,
+    pub(crate) revision_id: String,
+    pub(crate) canonical_url_path: String,
+    pub(crate) status: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct AstroPublicationManifest {
+    pub(crate) base_url: String,
+    pub(crate) page_count: usize,
+    pub(crate) pages: Vec<AstroPublicationManifestPage>,
+}
+
+/// Decode only the concrete publication manifest projection at the
+/// existing editorial wire boundary. Identity validation remains pure.
+pub(crate) fn decode_astro_publication_manifest(
+    bytes: &[u8],
+) -> Result<AstroPublicationManifest, String> {
+    serde_json::from_slice(bytes).map_err(|err| format!("Astro manifest decode: {err}"))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum WireRole {
     DeserializeInput,
