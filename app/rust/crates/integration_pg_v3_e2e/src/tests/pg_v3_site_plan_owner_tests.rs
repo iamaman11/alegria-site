@@ -5667,6 +5667,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(postgres_store::cms_evidence::read_committed_astro_verification(
                             &mut committed,tenant,context,origin,prior_run,prior,
                         ).await.unwrap().as_ref(),Some(prior_proof));
+                        // The unchanged city revision belongs to both
+                        // immutable releases, with separate physical identity.
+                        let artifacts:Vec<(String,String)>=sqlx::query_as(
+                            "SELECT manifest_json->>'native_delivery_key',artifact_uri
+                             FROM site.publish_artifacts WHERE page_node_key='ci-travel-cities'
+                               AND revision_id=$1 AND artifact_type='static_manifest'
+                             ORDER BY created_at,artifact_key")
+                            .bind(&city_revision).fetch_all(&mut *committed).await.unwrap();
+                        assert_eq!(artifacts.len(),2);
+                        assert!(artifacts.contains(&(prior.delivery_key.clone(),format!("/fixture/{}",prior.release_key))));
+                        assert!(artifacts.contains(&(delivery_key.clone(),uri.clone())));
+                        eprintln!("CI_NATIVE_ASTRO_REUSED_REVISION=PASS two_immutable_release_artifacts");
                         eprintln!("CI_NATIVE_ASTRO_JOURNAL_SUCCESSOR=PASS retire={retire} exact_predecessor old_journal_denied historical_receipt_retained committed_sequential_releases");
                     }
                     drop(committed);
