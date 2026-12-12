@@ -1076,6 +1076,7 @@ pub(crate) async fn deliver_admitted_astro_release(
     admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
     files: &[PublicReleaseFile],
     delivery: &dyn PublicReleaseDelivery,
+    reconcile_only: bool,
 ) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
              seo_steps::publishing_operations::PublishingFailureV1> {
     use seo_steps::publishing_operations::{
@@ -1150,12 +1151,29 @@ pub(crate) async fn deliver_admitted_astro_release(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(F::StorageUnavailable),
     }
-    delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
-    destination.validate_public_parent(root, true).map_err(|_| F::StorageUnavailable)?;
+    if reconcile_only {
+        // A replay of the exact owner attempt can only inspect a durable
+        // reservation. Do not call reserve for an absent delivery or create
+        // an output directory. The existing journal remains the effect fence.
+        let reserved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1
+             WHERE admission_key=$1 AND origin=$2)",
+        ).bind(&admission.admission_key).bind(origin)
+            .fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+        if !reserved {
+            return Err(F::DeliveryUnavailable);
+        }
+    } else {
+        delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+    }
+    destination.validate_public_parent(root, !reconcile_only).map_err(|_| F::StorageUnavailable)?;
     let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
     let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
         .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
         .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if reconcile_only && newly_reserved {
+        return Err(F::IdentityMismatch);
+    }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
 
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
@@ -1199,7 +1217,7 @@ pub(crate) async fn deliver_admitted_astro_release(
         ).bind(&scope.site_key).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?
     } else { false };
     activate_reserved_native_release(
-        ReleasePath::new(&public), &journal_path, &expected, newly_reserved,
+        ReleasePath::new(&public), &journal_path, &expected, newly_reserved && !reconcile_only,
         allow_first, origin, files, delivery,
     ).await?;
     let Json(receipt): Json<AstroDeliveryReceiptV1> = sqlx::query_scalar(

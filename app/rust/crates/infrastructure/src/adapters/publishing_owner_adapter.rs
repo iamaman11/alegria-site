@@ -45,6 +45,7 @@ fn sql_error(error: sqlx::Error) -> PublishingOwnerError {
 
 pub enum PublishingOwnerDecision {
     First(PublishingStartAuthorityV1, Uuid),
+    Reconcile(PublishingStartAuthorityV1, Uuid),
     Confirmed(Box<OwnerResultV1>),
     Uncertain,
 }
@@ -187,11 +188,12 @@ impl PublishingOwnerAdapter {
             serde_json::to_value(&sources).map_err(|_| F::ContentMismatch)?
         };
         let mut tx = self.authority_pool.begin().await.map_err(sql_error)?;
-        let (Json(authority), permit, stored, digest): (
+        let (Json(authority), permit, stored, digest, reconcile_only): (
             Json<PublishingStartAuthorityV1>,
             Option<Uuid>,
             Option<Vec<u8>>,
             Option<String>,
+            bool,
         ) = sqlx::query_as(
             "SELECT * FROM pipeline.begin_publishing_owner_v1($1,$2,$3,$4,$5,$6,$7)",
         )
@@ -210,11 +212,20 @@ impl PublishingOwnerAdapter {
             failure
         })?;
         let readback_context = authority.context_key.clone();
-        let decision = match (permit, stored, digest) {
-            (Some(permit), None, None) if !permit.is_nil() => {
+        let decision = match (permit, stored, digest, reconcile_only) {
+            (Some(permit), None, None, false) if !permit.is_nil() => {
                 PublishingOwnerDecision::First(authority, permit)
             }
-            (None, Some(bytes), Some(expected)) => {
+            (Some(permit), None, None, true)
+                if !permit.is_nil()
+                    && matches!(
+                        checked.operation.id.as_str(),
+                        "publishing.release.deliver_astro" | "publishing.release.verify_astro"
+                    ) =>
+            {
+                PublishingOwnerDecision::Reconcile(authority, permit)
+            }
+            (None, Some(bytes), Some(expected), false) => {
                 let actual: String =
                     sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
                         .bind(&bytes)
@@ -228,7 +239,7 @@ impl PublishingOwnerAdapter {
                     .map_err(|_| F::ContentMismatch)?;
                 PublishingOwnerDecision::Confirmed(Box::new(result))
             }
-            (None, None, None) => PublishingOwnerDecision::Uncertain,
+            (None, None, None, false) => PublishingOwnerDecision::Uncertain,
             _ => return Err(F::IdentityMismatch.into()),
         };
         tx.commit().await.map_err(sql_error)?;
@@ -624,6 +635,7 @@ impl PublishingOwnerAdapter {
         context: &str,
         run: Uuid,
         admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
+        reconcile_only: bool,
     ) -> Result<
         seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
         PublishingOwnerError,
@@ -644,6 +656,7 @@ impl PublishingOwnerAdapter {
             admission,
             &files,
             &delivery,
+            reconcile_only,
         )
         .await?)
     }
@@ -687,8 +700,18 @@ impl PublishingOwnerAdapter {
         operation: &OperationRef,
         dispatch: &str,
         prepared: PreparedPublishingEffectV1,
+        reconcile_only: bool,
     ) -> Result<PublishingEffectOutputV1, PublishingOwnerError> {
         if authority.run_id != run.to_string() || authority.operation_id != operation.id.as_str() {
+            return Err(F::AuthorityMissing.into());
+        }
+        if reconcile_only
+            && !matches!(
+                &prepared,
+                PreparedPublishingEffectV1::AstroReleaseDeliver(_)
+                    | PreparedPublishingEffectV1::AstroReleaseVerify(_)
+            )
+        {
             return Err(F::AuthorityMissing.into());
         }
         #[cfg(target_os = "linux")]
@@ -798,7 +821,13 @@ impl PublishingOwnerAdapter {
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroReleaseDeliver(admission) = &prepared {
             let receipt = self
-                .deliver_astro_release(&authority.tenant_id, &authority.context_key, run, admission)
+                .deliver_astro_release(
+                    &authority.tenant_id,
+                    &authority.context_key,
+                    run,
+                    admission,
+                    reconcile_only,
+                )
                 .await?;
             return Ok(PublishingEffectOutputV1::AstroDelivery(Box::new(receipt)));
         }

@@ -99,9 +99,12 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.require_site_media_start_v2(uuid,text,bytea,text,jsonb) FROM PUBLIC;
 
-CREATE OR REPLACE FUNCTION pipeline.begin_publishing_owner_v1(
+-- The installed stage-8 owner distinguishes initial execution from
+-- reconciliation without returning a second send authorization.
+DROP FUNCTION pipeline.begin_publishing_owner_v1(UUID,TEXT,TEXT,TEXT,BYTEA,TEXT,JSONB);
+CREATE FUNCTION pipeline.begin_publishing_owner_v1(
     p_run UUID,p_parent_run TEXT,p_child_run TEXT,p_dispatch TEXT,p_parent BYTEA,p_operation TEXT,p_sources JSONB)
-RETURNS TABLE(authority JSONB,send_permit UUID,result_bytes BYTEA,result_sha256 TEXT)
+RETURNS TABLE(authority JSONB,send_permit UUID,result_bytes BYTEA,result_sha256 TEXT,reconcile_only BOOLEAN)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_authority JSONB;v_attempt pipeline.publishing_owner_attempts_v1%ROWTYPE;
     v_policy pipeline.web_owner_policies_v1%ROWTYPE;v_seconds INTEGER;v_instance TEXT;
@@ -129,7 +132,16 @@ BEGIN
            OR (v_attempt.authority - 'browser_egress') IS DISTINCT FROM v_authority
            OR v_attempt.started_by<>session_user
         THEN RAISE EXCEPTION 'Publishing attempt identity differs' USING ERRCODE='AV001'; END IF;
-        RETURN QUERY SELECT v_attempt.authority,NULL::uuid,r.result_bytes,r.result_sha256
+        -- Only these operations have a durable reservation/readback core.
+        -- The original nonce can confirm the result, but reconcile_only
+        -- explicitly prohibits a new reservation or a provider upload.
+        RETURN QUERY SELECT v_attempt.authority,
+            CASE WHEN r.result_bytes IS NULL AND p_operation IN
+                ('publishing.release.deliver_astro','publishing.release.verify_astro')
+                THEN v_attempt.send_nonce ELSE NULL::uuid END,
+            r.result_bytes,r.result_sha256,
+            (r.result_bytes IS NULL AND p_operation IN
+                ('publishing.release.deliver_astro','publishing.release.verify_astro'))
             FROM pipeline.publishing_owner_attempts_v1 a
             LEFT JOIN pipeline.publishing_owner_results_v1 r
                 ON r.run_id=a.run_id AND r.dispatch_key=a.dispatch_key
@@ -157,7 +169,7 @@ BEGIN
     END IF;
     INSERT INTO pipeline.publishing_owner_attempts_v1(run_id,instance,parent_run,child_run,dispatch_key,authority)
         VALUES(p_run,v_instance,p_parent_run,p_child_run,p_dispatch,v_authority) RETURNING * INTO v_attempt;
-    RETURN QUERY SELECT v_authority,v_attempt.send_nonce,NULL::bytea,NULL::text;
+    RETURN QUERY SELECT v_authority,v_attempt.send_nonce,NULL::bytea,NULL::text,FALSE;
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.begin_publishing_owner_v1(UUID,TEXT,TEXT,TEXT,BYTEA,TEXT,JSONB) FROM PUBLIC;

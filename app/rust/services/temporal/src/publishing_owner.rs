@@ -241,8 +241,9 @@ impl PublishingActivities {
             .begin(run, invocation, &execution, observed.parent_start_bytes())
             .await
             .map_err(adapter_error)?;
-        let (authority, permit) = match decision {
-            PublishingOwnerDecision::First(authority, permit) => (authority, permit),
+        let (authority, permit, reconcile_only) = match decision {
+            PublishingOwnerDecision::First(authority, permit) => (authority, permit, false),
+            PublishingOwnerDecision::Reconcile(authority, permit) => (authority, permit, true),
             PublishingOwnerDecision::Confirmed(result) => {
                 result
                     .verify_integrity(checked, &self.routes)
@@ -259,6 +260,7 @@ impl PublishingActivities {
                 &checked.operation,
                 &checked.execution_key,
                 prepared,
+                reconcile_only,
             )
             .await
             .map_err(adapter_error)?;
