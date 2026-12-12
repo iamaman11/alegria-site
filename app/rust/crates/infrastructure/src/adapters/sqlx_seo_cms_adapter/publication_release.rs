@@ -2993,7 +2993,7 @@ async fn observe_live_release(
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .send().await.map_err(|err| format!("HTTPS readback request: {err}"))?;
         if response.status() != reqwest::StatusCode::OK {
-            return Err(format!("HTTPS readback failed: status {}", response.status()));
+            return Err(format!("HTTPS readback failed: {} status {}", file.public_route, response.status()));
         }
         if response.url() != &url {
             return Err("public HTTPS response URL differs from canonical route".into());
@@ -3546,6 +3546,42 @@ mod publication_release_tests {
     async fn astro_public_readback_requires_complete_files_and_route_aliases() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Test-only provider boundary: persist a copy of the actual activated
+        // bytes, separate from the local immutable tree. Verification uses
+        // the production HTTP implementation rather than a successful stub.
+        struct LoopbackDelivery {
+            provider: ReleasePathBuf,
+            uploads: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for LoopbackDelivery {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                Ok(())
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                self.uploads.fetch_add(1, Ordering::SeqCst);
+                for name in ["guide/index.html", "media/photo.png", "robots.txt", "sitemap.xml"] {
+                    let target = self.provider.join(name);
+                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    std::fs::copy(release.join(name), target).unwrap();
+                }
+                Ok(())
+            }
+
+            async fn verify(&self, origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                let origin = reqwest::Url::parse(origin).unwrap();
+                verify_live_release(&origin, files).await.map_err(|detail| ReleaseDeliveryError {
+                    stage: ReleaseDeliveryStage::Readback,
+                    detail,
+                })
+            }
+        }
 
         // Each attempt is an independent physical HTTP observation of one
         // immutable site release. Never infer completeness from upload ACK,
@@ -3553,119 +3589,160 @@ mod publication_release_tests {
         for fault in ["missing_asset", "short_asset", "stale_asset", "wrong_alias", "none"] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-            let manifest = json!({
-                "base_url": origin.as_str().trim_end_matches('/'),
-                "page_count": 1,
-                "pages": [
-                    {"page_node_key":"guide","revision_id":"r1","canonical_url_path":"/guide","status":"published"}
-                ],
-                "route_effects": [
-                    {"kind":"permanent_redirect","from_path":"/old","to_path":"/guide"},
-                    {"kind":"gone","path":"/retired"}
-                ]
-            });
-            let files = vec![
-                ReleaseArtifact {
-                    relative_path: "guide/index.html".into(),
-                    public_route: "/guide".into(),
-                    bytes: b"<h1>Guide</h1>".to_vec(),
-                },
-                ReleaseArtifact {
-                    relative_path: "media/photo.png".into(),
-                    public_route: "/media/photo.png".into(),
-                    bytes: vec![0x89, 0x50, 0x4e, 0x47, 0xff],
-                },
-                ReleaseArtifact {
-                    relative_path: "robots.txt".into(),
-                    public_route: "/robots.txt".into(),
-                    bytes: b"User-agent: *".to_vec(),
-                },
-                ReleaseArtifact {
-                    relative_path: "sitemap.xml".into(),
-                    public_route: "/sitemap.xml".into(),
-                    bytes: b"<urlset/>".to_vec(),
-                },
-                ReleaseArtifact {
-                    relative_path: "alegria-static-manifest.json".into(),
-                    public_route: String::new(),
-                    bytes: serde_json::to_vec(&manifest).unwrap(),
-                },
-            ];
-            let expected = expected_public_file_observations(&files);
             let root = std::env::temp_dir().join(format!("alegria-astro-observe-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&root).unwrap();
-            let release = root.join(native_release_key(&"a".repeat(64)).unwrap());
-            let manifest_hash = seo_steps::publishing_operations::publishing_content_hash(
-                &files.last().unwrap().bytes,
-            );
-            write_immutable_release(&release, &files).unwrap();
-            let deployed = read_admitted_astro_deployment(
-                &release, origin.as_str().trim_end_matches('/'), &manifest_hash, &expected,
-            ).unwrap();
-            let location = format!("Location: {}\r\n", origin.join("guide").unwrap());
-            let mut responses = vec![
-                ("/guide", "200 OK", String::new(), files[0].bytes.clone()),
-                ("/media/photo.png", "200 OK", String::new(), files[1].bytes.clone()),
-            ];
-            match fault {
-                "missing_asset" => responses[1].1 = "404 Not Found",
-                "short_asset" => { responses[1].3.pop(); }
-                "stale_asset" => responses[1].3[4] = 0,
-                _ => {
-                    responses.push(("/robots.txt", "200 OK", String::new(), files[2].bytes.clone()));
-                    responses.push(("/sitemap.xml", "200 OK", String::new(), files[3].bytes.clone()));
-                    responses.push(("/old", "301 Moved Permanently", location.clone(), Vec::new()));
-                    if fault == "wrong_alias" {
-                        responses.push(("/old/", "404 Not Found", String::new(), Vec::new()));
-                    } else {
-                        responses.push(("/old/", "301 Moved Permanently", location, Vec::new()));
-                        responses.push(("/retired", "410 Gone", String::new(), Vec::new()));
-                        responses.push(("/retired/", "410 Gone", String::new(), Vec::new()));
+            let public = root.join("public");
+            let journal_path = pending_publication_path(&public).unwrap();
+            let delivery = LoopbackDelivery {
+                provider: root.join("fixture-provider"),
+                uploads: AtomicUsize::new(0),
+            };
+            let mut predecessor = None;
+            let versions = if fault == "none" { 2 } else { 1 };
+            for version in 1..=versions {
+                let manifest = json!({
+                    "base_url": origin.as_str().trim_end_matches('/'),
+                    "page_count": 1,
+                    "pages": [
+                        {"page_node_key":"guide","revision_id":format!("r{version}"),"canonical_url_path":"/guide","status":"published"}
+                    ],
+                    "route_effects": [
+                        {"kind":"permanent_redirect","from_path":"/old","to_path":"/guide"},
+                        {"kind":"gone","path":"/retired"}
+                    ]
+                });
+                let files = vec![
+                    ReleaseArtifact {
+                        relative_path: "guide/index.html".into(),
+                        public_route: "/guide".into(),
+                        bytes: format!("<h1>Guide revision {version}</h1>").into_bytes(),
+                    },
+                    ReleaseArtifact {
+                        relative_path: "media/photo.png".into(),
+                        public_route: "/media/photo.png".into(),
+                        bytes: vec![0x89, 0x50, 0x4e, 0x47, version as u8],
+                    },
+                    ReleaseArtifact {
+                        relative_path: "robots.txt".into(),
+                        public_route: "/robots.txt".into(),
+                        bytes: b"User-agent: *".to_vec(),
+                    },
+                    ReleaseArtifact {
+                        relative_path: "sitemap.xml".into(),
+                        public_route: "/sitemap.xml".into(),
+                        bytes: b"<urlset/>".to_vec(),
+                    },
+                    ReleaseArtifact {
+                        relative_path: "alegria-static-manifest.json".into(),
+                        public_route: String::new(),
+                        bytes: serde_json::to_vec(&manifest).unwrap(),
+                    },
+                ];
+                let expected = expected_public_file_observations(&files);
+                let key = if version == 1 { "a" } else { "b" }.repeat(64);
+                let release = root.join(native_release_key(&key).unwrap());
+                let manifest_hash = seo_steps::publishing_operations::publishing_content_hash(
+                    &files.last().unwrap().bytes,
+                );
+                let pending = PendingPublication {
+                    new_release: release.clone(),
+                    previous: predecessor.clone(),
+                    subject: PendingPublicationSubject::Site {
+                        site_context: "site|test".into(),
+                        manifest_hash: manifest_hash.clone(),
+                    },
+                    artifact_key: format!("publishing-{key}"),
+                };
+                activate_reserved_native_release(
+                    &public, &journal_path, &pending, true, version == 1,
+                    origin.as_str(), &files, &delivery,
+                ).await.unwrap();
+                assert_eq!(delivery.uploads.load(Ordering::SeqCst), version);
+                assert_eq!(std::fs::read_link(&public).unwrap(), release);
+                assert_eq!(read_pending_publication(&journal_path).unwrap().previous, predecessor);
+                let deployed = read_admitted_astro_deployment(
+                    &release, origin.as_str().trim_end_matches('/'), &manifest_hash, &expected,
+                ).unwrap();
+                let location = format!("Location: {}\r\n", origin.join("guide").unwrap());
+                let provider_bytes = |index: usize| std::fs::read(
+                    delivery.provider.join(&files[index].relative_path)
+                ).unwrap();
+                let mut responses = vec![
+                    ("/guide", "200 OK", String::new(), provider_bytes(0)),
+                    ("/media/photo.png", "200 OK", String::new(), provider_bytes(1)),
+                ];
+                match fault {
+                    "missing_asset" => responses[1].1 = "404 Not Found",
+                    "short_asset" => { responses[1].3.pop(); }
+                    "stale_asset" => responses[1].3[4] = 0,
+                    _ => {
+                        responses.push(("/robots.txt", "200 OK", String::new(), provider_bytes(2)));
+                        responses.push(("/sitemap.xml", "200 OK", String::new(), provider_bytes(3)));
+                        responses.push(("/old", "301 Moved Permanently", location.clone(), Vec::new()));
+                        if fault == "wrong_alias" {
+                            responses.push(("/old/", "404 Not Found", String::new(), Vec::new()));
+                        } else {
+                            responses.push(("/old/", "301 Moved Permanently", location, Vec::new()));
+                            responses.push(("/retired", "410 Gone", String::new(), Vec::new()));
+                            responses.push(("/retired/", "410 Gone", String::new(), Vec::new()));
+                        }
                     }
                 }
-            }
 
-            // Use the existing readback implementation against real loopback
-            // HTTP, not a delivery mock returning success. Shutdown is tied
-            // to the expected requests, with a bounded join on failure.
-            let listener = tokio::net::TcpListener::from_std({
-                listener.set_nonblocking(true).unwrap();
-                listener
-            }).unwrap();
-            let server = tokio::spawn(async move {
-                for (path, status, headers, body) in responses {
-                    let (stream, _) = tokio::time::timeout(
-                        std::time::Duration::from_secs(5), listener.accept(),
-                    ).await.expect("expected readback request").unwrap();
-                    tokio::task::spawn_blocking(move || {
-                        let mut stream = stream.into_std().unwrap();
-                        stream.set_nonblocking(false).unwrap();
-                        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-                        let mut reader = BufReader::new(&stream);
-                        let mut line = String::new();
-                        reader.read_line(&mut line).unwrap();
-                        assert!(line.starts_with(&format!("GET {path} ")), "{line}");
-                        loop {
-                            line.clear();
-                            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                            if line == "\r\n" { break; }
-                        }
-                        drop(reader);
-                        write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-                        stream.write_all(&body).unwrap();
-                    }).await.unwrap();
+                // Use the existing readback implementation against real loopback
+                // HTTP, not a delivery mock returning success. Shutdown is tied
+                // to the expected requests, with a bounded join on failure.
+                let listener = tokio::net::TcpListener::from_std({
+                    let socket = listener.try_clone().unwrap();
+                    socket.set_nonblocking(true).unwrap();
+                    socket
+                }).unwrap();
+                let server = tokio::spawn(async move {
+                    for (path, status, headers, body) in responses {
+                        let (stream, _) = tokio::time::timeout(
+                            std::time::Duration::from_secs(5), listener.accept(),
+                        ).await.expect("expected readback request").unwrap();
+                        tokio::task::spawn_blocking(move || {
+                            let mut stream = stream.into_std().unwrap();
+                            stream.set_nonblocking(false).unwrap();
+                            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                            let mut reader = BufReader::new(&stream);
+                            let mut line = String::new();
+                            reader.read_line(&mut line).unwrap();
+                            assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+                            loop {
+                                line.clear();
+                                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                                if line == "\r\n" { break; }
+                            }
+                            drop(reader);
+                            write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                            stream.write_all(&body).unwrap();
+                        }).await.unwrap();
+                    }
+                });
+                // Observe the recovered delivery tree, not the preparation
+                // fixture. Missing/short/stale responses must still fail.
+                let observed = observe_native_verified_bytes(origin.as_str(), &deployed, &delivery).await;
+                server.await.unwrap();
+                assert!(journal_path.is_file());
+                assert_eq!(delivery.uploads.load(Ordering::SeqCst), version);
+                if fault == "none" {
+                    assert_eq!(observed.unwrap(), expected);
+                    if let Some(previous) = &predecessor {
+                        assert_eq!(std::fs::read(previous.join("guide/index.html")).unwrap(),
+                            b"<h1>Guide revision 1</h1>");
+                    }
+                    // Represent a completed SQL finalization for this narrow
+                    // physical boundary test. Actual CMS commit and journal
+                    // cleanup are not certified by deleting this fixture file.
+                    std::fs::remove_file(&journal_path).unwrap();
+                    predecessor = Some(release);
+                } else {
+                    assert!(observed.is_err(), "incomplete site accepted: {fault}");
                 }
-            });
-            // Observe the recovered delivery tree, not the preparation
-            // fixture. Missing/short/stale responses must still fail.
-            let observed = observe_live_release(&origin, &deployed).await;
-            server.await.unwrap();
-            std::fs::remove_dir_all(&root).unwrap();
-            if fault == "none" {
-                assert_eq!(observed.unwrap(), expected);
-            } else {
-                assert!(observed.is_err(), "incomplete site accepted: {fault}");
             }
+            std::fs::remove_dir_all(&root).unwrap();
         }
     }
 
