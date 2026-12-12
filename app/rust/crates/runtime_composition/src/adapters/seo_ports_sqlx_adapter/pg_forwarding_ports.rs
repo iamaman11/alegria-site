@@ -186,32 +186,6 @@ impl CmsReviewDecisionPort for SqlxSeoRuntimeRepository<'_> {
 }
 
 #[async_trait]
-impl PublishArtifactRepository for SqlxSeoRuntimeRepository<'_> {
-    fn resolve_publish_materialize_input(
-        &self,
-        input: &PublishMaterializeInputPayload,
-    ) -> PublishMaterializeInputPayload {
-        self.pg().resolve_publish_materialize_input(input)
-    }
-
-    async fn persist_publish_materialize_output(
-        &self,
-        input: &PublishMaterializeInputPayload,
-        output: &PublishMaterializeOutputPayload,
-    ) -> Result<PublishMaterializeOutputPayload, DomainError> {
-        self.pg().persist_publish_materialize_output(input, output).await
-    }
-
-    async fn persist_finalize_publish_output(
-        &self,
-        input: &FinalizePublishInputPayload,
-        output: &FinalizePublishOutputPayload,
-    ) -> Result<FinalizePublishOutputPayload, DomainError> {
-        self.pg().persist_finalize_publish_output(input, output).await
-    }
-}
-
-#[async_trait]
 impl VerifiedRulesReader for SqlxSeoRuntimeRepository<'_> {
     async fn read_verified_rules(
         &self,

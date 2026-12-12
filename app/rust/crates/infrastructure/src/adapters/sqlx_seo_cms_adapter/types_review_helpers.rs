@@ -4,20 +4,17 @@ use contracts::generated::alegria::sync::v1::SeoCmsEventPayload;
 use contracts::generated::alegria::temporal::v1::{
     CmsPublishInputPayload, CmsPublishOutputPayload,
     FinalizePublishInputPayload, FinalizePublishOutputPayload, PublishArtifact,
-    PublishMaterializeInputPayload, PublishMaterializeOutputPayload, RenderPreviewPageState,
 };
 use primitives::errors::DomainError;
-use prost::Message;
 use seo_ports::{
     CmsReviewDecisionOutcome, CmsReviewDecisionRequest, PublicReleaseDelivery,
     PublicReleaseFile, ReleaseDeliveryError, ReleaseDeliveryStage,
 };
 use serde_json::json;
 use sqlx::{types::Json, PgConnection, PgPool, Row};
-use std::path::Path;
 
 use super::proto_runtime_payload_store::{classify_sqlx, validation_failure};
-use super::sqlx_outbox_adapter::OutboxEnvelope;
+use postgres_store::runtime_outbox_write::cms_event_outbox;
 use super::sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx;
 use super::static_site_builder_adapter;
 
@@ -42,31 +39,6 @@ struct PublishDraftRow {
     traceability_manifest: serde_json::Value,
 }
 
-fn encode_payload<T: Message>(value: &T) -> Vec<u8> {
-    value.encode_to_vec()
-}
-
-fn make_idempotency_key(event_key: &str, event_type: &str) -> String {
-    // Event identity is durable. Hashing protobuf bytes here is unsafe because
-    // map<string,string> metadata has no guaranteed serialization order.
-    primitives::hash::content_hash_v1(&format!("{event_key}|{event_type}"))
-}
-
-fn cms_event_outbox(event: &SeoCmsEventPayload, run_id: &str) -> OutboxEnvelope {
-    let payload_bytes = encode_payload(event);
-    OutboxEnvelope {
-        run_id: run_id.to_string(),
-        aggregate_type: "cms_page".to_string(),
-        aggregate_key: event.page_node_key.clone(),
-        target_system: "cms".to_string(),
-        event_type: event.event_type.clone(),
-        payload_type: "alegria.outbox.seo_cms_event.v1".to_string(),
-        schema_version: 1,
-        idempotency_key: make_idempotency_key(&event.event_key, &event.event_type),
-        payload_bytes,
-    }
-}
-
 fn hitl_task_type(blocker: &str) -> &'static str {
     match blocker {
         "active_cannibalization_conflict" => "cannibalization_conflict",
@@ -76,65 +48,6 @@ fn hitl_task_type(blocker: &str) -> &'static str {
     }
 }
 
-pub fn resolve_publish_materialize_input(
-    input: &PublishMaterializeInputPayload,
-) -> PublishMaterializeInputPayload {
-    resolve_publish_settings(
-        input,
-        std::env::var("SEO_STATIC_OUTPUT_DIR").ok(),
-        std::env::var("SEO_STATIC_BASE_URL").ok(),
-    )
-}
-
-fn resolve_publish_settings(
-    input: &PublishMaterializeInputPayload,
-    configured_output_dir: Option<String>,
-    configured_base_url: Option<String>,
-) -> PublishMaterializeInputPayload {
-    let mut resolved = input.clone();
-    if resolved.output_dir.trim().is_empty() {
-        resolved.output_dir = configured_output_dir.unwrap_or_default();
-    }
-    if resolved.base_url.trim().is_empty() {
-        resolved.base_url = configured_base_url.unwrap_or_default();
-    }
-    resolved
-}
-
-#[cfg(test)]
-mod publish_runtime_config_tests {
-    use super::*;
-
-    #[test]
-    fn omitted_settings_resolve_and_explicit_settings_win() {
-        let input = PublishMaterializeInputPayload {
-            page_node_key: "page".to_string(),
-            ..Default::default()
-        };
-        let resolved = resolve_publish_settings(
-            &input,
-            Some("/configured/site".to_string()),
-            Some("https://configured.example".to_string()),
-        );
-        assert_eq!(resolved.output_dir, "/configured/site");
-        assert_eq!(resolved.base_url, "https://configured.example");
-        assert_eq!(resolved.page_node_key, input.page_node_key);
-        let explicit = resolve_publish_settings(
-            &resolved,
-            Some("/other".to_string()),
-            Some("https://other.example".to_string()),
-        );
-        assert_eq!(explicit, resolved);
-    }
-
-    #[test]
-    fn missing_settings_do_not_fall_back_to_a_placeholder_site() {
-        let resolved =
-            resolve_publish_settings(&PublishMaterializeInputPayload::default(), None, None);
-        assert!(resolved.output_dir.is_empty());
-        assert!(resolved.base_url.is_empty());
-    }
-}
 async fn load_publish_draft(
     conn: &mut PgConnection,
     page_draft_key: &str,

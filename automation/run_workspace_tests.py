@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 
@@ -48,13 +49,28 @@ def test_command(groups: dict[str, list[str]], group: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group", choices=("crates", "services"), required=True)
+    parser.add_argument("--browser-artifact-dir", type=Path,
+                        help="Package the exact infrastructure lib test from this crate run")
     args = parser.parse_args()
+    if args.browser_artifact_dir is not None and args.group != "crates":
+        parser.error("browser test artifact must come from the complete crate test group")
     groups = workspace_test_groups(load_cargo_metadata(), WORKSPACE)
     print("CI_WORKSPACE_TEST_PARTITION "
           + " ".join(f"{key}={','.join(values)}" for key, values in groups.items()), flush=True)
     command = test_command(groups, args.group)
     print("CI_WORKSPACE_TEST_COMMAND=" + " ".join(command), flush=True)
-    subprocess.run(command, cwd=WORKSPACE, check=True)
+    if args.browser_artifact_dir is not None:
+        from cargo_feedback import run_cargo
+        from run_scoped_cargo_feedback import precompiled_verify_executable
+        from rust_ci_artifacts import package
+
+        measurement = run_cargo(command, cwd=WORKSPACE)
+        executable = precompiled_verify_executable(measurement, package="infrastructure")
+        package("browser_adapter_test", os.environ["GITHUB_SHA"],
+                args.browser_artifact_dir, harness=executable)
+        print("CI_BROWSER_TEST_ARTIFACT=PASS reused_workspace_compiler_output", flush=True)
+    else:
+        subprocess.run(command, cwd=WORKSPACE, check=True)
     print(f"CI_WORKSPACE_TEST=PASS group={args.group} packages={len(groups[args.group])}", flush=True)
     return 0
 

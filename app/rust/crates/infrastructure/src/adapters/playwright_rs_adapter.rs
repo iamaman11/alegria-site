@@ -117,11 +117,11 @@ fn resource_mime_matches(resource_type: &str, content_type: &str) -> bool {
     }
 }
 
-// The only production resource source is the independently admitted native
-// HTTPS session. The deterministic captured-response source is compiled into
-// the Rust test executable only, never a deployed adapter or caller option.
+// Production resources are either independently admitted native HTTPS or
+// verified immutable private Astro bytes. Test fixtures remain test-only.
 enum BrowserResources {
     Native(Arc<tokio::sync::Mutex<NativeBrowserResourceSessionV1>>),
+    Private(HashMap<String, (String, Vec<u8>)>),
     #[cfg(test)]
     Captured(Mutex<HashMap<String, NativeBrowserResourceCaptureV1>>),
 }
@@ -137,6 +137,7 @@ impl BrowserResources {
                     .map_err(|_| Failure::BrowserNetworkCaptureFailed)?
                     .map_err(network_failure)
             }
+            Self::Private(_) => Err(Failure::BrowserNetworkNotAdmitted),
             #[cfg(test)]
             Self::Captured(resources) => Ok(resources.lock().expect("fixture lock").remove(url)),
         }
@@ -488,6 +489,33 @@ impl BrowserRequests<'_> {
             return fail_cdp_request(session, id).await;
         }
 
+        if let BrowserResources::Private(files) = resources {
+            let Some((mime, body)) = files.get(&event.request.url) else {
+                counts.blocked.fetch_add(1, Ordering::Relaxed);
+                return fail_cdp_request(session, id).await;
+            };
+            if !event
+                .resource_type
+                .mime_family()
+                .is_some_and(|family| resource_mime_matches(family, mime))
+            {
+                return Err(Failure::BrowserResponseRejected);
+            }
+            fulfill_cdp_request(
+                session,
+                id,
+                200,
+                json!([
+                    {"name":"content-type","value":mime},
+                    {"name":"cache-control","value":"no-store"},
+                    {"name":"x-content-type-options","value":"nosniff"}
+                ]),
+                body,
+            )
+            .await?;
+            counts.loaded.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
         let reply = match resources.capture(&event.request.url).await {
             Ok(Some(resource)) => {
                 ResourceReply::checked(&event.request.url, event.resource_type, resource)
@@ -833,8 +861,22 @@ pub(super) async fn observe(
     tenant: &str,
     authority: Option<&BrowserEgressAuthorityV1>,
 ) -> Result<BrowserObservationV1, Failure> {
+    observe_with_document(input, tenant, authority, None)
+        .await
+        .map(|(observation, _, _)| observation)
+}
+
+async fn observe_with_document(
+    input: &BrowserObserveRequestV1,
+    tenant: &str,
+    authority: Option<&BrowserEgressAuthorityV1>,
+    private: Option<BrowserDocument>,
+) -> Result<(BrowserObservationV1, u32, u32), Failure> {
     input.validate()?;
     let scripts_requested = input.source.requests_scripts();
+    if private.is_some() && scripts_requested {
+        return Err(Failure::BrowserNetworkNotAdmitted);
+    }
     #[cfg(not(target_os = "linux"))]
     if scripts_requested {
         return Err(Failure::BrowserSandboxUnavailable);
@@ -874,7 +916,10 @@ pub(super) async fn observe(
                 } else {
                     RenderMode::Static
                 };
-                let document = prepare_document(input, operator).await?;
+                let document = match private {
+                    Some(document) => document,
+                    None => prepare_document(input, operator).await?,
+                };
                 let measured = render_snapshot(&browser, input, &document, mode).await?;
                 Ok((document, measured))
             }
@@ -942,25 +987,89 @@ pub(super) async fn observe(
         }
         _ => None,
     };
-    Ok(BrowserObservationV1 {
-        source: document.source,
-        url: document.observed_url,
-        viewport_width_css_px: measured.viewport_width,
-        viewport_height_css_px: measured.viewport_height,
-        document_scroll_width_css_px: Some(measured.scroll_width),
-        document_client_width_css_px: Some(measured.client_width),
-        // Only live modes have actual HTTPS status. Timings and error
-        // counts are bounded mediated-render observations, not field data.
-        http_status,
-        dom_content_loaded_ms: measured.dom_content_loaded_ms,
-        load_event_ms: measured.load_event_ms,
-        largest_contentful_paint_ms: lab.largest_contentful_paint_ms,
-        cumulative_layout_shift_millionths: lab
-            .largest_contentful_paint_ms
-            .map(|_| lab.cumulative_layout_shift_millionths),
-        console_error_count: scripts_requested.then_some(lab.console_error_count),
-        request_failure_count: Some(lab.request_failure_count),
-        images_missing_alt: Some(measured.images_missing_alt),
+    let loaded = document.counts.loaded.load(Ordering::Relaxed);
+    let blocked = document.counts.blocked.load(Ordering::Relaxed);
+    Ok((
+        BrowserObservationV1 {
+            source: document.source,
+            url: document.observed_url,
+            viewport_width_css_px: measured.viewport_width,
+            viewport_height_css_px: measured.viewport_height,
+            document_scroll_width_css_px: Some(measured.scroll_width),
+            document_client_width_css_px: Some(measured.client_width),
+            // Only live modes have actual HTTPS status. Timings and error
+            // counts are bounded mediated-render observations, not field data.
+            http_status,
+            dom_content_loaded_ms: measured.dom_content_loaded_ms,
+            load_event_ms: measured.load_event_ms,
+            largest_contentful_paint_ms: lab.largest_contentful_paint_ms,
+            cumulative_layout_shift_millionths: lab
+                .largest_contentful_paint_ms
+                .map(|_| lab.cumulative_layout_shift_millionths),
+            console_error_count: scripts_requested.then_some(lab.console_error_count),
+            request_failure_count: Some(lab.request_failure_count),
+            images_missing_alt: Some(measured.images_missing_alt),
+        },
+        loaded,
+        blocked,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn observe_private(
+    request: &seo_steps::publishing_operations::astro_snapshot::PrivateAstroBrowserRequestV1,
+    verified: super::astro_build_adapter::VerifiedPrivateBrowserPage,
+) -> Result<
+    seo_steps::publishing_operations::astro_snapshot::PrivateAstroBrowserObservationV1,
+    Failure,
+> {
+    use seo_steps::publishing_operations::astro_snapshot::PrivateAstroBrowserObservationV1;
+    request.validate()?;
+    if verified.page.request != request.page {
+        return Err(Failure::IdentityMismatch);
+    }
+    let input = BrowserObserveRequestV1 {
+        source: BrowserObserveSourceV1::OfflineSnapshot {
+            url: SNAPSHOT_URL.into(),
+            content_hash: verified.page.content_hash.clone(),
+            html: verified.html.clone(),
+        },
+        viewport_width_css_px: request.viewport_width_css_px,
+        viewport_height_css_px: request.viewport_height_css_px,
+    };
+    let document = BrowserDocument {
+        navigation_url: SNAPSHOT_URL.into(),
+        observed_url: SNAPSHOT_URL.into(),
+        body: verified.html.into_bytes(),
+        mime: "text/html; charset=utf-8".into(),
+        status: 200,
+        source: BrowserObservationSourceV1::OfflineSnapshot {
+            content_hash: verified.page.content_hash.clone(),
+        },
+        resources: Some(BrowserResources::Private(verified.resources)),
+        counts: Arc::new(ResourceCounts::default()),
+    };
+    let (observed, loaded, blocked) =
+        observe_with_document(&input, &request.page.scope.tenant_id, None, Some(document)).await?;
+    Ok(PrivateAstroBrowserObservationV1 {
+        request: request.clone(),
+        url_path: verified.page.url_path,
+        revision_id: verified.page.revision_id,
+        content_hash: verified.page.content_hash,
+        document_scroll_width_css_px: observed
+            .document_scroll_width_css_px
+            .ok_or(Failure::BrowserMeasurementFailed)?,
+        document_client_width_css_px: observed
+            .document_client_width_css_px
+            .ok_or(Failure::BrowserMeasurementFailed)?,
+        images_missing_alt: observed
+            .images_missing_alt
+            .ok_or(Failure::BrowserMeasurementFailed)?,
+        loaded_resources: loaded,
+        blocked_resources: blocked,
+        request_failure_count: observed
+            .request_failure_count
+            .ok_or(Failure::BrowserMeasurementFailed)?,
     })
 }
 

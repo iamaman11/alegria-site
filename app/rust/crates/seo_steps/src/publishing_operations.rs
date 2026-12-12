@@ -2,6 +2,7 @@
 //! current CMS authority remain independent effect-owner responsibilities.
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use editorial_core::astro_snapshot;
 pub use editorial_core::browser_quality;
 pub use editorial_core::cms_review_contracts::{CmsApprovedRevisionV1, CmsRevisionIdentityV1};
 pub use editorial_core::media_asset;
@@ -26,6 +27,7 @@ pub use editorial_core::publishing_contracts::{
     ReleaseDeliverInputV1, ReleasePreviewPageV1, ReleaseRollbackInputV1, ReleaseVerificationV1,
     ReleaseVerifyInputV1, RenderedCandidateV1, RenderedReleaseFileV1, RollbackReceiptV1,
 };
+pub use editorial_core::site_design::SiteDesignScopeV1;
 pub use operation_protocol::owner_content_hash as publishing_content_hash;
 #[cfg(test)]
 use operation_protocol::owner_content_hash;
@@ -34,6 +36,80 @@ use scraper::{Html, Selector};
 use seo_domain::render_preview::{validate_render_preview, RenderedPage};
 
 const MAX_KEYS: usize = 4096;
+
+/// Check actual generated HTML, not the source design or a caller assertion.
+pub fn check_private_astro_page(
+    snapshot: &astro_snapshot::AstroSiteSnapshotV1,
+    page: &astro_snapshot::AstroPageSnapshotV1,
+    html: &str,
+) -> Result<(), PublishingFailureV1> {
+    check_astro_page(snapshot, page, html, None)
+}
+
+/// Inspect actual public-mode HTML with the same authored-block checks.
+pub fn check_astro_page(
+    snapshot: &astro_snapshot::AstroSiteSnapshotV1,
+    page: &astro_snapshot::AstroPageSnapshotV1,
+    html: &str,
+    origin: Option<&str>,
+) -> Result<(), PublishingFailureV1> {
+    use PublishingFailureV1 as F;
+    let document = Html::parse_document(html);
+    let select = |value: &str| Selector::parse(value).expect("static Astro selector");
+    let body_selector = select("body");
+    let body = document
+        .select(&body_selector)
+        .next()
+        .ok_or(F::ContentMismatch)?;
+    let design_revision = snapshot.design.summary.revision.to_string();
+    if let Some(origin) = origin {
+        let path = if page.url_path == "/" {
+            "/"
+        } else {
+            page.url_path.trim_end_matches('/')
+        };
+        let canonical = format!("{origin}{path}");
+        let links = document
+            .select(&select("head link[rel=canonical]"))
+            .collect::<Vec<_>>();
+        if links.len() != 1
+            || links[0].value().attr("href") != Some(canonical.as_str())
+            || document
+                .select(&select("head meta[name=robots]"))
+                .next()
+                .is_some()
+            || ["data-site", "data-revision", "data-design-revision"]
+                .iter()
+                .any(|name| body.value().attr(name).is_some())
+        {
+            return Err(F::IdentityMismatch);
+        }
+    } else if body.value().attr("data-site") != Some(snapshot.design.scope.site_key.as_str())
+        || body.value().attr("data-revision") != Some(page.revision.revision_id.as_str())
+        || body.value().attr("data-design-revision") != Some(design_revision.as_str())
+        || !document
+            .select(&select("head meta[name=robots]"))
+            .any(|element| element.value().attr("content") == Some("noindex,nofollow"))
+    {
+        return Err(F::IdentityMismatch);
+    }
+    let blocks = document
+        .select(&select("main [data-block]"))
+        .filter_map(|element| element.value().attr("data-block"))
+        .collect::<Vec<_>>();
+    if blocks
+        != page
+            .revision
+            .content
+            .blocks
+            .iter()
+            .map(|block| block.key.as_str())
+            .collect::<Vec<_>>()
+    {
+        return Err(F::ContentMismatch);
+    }
+    Ok(())
+}
 
 pub struct ValidatePublishingPreview;
 
@@ -163,9 +239,6 @@ pub fn extract_published_release_links(
     input: &ReleaseVerifyInputV1,
     proof: &ReleaseVerificationV1,
 ) -> Result<editorial_core::publishing_contracts::PublishedReleaseLinksV1, PublishingFailureV1> {
-    use editorial_core::publishing_contracts::{
-        PublishedLinkTargetV1, PublishedMediaFileV1, PublishedPageLinksV1, PublishedReleaseLinksV1,
-    };
     use PublishingFailureV1 as F;
     validate_release_verification(input)?;
     if proof.delivery_key != input.delivery.delivery_key
@@ -178,7 +251,44 @@ pub fn extract_published_release_links(
         return Err(F::IdentityMismatch);
     }
     let candidate = &input.artifact.candidate;
-    let base = url::Url::parse(&candidate.base_url).map_err(|_| F::InvalidPath)?;
+    extract_verified_release_links(
+        &candidate.base_url,
+        &proof.delivery_key,
+        &proof.release.verification_key,
+        &input.artifact.candidate_hash,
+        &candidate.pages,
+        candidate
+            .files
+            .iter()
+            .map(|file| (file.relative_path.as_str(), file.content.as_bytes())),
+        &proof.observations,
+    )
+}
+
+/// Shared evidence extraction for any exact, independently observed release.
+/// Binary assets remain bytes; only the declared HTML documents are decoded.
+/// A caller must separately establish durable verification authority.
+pub fn extract_verified_release_links<'a>(
+    origin: &str,
+    delivery_key: &str,
+    verification_key: &str,
+    candidate_hash: &str,
+    release_pages: &[ReleasePreviewPageV1],
+    release_files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    proof_observations: &[PublicFileObservationV1],
+) -> Result<editorial_core::publishing_contracts::PublishedReleaseLinksV1, PublishingFailureV1> {
+    use editorial_core::publishing_contracts::{
+        PublishedLinkTargetV1, PublishedMediaFileV1, PublishedPageLinksV1, PublishedReleaseLinksV1,
+    };
+    use PublishingFailureV1 as F;
+    if release_pages.is_empty()
+        || !key(delivery_key)
+        || !key(verification_key)
+        || !key(candidate_hash)
+    {
+        return Err(F::InvalidInput);
+    }
+    let base = url::Url::parse(origin).map_err(|_| F::InvalidPath)?;
     let normalize = |path: &str| {
         if path == "/" {
             "/".to_owned()
@@ -187,7 +297,7 @@ pub fn extract_published_release_links(
         }
     };
     let mut routes = BTreeMap::new();
-    for page in &candidate.pages {
+    for page in release_pages {
         if routes
             .insert(normalize(&page.canonical_url_path), page)
             .is_some()
@@ -195,13 +305,14 @@ pub fn extract_published_release_links(
             return Err(F::IdentityMismatch);
         }
     }
-    let files: BTreeMap<_, _> = candidate
-        .files
-        .iter()
-        .map(|file| (file.relative_path.as_str(), file))
-        .collect();
+    let mut files = BTreeMap::new();
+    for (path, bytes) in release_files {
+        if files.insert(path, bytes).is_some() {
+            return Err(F::IdentityMismatch);
+        }
+    }
     let mut observations = BTreeMap::new();
-    for observation in &proof.observations {
+    for observation in proof_observations {
         if observations
             .insert(observation.relative_path.as_str(), observation)
             .is_some()
@@ -212,25 +323,28 @@ pub fn extract_published_release_links(
     let selector = Selector::parse("body a[href], body area[href]").expect("static selector");
     let base_selector = Selector::parse("base[href]").expect("static selector");
     let style_selector = Selector::parse("style").expect("static selector");
-    let media_selector =
-        Selector::parse("img[src], audio[src], video[src], source[src], video[poster]")
-            .expect("static selector");
+    let media_selector = Selector::parse(
+        "img[src], audio[src], video[src], source[src], video[poster], link[rel=stylesheet][href]",
+    )
+    .expect("static selector");
     let mut pages = Vec::new();
     let mut links = 0_usize;
-    for page in &candidate.pages {
+    for page in release_pages {
         let file = files
             .get(page.relative_path.as_str())
             .ok_or(F::ContentMismatch)?;
+        let content_hash = publishing_content_hash(file);
         let observed = observations
             .get(page.relative_path.as_str())
             .ok_or(F::ContentMismatch)?;
         if observed.http_status != 200
-            || observed.content_hash != file.content_hash
-            || observed.byte_len != file.content.len() as u64
+            || observed.content_hash != content_hash
+            || observed.byte_len != file.len() as u64
         {
             return Err(F::ContentMismatch);
         }
-        let doc = Html::parse_document(&file.content);
+        let html = std::str::from_utf8(file).map_err(|_| F::ContentMismatch)?;
+        let doc = Html::parse_document(html);
         let document_url = base
             .join(&page.canonical_url_path)
             .map_err(|_| F::InvalidPath)?;
@@ -269,7 +383,7 @@ pub fn extract_published_release_links(
             .collect();
         let mut media_files = BTreeMap::new();
         for element in doc.select(&media_selector) {
-            for attr in ["src", "poster"] {
+            for attr in ["src", "poster", "href"] {
                 let Some(reference) = element.value().attr(attr) else {
                     continue;
                 };
@@ -295,12 +409,11 @@ pub fn extract_published_release_links(
                 {
                     continue;
                 }
-                let Some(observation) = observations.get(path) else {
-                    continue;
-                };
+                let observation = observations.get(path).ok_or(F::ContentMismatch)?;
+                let media_hash = publishing_content_hash(media);
                 if observation.http_status != 200
-                    || observation.content_hash != media.content_hash
-                    || observation.byte_len != media.content.len() as u64
+                    || observation.content_hash != media_hash
+                    || observation.byte_len != media.len() as u64
                 {
                     return Err(F::ContentMismatch);
                 }
@@ -308,7 +421,7 @@ pub fn extract_published_release_links(
                     path.to_owned(),
                     PublishedMediaFileV1 {
                         relative_path: path.into(),
-                        content_hash: media.content_hash.clone(),
+                        content_hash: media_hash,
                     },
                 );
             }
@@ -324,7 +437,7 @@ pub fn extract_published_release_links(
             page_node_key: page.page_node_key.clone(),
             revision_id: page.revision_id.clone(),
             canonical_url_path: page.canonical_url_path.clone(),
-            html_sha256: file.content_hash.clone(),
+            html_sha256: content_hash,
             targets: targets.into_iter().collect(),
             inline_style_hashes: inline_style_hashes.into_iter().collect(),
             media_files: media_files.into_values().collect(),
@@ -332,10 +445,10 @@ pub fn extract_published_release_links(
     }
     pages.sort_by(|a, b| a.page_node_key.cmp(&b.page_node_key));
     Ok(PublishedReleaseLinksV1 {
-        delivery_key: proof.delivery_key.clone(),
-        verification_key: proof.release.verification_key.clone(),
-        candidate_hash: input.artifact.candidate_hash.clone(),
-        origin: candidate.base_url.clone(),
+        delivery_key: delivery_key.to_owned(),
+        verification_key: verification_key.to_owned(),
+        candidate_hash: candidate_hash.to_owned(),
+        origin: origin.to_owned(),
         pages,
     })
 }
@@ -577,6 +690,65 @@ mod tests {
         let mut other = proof;
         other.release.candidate_hash = "0".repeat(64);
         assert!(extract_published_release_links(&input, &other).is_err());
+    }
+
+    #[test]
+    fn verified_release_links_accept_exact_binary_media_and_external_stylesheet() {
+        let html = b"<html><head><link rel='stylesheet' href='/_astro/main.css'></head><body><img src='/media/p.png'><a href='/other'>Other</a></body></html>";
+        let other = b"<html><body>Other</body></html>";
+        let css = b"body{color:red}";
+        let image = [0x89, 0x50, 0x4e, 0x47, 0xff, 0x00];
+        let files = [
+            ("index.html", html.as_slice()),
+            ("other/index.html", other.as_slice()),
+            ("_astro/main.css", css.as_slice()),
+            ("media/p.png", image.as_slice()),
+        ];
+        let pages = [
+            ReleasePreviewPageV1 {
+                page_node_key: "home".into(),
+                revision_id: "r1".into(),
+                canonical_url_path: "/".into(),
+                relative_path: "index.html".into(),
+                required_link_paths: Vec::new(),
+            },
+            ReleasePreviewPageV1 {
+                page_node_key: "other".into(),
+                revision_id: "r2".into(),
+                canonical_url_path: "/other".into(),
+                relative_path: "other/index.html".into(),
+                required_link_paths: Vec::new(),
+            },
+        ];
+        let mut observations: Vec<_> = files
+            .iter()
+            .map(|(path, bytes)| PublicFileObservationV1 {
+                relative_path: (*path).into(),
+                content_hash: publishing_content_hash(bytes),
+                byte_len: bytes.len() as u64,
+                http_status: 200,
+            })
+            .collect();
+        let extract = |proof: &[PublicFileObservationV1]| {
+            extract_verified_release_links(
+                "https://example.test",
+                "delivery",
+                "verification",
+                &"a".repeat(64),
+                &pages,
+                files,
+                proof,
+            )
+        };
+        let evidence = extract(&observations).unwrap();
+        assert_eq!(evidence.pages[0].targets[0].revision_id, "r2");
+        assert_eq!(evidence.pages[0].media_files.len(), 2);
+        assert_eq!(
+            evidence.pages[0].media_files[1].content_hash,
+            publishing_content_hash(&image)
+        );
+        observations[3].content_hash = "0".repeat(64);
+        assert!(extract(&observations).is_err());
     }
 
     #[test]

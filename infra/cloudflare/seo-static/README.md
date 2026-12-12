@@ -1,149 +1,135 @@
-# Alegria SEO staging — native Cloudflare Static Assets
+# Site Architect — Astro / Cloudflare Workers Static Assets
 
-**Canonical source:** `iamaman11/alegria-site`, Draft PR #28. This is only the
-isolated *deployment adapter* for the generated site, not a new site builder or
-a replacement for the canonical Temporal SEO workflow.
+Canonical repository: `iamaman11/alegria-site`. Subject scope: issue #94;
+single completion plan: issue #150. Stage 8 implementation: PR #199.
+This is the existing publication transport, not another CMS or workflow.
 
-## Isolation
+## Use the installed MCP tools
 
-- Dedicated Cloudflare account: `site-alegria` (`78e5fcb3762c1473113d51838556da74`).
-- Dedicated Worker: `alegria-seo-staging`.
-- Technical staging hostname: `https://alegria-seo-staging.alegria-site.workers.dev`.
-- The account subdomain is `alegria-site.workers.dev`; `workersDev: true` is
-  the only Worker route. No custom domain or DNS zone is required.
-- Never modify the `alegria.by` zone or the CRM, OKX, sing-box accounts.
-  No Pages project, nginx, R2, or extra container is required.
-- The only deployed input is the complete immutable `*-published` directory
-  produced by the canonical Rust renderer **after real human approval**.
+Use the existing `execute` / `get_run` interface and discover the exact
+operation schemas in the installed catalog. Select explicit CMS page and
+design revisions. Do not construct output paths, provider commands, grants
+or manifests manually.
 
-## Native CLI / explicit deployment
+| Operation (revision 1) | Input | Result |
+| --- | --- | --- |
+| `publishing.preview.build` | Site scope, design revision, exact page/revision selection | Confirmed private candidate |
+| `publishing.preview.read` | Confirmed candidate reference, page key, byte offset | Exact bounded HTML readback |
+| `quality.browser.observe_private` | Confirmed page reference at offset zero, viewport | Actual local browser and resource observations |
+| `publishing.release.prepare` | Confirmed private candidate reference | Public-mode Astro bytes, still privately staged, manifest and approval hashes |
+| `publishing.release.check_astro` | Confirmed preparation reference and manifest hash | Exact durable admission |
+| `publishing.release.deliver_astro` | Exact admission | Provider activation receipt, not final publication |
+| `publishing.release.verify_astro` | Exact delivery receipt | Independent HTTPS byte verification and atomic CMS/Outbox finalization |
 
-The supported provider is **Cloudflare Workers Static Assets** using the
-native `cf` CLI plus the Cloudflare Vite plugin (cf Build Output). The deployment command uses the existing
-canonical public static-output validator and the existing independent HTTPS
-byte-for-byte readback. A synthetic fixture can only run in offline CI; it is
-**not** production evidence.
+A candidate reference contains `scope`, `build_run_id`, `dispatch_key`
+and `snapshot_hash`. For a preparation reference, use the completed
+preparation's run and dispatch, not the original preview's run and dispatch.
+Obtain the exact result and dispatch from `get_run`. An accepted Start
+is not a completed effect. If a Start outcome is uncertain, observe that
+request; do not submit another upload. A prepared candidate is not public
+and has no delivery authority. Reapproval, stale design, modified source
+or revoked evidence may invalidate preparation or admission.
 
-Install CLI dependencies once under this directory (Node.js 26; `npm install`);
-do not commit any credentials. The deployment adapter prepares an ephemeral
-public-only directory, omitting `.alegria_static_site` and
-`alegria-static-manifest.json`. `cf build` runs against those assets,
-then `cf deploy --prebuilt --mode production` publishes the exact build.
-There is no raw directory argument to `cf deploy` and no unsupported
-`--no-provision` option. CI performs a real CLI dry run without uploading.
-Set `CLOUDFLARE_ACCOUNT_ID` to the account ID from `cloudflare.config.ts`.
-Provide a scoped `CLOUDFLARE_API_TOKEN` via runtime secrets. The script
-has two explicit modes:
+The current native browser observer supplies geometry, actual resource
+and alt observations; it does not yet return a screenshot to ChatGPT.
+Use the existing planning route operation for Move or Retire. A private
+preview projects a Move at its planned destination; omit a retired page
+explicitly and remove its authored links. Release preflight requires exact
+live route base, current decisions and complete live-page coverage.
+The same native release manifest binds old-address effects; verification
+requires exact 301 Location or 410 before the existing CMS/Outbox transaction.
+Previously verified routes are recovered from finalized release evidence
+and projected directly to the current address or Gone, not a redirect chain.
+These new route paths require CI and controlled physical acceptance.
 
-```sh
-python3 automation/deploy_seo_static_cloudflare.py \
-  /path/to/.alegria-static-releases/<release>-published \
-  --release-root /path/to/.alegria-static-releases
+## One-time installed destination configuration
 
-python3 automation/deploy_seo_static_cloudflare.py \
-  /path/to/.alegria-static-releases/<release>-published \
-  --release-root /path/to/.alegria-static-releases \
-  --previous-release /path/to/.alegria-static-releases/<previous>-published \
-  --deploy --report /path/to/independent-readback.json
+The operator provisions the existing Publishing owner's private
+`publishing.env`. Example bindings (illustrative, not authorized uploads):
+
+```dotenv
+SEO_STATIC_SITE_DESTINATIONS_JSON=[{"scope":{"tenant_id":"tenant","site_key":"travel"},"origin":"https://alegria-seo-travel.alegria-site.workers.dev"},{"scope":{"tenant_id":"tenant","site_key":"catalog"},"origin":"https://alegria-seo-catalog.alegria-site.workers.dev"}]
 ```
 
-The **first command never publishes**; it only verifies the release. The
-second is an explicit staging deployment, with best-effort redeploy of the old
-version if deployment/readback fails. A first publication with no previous
-release must be checked independently after any ambiguous failure. The script
-is *not* a replacement for CMS finalization.
+The dedicated Cloudflare account is `site-alegria`; static Workers use the
+`alegria-seo-*` namespace on `alegria-site.workers.dev`. Do not modify the
+`alegria.by` zone or unrelated CRM, OKX or sing-box accounts. The MCP Worker
+is not a static publication destination. No Pages project, nginx, R2 or
+additional service is required.
 
-## Canonical Temporal integration — implemented, not physically certified
+One installed exact tenant/site binding selects the origin at preparation,
+admission, delivery and verification. Each site has its own pointer and
+pending journal below the existing release root in
+`site-output-<site_key>/`. Absent configuration allows private preview,
+not release preparation or public delivery. No fallback to a fixed staging
+Worker. An already reserved site cannot change origins by editing this
+configuration. Provider credentials and the installed site policy are
+required; the caller never supplies credentials or chooses the origin.
 
-The Rust finalizer in PR #28 calls the **same** Cloudflare adapter under the
-PostgreSQL site-wide publish lock, after recording a durable journal and
-before independent HTTPS readback and atomic CMS/outbox commit. On rollback it
-attempts to re-deploy the previous version. After an ambiguous COMMIT or
-worker crash, worker startup reconciles **both** the Cloudflare deployment and
-the local journal against PostgreSQL. A first failed deployment with no prior
-release deliberately stops automatic recovery for human inspection.
+The existing Temporal image installs the pinned Astro dependencies using
+`npm ci`, supplies absolute `ALEGRIA_ASTRO_NODE` and
+`ALEGRIA_ASTRO_ENTRYPOINT` paths and uses the exact `WORKER_BUILD_ID`.
+Keep the installed catalog, binary and builder on the same source revision.
+Use the restricted Publishing authority LOGIN separately from the trusted
+runtime database identity. Do not grant the restricted LOGIN private SQL
+or raw table access.
 
-The Temporal worker image contains Python 3 + the pinned native `cf` CLI as
-part of **the existing container**; no new daemon or runtime process.
-Environment/secrets are passed by `docker-compose.yml` with empty defaults.
-Missing credentials fail closed before changing the live symlink.
+## Native transport and proof
 
-**Production decision remains NO-GO.** This code has not been deployed and
-physically tested. The system may not report a successful first published site
-until the full CI passes and a true expert-approved, non-empty release is
-served on `alegria-seo-staging.alegria-site.workers.dev` and verified. First-publication failures
-have no remote predecessor: the journal intentionally requires manual
-reconciliation rather than claiming a safe rollback.
+The existing immutable release writer projects the exact admitted Astro
+bytes into the existing Cloudflare adapter. Its `--upload-only` mode uses
+child-local `SEO_STATIC_BASE_URL` and the installed scoped
+`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`. Never invoke the adapter
+directly to claim a native operation result.
 
-For staging acceptance, use the canonical first-site certification runner
-with an approved staging environment. Begin with
-`bash automation/e2e_supersite_certification.sh --first-site --dry-run`.
-Record the exact run ID and approved revision. The live gate must complete
-the Temporal run and verify the non-empty release through independent HTTPS
-readback. Preserve its certification report alongside the run and revision
-before updating the release decision.
+The pinned native cf CLI and Cloudflare Vite plugin run `cf build` then
+`cf deploy --prebuilt --mode production` against invocation-local assets.
+Only the pinned project inputs and installed dependencies are reused;
+Vite caches and prebuilt outputs are private to the invocation. Private
+metadata, snapshots, build logs and `alegria-static-manifest.json` are
+not served. The full manifest binds all HTML, CSS, binary media, robots
+and sitemap bytes. The existing reservation and origin lock fence upload;
+an ambiguous external effect is never automatically repeated. Startup
+reconciles journal and committed proof without uploading.
 
-Tracking: Issue #3 (hosting), #6 (E2E), #10 (master NO-GO), #19 (evidence).
+Verify independently reads the exact public HTTP bytes and native route
+status/Location, commits proof, CMS revisions, graph link evidence and
+canonical protobuf Outbox in the existing transaction, and only then
+clears the pending journal. Delivery acknowledgement alone is not proof
+of publication. The old file-only readback must never certify a native
+release with route effects.
 
-## Current independent Publishing acceptance (issues #94 / #150)
+## Evidence and physical acceptance
 
-The native Publishing owner separates `publishing.release.deliver@1`,
-`publishing.release.verify@1` and `publishing.release.rollback@1`. The old
-combined deployment CLI example above is not a substitute for these three
-independent Starts. The native owner invokes the canonical Python adapter in
-`--upload-only` mode; never invoke it directly to claim a native Start result.
+Source evidence: [CI #2024](https://github.com/iamaman11/alegria-site/actions/runs/48891253316),
+exact SHA `ea5277b4fbc10f6c80750392c9e793d9a7ae57a1`, 50 successful jobs,
+15 skipped, zero failures. The
+[PG integration job](https://github.com/iamaman11/alegria-site/actions/runs/48891253316/job/150361116363)
+confirms real Astro output through signed MCP, two viewports, HTML/media
+readback, preparation, manifest-bound admission, stale/revoked approval
+refusal, exact verification SQL, atomic CMS/Outbox constraints and
+refusal before reservation without an installed provider. The SQL
+publication fixture is discarded and does not claim public delivery.
+The native cf dry-run covers two technical origins without uploading.
 
-**Do not publish synthetic CI pages to the fixed staging Worker.** The offline
-native PG/immutable-file/loopback scenario and credential-free adapter
-preflight are prerequisite evidence, not live certification. Before a live
-trial obtain explicit authorization for the dedicated staging origin, two
-actual expert-approved revisions of the same page, and the complete canonical
-current release. Preserve the existing SQL ledger and release root; never
-reset a live site using a disposable test database or directory. An existing
-unresolved journal, mismatched origin or unverified predecessor blocks the
-trial. Do not overwrite another site's content. Use installed exact-source
-worker binaries and the root-owned catalog, and the existing separate
-business, governance, approval, grant issuer, Start and Publishing-owner
-identities; no broad credentials in recipes or MCP arguments.
+Before controlled physical acceptance, install an exact accepted source
+revision and obtain authorization for the dedicated destinations and actual
+approved site revisions. Use the sequence above for two distinct sites,
+then for an update of an existing site. Record exact request/run/dispatch
+IDs, build SHA, manifest and approval hashes, actual delivery and
+verification receipts, HTTPS observations, finalization and Outbox, plus
+Temporal history replay. Confirm isolation and unchanged live pages.
+Never publish disposable CI data. Do not reset a live database or release
+root, redeploy a previous version automatically, or claim success when
+provider acknowledgement or independent proof is absent.
 
-The live acceptance sequence is:
-
-1. For the first actual approved revision, separately Start Render, Materialize
-   and Check or read their existing exact durable typed outputs. Prepare the
-   exact one-node Deliver request with admission + artifact. A separate
-   independent approval and one-use grant must seal the payload hashes, plan,
-   command, context and tenant. Use the existing native local operator
-   `temporal_pg_effects --operator-start-granted-single-v1 /absolute/private/intent.json`
-   once; never submit the same intent again after an ambiguous acknowledgement.
-2. Read grant status through
-   `--operator-read-granted-single-v1 /absolute/private/request-locator.json`
-   and the exact native execution with
-   `--operator-read-dag-run-v2 /absolute/private/run-locator.json`. Read the
-   canonical delivery receipt and exact owner result independently in SQL.
-   Delivery success proves activation, not public verification or CMS publish.
-3. Prepare a distinct one-node Verify request from the authentic delivery
-   receipt and artifact, with its own grant and Start. Require exact HTTPS
-   bytes for every public file, SQL verification/finalization receipts,
-   matching CMS revision and outbox, and the independent owner result. Retain
-   the actual validated predecessor receipt and immutable release.
-4. Repeat for the second actual expert-approved revision on the same origin,
-   using a new grant/run for every operation. Require its successful independent
-   Deliver and Verify before considering Rollback.
-5. Obtain explicit authorization for one Rollback of the second release to the
-   recorded verified predecessor. Start a distinct one-node Rollback with the
-   second DeliveryReceiptV1 and first ReleaseVerificationV1. Require exact
-   restored HTTPS bytes and matching durable rollback receipt, canonical CMS
-   revision and outbox. No arbitrary historical release or implicit fallback.
-6. Export both actual Child Histories for each tested operation and replay
-   using the matching installed Publishing owner:
-   `temporal_worker --publishing-owner --replay-history publication_runtime /absolute/private/history.json`.
-   Compare the exact independent Child result with the Parent result and the
-   immutable SQL result bytes/hash. Record run IDs, source hashes, build SHA,
-   operation/revision, typed result, receipt hashes, readback and replay
-   results; do not export secrets. Only these real observations justify
-   positive live acceptance. Any missing or ambiguous external effect remains
-   unresolved; preserve its ledger and journal rather than retrying.
-
-No new runtime, public target, provider endpoint override or test-mode
-production transport is required. Actual release inputs, credentials and
-separate explicit staging publication authorization remain operator-provided.
+**Physical publication acceptance remains open.** CI #2038 accepted the
+route lifecycle source tests (including discarded SQL transactions and
+native Cloudflare dry-run), not an external deployment. The six old
+page-publication effects have been removed from the native owner catalog,
+typed decoder, execution adapter and planning matrix; SQL start rejects
+them. The empty former admission worker is removed; the same publication
+runtime owns all eleven current effects while PostgreSQL retains the
+transactional admission invariants. The remaining old renderer, legacy CLI/workflow paths and shared
+file contracts must still be audited and removed or narrowed to their
+actual Astro use under issue #150. Do not maintain a second user workflow. See [runtime setup](../../site_architect/README.md).

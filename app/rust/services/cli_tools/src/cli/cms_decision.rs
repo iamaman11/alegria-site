@@ -61,7 +61,7 @@ mod cms_review_decision_tests {
 
     #[test]
     fn all_editorial_decisions_require_an_exact_revision_id() {
-        for command in ["cms-approve-publish", "cms-block", "cms-reopen"] {
+        for command in ["cms-block", "cms-reopen"] {
             let missing = Cli::try_parse_from([
                 "cli_tools",
                 command,
@@ -84,6 +84,21 @@ mod cms_review_decision_tests {
             ]);
             assert!(exact.is_ok(), "{command} rejected exact revision: {exact:?}");
         }
+    }
+
+    #[test]
+    fn legacy_approval_with_publication_command_is_removed() {
+        assert!(Cli::try_parse_from([
+            "cli_tools",
+            "cms-approve-publish",
+            "--page-node-key",
+            "page-1",
+            "--revision-id",
+            "revision-1",
+            "--actor-role",
+            "editor",
+        ])
+        .is_err());
     }
 
     #[tokio::test]

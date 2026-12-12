@@ -1731,29 +1731,6 @@ jobs:
           cargo build --locked -p temporal_worker -p outbox_worker -p temporal_orchestrator \
             --bin temporal_worker --bin outbox_worker --bin temporal_orchestrator \
             --features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows
-      - name: Compile exact Rust browser adapter test using existing Worker dependencies
-        run: |
-          python3 - <<'PY'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, "automation")
-          from cargo_feedback import run_cargo
-          from ci_impact import WORKSPACE
-          from run_scoped_cargo_feedback import precompiled_verify_executable
-          from rust_ci_artifacts import package
-          measured = run_cargo(
-              ["cargo", "test", "--locked", "-p", "infrastructure", "--lib", "--no-run"],
-              cwd=WORKSPACE)
-          executable = precompiled_verify_executable(measured, package="infrastructure")
-          package("browser_adapter_test", os.environ["GITHUB_SHA"],
-                  Path("automation/reports/rust-ci-artifacts/browser_adapter_test"),
-                  harness=executable)
-          PY
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rust-browser-adapter-test-${{ github.sha }}
-          path: automation/reports/rust-ci-artifacts/browser_adapter_test/
-          if-no-files-found: error
       - name: Bind legacy executable artifacts to exact source
         run: |
           python3 automation/rust_ci_artifacts.py pack --kind legacy --source-sha "$GITHUB_SHA" \
@@ -2327,8 +2304,8 @@ jobs:
   # business step or a way to skip any selected full-scope test.
   rust-pg-e2e:
     name: rust-pg-e2e (${{ matrix.shard }})
-    needs: [impact, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
-    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
+    needs: [impact, verify, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
+    if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.verify.result == 'success' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -2456,6 +2433,17 @@ jobs:
           sudo install -d -o root -g root -m 0755 /etc/alegria
           test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        if: matrix.shard == 'pg_effect_cms_planning'
+        with:
+          node-version: "26"
+      - name: Provision exact Astro builder for native preview acceptance
+        if: matrix.shard == 'pg_effect_cms_planning'
+        run: |
+          set -euo pipefail
+          npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+          echo "ALEGRIA_ASTRO_NODE=$(command -v node)" >> "$GITHUB_ENV"
+          echo "ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs" >> "$GITHUB_ENV"
       - name: Provision exact Playwright browser for native QA observation
         if: matrix.shard == 'pg_effect_cms_planning'
         shell: bash
@@ -2888,6 +2876,23 @@ jobs:
           node-version: "26"
       - name: Install native cf static build dependencies
         run: npm install --prefix infra/cloudflare/seo-static --no-audit --no-fund
+      - name: Install pinned Astro builder dependencies
+        run: npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund
+      - name: Observe Astro on immutable installed source without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --network none \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:uid=65532,gid=65532,mode=0700 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro,target=/app,readonly" \
+            --workdir /app --env HOME=/tmp --env ASTRO_TELEMETRY_DISABLED=1 \
+            node:26.13.1-bookworm-slim node test/build.mjs
+          echo CI_ASTRO_IMMUTABLE_RUNTIME=PASS
+      - name: Type-check native Astro templates
+        run: npm run check --prefix infra/cloudflare/seo-static/astro
+      - name: Build private Astro candidates and check actual output
+        run: npm test --prefix infra/cloudflare/seo-static/astro
       - name: Install isolated siteArchitect MCP resource dependencies
         run: npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
       - name: Check OAuth MCP resource types and negative admission contracts
@@ -2899,20 +2904,8 @@ jobs:
         run: npm run build --prefix infra/cloudflare/site-architect-mcp
       - name: Verify both MCP transports in the bundled Worker
         run: npm run test:worker --prefix infra/cloudflare/site-architect-mcp
-      - name: Offline Cloudflare publication boundary tests
+      - name: Offline Cloudflare publication boundary and real isolated cf builds
         run: python3 automation/smoke_seo_cloudflare_deploy.py
-      - name: Actual cf CLI build and asset preservation (no deployment)
-        shell: bash
-        working-directory: infra/cloudflare/seo-static
-        run: |
-          set -euo pipefail
-          public="$(mktemp -d)"
-          printf '<!doctype html><html><body><h1>Test</h1></body></html>\\n' > "$public/index.html"
-          printf 'User-agent: *\\nDisallow: /\\n' > "$public/robots.txt"
-          ALEGRIA_CF_PUBLIC_DIR="$public" ./node_modules/.bin/cf deploy --dry-run
-          built=".cloudflare/output/v0/workers/default/assets/index.html"
-          test -f "$built"
-          cmp "$public/index.html" "$built"
 
   stack-temporal-postgres18:
     needs: impact
@@ -3149,7 +3142,8 @@ jobs:
           policy_pid=$!
           (
             set -euo pipefail
-            python3 automation/run_workspace_tests.py --group crates
+            python3 automation/run_workspace_tests.py --group crates \
+              --browser-artifact-dir automation/reports/rust-ci-artifacts/browser_adapter_test
           ) &
           rust_pid=$!
           wait "$policy_pid"
@@ -3160,6 +3154,14 @@ jobs:
           if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]; then
             exit 1
           fi
+
+      - name: Publish the already compiled exact-source Rust browser test
+        if: needs.impact.outputs.cargo_scope == 'full'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-browser-adapter-test-${{ github.sha }}
+          path: automation/reports/rust-ci-artifacts/browser_adapter_test/
+          if-no-files-found: error
 
       # The independent rust-verify-e2e job consumes the ONE shared, hashed
       # integration harness instead of recompiling it after workspace tests.

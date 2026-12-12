@@ -10,12 +10,11 @@ use contracts::generated::alegria::temporal::v1::{
     CmsPublishInputPayload, CmsPublishOutputPayload, ContentContractValidateInputPayload,
     ContentContractValidateOutputPayload, DraftAssembleOutputPayload, DraftNormalizeInputPayload,
     DraftNormalizeOutputPayload, DraftQaInputPayload, DraftQaOutputPayload,
-    FinalizePublishInputPayload, FinalizePublishOutputPayload, GlobalSiteReconcileInputPayload,
-    GlobalSiteReconcileOutputPayload, IaBuildInputPayload, IaBuildOutputPayload,
-    LinkRecommendInputPayload, LinkRecommendOutputPayload, OpportunityBuildInputPayload,
-    OpportunityBuildOutputPayload, PublishMaterializeInputPayload, PublishMaterializeOutputPayload,
-    SeoSiteBuildInputPayload, SeoVerifiedFactSupportState, SerpIngestInputPayload,
-    SerpIngestOutputPayload, SerpNormalizeInputPayload, SerpNormalizeOutputPayload,
+    GlobalSiteReconcileInputPayload, GlobalSiteReconcileOutputPayload, IaBuildInputPayload,
+    IaBuildOutputPayload, LinkRecommendInputPayload, LinkRecommendOutputPayload,
+    OpportunityBuildInputPayload, OpportunityBuildOutputPayload, SeoSiteBuildInputPayload,
+    SeoVerifiedFactSupportState, SerpIngestInputPayload, SerpIngestOutputPayload,
+    SerpNormalizeInputPayload, SerpNormalizeOutputPayload,
 };
 use infrastructure::adapters::{
     dataforseo_serp_adapter, sqlx_adapter::AlegriaPgPool, sqlx_context_bundle_adapter,
@@ -28,10 +27,10 @@ use seo_ports::knowledge::{VerifiedRule, VerifiedRulesQuery, VerifiedRulesView};
 use seo_ports::{
     CmsApproval, CmsReviewDecisionOutcome, CmsReviewDecisionPort, CmsReviewDecisionRequest,
     CmsReviewPort, DraftRepository, OrganicSerpResponse, PlanningRepository,
-    ProjectionBarrierStatus, ProjectionStatusRepository, PublishArtifactRepository,
-    SectionTemplate, SectionTemplateRepository, SeoBuildInputRepository,
-    SeoBuildRegistrationRepository, SeoSiteBuildRegistrationRequest, SerpIngestRepository,
-    VerifiedRulesReader, VerifiedSupportBundleRequest, VerifiedSupportRepository,
+    ProjectionBarrierStatus, ProjectionStatusRepository, SectionTemplate,
+    SectionTemplateRepository, SeoBuildInputRepository, SeoBuildRegistrationRepository,
+    SeoSiteBuildRegistrationRequest, SerpIngestRepository, VerifiedRulesReader,
+    VerifiedSupportBundleRequest, VerifiedSupportRepository,
 };
 use sqlx::Row;
 use uuid::Uuid;

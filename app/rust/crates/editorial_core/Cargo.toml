@@ -8,6 +8,7 @@ contracts = { path = "../contracts" }
 editorial_domain = { path = "../editorial_domain" }
 media_asset_contracts = { path = "../media_asset_contracts" }
 operation_protocol = { path = "../operation_protocol" }
+planning_contracts = { path = "../planning_contracts" }
 primitives = { path = "../primitives" }
 serde = { workspace = true }
 serde_json = { workspace = true }

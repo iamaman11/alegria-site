@@ -319,6 +319,15 @@ fn release_file(
     relative_path: &str,
     route: &str,
 ) -> Result<ReleaseArtifact, String> {
+    release_file_with_limit(candidate, relative_path, route, None)
+}
+
+fn release_file_with_limit(
+    candidate: &ReleasePath,
+    relative_path: &str,
+    route: &str,
+    max_bytes: Option<u64>,
+) -> Result<ReleaseArtifact, String> {
     // A regular leaf can still be reached through a symlinked parent.
     // Walk the actual candidate tree so no approved artifact can read
     // outside its immutable snapshot through an ancestor symlink.
@@ -343,10 +352,27 @@ fn release_file(
             return Err(format!("candidate artifact path is not a regular tree: {relative_path}"));
         }
     }
+    let bytes = match max_bytes {
+        Some(limit) => {
+            use std::io::Read;
+            let file = std::fs::File::open(file).map_err(|err| format!("read candidate artifact: {err}"))?;
+            if file.metadata().map_err(|err| err.to_string())?.len() > limit {
+                return Err("candidate artifact exceeds admitted size".into());
+            }
+            let mut bytes = Vec::new();
+            file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
+                .map_err(|err| format!("read candidate artifact: {err}"))?;
+            if bytes.len() as u64 > limit {
+                return Err("candidate artifact exceeds admitted size".into());
+            }
+            bytes
+        }
+        None => std::fs::read(file).map_err(|err| format!("read candidate artifact: {err}"))?,
+    };
     Ok(ReleaseArtifact {
         relative_path: relative_path.to_string(),
         public_route: route.to_string(),
-        bytes: std::fs::read(file).map_err(|err| format!("read candidate artifact: {err}"))?,
+        bytes,
     })
 }
 
@@ -357,6 +383,7 @@ fn verify_existing_immutable_release(
     release: &ReleasePath,
     files: &[ReleaseArtifact],
 ) -> Result<(), String> {
+    validate_immutable_release_paths(files)?;
     let root_meta = std::fs::symlink_metadata(release)
         .map_err(|err| format!("inspect immutable release: {err}"))?;
     if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
@@ -436,10 +463,27 @@ fn create_immutable_release(
     Ok(release)
 }
 
+fn validate_immutable_release_paths(files: &[ReleaseArtifact]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        let name = &file.relative_path;
+        if name.contains('\\')
+            || name.chars().any(char::is_control)
+            || name.split('/').any(|part| matches!(part, "" | "." | ".." | ".alegria_static_site" | "_alegria-private-preview"))
+            || !ReleasePath::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+            || !seen.insert(name)
+        {
+            return Err("invalid or duplicate immutable release artifact path".into());
+        }
+    }
+    Ok(())
+}
+
 fn write_immutable_release(
     release: &ReleasePath,
     files: &[ReleaseArtifact],
 ) -> Result<(), String> {
+    validate_immutable_release_paths(files)?;
     let base = release.parent().ok_or("release has no root")?;
     let release_name = release
         .file_name()
@@ -461,6 +505,9 @@ fn write_immutable_release(
         }
         std::fs::write(stage.join(".alegria_static_site"), b"alegria_immutable_release@1\n")
             .map_err(|err| format!("write release marker: {err}"))?;
+        // Prove the complete staged HTML/CSS/binary inventory before the
+        // directory becomes visible to the existing publication adapter.
+        verify_existing_immutable_release(&stage, files)?;
         std::fs::rename(&stage, release)
             .map_err(|err| format!("commit immutable release: {err}"))?;
         Ok(())
@@ -693,8 +740,8 @@ fn expected_native_public_observations(
     Ok(expected_public_file_observations(&native_public_release_files(candidate)?))
 }
 
-fn expected_public_file_observations(
-    files: &[ReleaseArtifact],
+pub(crate) fn expected_public_file_observations(
+    files: &[PublicReleaseFile],
 ) -> Vec<seo_steps::publishing_operations::PublicFileObservationV1> {
     use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
     let mut observations = files.iter()
@@ -913,52 +960,29 @@ pub async fn deliver_native_publishing_release(
         release_root, &input.artifact, origin, &reserved_run.to_string(),
     )?;
     let identity = &input.admission.revision;
-    let artifact_key = format!("publishing-{key}");
-    let public = ReleasePathBuf::from(public);
-    // A competing retry can only observe an existing journal and real bytes.
-    // Unknown or absent evidence after reservation stays unresolved.
-    match std::fs::symlink_metadata(&journal_path) {
-        Ok(_) => {
-            let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
-            if !native_journal_matches(&journal, &release, &key, &identity.page_node_key, &identity.revision_id)
-                || std::fs::read_link(&public).ok().as_deref() != Some(release.as_path())
-            {
-                return Err(F::StaleRelease);
-            }
-            if let Some(key) = previous_key.as_deref() {
-                let expected_previous = release_root.join(native_release_key(key)?);
-                if journal.previous.as_deref() != Some(expected_previous.as_path()) {
-                    return Err(F::StaleRelease);
-                }
-            }
-            verify_existing_immutable_release(&release, &files).map_err(|_| F::ContentMismatch)?;
-            delivery.verify(origin, &files).await.map_err(|_| F::ReadbackMismatch)?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
-            write_immutable_release(&release, &files).map_err(|_| F::StorageUnavailable)?;
-            let allow_first: bool = sqlx::query_scalar(
-                "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE published_at IS NOT NULL)",
-            ).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-            let previous = prepare_public_pointer(&public, allow_first).map_err(|_| F::StorageUnavailable)?;
-            if let Some(key) = previous_key.as_deref() {
-                let expected_previous = release_root.join(native_release_key(key)?);
-                if previous.as_deref() != Some(expected_previous.as_path()) {
-                    return Err(F::StaleRelease);
-                }
-            }
-            let pending = PendingPublication {
-                new_release: release.clone(), previous: previous.clone(),
-                page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
-                artifact_key,
-            };
-            write_pending_publication(&journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
-            swap_public_release(&public, &release).map_err(|_| F::StorageUnavailable)?;
-            // No speculative second upload or automatic restore in this core.
-            // Retain the journal even when transport reports failure.
-            delivery.deploy(&release, previous.as_deref()).map_err(|_| F::DeliveryUnavailable)?;
-        }
-        _ => return Err(F::DeliveryUnavailable),
-    }
+    let previous = previous_key.as_deref()
+        .map(|key| native_release_key(key).map(|name| release_root.join(name)))
+        .transpose()?;
+    let expected = PendingPublication {
+        new_release: release,
+        previous,
+        subject: PendingPublicationSubject::Page {
+            page_node_key: identity.page_node_key.clone(),
+            revision_id: identity.revision_id.clone(),
+        },
+        artifact_key: format!("publishing-{key}"),
+    };
+    let allow_first: bool = if newly_reserved {
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages WHERE published_at IS NOT NULL)",
+        ).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?
+    } else {
+        false
+    };
+    activate_reserved_native_release(
+        ReleasePath::new(&public), &journal_path, &expected, newly_reserved,
+        allow_first, origin, &files, delivery,
+    ).await?;
     let Json(receipt): Json<DeliveryReceiptV1> = sqlx::query_scalar(
         "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)",
     ).bind(tenant).bind(context).bind(origin).bind(&key).bind(Json(&input.admission))
@@ -970,6 +994,649 @@ pub async fn deliver_native_publishing_release(
     }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
     Ok(receipt)
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AstroPublicationDestination {
+    pub(crate) scope: seo_steps::publishing_operations::SiteDesignScopeV1,
+    pub(crate) origin: String,
+}
+
+#[cfg(unix)]
+impl AstroPublicationDestination {
+    pub(crate) fn matches(&self, tenant: &str, context: &str,
+        scope: &seo_steps::publishing_operations::SiteDesignScopeV1) -> bool {
+        &self.scope == scope && scope.valid_for(tenant)
+            && context == format!("site|{}", scope.site_key)
+    }
+
+    fn public_path(&self, root: &ReleasePath) -> ReleasePathBuf {
+        root.join(format!("site-output-{}", self.scope.site_key)).join("public")
+    }
+
+    fn validate_public_parent(&self, root: &ReleasePath, create: bool) -> Result<(), String> {
+        let path = self.public_path(root);
+        let parent = path.parent().ok_or("site output parent missing")?;
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(()),
+            Ok(_) => Err("site output parent must be an owned real directory".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
+                match std::fs::create_dir(parent) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(format!("create isolated site output: {error}")),
+                }
+                let meta = std::fs::symlink_metadata(parent).map_err(|error| error.to_string())?;
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Err("isolated site output parent differs".into());
+                }
+                Ok(())
+            }
+            Err(error) => Err(format!("inspect isolated site output: {error}")),
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn parse_astro_destinations(raw: &str) -> Result<Vec<AstroPublicationDestination>, String> {
+    if raw.len() > 131072 {
+        return Err("installed site destination configuration exceeds budget".into());
+    }
+    let bindings: Vec<AstroPublicationDestination> = serde_json::from_str(raw)
+        .map_err(|_| "invalid installed site destination configuration")?;
+    if bindings.len() > 128 {
+        return Err("too many installed site destinations".into());
+    }
+    let mut sites = std::collections::BTreeSet::new();
+    let mut origins = std::collections::BTreeSet::new();
+    for binding in &bindings {
+        if !binding.scope.valid_for(&binding.scope.tenant_id)
+            || !sites.insert(&binding.scope.site_key) || !origins.insert(&binding.origin)
+        {
+            return Err("duplicate or invalid installed site destination".into());
+        }
+        native_static_worker_name(&binding.origin)?;
+    }
+    Ok(bindings)
+}
+
+/// Deliver the exact prepared site via the existing durable reservation,
+/// immutable writer, native activation and Cloudflare port. This does not
+/// mark CMS pages published; the independent readback/finalizer owns that.
+#[cfg(target_os = "linux")]
+pub(crate) async fn deliver_admitted_astro_release(
+    pool: &PgPool,
+    tenant: &str,
+    context: &str,
+    destination: &AstroPublicationDestination,
+    root: &ReleasePath,
+    run: uuid::Uuid,
+    admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
+    files: &[PublicReleaseFile],
+    delivery: &dyn PublicReleaseDelivery,
+    reconcile_only: bool,
+) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        astro_snapshot::AstroDeliveryReceiptV1, publishing_content_hash,
+        PublicFileObservationV1, PublishingFailureV1 as F,
+    };
+    admission.validate()?;
+    let scope = &admission.request.prepared.scope;
+    let origin = destination.origin.as_str();
+    if !destination.matches(tenant, context, scope) || admission.origin != origin
+        || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
+    {
+        return Err(F::AuthorityMissing);
+    }
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    validate_immutable_release_paths(files).map_err(|_| F::InvalidPath)?;
+    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
+        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
+    if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
+        return Err(F::ContentMismatch);
+    }
+    let public_path = destination.public_path(root);
+    let public = public_path.to_str().ok_or(F::InvalidPath)?.to_owned();
+    // Reject an existing symlinked parent before inspecting any journal.
+    if public_path.parent().is_some_and(|parent| std::fs::symlink_metadata(parent).is_ok()) {
+        destination.validate_public_parent(root, false).map_err(|_| F::InvalidPath)?;
+    }
+    let journal_path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    let expected_observations = expected_public_file_observations(files);
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    let Json(observations): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
+        "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
+         WHERE admission_key=$1 AND tenant_id=$2 AND context_key=$3 AND origin=$4
+           AND page_node_key IS NULL AND result_payload=$5",
+    ).bind(&admission.admission_key).bind(tenant).bind(context).bind(origin)
+        .bind(Json(admission)).fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
+    if observations != expected_observations {
+        return Err(F::ContentMismatch);
+    }
+    let prior: Option<Json<AstroDeliveryReceiptV1>> = sqlx::query_scalar(
+        "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
+         JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=r.delivery_key
+         WHERE d.admission_key=$1",
+    ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if let Some(Json(receipt)) = prior {
+        if receipt.admission != *admission || receipt.release_key != native_release_key(&receipt.delivery_key)? {
+            return Err(F::IdentityMismatch);
+        }
+        tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+        return Ok(receipt);
+    }
+    match std::fs::symlink_metadata(&journal_path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT delivery_key FROM pipeline.publishing_delivery_attempts_v1 WHERE admission_key=$1",
+            ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+            if existing.as_ref().map(|key| format!("publishing-{key}")).as_deref()
+                != Some(journal.artifact_key.as_str())
+            {
+                return Err(F::StaleRelease);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(F::StorageUnavailable),
+    }
+    let renderer_journal = renderer_refresh_journal(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    match std::fs::symlink_metadata(renderer_journal) {
+        Ok(_) => return Err(F::StaleRelease),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(F::StorageUnavailable),
+    }
+    // Under the existing site-output lock, distinguish a new effect from
+    // an already reserved one even when the caller uses a new authorized run.
+    // Readback of a durable attempt must not depend on upload tooling or
+    // create an output directory. The journal and SQL admission still fence
+    // the exact effect; an absent journal never permits a second upload.
+    let reserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1
+         WHERE admission_key=$1 AND origin=$2)",
+    ).bind(&admission.admission_key).bind(origin)
+        .fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if reconcile_only && !reserved {
+        return Err(F::DeliveryUnavailable);
+    }
+    if !reserved {
+        delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+    }
+    destination.validate_public_parent(root, !reserved).map_err(|_| F::StorageUnavailable)?;
+    let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
+    let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
+        .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if reconcile_only && newly_reserved {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    // Hold the existing planning/page locks and site-specific design and
+    // media admission locks through the final current-state check and effect.
+    // These are the same locks taken by the authored write owners.
+    sqlx::query("LOCK TABLE site.site_scopes, site.page_nodes, site.cms_pages,
+        site.page_route_revisions_v1 IN SHARE MODE")
+        .execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('site-design|'||$1,0)),
+        pg_advisory_xact_lock_shared(hashtextextended('site-media-admission|'||$1,0))")
+        .bind(context).execute(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    let repeated: (String, bool) = sqlx::query_as(reserve)
+        .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if repeated != (key.clone(), false) {
+        return Err(F::IdentityMismatch);
+    }
+    let previous_key: Option<String> = sqlx::query_scalar(
+        "SELECT previous_delivery_key FROM pipeline.publishing_delivery_attempts_v1
+         WHERE delivery_key=$1 AND admission_key=$2 AND origin=$3",
+    ).bind(&key).bind(&admission.admission_key).bind(origin).fetch_one(&mut *tx)
+        .await.map_err(|_| F::AuthorityMissing)?;
+    let previous = previous_key.as_deref()
+        .map(|key| native_release_key(key).map(|name| root.join(name))).transpose()?;
+    let expected = PendingPublication {
+        new_release: root.join(native_release_key(&key)?),
+        previous,
+        subject: PendingPublicationSubject::Site {
+            site_context: context.to_owned(),
+            manifest_hash: admission.request.delivery_manifest_hash.clone(),
+        },
+        artifact_key: format!("publishing-{key}"),
+    };
+    let allow_first: bool = if newly_reserved {
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM site.cms_pages p JOIN site.site_scopes s
+             ON s.scope_signature=p.scope_signature WHERE s.site_key=$1 AND p.published_at IS NOT NULL)",
+        ).bind(&scope.site_key).fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?
+    } else { false };
+    activate_reserved_native_release(
+        ReleasePath::new(&public), &journal_path, &expected, newly_reserved && !reconcile_only,
+        allow_first, origin, files, delivery,
+    ).await?;
+    let Json(receipt): Json<AstroDeliveryReceiptV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(&key).bind(Json(admission))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if receipt.admission != *admission || receipt.delivery_key != key
+        || receipt.release_key != native_release_key(&key)?
+    {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(|_| F::StorageUnavailable)?;
+    Ok(receipt)
+}
+
+// The private transport manifest is hashed in the immutable admission.
+// Only its exact page identities and routes are needed by the common graph
+// extractor and the recovery reader, never arbitrary caller filesystem paths.
+#[cfg(unix)]
+fn astro_manifest_pages(
+    bytes: &[u8],
+    origin: &str,
+) -> Result<Vec<seo_steps::publishing_operations::ReleasePreviewPageV1>, String> {
+    #[derive(serde::Deserialize)]
+    struct Page {
+        page_node_key: String,
+        revision_id: String,
+        canonical_url_path: String,
+        status: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        base_url: String,
+        page_count: usize,
+        pages: Vec<Page>,
+    }
+    let manifest: Manifest = serde_json::from_slice(bytes)
+        .map_err(|err| format!("Astro manifest decode: {err}"))?;
+    if manifest.base_url != origin || manifest.page_count != manifest.pages.len()
+        || manifest.pages.is_empty() || manifest.pages.len() > 512
+    {
+        return Err("Astro manifest site identity or page coverage differs".into());
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    let mut routes = std::collections::BTreeSet::new();
+    let mut pages = Vec::with_capacity(manifest.pages.len());
+    for page in manifest.pages {
+        let path = &page.canonical_url_path;
+        if page.status != "published" || page.page_node_key.is_empty() || page.revision_id.is_empty()
+            || !path.starts_with('/') || path.starts_with("//")
+            || (path != "/" && path.ends_with('/'))
+            || path.contains(['?', '#', '\\'])
+            || path.chars().any(char::is_control)
+            || !keys.insert(page.page_node_key.clone()) || !routes.insert(path.clone())
+        {
+            return Err("Astro manifest page identity invalid".into());
+        }
+        let relative_path = if path == "/" { "index.html".to_owned() }
+            else { format!("{}/index.html", path.trim_matches('/')) };
+        pages.push(seo_steps::publishing_operations::ReleasePreviewPageV1 {
+            page_node_key: page.page_node_key,
+            revision_id: page.revision_id,
+            canonical_url_path: page.canonical_url_path,
+            relative_path,
+            required_link_paths: Vec::new(),
+        });
+    }
+    pages.sort_by(|a,b| a.page_node_key.cmp(&b.page_node_key));
+    Ok(pages)
+}
+
+/// Reconstruct the exact deployed file set from the admitted manifest and
+/// observations after restart. Never re-render or send another upload.
+#[cfg(unix)]
+fn read_admitted_astro_deployment(
+    release: &ReleasePath,
+    origin: &str,
+    manifest_hash: &str,
+    expected: &[seo_steps::publishing_operations::PublicFileObservationV1],
+) -> Result<Vec<PublicReleaseFile>, String> {
+    use seo_steps::publishing_operations::publishing_content_hash;
+    const MAX_FILE: u64 = 32 * 1024 * 1024;
+    const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+    let manifest = release_file_with_limit(release, "alegria-static-manifest.json", "", Some(MAX_FILE))?;
+    if publishing_content_hash(&manifest.bytes) != manifest_hash {
+        return Err("Astro deployed manifest differs from admission".into());
+    }
+    let pages = astro_manifest_pages(&manifest.bytes, origin)?;
+    let mut routes: std::collections::BTreeMap<_,_> = pages.into_iter()
+        .map(|page| (page.relative_path, page.canonical_url_path)).collect();
+    routes.insert("robots.txt".into(), "/robots.txt".into());
+    routes.insert("sitemap.xml".into(), "/sitemap.xml".into());
+    if expected.is_empty() || expected.len() > 1024 {
+        return Err("Astro deployed observation count exceeds admitted budget".into());
+    }
+    let mut files = vec![manifest];
+    let mut total = 0u64;
+    for observation in expected {
+        let name = &observation.relative_path;
+        if observation.http_status != 200 || observation.byte_len == 0
+            || observation.byte_len > MAX_FILE
+            || name == "alegria-static-manifest.json"
+            || name.contains('\\') || name.chars().any(char::is_control)
+            || name.split('/').any(|part| matches!(part, "" | "." | ".." | ".alegria_static_site" | "_alegria-private-preview"))
+        {
+            return Err("Astro deployed observation invalid".into());
+        }
+        total = total.checked_add(observation.byte_len).ok_or("Astro deployed size overflow")?;
+        if total > MAX_TOTAL {
+            return Err("Astro deployed bytes exceed admitted budget".into());
+        }
+        let route = match routes.remove(name) {
+            Some(route) => route,
+            None if !name.ends_with(".html") => format!("/{name}"),
+            None => return Err("Astro deployed HTML lacks page identity".into()),
+        };
+        let file = release_file_with_limit(release, name, &route, Some(observation.byte_len))?;
+        if file.bytes.len() as u64 != observation.byte_len
+            || publishing_content_hash(&file.bytes) != observation.content_hash
+        {
+            return Err("Astro deployed bytes differ from admitted observation".into());
+        }
+        files.push(file);
+    }
+    if !routes.is_empty() || expected_public_file_observations(&files) != expected {
+        return Err("Astro deployed public file coverage differs".into());
+    }
+    files.sort_by(|a,b| a.relative_path.cmp(&b.relative_path));
+    verify_existing_immutable_release(release, &files)?;
+    Ok(files)
+}
+
+/// Independent site verification and atomic CMS finalization. Only exact
+/// HTTPS readback permits a published result; no upload occurs here.
+#[cfg(target_os = "linux")]
+pub(crate) async fn verify_admitted_astro_release(
+    pool: &PgPool,
+    tenant: &str,
+    context: &str,
+    destination: &AstroPublicationDestination,
+    root: &ReleasePath,
+    run: uuid::Uuid,
+    receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+    files: &[PublicReleaseFile],
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroReleaseVerificationV1,
+             seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::{
+        astro_snapshot::AstroReleaseVerificationV1, publishing_content_hash,
+        PublicFileObservationV1, PublishingFailureV1 as F,
+    };
+    receipt.validate()?;
+    let admission = &receipt.admission;
+    let scope = &admission.request.prepared.scope;
+    let origin = destination.origin.as_str();
+    if !destination.matches(tenant, context, scope) || admission.origin != origin
+        || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
+    {
+        return Err(F::AuthorityMissing);
+    }
+    publication_origin(origin).map_err(|_| F::InvalidInput)?;
+    destination.validate_public_parent(root, false).map_err(|_| F::AuthorityMissing)?;
+    let public_path = destination.public_path(root);
+    let public = public_path.to_str().ok_or(F::InvalidPath)?.to_owned();
+    let release = root.join(native_release_key(&receipt.delivery_key)?);
+    let path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    let key: String = sqlx::query_scalar(
+        "SELECT pipeline.require_publishing_delivery_v1($1,$2,$3,$4)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if key != admission.admission_key {
+        return Err(F::IdentityMismatch);
+    }
+    let Json(expected): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
+        "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
+         WHERE admission_key=$1 AND page_node_key IS NULL AND result_payload=$2",
+    ).bind(&key).bind(Json(admission)).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if expected != expected_public_file_observations(files) {
+        return Err(F::ContentMismatch);
+    }
+    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
+        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
+    if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
+        return Err(F::ContentMismatch);
+    }
+    let finalized: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1)",
+    ).bind(&receipt.delivery_key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
+            if journal.new_release != release
+                || journal.artifact_key != format!("publishing-{}", receipt.delivery_key)
+                || journal.subject != (PendingPublicationSubject::Site {
+                    site_context: context.to_owned(),
+                    manifest_hash: admission.request.delivery_manifest_hash.clone(),
+                })
+            {
+                return Err(F::StaleRelease);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && finalized => {}
+        _ => return Err(F::AuthorityMissing),
+    }
+    if std::fs::read_link(&public).ok().as_deref() != Some(release.as_path()) {
+        return Err(F::StaleRelease);
+    }
+    verify_existing_immutable_release(&release, files).map_err(|_| F::ContentMismatch)?;
+    // The existing port checks every HTTP status and compares every byte.
+    // Upload acknowledgement, local hashes and caller evidence are insufficient.
+    let observations = observe_native_verified_bytes(origin, files, delivery).await?;
+    if observations != expected {
+        return Err(F::ReadbackMismatch);
+    }
+    // The existing delivery port has independently verified the exact
+    // immutable files AND route responses. Persist both, not just file hashes.
+    #[derive(serde::Deserialize)]
+    struct RouteManifest {
+        route_effects: Vec<seo_steps::publishing_operations::astro_snapshot::AstroRouteEffectV1>,
+    }
+    #[derive(serde::Serialize)]
+    struct SiteObservation<'a> {
+        observations: &'a [PublicFileObservationV1],
+        route_effects: &'a [seo_steps::publishing_operations::astro_snapshot::AstroRouteEffectV1],
+    }
+    let route_manifest: RouteManifest = serde_json::from_slice(&manifest.bytes)
+        .map_err(|_| F::ContentMismatch)?;
+    let observed = SiteObservation { observations: &observations, route_effects: &route_manifest.route_effects };
+    let Json(proof): Json<AstroReleaseVerificationV1> = sqlx::query_scalar(
+        "SELECT pipeline.record_publishing_verification_v1($1,$2,$3,$4,$5)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&observed))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if proof.delivery_key != receipt.delivery_key
+        || proof.release.release_key != receipt.release_key
+        || proof.release.site_context != context
+        || proof.release.admission_key != key
+        || proof.release.candidate_hash != admission.request.delivery_manifest_hash
+        || proof.observations != observations
+        || proof.route_effects != route_manifest.route_effects
+    {
+        return Err(F::IdentityMismatch);
+    }
+    let pages = astro_manifest_pages(&manifest.bytes, origin).map_err(|detail| {
+        tracing::warn!(reason = %detail, "Astro manifest page mapping rejected");
+        F::ContentMismatch
+    })?;
+    let links = seo_steps::publishing_operations::extract_verified_release_links(
+        origin, &receipt.delivery_key, &proof.release.verification_key,
+        &admission.request.delivery_manifest_hash, &pages,
+        files.iter().filter(|file| !file.public_route.is_empty())
+            .map(|file| (file.relative_path.as_str(), file.bytes.as_slice())),
+        &observations,
+    )?;
+    #[derive(serde::Serialize)]
+    struct PageEvent {
+        page_key: String,
+        revision_id: String,
+        event_key: String,
+        outbox_idempotency_key: String,
+        outbox_payload_hash: String,
+    }
+    let run_id = run.to_string();
+    let root_event = format!("cms-published-{}", receipt.delivery_key);
+    // Resolve retired identities from the exact admitted planning receipts,
+    // not the provider response or mutable latest CMS rows. Published pages
+    // retain their sorted order; retirement events follow in page-key order.
+    use seo_steps::publishing_operations::astro_snapshot::{PageRouteActionV1, PageRouteReceiptV1};
+    let Json(plans): Json<Vec<PageRouteReceiptV1>> = sqlx::query_scalar(
+        "SELECT approved_payload->'route_plans' FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$1",
+    ).bind(&key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    let mut subjects: Vec<_> = pages.iter()
+        .map(|page| (page.page_node_key.as_str(), page.revision_id.as_str(), "seo_page_published", "published"))
+        .collect();
+    let mut retired: Vec<_> = plans.iter().filter(|plan| plan.plan.action == PageRouteActionV1::Retire).collect();
+    retired.sort_by(|a,b| a.page.page_key.cmp(&b.page.page_key));
+    subjects.extend(retired.iter().map(|plan| (
+        plan.page.page_key.as_str(), plan.plan.content_revision.as_str(), "seo_page_deprecated", "deprecated")));
+    let mut events = Vec::with_capacity(subjects.len());
+    let mut outbox = Vec::with_capacity(subjects.len());
+    for (index,(page_key,revision_id,event_type,verdict)) in subjects.into_iter().enumerate() {
+        let event_key = if index == 0 { root_event.clone() } else { format!("{root_event}-{index}") };
+        let scope_signature: String = sqlx::query_scalar(
+            "SELECT p.scope_signature FROM site.cms_pages p
+             JOIN site.site_scopes s USING(scope_signature)
+             JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+             WHERE p.page_node_key=$1 AND 'site|'||s.site_key=$2 AND o.tenant_id=$3",
+        ).bind(page_key).bind(context).bind(tenant)
+            .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+        let event = SeoCmsEventPayload {
+            event_key: event_key.clone(),
+            event_type: event_type.into(),
+            page_node_key: page_key.into(),
+            scope_signature,
+            revision_id: revision_id.into(),
+            actor_role: "seo_system".into(),
+            causal_step: "publishing.release.verify_astro".into(),
+            occurred_at: proof.release.verified_at.clone(),
+            payload_version: "seo_cms_event@1".into(),
+            metadata: HashMap::from([("verdict".into(), verdict.into())]),
+        };
+        let envelope = cms_event_outbox(&event, &run_id);
+        events.push(PageEvent {
+            page_key: page_key.into(), revision_id: revision_id.into(), event_key,
+            outbox_idempotency_key: envelope.idempotency_key.clone(),
+            outbox_payload_hash: primitives::hash::blake3_hex(envelope.payload_bytes()),
+        });
+        outbox.push(envelope);
+    }
+    let uri = release.to_str().ok_or(F::InvalidPath)?;
+    let (event_key, inserted): (String,bool) = sqlx::query_as(
+        "SELECT * FROM pipeline.finalize_astro_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&proof))
+        .bind(uri).bind(Json(&links)).bind(&run_id).bind(Json(&events))
+        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    if event_key != root_event || inserted == finalized {
+        return Err(F::IdentityMismatch);
+    }
+    if inserted && outbox_emit_many_in_tx(&mut tx, &outbox).await
+        .map_err(|_| F::StorageUnavailable)? != outbox.len() as i64
+    {
+        return Err(F::IdentityMismatch);
+    }
+    tx.commit().await.map_err(astro_delivery_sql_failure)?;
+    if let Err(error) = recover_astro_site_journal(pool, root, destination, delivery).await {
+        tracing::warn!(reason = %error, "committed Astro publication awaits journal reconciliation");
+    }
+    Ok(proof)
+}
+
+#[cfg(target_os = "linux")]
+fn astro_delivery_sql_failure(error: sqlx::Error) -> seo_steps::publishing_operations::PublishingFailureV1 {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let code = error.as_database_error().and_then(|e| e.code());
+    tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "Astro delivery database refused");
+    match code.as_deref() {
+        Some("AV005" | "AV007") => F::StaleRelease,
+        Some("AV001" | "42501") => F::AuthorityMissing,
+        Some("AV003") => F::ContentMismatch,
+        _ => F::StorageUnavailable,
+    }
+}
+
+// The physical effect is independent of the renderer. The caller must
+// already hold the publication lock and the exact durable reservation,
+// and must derive both the journal identity and files from admitted state.
+// An uncertain attempt can only perform readback, never another upload.
+#[cfg(unix)]
+async fn activate_reserved_native_release(
+    public: &ReleasePath,
+    journal_path: &ReleasePath,
+    expected: &PendingPublication,
+    newly_reserved: bool,
+    allow_first: bool,
+    origin: &str,
+    files: &[PublicReleaseFile],
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<(), seo_steps::publishing_operations::PublishingFailureV1> {
+    use seo_steps::publishing_operations::PublishingFailureV1 as F;
+    let release = &expected.new_release;
+    let exact_site_predecessor = matches!(&expected.subject, PendingPublicationSubject::Site { .. });
+    match std::fs::symlink_metadata(journal_path) {
+        Ok(_) => {
+            let journal = read_pending_publication(journal_path).map_err(|_| F::StorageUnavailable)?;
+            if journal.new_release != *release
+                || journal.artifact_key != expected.artifact_key
+                || journal.subject != expected.subject
+                || std::fs::read_link(public).ok().as_deref() != Some(release.as_path())
+                || ((exact_site_predecessor || expected.previous.is_some())
+                    && journal.previous != expected.previous)
+            {
+                return Err(F::StaleRelease);
+            }
+            verify_existing_immutable_release(release, files).map_err(|_| F::ContentMismatch)?;
+            if exact_site_predecessor {
+                observe_native_verified_bytes(origin, files, delivery).await?;
+            } else {
+                delivery.verify(origin, files).await.map_err(|_| F::ReadbackMismatch)?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
+            // Validate the admitted predecessor before creating any immutable
+            // candidate tree. A stale release must not stage another tree or
+            // replace the public pointer. Only a genuine first publication
+            // may remove an empty unmanaged bootstrap directory.
+            let previous = prepare_public_pointer(public, allow_first && expected.previous.is_none())
+                .map_err(|_| F::StorageUnavailable)?;
+            if (exact_site_predecessor || expected.previous.is_some()) && previous != expected.previous {
+                return Err(F::StaleRelease);
+            }
+            write_immutable_release(release, files).map_err(|_| F::StorageUnavailable)?;
+            let pending = PendingPublication {
+                new_release: release.clone(),
+                previous: previous.clone(),
+                subject: expected.subject.clone(),
+                artifact_key: expected.artifact_key.clone(),
+            };
+            write_pending_publication(journal_path, &pending).map_err(|_| F::StorageUnavailable)?;
+            swap_public_release(public, release).map_err(|_| F::StorageUnavailable)?;
+            // An error may mean the provider committed the upload but its
+            // acknowledgement was lost. For the canonical site release,
+            // independently observe the exact effect in this same invocation.
+            // Never resend or restore. Partial/unavailable readback retains
+            // the journal and leaves the delivery outcome unresolved.
+            if let Err(error) = delivery.deploy(release, previous.as_deref()) {
+                tracing::warn!(reason = %error, "publication delivery acknowledgement unavailable");
+                if !exact_site_predecessor {
+                    return Err(F::DeliveryUnavailable);
+                }
+                observe_native_verified_bytes(origin, files, delivery).await?;
+                tracing::info!("Astro delivery corroborated by independent public readback");
+            }
+        }
+        _ => return Err(F::DeliveryUnavailable),
+    }
+    Ok(())
 }
 
 /// Exact private rollback preparation. The physical files come from the
@@ -1107,7 +1774,9 @@ pub async fn rollback_native_publishing_release(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
             let journal = PendingPublication {
                 new_release: current.clone(), previous: Some(restored.clone()),
-                page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
+                subject: PendingPublicationSubject::Page {
+                    page_node_key: identity.page_node_key.clone(), revision_id: identity.revision_id.clone(),
+                },
                 artifact_key: format!("publishing-{}", input.delivery.delivery_key),
             };
             write_pending_publication(&path, &journal).map_err(|_| F::StorageUnavailable)?;
@@ -1310,7 +1979,7 @@ async fn cleanup_native_publication_journal(
             Ok(_) => {
                 let journal = read_pending_publication(&path).map_err(validation_failure)?;
                 if journal.artifact_key == format!("publishing-{delivery_key}") {
-                    reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal, delivery).await?;
+                    reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal, None, delivery).await?;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1373,13 +2042,31 @@ fn swap_public_release(
 }
 
 #[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PendingPublicationSubject {
+    Page { page_node_key: String, revision_id: String },
+    Site { site_context: String, manifest_hash: String },
+}
+
+#[cfg(unix)]
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct PendingPublication {
     new_release: ReleasePathBuf,
     previous: Option<ReleasePathBuf>,
-    page_node_key: String,
-    revision_id: String,
+    #[serde(flatten)]
+    subject: PendingPublicationSubject,
     artifact_key: String,
+}
+
+#[cfg(unix)]
+impl PendingPublication {
+    fn page_identity(&self) -> Result<(&str, &str), String> {
+        match &self.subject {
+            PendingPublicationSubject::Page { page_node_key, revision_id } => Ok((page_node_key, revision_id)),
+            PendingPublicationSubject::Site { .. } => Err("expected page publication journal".into()),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1392,8 +2079,7 @@ fn native_journal_matches(
 ) -> bool {
     journal.new_release == release
         && journal.artifact_key == format!("publishing-{delivery_key}")
-        && journal.page_node_key == page_node_key
-        && journal.revision_id == revision_id
+        && journal.page_identity().ok() == Some((page_node_key, revision_id))
 }
 
 #[cfg(unix)]
@@ -1444,8 +2130,7 @@ fn pending_first_identity_matches(
 ) -> bool {
     journal.previous.is_none()
         && journal.new_release == release
-        && journal.page_node_key == page_node_key
-        && journal.revision_id == revision_id
+        && journal.page_identity().ok() == Some((page_node_key, revision_id))
         && journal.artifact_key == artifact_key
 }
 
@@ -1464,6 +2149,7 @@ async fn verify_pending_first_publication(
     {
         return Err(validation_failure("first publication journal/live pointer mismatch"));
     }
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     // Serialize with human-decision writes until this publication transaction
     // ends. An older cached approval cannot override a new review decision.
     sqlx::query("LOCK TABLE site.cms_approval_decisions IN SHARE MODE")
@@ -1494,8 +2180,8 @@ async fn verify_pending_first_publication(
         FOR UPDATE OF p, r, a
         "#,
     )
-    .bind(&journal.page_node_key)
-    .bind(&journal.revision_id)
+    .bind(page_key)
+    .bind(revision_id)
     .bind(&journal.artifact_key)
     .fetch_optional(&mut **tx)
     .await
@@ -1528,7 +2214,7 @@ async fn verify_pending_first_publication(
         .map_err(|_| validation_failure("missing public origin"))?;
     let origin = publication_origin(&origin_raw).map_err(validation_failure)?;
     let files = publication_files(
-        &candidate, &journal.page_node_key, &journal.revision_id, &origin_raw, &run_id,
+        &candidate, page_key, revision_id, &origin_raw, &run_id,
     )
     .map_err(validation_failure)?;
     verify_existing_immutable_release(&expected_release, &files).map_err(validation_failure)?;
@@ -1548,7 +2234,7 @@ fn deploy_cloudflare_static_release(
 #[cfg(unix)]
 enum CloudflareDeploymentMode<'a> {
     Legacy { previous: Option<&'a ReleasePath> },
-    UploadOnly,
+    UploadOnly { origin: &'a str },
 }
 
 #[cfg(unix)]
@@ -1571,8 +2257,10 @@ fn deploy_cloudflare_static_release_mode(
             command.arg("--previous-release").arg(old);
         }
         CloudflareDeploymentMode::Legacy { previous: None } => {}
-        CloudflareDeploymentMode::UploadOnly => {
-            command.arg("--upload-only");
+        CloudflareDeploymentMode::UploadOnly { origin } => {
+            // Child-local binding, not a mutable process environment or
+            // a hostname supplied by the release content.
+            command.arg("--upload-only").env("SEO_STATIC_BASE_URL", origin);
         }
     }
     let result = command.output().map_err(|err| format!("start Cloudflare deployment: {err}"))?;
@@ -1668,21 +2356,74 @@ impl PublicReleaseDelivery for CloudflareStaticDelivery {
     }
 }
 
+/// The native transport is restricted to the dedicated static Worker
+/// namespace, never the MCP Worker or another account. Resolve the name
+/// from the exact installed origin, not from caller content.
+#[cfg(unix)]
+fn native_static_worker_name(origin: &str) -> Result<&str, String> {
+    let name = origin.strip_prefix("https://")
+        .and_then(|value| value.strip_suffix(".alegria-site.workers.dev"))
+        .ok_or("origin must belong to the dedicated static Worker namespace")?;
+    let slug = name.strip_prefix("alegria-seo-")
+        .ok_or("origin must identify a dedicated static Worker")?;
+    if slug.is_empty() || name.len() > 63
+        || !slug.as_bytes()[0].is_ascii_alphanumeric()
+        || !slug.as_bytes()[slug.len()-1].is_ascii_alphanumeric()
+        || !slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("invalid static Worker name".into());
+    }
+    Ok(name)
+}
+
+#[cfg(unix)]
+fn require_native_static_destination(origin: &str) -> Result<(), String> {
+    require_cloudflare_publication_backend()?;
+    native_static_worker_name(origin)?;
+    if std::env::var("CLOUDFLARE_ACCOUNT_ID").ok().as_deref()
+        != Some("78e5fcb3762c1473113d51838556da74")
+    {
+        return Err("native static deployment requires the dedicated account".into());
+    }
+    // Fail before reservation or local activation if the actual installed
+    // provider CLI is missing. The command itself rechecks its destination.
+    let script = std::env::var("SEO_STATIC_DEPLOY_SCRIPT")
+        .unwrap_or_else(|_| "/app/automation/deploy_seo_static_cloudflare.py".into());
+    let source = ReleasePath::new(&script).parent().and_then(ReleasePath::parent)
+        .ok_or("invalid installed deployment script locator")?;
+    if !source.join("infra/cloudflare/seo-static/node_modules/.bin/cf").is_file() {
+        return Err("pinned native Cloudflare CLI missing".into());
+    }
+    Ok(())
+}
+
 /// Native independent Publishing binding. Upload acknowledgement is not
 /// HTTPS proof. Never delegate an implicit rollback to the provider adapter.
 #[cfg(unix)]
-pub struct NativeCloudflareStaticDelivery;
+pub struct NativeCloudflareStaticDelivery<'a> {
+    origin: &'a str,
+}
+
+#[cfg(unix)]
+impl<'a> NativeCloudflareStaticDelivery<'a> {
+    pub fn new(origin: &'a str) -> Self {
+        Self { origin }
+    }
+}
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
+impl PublicReleaseDelivery for NativeCloudflareStaticDelivery<'_> {
     fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
-        CloudflareStaticDelivery.preflight()
+        require_native_static_destination(self.origin).map_err(|detail| ReleaseDeliveryError {
+            stage: ReleaseDeliveryStage::Preflight,
+            detail,
+        })
     }
 
     fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
         -> Result<(), ReleaseDeliveryError> {
-        deploy_cloudflare_static_release_mode(release, CloudflareDeploymentMode::UploadOnly)
+        deploy_cloudflare_static_release_mode(release, CloudflareDeploymentMode::UploadOnly { origin: self.origin })
             .map_err(|detail| ReleaseDeliveryError {
                 stage: ReleaseDeliveryStage::Upload,
                 detail,
@@ -1691,6 +2432,12 @@ impl PublicReleaseDelivery for NativeCloudflareStaticDelivery {
 
     async fn verify(&self, origin: &str, files: &[PublicReleaseFile])
         -> Result<(), ReleaseDeliveryError> {
+        if origin != self.origin {
+            return Err(ReleaseDeliveryError {
+                stage: ReleaseDeliveryStage::Readback,
+                detail: "native delivery destination differs from installed origin".into(),
+            });
+        }
         CloudflareStaticDelivery.verify(origin, files).await
     }
 }
@@ -1731,9 +2478,10 @@ async fn reconcile_native_rollback_journal_in_tx(
         return Ok(false);
     };
     let input = ReleaseRollbackInputV1 { delivery: current, previous };
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     if receipt.superseded_delivery_key != key || receipt.restored != input.previous.release
-        || input.delivery.admission.revision.page_node_key != journal.page_node_key
-        || input.delivery.admission.revision.revision_id != journal.revision_id
+        || input.delivery.admission.revision.page_node_key != page_key
+        || input.delivery.admission.revision.revision_id != revision_id
     {
         return Err(validation_failure("native rollback receipt identity differs"));
     }
@@ -1764,21 +2512,76 @@ async fn reconcile_native_publication_journal_in_tx(
     public: &ReleasePath,
     journal_path: &ReleasePath,
     journal: &PendingPublication,
+    site: Option<(&AstroPublicationDestination, &ReleasePath)>,
     delivery: &dyn PublicReleaseDelivery,
 ) -> Result<bool, DomainError> {
     use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
     let key = journal.artifact_key.strip_prefix("publishing-")
         .ok_or_else(|| validation_failure("not a native publishing journal"))?;
     let release_name = native_release_key(key).map_err(|err| validation_failure(err.to_string()))?;
-    let origin = std::env::var("SEO_STATIC_BASE_URL")
-        .map_err(|_| validation_failure("native recovery origin missing"))?;
+    let (origin, root) = match site {
+        Some((destination, root)) => (destination.origin.clone(), root.to_path_buf()),
+        None => (
+            std::env::var("SEO_STATIC_BASE_URL")
+                .map_err(|_| validation_failure("native recovery origin missing"))?,
+            ReleasePathBuf::from(std::env::var("SEO_STATIC_RELEASE_ROOT")
+                .map_err(|_| validation_failure("native recovery root missing"))?),
+        ),
+    };
     publication_origin(&origin).map_err(validation_failure)?;
-    let root = ReleasePathBuf::from(std::env::var("SEO_STATIC_RELEASE_ROOT")
-        .map_err(|_| validation_failure("native recovery root missing"))?);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('publishing-origin|'||$1,0))")
+        .bind(&origin).execute(&mut **tx).await.map_err(classify_sqlx)?;
     let release = root.join(release_name);
-    if !native_journal_matches(journal, &release, key, &journal.page_node_key, &journal.revision_id) {
+    if journal.new_release != release {
         return Err(validation_failure("native recovery journal locator differs"));
     }
+    if let PendingPublicationSubject::Site { site_context, manifest_hash } = &journal.subject {
+        let (destination, _) = site.ok_or_else(|| validation_failure("installed site recovery binding missing"))?;
+        if site_context != &format!("site|{}", destination.scope.site_key)
+            || public != destination.public_path(&root).as_path()
+        {
+            return Err(validation_failure("Astro recovery site identity differs"));
+        }
+        let row: Option<(Json<Vec<PublicFileObservationV1>>,bool)> = sqlx::query_as(
+            "SELECT a.expected_observations,f.delivery_key IS NOT NULL
+             FROM pipeline.publishing_delivery_attempts_v1 d
+             JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
+             LEFT JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
+             WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
+               AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4
+               AND a.tenant_id=$5
+               AND NOT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 newer
+                   WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))",
+        ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash).bind(&destination.scope.tenant_id)
+            .fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
+        let Some((Json(expected),finalized)) = row else {
+            return Err(validation_failure("Astro recovery reservation differs"));
+        };
+        if !finalized {
+            tracing::warn!(delivery_key = key, "Astro publication awaits independent finalization");
+            return Ok(false);
+        }
+        if std::fs::read_link(public).ok().as_deref() != Some(release.as_path()) {
+            return Err(validation_failure("Astro finalized site or live pointer differs"));
+        }
+        let uri = release.to_str().ok_or_else(|| validation_failure("Astro release path encoding"))?;
+        let exact = postgres_store::cms_evidence::astro_finalization_matches_current_state(
+            &mut **tx, key, uri,
+        ).await.map_err(classify_sqlx)?;
+        if !exact {
+            return Err(validation_failure("Astro finalized CMS or proof differs"));
+        }
+        let files = read_admitted_astro_deployment(&release, &origin, manifest_hash, &expected)
+            .map_err(validation_failure)?;
+        delivery.verify(&origin, &files).await.map_err(|err| validation_failure(err.to_string()))?;
+        std::fs::remove_file(journal_path)
+            .map_err(|err| validation_failure(format!("clear finalized Astro journal: {err}")))?;
+        return Ok(true);
+    }
+    if site.is_some() {
+        return Err(validation_failure("site journal cannot impersonate a page release"));
+    }
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     let rollback_reserved: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_rollback_attempts_v1 WHERE delivery_key=$1)",
     ).bind(key).fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
@@ -1799,7 +2602,7 @@ async fn reconcile_native_publication_journal_in_tx(
     let Some((page, revision, materialization, run, Json(expected), finalized)) = row else {
         return Err(validation_failure("native recovery reservation missing"));
     };
-    if page != journal.page_node_key || revision != journal.revision_id {
+    if page != page_key || revision != revision_id {
         return Err(validation_failure("native recovery journal identity differs"));
     }
     if !finalized {
@@ -1851,6 +2654,36 @@ async fn reconcile_native_publication_journal_in_tx(
 }
 
 #[cfg(unix)]
+pub(crate) async fn recover_astro_site_journal(
+    pool: &PgPool,
+    root: &ReleasePath,
+    destination: &AstroPublicationDestination,
+    delivery: &dyn PublicReleaseDelivery,
+) -> Result<(), DomainError> {
+    let public = destination.public_path(root);
+    let parent = public.parent().ok_or_else(|| validation_failure("Astro site output parent missing"))?;
+    match std::fs::symlink_metadata(parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => destination.validate_public_parent(root, false).map_err(validation_failure)?,
+    }
+    let path = pending_publication_path(&public).map_err(validation_failure)?;
+    let mut tx = pool.begin().await.map_err(classify_sqlx)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
+        .bind(public.to_str().ok_or_else(|| validation_failure("Astro public path encoding"))?)
+        .execute(&mut *tx).await.map_err(classify_sqlx)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let journal = read_pending_publication(&path).map_err(validation_failure)?;
+            reconcile_native_publication_journal_in_tx(&mut tx, &public, &path, &journal,
+                Some((destination, root)), delivery).await?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(validation_failure(error.to_string())),
+    }
+    tx.commit().await.map_err(classify_sqlx)
+}
+
+#[cfg(unix)]
 pub async fn recover_pending_publication(pool: &PgPool) -> Result<(), DomainError> {
     recover_pending_publication_with_delivery(pool, &CloudflareStaticDelivery).await
 }
@@ -1878,10 +2711,11 @@ pub async fn recover_pending_publication_with_delivery(
     }
     let journal = read_pending_publication(&journal_path).map_err(validation_failure)?;
     if journal.artifact_key.starts_with("publishing-") {
-        reconcile_native_publication_journal_in_tx(&mut tx, &public, &journal_path, &journal, delivery).await?;
+        reconcile_native_publication_journal_in_tx(&mut tx, &public, &journal_path, &journal, None, delivery).await?;
         tx.commit().await.map_err(classify_sqlx)?;
         return Ok(());
     }
+    let (page_key, revision_id) = journal.page_identity().map_err(validation_failure)?;
     require_legacy_publication_owner_in_tx(
         &mut tx, &std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default(),
     ).await?;
@@ -1900,8 +2734,8 @@ pub async fn recover_pending_publication_with_delivery(
         )
         "#,
     )
-    .bind(&journal.page_node_key)
-    .bind(&journal.revision_id)
+    .bind(page_key)
+    .bind(revision_id)
     .bind(&journal.artifact_key)
     .fetch_one(&mut *tx)
     .await
@@ -1940,8 +2774,8 @@ pub async fn recover_pending_publication_with_delivery(
                  WHERE artifact_key=$1 AND page_node_key=$2 AND revision_id=$3 AND status='ready'",
             )
             .bind(&journal.artifact_key)
-            .bind(&journal.page_node_key)
-            .bind(&journal.revision_id)
+            .bind(page_key)
+            .bind(revision_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(classify_sqlx)?;
@@ -1951,7 +2785,7 @@ pub async fn recover_pending_publication_with_delivery(
                 manifest_json: persisted.1.0.to_string(),
                 ..Default::default()
             };
-            verify_committed_release(&artifact, &journal.page_node_key, &journal.revision_id, delivery)
+            verify_committed_release(&artifact, page_key, revision_id, delivery)
                 .await.map_err(validation_failure)?;
         }
         RecoveryAction::VerifyPendingFirst => {
@@ -1960,7 +2794,7 @@ pub async fn recover_pending_publication_with_delivery(
             verify_pending_first_publication(&mut tx, &public, &journal, delivery).await?;
             tx.commit().await.map_err(classify_sqlx)?;
             tracing::info!(
-                revision_id = %journal.revision_id,
+                revision_id = %revision_id,
                 "verified pending first release; awaiting canonical finalization"
             );
             return Ok(());
@@ -2014,22 +2848,112 @@ fn compare_readback_chunk(expected: &[u8], offset: usize, chunk: &[u8]) -> Resul
     Ok(end)
 }
 
+// A route effect is independently observed, never inferred from the
+// deployment acknowledgement or the absence of an HTML file.
+async fn observe_route_response(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    status: reqwest::StatusCode,
+    location: Option<&reqwest::Url>,
+) -> Result<(), String> {
+    let response = client.get(url.clone())
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send().await.map_err(|err| format!("route readback request: {err}"))?;
+    if response.url() != url || response.status() != status {
+        return Err(format!("route readback mismatch: {} expected {} observed {}",
+            url.path(), status.as_u16(), response.status().as_u16()));
+    }
+    let mut values = response.headers().get_all(reqwest::header::LOCATION).iter();
+    match (location, values.next(), values.next()) {
+        (None, None, None) => Ok(()),
+        (Some(expected), Some(actual), None) if actual.as_bytes() == expected.as_str().as_bytes() => Ok(()),
+        _ => Err(format!("route readback Location mismatch: {}", url.path())),
+    }
+}
+
+// Read the typed projection from the already hash-bound private manifest.
+// Older ordinary releases have no route effects. No effect is ever accepted
+// from a caller or inferred from a missing file.
+async fn observe_manifest_route_effects(
+    client: &reqwest::Client,
+    origin: &reqwest::Url,
+    files: &[ReleaseArtifact],
+) -> Result<(), String> {
+    use seo_steps::publishing_operations::astro_snapshot::AstroRouteEffectV1;
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        base_url: String,
+        #[serde(default)]
+        route_effects: Vec<AstroRouteEffectV1>,
+    }
+    let mut manifests = files.iter().filter(|file| file.relative_path == "alegria-static-manifest.json");
+    let Some(file) = manifests.next() else { return Ok(()); };
+    if manifests.next().is_some() || !file.public_route.is_empty() {
+        return Err("duplicate or public route effect manifest".into());
+    }
+    let manifest: Manifest = serde_json::from_slice(&file.bytes)
+        .map_err(|err| format!("route effect manifest decode: {err}"))?;
+    if manifest.route_effects.is_empty() {
+        return Ok(());
+    }
+    if manifest.base_url != origin.as_str().trim_end_matches('/') || manifest.route_effects.len() > 1024 {
+        return Err("route effect origin or count differs".into());
+    }
+    let checked_url = |path: &str| -> Result<reqwest::Url, String> {
+        if !path.starts_with('/') || path.contains("//") || path.contains(['?', '#', '%', '\\'])
+            || path.chars().any(|c| c.is_control() || c.is_whitespace())
+            || (path != "/" && path.ends_with('/'))
+            || path.split('/').any(|part| matches!(part, "." | ".."))
+        {
+            return Err("invalid canonical route effect path".into());
+        }
+        let url = origin.join(path).map_err(|err| format!("route effect URL: {err}"))?;
+        if url.origin() != origin.origin() || url.query().is_some() || url.fragment().is_some() {
+            return Err("foreign route effect URL".into());
+        }
+        Ok(url)
+    };
+    let live_paths: std::collections::BTreeSet<_> = files.iter()
+        .filter(|file| !file.public_route.is_empty())
+        .map(|file| file.public_route.to_lowercase()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for effect in &manifest.route_effects {
+        let (source, status, destination) = match effect {
+            AstroRouteEffectV1::PermanentRedirect { from_path, to_path } => {
+                if !files.iter().any(|file| file.relative_path.ends_with("index.html")
+                    && file.public_route == *to_path) {
+                    return Err("route effect destination is not a live document".into());
+                }
+                (from_path, reqwest::StatusCode::MOVED_PERMANENTLY, Some(checked_url(to_path)?))
+            }
+            AstroRouteEffectV1::Gone { path } => (path, reqwest::StatusCode::GONE, None),
+        };
+        let key = source.to_lowercase();
+        if live_paths.contains(&key) || !seen.insert(key) {
+            return Err("route effect source conflicts with live or retired route".into());
+        }
+        let url = checked_url(source)?;
+        observe_route_response(client, &url, status, destination.as_ref()).await?;
+        // Directory-style incoming links from older releases must have the
+        // same exact effect, without a second redirect or a synthetic 404.
+        if source != "/" {
+            let alias = origin.join(&format!("{source}/"))
+                .map_err(|err| format!("route effect alias: {err}"))?;
+            observe_route_response(client, &alias, status, destination.as_ref()).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn observe_live_release(
     origin: &reqwest::Url,
     files: &[ReleaseArtifact],
 ) -> Result<Vec<seo_steps::publishing_operations::PublicFileObservationV1>, String> {
     use seo_steps::publishing_operations::{publishing_content_hash, PublicFileObservationV1};
-    let expected_origin = origin.origin();
     let client = reqwest::Client::builder()
-        // Static directory indexes may redirect /topic to /topic/. Never
-        // follow redirects to a different origin or to plaintext HTTP.
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 3 || attempt.url().origin() != expected_origin {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
+        // A canonical public document must itself return 200. Following even
+        // a same-origin redirect would prove another route, not this one.
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))
         .build().map_err(|err| format!("configure HTTPS readback: {err}"))?;
     let mut observations = Vec::new();
@@ -2043,11 +2967,14 @@ async fn observe_live_release(
         if url.origin() != origin.origin() {
             return Err("public readback escaped configured origin".into());
         }
-        let mut response = client.get(url)
+        let mut response = client.get(url.clone())
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .send().await.map_err(|err| format!("HTTPS readback request: {err}"))?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("HTTPS readback failed: status {}", response.status()));
+        }
+        if response.url() != &url {
+            return Err("public HTTPS response URL differs from canonical route".into());
         }
         let status = response.status().as_u16();
         let mut offset = 0;
@@ -2071,6 +2998,7 @@ async fn observe_live_release(
         return Err("public readback contains no public files".into());
     }
     observations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    observe_manifest_route_effects(&client, origin, files).await?;
     Ok(observations)
 }
 
@@ -2295,8 +3223,10 @@ fn activate_prepared_public_release<'a>(
     let pending = PendingPublication {
         new_release: release.clone(),
         previous: previous.clone(),
-        page_node_key: page_node_key.to_string(),
-        revision_id: revision_id.to_string(),
+        subject: PendingPublicationSubject::Page {
+            page_node_key: page_node_key.to_string(),
+            revision_id: revision_id.to_string(),
+        },
         artifact_key: artifact_key.to_owned(),
     };
     write_pending_publication(&journal_path, &pending)?;
@@ -2345,7 +3275,9 @@ mod publication_release_tests {
         let release = ReleasePathBuf::from(format!("/releases/release-{key}-published"));
         let journal = PendingPublication {
             new_release: release.clone(), previous: None,
-            page_node_key: "page".into(), revision_id: "revision".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "revision".into(),
+            },
             artifact_key: format!("publishing-{key}"),
         };
         assert!(native_journal_matches(&journal, &release, &key, "page", "revision"));
@@ -2353,6 +3285,120 @@ mod publication_release_tests {
         assert!(!native_journal_matches(&journal, &release, &key, "page", "other"));
         assert!(!native_journal_matches(&journal, &release, &"b".repeat(64), "page", "revision"));
         assert!(!native_journal_matches(&journal, ReleasePath::new("/other"), &key, "page", "revision"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn site_journal_never_impersonates_a_page() {
+        let key = "a".repeat(64);
+        let release = ReleasePathBuf::from(native_release_key(&key).unwrap());
+        let journal = PendingPublication {
+            new_release: release.clone(), previous: None,
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|one".into(), manifest_hash: "b".repeat(64),
+            },
+            artifact_key: format!("publishing-{key}"),
+        };
+        let bytes = serde_json::to_vec(&journal).unwrap();
+        let decoded: PendingPublication = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.subject, journal.subject);
+        assert!(decoded.page_identity().is_err());
+        assert!(!native_journal_matches(&decoded, &release, &key, "site|one", &"b".repeat(64)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn astro_site_destinations_isolate_scope_origin_and_journals() {
+        let raw = json!([
+            {"scope":{"tenant_id":"tenant","site_key":"travel"},
+                "origin":"https://alegria-seo-travel.alegria-site.workers.dev"},
+            {"scope":{"tenant_id":"tenant","site_key":"catalog"},
+                "origin":"https://alegria-seo-catalog.alegria-site.workers.dev"}
+        ]);
+        let bindings = parse_astro_destinations(&raw.to_string()).unwrap();
+        let travel = &bindings[0];
+        let catalog = &bindings[1];
+        assert!(travel.matches("tenant", "site|travel", &travel.scope));
+        assert!(!travel.matches("tenant", "site|catalog", &catalog.scope));
+        assert!(!travel.matches("foreign", "site|travel", &travel.scope));
+        let root = ReleasePath::new("/var/lib/alegria/releases");
+        assert_ne!(travel.public_path(root), catalog.public_path(root));
+        assert_ne!(
+            pending_publication_path(&travel.public_path(root)).unwrap(),
+            pending_publication_path(&catalog.public_path(root)).unwrap()
+        );
+        let mut duplicate = raw.clone();
+        duplicate[1]["origin"] = duplicate[0]["origin"].clone();
+        assert!(parse_astro_destinations(&duplicate.to_string()).is_err());
+        let mut duplicate_site = raw.clone();
+        duplicate_site[1]["scope"]["site_key"] = json!("travel");
+        assert!(parse_astro_destinations(&duplicate_site.to_string()).is_err());
+        let mut foreign = raw;
+        foreign[1]["origin"] = json!("https://site-architect-mcp.alegria-site.workers.dev");
+        assert!(parse_astro_destinations(&foreign.to_string()).is_err());
+        assert!(parse_astro_destinations("[]").unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_static_destination_requires_exact_dedicated_worker_namespace() {
+        for name in ["alegria-seo-staging", "alegria-seo-second-site"] {
+            let origin = format!("https://{name}.alegria-site.workers.dev");
+            assert_eq!(native_static_worker_name(&origin).unwrap(), name);
+        }
+        for origin in [
+            "",
+            "http://alegria-seo-staging.alegria-site.workers.dev",
+            "https://site-architect-mcp.alegria-site.workers.dev",
+            "https://alegria-seo-staging.other.workers.dev",
+            "https://alegria-seo-staging.alegria-site.workers.dev/",
+            "https://alegria-seo-staging.alegria-site.workers.dev:443",
+            "https://alegria-seo--invalid.alegria-site.workers.dev",
+            "https://alegria-seo-UPPER.alegria-site.workers.dev",
+        ] {
+            assert!(native_static_worker_name(origin).is_err(), "{origin}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn astro_restart_reconstructs_exact_public_tree_and_refuses_tampering() {
+        let root = std::env::temp_dir().join(format!("alegria-astro-recovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let release = root.join(native_release_key(&"a".repeat(64)).unwrap());
+        let origin = "https://example.test";
+        let manifest = serde_json::to_vec(&json!({
+            "base_url": origin, "page_count": 2,
+            "pages": [
+                {"page_node_key":"home","revision_id":"r1","canonical_url_path":"/","status":"published"},
+                {"page_node_key":"other","revision_id":"r2","canonical_url_path":"/other","status":"published"}
+            ]
+        })).unwrap();
+        let hash = seo_steps::publishing_operations::publishing_content_hash(&manifest);
+        let mut files = vec![
+            ReleaseArtifact { relative_path: "alegria-static-manifest.json".into(), public_route: "".into(), bytes: manifest },
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(), bytes: b"<h1>Home</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "other/index.html".into(), public_route: "/other".into(), bytes: b"<h1>Other</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "robots.txt".into(), public_route: "/robots.txt".into(), bytes: b"User-agent: *".to_vec() },
+            ReleaseArtifact { relative_path: "sitemap.xml".into(), public_route: "/sitemap.xml".into(), bytes: b"<urlset/>".to_vec() },
+            ReleaseArtifact { relative_path: "_astro/main.css".into(), public_route: "/_astro/main.css".into(), bytes: b"body{color:red}".to_vec() },
+            ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(), bytes: vec![0x89,0x50,0x4e,0x47,0xff] },
+        ];
+        files.sort_by(|a,b| a.relative_path.cmp(&b.relative_path));
+        let expected = expected_public_file_observations(&files);
+        write_immutable_release(&release,&files).unwrap();
+        assert_eq!(read_admitted_astro_deployment(&release,origin,&hash,&expected).unwrap(),files);
+        assert!(read_admitted_astro_deployment(&release,"https://other.test",&hash,&expected).is_err());
+        assert!(read_admitted_astro_deployment(&release,origin,&"b".repeat(64),&expected).is_err());
+        let mut incomplete = expected.clone();
+        incomplete.retain(|file| file.relative_path!="other/index.html");
+        assert!(read_admitted_astro_deployment(&release,origin,&hash,&incomplete).is_err());
+        std::fs::write(release.join("_alegria-private-preview"),b"private").unwrap();
+        assert!(read_admitted_astro_deployment(&release,origin,&hash,&expected).is_err());
+        std::fs::remove_file(release.join("_alegria-private-preview")).unwrap();
+        std::fs::write(release.join("media/photo.png"),[0x89,0x50,0x4e,0x47,0x00]).unwrap();
+        assert!(read_admitted_astro_deployment(&release,origin,&hash,&expected).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -2371,6 +3417,204 @@ mod publication_release_tests {
         assert!(compare_readback_chunk(expected, 3, b"deg").is_err());
         assert!(compare_readback_chunk(expected, 3, b"defg").is_err());
         assert!(compare_readback_chunk(expected, usize::MAX, b"x").is_err());
+    }
+
+    #[tokio::test]
+    async fn canonical_readback_never_accepts_redirect_or_gone_as_document() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (status, headers, body) in [
+            ("200 OK", "", "exact"),
+            ("301 Moved Permanently", "Location: /another\r\n", "exact"),
+            ("410 Gone", "", "exact"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap()))
+                .unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /topic "));
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                drop(reader);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let file = ReleaseArtifact {
+                relative_path: "topic/index.html".into(),
+                public_route: "/topic".into(),
+                bytes: b"exact".to_vec(),
+            };
+            let result = observe_live_release(&origin, &[file]).await;
+            server.join().unwrap();
+            if status.starts_with("200") {
+                assert_eq!(result.unwrap()[0].http_status, 200);
+            } else {
+                assert!(
+                    result.unwrap_err().contains(&status[..3]),
+                    "the original response status must be observed"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn route_readback_requires_exact_status_and_single_location() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        for (status, location, expected_status, expected_location, valid) in [
+            ("301 Moved Permanently", "/guide", reqwest::StatusCode::MOVED_PERMANENTLY, true, true),
+            ("301 Moved Permanently", "/wrong", reqwest::StatusCode::MOVED_PERMANENTLY, true, false),
+            ("302 Found", "/guide", reqwest::StatusCode::MOVED_PERMANENTLY, true, false),
+            ("301 Moved Permanently", "", reqwest::StatusCode::MOVED_PERMANENTLY, true, false),
+            ("410 Gone", "", reqwest::StatusCode::GONE, false, true),
+            ("404 Not Found", "", reqwest::StatusCode::GONE, false, false),
+            ("410 Gone", "/guide", reqwest::StatusCode::GONE, false, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let url = origin.join("old").unwrap();
+            let destination = origin.join("guide").unwrap();
+            let header = if location.is_empty() { String::new() }
+                else { format!("Location: {}\r\n", origin.join(location).unwrap()) };
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /old "));
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" { break; }
+                }
+                drop(reader);
+                write!(stream, "HTTP/1.1 {status}\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(5)).build().unwrap();
+            let result = observe_route_response(&client, &url, expected_status,
+                expected_location.then_some(&destination)).await;
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), valid, "{status} {location}: {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn astro_public_readback_requires_complete_files_and_route_aliases() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        // Each attempt is an independent physical HTTP observation of one
+        // immutable site release. Never infer completeness from upload ACK,
+        // the first successful page, or the canonical route alone.
+        for fault in ["missing_asset", "short_asset", "stale_asset", "wrong_alias", "none"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let manifest = json!({
+                "base_url": origin.as_str().trim_end_matches('/'),
+                "route_effects": [
+                    {"kind":"permanent_redirect","from_path":"/old","to_path":"/guide"},
+                    {"kind":"gone","path":"/retired"}
+                ]
+            });
+            let files = vec![
+                ReleaseArtifact {
+                    relative_path: "guide/index.html".into(),
+                    public_route: "/guide".into(),
+                    bytes: b"<h1>Guide</h1>".to_vec(),
+                },
+                ReleaseArtifact {
+                    relative_path: "media/photo.png".into(),
+                    public_route: "/media/photo.png".into(),
+                    bytes: vec![0x89, 0x50, 0x4e, 0x47, 0xff],
+                },
+                ReleaseArtifact {
+                    relative_path: "alegria-static-manifest.json".into(),
+                    public_route: String::new(),
+                    bytes: serde_json::to_vec(&manifest).unwrap(),
+                },
+            ];
+            let expected = expected_public_file_observations(&files);
+            let location = format!("Location: {}\r\n", origin.join("guide").unwrap());
+            let mut responses = vec![
+                ("/guide", "200 OK", String::new(), files[0].bytes.clone()),
+                ("/media/photo.png", "200 OK", String::new(), files[1].bytes.clone()),
+            ];
+            match fault {
+                "missing_asset" => responses[1].1 = "404 Not Found",
+                "short_asset" => { responses[1].3.pop(); }
+                "stale_asset" => responses[1].3[4] = 0,
+                _ => {
+                    responses.push(("/old", "301 Moved Permanently", location.clone(), Vec::new()));
+                    if fault == "wrong_alias" {
+                        responses.push(("/old/", "404 Not Found", String::new(), Vec::new()));
+                    } else {
+                        responses.push(("/old/", "301 Moved Permanently", location, Vec::new()));
+                        responses.push(("/retired", "410 Gone", String::new(), Vec::new()));
+                        responses.push(("/retired/", "410 Gone", String::new(), Vec::new()));
+                    }
+                }
+            }
+
+            // Use the existing readback implementation against real loopback
+            // HTTP, not a delivery mock returning success. Shutdown is tied
+            // to the expected requests, with a bounded join on failure.
+            let listener = tokio::net::TcpListener::from_std({
+                listener.set_nonblocking(true).unwrap();
+                listener
+            }).unwrap();
+            let server = tokio::spawn(async move {
+                for (path, status, headers, body) in responses {
+                    let (stream, _) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5), listener.accept(),
+                    ).await.expect("expected readback request").unwrap();
+                    tokio::task::spawn_blocking(move || {
+                        let mut stream = stream.into_std().unwrap();
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                        let mut reader = BufReader::new(&stream);
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+                        loop {
+                            line.clear();
+                            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                            if line == "\r\n" { break; }
+                        }
+                        drop(reader);
+                        write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                        stream.write_all(&body).unwrap();
+                    }).await.unwrap();
+                }
+            });
+            let observed = observe_live_release(&origin, &files).await;
+            server.await.unwrap();
+            if fault == "none" {
+                assert_eq!(observed.unwrap(), expected);
+            } else {
+                assert!(observed.is_err(), "incomplete site accepted: {fault}");
+            }
+        }
     }
 
     #[test]
@@ -2509,6 +3753,405 @@ mod publication_release_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reserved_release_lost_acknowledgement_never_uploads_twice() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct LostAcknowledgement {
+            uploads: AtomicUsize,
+            readbacks: AtomicUsize,
+            complete: std::sync::atomic::AtomicBool,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for LostAcknowledgement {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                Ok(())
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(std::fs::read(release.join("media/photo.png")).unwrap(), [0, 255, 128, 42]);
+                self.uploads.fetch_add(1, Ordering::SeqCst);
+                Err(ReleaseDeliveryError {
+                    stage: ReleaseDeliveryStage::Upload,
+                    detail: "test acknowledgement lost".into(),
+                })
+            }
+
+            async fn verify(&self, _origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(files.len(), 3);
+                self.readbacks.fetch_add(1, Ordering::SeqCst);
+                if self.complete.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err(ReleaseDeliveryError {
+                        stage: ReleaseDeliveryStage::Readback,
+                        detail: "test partial public release".into(),
+                    })
+                }
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("alegria-native-activation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let public = root.join("live");
+        let journal = pending_publication_path(&public).unwrap();
+        let key = "a".repeat(64);
+        let release = root.join(native_release_key(&key).unwrap());
+        let expected = PendingPublication {
+            new_release: release.clone(),
+            previous: None,
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|test".into(),
+                manifest_hash: "b".repeat(64),
+            },
+            artifact_key: format!("publishing-{key}"),
+        };
+        let files = vec![
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(), bytes: b"<h1>Astro</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "_astro/main.css".into(), public_route: "/_astro/main.css".into(), bytes: b"body{margin:0}".to_vec() },
+            ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(), bytes: vec![0,255,128,42] },
+        ];
+        let delivery = LostAcknowledgement {
+            uploads: AtomicUsize::new(0),
+            readbacks: AtomicUsize::new(0),
+            complete: std::sync::atomic::AtomicBool::new(false),
+        };
+        let origin = "https://example.test";
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &expected, false, true, origin, &files, &delivery).await,
+            Err(F::DeliveryUnavailable)
+        ));
+        assert!(!release.exists());
+        assert!(!journal.exists());
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &expected, true, true, origin, &files, &delivery).await,
+            Err(F::ReadbackMismatch)
+        ));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert!(journal.is_file());
+        assert_eq!(std::fs::read_link(&public).unwrap(), release);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 1);
+        delivery.complete.store(true, Ordering::SeqCst);
+        activate_reserved_native_release(&public, &journal, &expected, false, false, origin, &files, &delivery).await.unwrap();
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
+        std::fs::write(release.join("media/photo.png"), b"changed").unwrap();
+        assert!(matches!(
+            activate_reserved_native_release(&public, &journal, &expected, false, false, origin, &files, &delivery).await,
+            Err(F::ContentMismatch)
+        ));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
+        assert!(journal.is_file());
+
+        // Restore the exact first release and represent a completed journal
+        // cleanup. The next admitted site release has a specific predecessor.
+        std::fs::write(release.join("media/photo.png"), [0, 255, 128, 42]).unwrap();
+        std::fs::remove_file(&journal).unwrap();
+        let second_key = "c".repeat(64);
+        let second_release = root.join(native_release_key(&second_key).unwrap());
+        let mut second = PendingPublication {
+            new_release: second_release.clone(),
+            previous: Some(root.join("foreign-predecessor")),
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|test".into(),
+                manifest_hash: "d".repeat(64),
+            },
+            artifact_key: format!("publishing-{second_key}"),
+        };
+        let mut second_files = files.clone();
+        second_files[0].bytes = b"<h1>Astro updated</h1>".to_vec();
+
+        // A wrong or absent admitted predecessor cannot stage a release,
+        // alter the active pointer, write a journal, or call the provider.
+        for wrong in [Some(root.join("foreign-predecessor")), None] {
+            second.previous = wrong;
+            assert!(matches!(
+                activate_reserved_native_release(&public, &journal, &second, true, false,
+                    origin, &second_files, &delivery).await,
+                Err(F::StaleRelease)
+            ));
+            assert!(!second_release.exists());
+            assert!(!journal.exists());
+            assert_eq!(std::fs::read_link(&public).unwrap(), release);
+            assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+            assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 2);
+        }
+
+        // The correct predecessor permits one upload. Losing its
+        // acknowledgement must not restore or send the previous release.
+        second.previous = Some(release.clone());
+        activate_reserved_native_release(&public, &journal, &second, true, false,
+            origin, &second_files, &delivery).await.unwrap();
+        // The second upload lost its ACK too, but exact readback in the
+        // original invocation succeeded, so delivery can now be recorded.
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 3);
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read_link(&public).unwrap(), second_release);
+        assert_eq!(read_pending_publication(&journal).unwrap().previous, Some(release.clone()));
+        assert_eq!(std::fs::read(release.join("index.html")).unwrap(), b"<h1>Astro</h1>");
+        assert_eq!(std::fs::read(second_release.join("index.html")).unwrap(), b"<h1>Astro updated</h1>");
+        activate_reserved_native_release(&public, &journal, &second, false, false,
+            origin, &second_files, &delivery).await.unwrap();
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 4);
+        assert!(journal.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn astro_acknowledged_delivery_still_requires_independent_readback() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct AcknowledgedDelivery {
+            provider: ReleasePathBuf,
+            uploads: AtomicUsize,
+            readbacks: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for AcknowledgedDelivery {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                panic!("readback must not invoke upload preflight");
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(self.uploads.fetch_add(1, Ordering::SeqCst), 0);
+                std::fs::create_dir(&self.provider).unwrap();
+                // The provider acknowledges the upload even though one
+                // public asset has not become available yet.
+                std::fs::copy(release.join("index.html"), self.provider.join("index.html")).unwrap();
+                Ok(())
+            }
+
+            async fn verify(&self, _origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                self.readbacks.fetch_add(1, Ordering::SeqCst);
+                for file in files.iter().filter(|file| !file.public_route.is_empty()) {
+                    if std::fs::read(self.provider.join(&file.relative_path)).as_deref().ok()
+                        != Some(file.bytes.as_slice())
+                    {
+                        return Err(ReleaseDeliveryError {
+                            stage: ReleaseDeliveryStage::Readback,
+                            detail: format!("unconfirmed fixture file: {}", file.relative_path),
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("alegria-astro-ack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let public = root.join("live");
+        let journal = pending_publication_path(&public).unwrap();
+        let key = "a".repeat(64);
+        let release = root.join(native_release_key(&key).unwrap());
+        let expected = PendingPublication {
+            new_release: release.clone(),
+            previous: None,
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|test".into(),
+                manifest_hash: "b".repeat(64),
+            },
+            artifact_key: format!("publishing-{key}"),
+        };
+        let files = vec![
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(),
+                bytes: b"<h1>Astro</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "photo.png".into(), public_route: "/photo.png".into(),
+                bytes: vec![0,255,128,42] },
+        ];
+        let delivery = AcknowledgedDelivery {
+            provider: root.join("fixture-provider"),
+            uploads: AtomicUsize::new(0),
+            readbacks: AtomicUsize::new(0),
+        };
+        let origin = "https://example.test";
+
+        // A successful delivery acknowledgement is not verification.
+        activate_reserved_native_release(&public, &journal, &expected, true, true,
+            origin, &files, &delivery).await.unwrap();
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 0);
+        let journal_bytes = std::fs::read(&journal).unwrap();
+        assert!(matches!(observe_native_verified_bytes(origin, &files, &delivery).await,
+            Err(F::ReadbackMismatch)));
+        assert!(matches!(activate_reserved_native_release(&public, &journal, &expected,
+            false, false, origin, &files, &delivery).await, Err(F::ReadbackMismatch)));
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
+
+        // Independent later observation, with no second upload.
+        std::fs::copy(release.join("photo.png"), delivery.provider.join("photo.png")).unwrap();
+        activate_reserved_native_release(&public, &journal, &expected, false, false,
+            origin, &files, &delivery).await.unwrap();
+        assert_eq!(observe_native_verified_bytes(origin, &files, &delivery).await.unwrap(),
+            expected_public_file_observations(&files));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 4);
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
+        assert_eq!(std::fs::read_link(&public).unwrap(), release);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn astro_delivery_process_loss_reconciles_existing_effect_only() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+
+        // Only this test process receives the fixture path. The installed
+        // delivery port has no test mode, alternate destination or override.
+        const CHILD_ROOT: &str = "ALEGRIA_TEST_CRASHED_ASTRO_DELIVERY_ROOT";
+        const CHILD_MODE: &str = "ALEGRIA_TEST_CRASHED_ASTRO_DELIVERY_MODE";
+        const LOST_PROCESS: i32 = 73;
+
+        struct FixtureDelivery {
+            root: ReleasePathBuf,
+            child_mode: Option<String>,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for FixtureDelivery {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                Ok(())
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                let mode = self.child_mode.as_deref().expect("recovery must never upload");
+                if mode == "before_effect" {
+                    // Journal and local pointer already exist, but no
+                    // provider effect has been observed.
+                    std::process::exit(LOST_PROCESS);
+                }
+                assert_eq!(mode, "after_effect");
+                let provider = self.root.join("fixture-provider");
+                std::fs::create_dir(&provider).unwrap();
+                // Real persistent bytes, not a mock successful return. A
+                // second upload would fail the exclusive directory creation.
+                for name in ["index.html", "media/photo.png"] {
+                    let target = provider.join(name);
+                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    std::fs::copy(release.join(name), &target).unwrap();
+                }
+                // Abrupt termination: no ACK and no Rust destructors.
+                std::process::exit(LOST_PROCESS);
+            }
+
+            async fn verify(&self, _origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                assert!(self.child_mode.is_none(), "crashed process returned");
+                let provider = self.root.join("fixture-provider");
+                for file in files {
+                    let actual = std::fs::read(provider.join(&file.relative_path));
+                    if actual.as_deref().ok() != Some(file.bytes.as_slice()) {
+                        return Err(ReleaseDeliveryError {
+                            stage: ReleaseDeliveryStage::Readback,
+                            detail: "fixture public bytes not confirmed".into(),
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let release_files = vec![
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(),
+                bytes: b"<h1>Astro release</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "media/photo.png".into(), public_route: "/media/photo.png".into(),
+                bytes: vec![0,255,128,42] },
+        ];
+        let identity = |root: &ReleasePath| {
+            let key = "a".repeat(64);
+            PendingPublication {
+                new_release: root.join(native_release_key(&key).unwrap()),
+                previous: None,
+                subject: PendingPublicationSubject::Site {
+                    site_context: "site|test".into(),
+                    manifest_hash: "b".repeat(64),
+                },
+                artifact_key: format!("publishing-{key}"),
+            }
+        };
+        let origin = "https://example.test";
+
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = ReleasePathBuf::from(root);
+            let public = root.join("live");
+            let journal = pending_publication_path(&public).unwrap();
+            let delivery = FixtureDelivery {
+                root: root.clone(),
+                child_mode: Some(std::env::var(CHILD_MODE).unwrap()),
+            };
+            activate_reserved_native_release(&public, &journal, &identity(&root),
+                true, true, origin, &release_files, &delivery).await.unwrap();
+            panic!("test child did not terminate at delivery boundary");
+        }
+
+        let test_name = format!("{}::astro_delivery_process_loss_reconciles_existing_effect_only",
+            module_path!().split_once("::").unwrap().1);
+        for mode in ["before_effect", "after_effect"] {
+            let root = std::env::temp_dir().join(format!("alegria-astro-crash-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD_ROOT, &root)
+                .env(CHILD_MODE, mode)
+                .output().unwrap();
+            assert_eq!(child.status.code(), Some(LOST_PROCESS),
+                "child must exit inside deployment: {} {}", String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr));
+            let expected = identity(&root);
+            let public = root.join("live");
+            let journal = pending_publication_path(&public).unwrap();
+            let journal_bytes = std::fs::read(&journal).unwrap();
+            assert_eq!(std::fs::read_link(&public).unwrap(), expected.new_release);
+            let persisted = read_pending_publication(&journal).unwrap();
+            assert_eq!(persisted.artifact_key, expected.artifact_key);
+            assert_eq!(persisted.subject, expected.subject);
+            let delivery = FixtureDelivery { root: root.clone(), child_mode: None };
+
+            // The new process sees only the durable reservation and journal.
+            // No in-memory send flag or result from the old process survives.
+            for _ in 0..2 {
+                let result = activate_reserved_native_release(&public, &journal, &expected,
+                    false, false, origin, &release_files, &delivery).await;
+                if mode == "after_effect" {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(result, Err(F::ReadbackMismatch)));
+                    assert!(!root.join("fixture-provider").exists());
+                }
+                assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
+                assert_eq!(std::fs::read_link(&public).unwrap(), expected.new_release);
+                verify_existing_immutable_release(&expected.new_release, &release_files).unwrap();
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn immutable_writer_rejects_private_and_escaping_paths_before_staging() {
+        let root = std::env::temp_dir().join(format!("alegria-release-paths-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let release = root.join("release");
+        for name in ["../outside", "media/../../outside", "_alegria-private-preview", ".alegria_static_site", "media//photo.png"] {
+            let file = ReleaseArtifact { relative_path: name.into(), public_route: String::new(), bytes: vec![1] };
+            assert!(write_immutable_release(&release, &[file]).is_err());
+            assert!(!release.exists());
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn typed_candidate_materialization_is_immutable_and_not_publication() {
         use seo_steps::publishing_operations::{
@@ -2580,7 +4223,9 @@ mod publication_release_tests {
         let release = ReleasePathBuf::from("/release/candidate-published");
         let mut journal = PendingPublication {
             new_release: release.clone(), previous: None,
-            page_node_key: "page".into(), revision_id: "revision".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "revision".into(),
+            },
             artifact_key: "artifact".into(),
         };
         assert!(pending_first_identity_matches(&journal, &release, "page", "revision", "artifact"));
@@ -2655,8 +4300,9 @@ mod publication_release_tests {
         let pending = PendingPublication {
             new_release: new.clone(),
             previous: Some(old.clone()),
-            page_node_key: "page".into(),
-            revision_id: "candidate".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "candidate".into(),
+            },
             artifact_key: "artifact".into(),
         };
         write_pending_publication(&journal, &pending).unwrap();
@@ -2691,8 +4337,9 @@ mod publication_release_tests {
         write_pending_publication(&journal, &PendingPublication {
             new_release: new.clone(),
             previous: None,
-            page_node_key: "page".into(),
-            revision_id: "candidate".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "candidate".into(),
+            },
             artifact_key: "artifact".into(),
         }).unwrap();
         swap_public_release(&live, &new).unwrap();
@@ -2727,8 +4374,9 @@ mod publication_release_tests {
         write_pending_publication(&journal, &PendingPublication {
             new_release: new.clone(),
             previous: Some(old.clone()),
-            page_node_key: "page".into(),
-            revision_id: "new-revision".into(),
+            subject: PendingPublicationSubject::Page {
+                page_node_key: "page".into(), revision_id: "new-revision".into(),
+            },
             artifact_key: "new-artifact".into(),
         }).unwrap();
         let previous = swap_public_release(&live, &new).unwrap();

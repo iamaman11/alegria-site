@@ -1,0 +1,65 @@
+---
+import ContentBlock from "../components/ContentBlock.astro";
+import { pageStyle } from "../lib/design";
+import { canonicalUrl, loadSnapshot, pageHref, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
+export function getStaticPaths() {
+  const snapshot = loadSnapshot();
+  validateRoutes(snapshot);
+  return snapshot.pages.map(page => ({
+    params: { path: page.url_path === "/" ? undefined : page.url_path.slice(1, -1) },
+    props: { page },
+  }));
+}
+interface Props { page: Page }
+const { page } = Astro.props;
+const snapshot = loadSnapshot();
+const content = page.revision.content;
+const template = snapshot.design.design.templates[page.template ?? snapshot.design.design.default_template];
+const css = pageStyle(snapshot, page.template);
+const origin = releaseOrigin();
+---
+<!doctype html>
+<html lang={page.locale}>
+  <head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    {origin
+      ? <link rel="canonical" href={canonicalUrl(origin, page)}/>
+      : <meta name="robots" content="noindex,nofollow"/>}
+    <title>{content.title}</title>
+    {content.meta_description && <meta name="description" content={content.meta_description}/>}
+    <style is:inline set:text={css}></style>
+  </head>
+  <body data-site={origin ? undefined : snapshot.design.scope.site_key}
+    data-revision={origin ? undefined : page.revision.revision_id}
+    data-design-revision={origin ? undefined : String(snapshot.design.summary.revision)}>
+    <div class="site-shell">
+      {template.header && <header><span>{snapshot.design.scope.site_key}</span></header>}
+      {template.navigation && <nav aria-label="Site">{snapshot.pages.map(target =>
+        <a href={pageHref(target)} aria-current={target.url_path === page.url_path ? "page" : undefined}>{target.revision.content.title}</a>
+      )}</nav>}
+      <main>
+        <h1>{content.title}</h1>
+        <div class="content-grid">{content.blocks.map(block =>
+          <ContentBlock block={block} snapshot={snapshot} template={page.template}/>)}</div>
+      </main>
+      {template.footer && <footer><span>{snapshot.design.scope.site_key}</span></footer>}
+    </div>
+  </body>
+</html>
+<style is:global>
+  *,*::before,*::after { box-sizing:border-box; }
+  body { margin:0; overflow-wrap:anywhere; }
+  .site-shell { margin-inline:auto; width:100%; }
+  .content-grid { display:grid; }
+  .content-grid > section { min-width:0; display:grid; align-content:start; }
+  nav,.cards { display:flex; flex-wrap:wrap; gap:1rem; }
+  .cards > article { flex:1 1 16rem; min-width:0; }
+  figure { margin:0; }
+  img { display:block; max-width:100%; height:auto; }
+  .table-scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; }
+  td,th { text-align:start; padding:.4em; border-bottom:1px solid currentColor; }
+  a { color:inherit; }
+  summary { cursor:pointer; }
+</style>

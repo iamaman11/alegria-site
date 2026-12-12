@@ -1,0 +1,196 @@
+// Presentation projection of the validated Rust AstroSiteSnapshotV1 wire.
+// It is not a second CMS or an authority to publish.
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
+export type Link = { kind: "page"; page_key: string } | { kind: "external"; url: string };
+export type Inline = { kind: "text" | "strong" | "emphasis"; text: string } |
+  { kind: "link"; text: string; target: Link };
+export type Media = { storage_key: string; content_hash: string; alt: string; decorative: boolean; caption: string | null };
+type Card = { title: string; description: string; target: Link; media: Media | null };
+type Question = { question: string; answer: Inline[] };
+type Column = { label: string; unit: string | null };
+type Series = { label: string; unit: string | null; decimal_places: number; values: (number | bigint)[] };
+export type Body =
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "text"; runs: Inline[] }
+  | { kind: "list"; ordered: boolean; items: Inline[][] }
+  | { kind: "table"; columns: Column[]; rows: string[][] }
+  | { kind: "media"; media: Media }
+  | { kind: "cards"; cards: Card[] }
+  | { kind: "faq"; items: Question[] }
+  | { kind: "quote"; text: string; source: unknown }
+  | { kind: "chart"; categories: string[]; series: Series[] }
+  | { kind: "call_to_action"; label: string; target: Link };
+export type Block = { key: string; body: Body };
+type Font = { kind: "system"; family: string } |
+  { kind: "asset"; storage_key: string; content_hash: string; family: string };
+type Typography = { font: string; size_px: number; weight: number; line_height_percent: number; foreground: string; background: string };
+type Style = { typography: string; padding: string; gap: string; radius: string; width: "full" | "column"; alignment: "start" | "center" | "end" };
+type Template = { body_typography: string; header: boolean; navigation: boolean; footer: boolean; components: Partial<Record<Body["kind"], Style>> };
+type Grid = { min_width_px: number; columns: number; max_content_width_px: number; gutter: string; gap: string };
+export type Design = {
+  colors: Record<string, { red: number; green: number; blue: number }>;
+  fonts: Record<string, Font>;
+  spacing_px: Record<string, number>;
+  radius_px: Record<string, number>;
+  typography: Record<string, Typography>;
+  grid: Grid[];
+  components: Record<Body["kind"], Style>;
+  templates: Record<string, Template>;
+  default_template: string;
+};
+type Binding = { asset_key: string; revision: number | bigint; variant: string; storage_key: string; content_hash: string; font?: string | null };
+type Inspection = { content_hash: string; byte_length: number; format: string; dimensions: { width: number; height: number } | null };
+type Manifest = { storage_key: string; inspection: Inspection };
+type Material = { manifest: Manifest };
+type Asset = { draft: { asset_key: string; site: { tenant_id: string; site_key: string } }; revision: number | bigint; original: Material; variants: Record<string, Material> };
+export type Page = {
+  url_path: string; locale: string; template: string | null;
+  revision: { page: { tenant_id: string; site_key: string; page_key: string }; revision_id: string;
+    content: { title: string; meta_description: string | null; blocks: Block[] } };
+  media_bindings: Binding[];
+};
+type RoutePlan = {
+  page: { tenant_id: string; site_key: string; page_key: string };
+  plan: { revision: number | bigint; public_path: string; content_revision: string;
+    action: { kind: "keep" | "retire" } | { kind: "move"; to_path: string } };
+  dispatch_key: string;
+};
+export type Snapshot = {
+  design: { scope: { tenant_id: string; site_key: string }; summary: { revision: number | bigint }; design: Design };
+  design_media: Binding[];
+  pages: Page[];
+  media: { asset: Asset }[];
+  route_plans: RoutePlan[];
+  published_route_plans: RoutePlan[];
+};
+
+export function loadSnapshot(): Snapshot {
+  const path = process.env.ALEGRIA_ASTRO_SNAPSHOT;
+  if (!path || !isAbsolute(path)) throw new Error("Private Astro snapshot path required");
+  // Node 26 provides original numeric lexemes. Do not lose authored i64 chart
+  // values or revision numbers at the JavaScript boundary.
+  return JSON.parse(readFileSync(path, "utf8"), (_key, value: unknown, context?: { source: string }) => {
+    if (typeof value === "number" && !Number.isSafeInteger(value)) {
+      if (!context || !/^-?\d+$/.test(context.source)) throw new Error("Invalid snapshot integer");
+      return BigInt(context.source);
+    }
+    return value;
+  }) as Snapshot;
+}
+
+const extensions: Record<string, string> = {
+  png: "png", jpeg: "jpg", gif: "gif", webp: "webp", avif: "avif", pdf: "pdf",
+  woff: "woff", woff2: "woff2", wave: "wav", ogg: "ogg", iso_base_media: "bmff",
+};
+
+export type AssetFile = { relativePath: string; inspection: Inspection };
+export function selectedAssets(snapshot: Snapshot): Map<string, AssetFile> {
+  const selected = new Map<string, AssetFile>();
+  const bindings = [...snapshot.design_media, ...snapshot.pages.flatMap(page => page.media_bindings)];
+  for (const binding of bindings) {
+    const matches = snapshot.media.filter(({asset}) =>
+      asset.draft.asset_key === binding.asset_key && asset.revision === binding.revision);
+    if (matches.length !== 1) throw new Error("Exact media revision missing");
+    const asset = matches[0].asset;
+    if (asset.draft.site.tenant_id !== snapshot.design.scope.tenant_id ||
+        asset.draft.site.site_key !== snapshot.design.scope.site_key) throw new Error("Foreign asset");
+    const material = binding.variant === "original" ? asset.original : asset.variants[binding.variant];
+    const manifest = material?.manifest;
+    if (!manifest || manifest.storage_key !== binding.storage_key ||
+        manifest.inspection.content_hash !== binding.content_hash) throw new Error("Media binding mismatch");
+    const inspection = manifest.inspection;
+    const extension = extensions[inspection.format];
+    if (!extension || !/^[a-f0-9]{64}$/.test(inspection.content_hash) ||
+        !Number.isSafeInteger(inspection.byte_length) || inspection.byte_length < 1) throw new Error("Invalid media identity");
+    const relativePath = "_alegria/media/" + inspection.content_hash + "." + extension;
+    selected.set(binding.storage_key + "|" + binding.content_hash, {relativePath, inspection});
+  }
+  return selected;
+}
+
+export function mediaFile(snapshot: Snapshot, media: Pick<Media, "storage_key" | "content_hash">): AssetFile {
+  const file = selectedAssets(snapshot).get(media.storage_key + "|" + media.content_hash);
+  if (!file) throw new Error("Unbound media");
+  return file;
+}
+
+export function href(snapshot: Snapshot, link: Link): string {
+  if (link.kind === "page") {
+    const page = snapshot.pages.find(page => page.revision.page.page_key === link.page_key);
+    if (!page) throw new Error("Internal link target absent from candidate: " + link.page_key);
+    return pageHref(page);
+  }
+  const url = new URL(link.url);
+  if (url.protocol !== "https:" || url.username || url.password) throw new Error("Unsafe external link");
+  return url.href;
+}
+
+// The runtime, not a CMS field or a caller path, supplies the configured
+// release origin. Absence always means a private, non-indexable preview.
+// Even release-mode output remains private until the owner admits it.
+export function releaseOrigin(): string | undefined {
+  const raw = process.env.ALEGRIA_ASTRO_RELEASE_ORIGIN;
+  if (raw === undefined) return undefined;
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || url.origin !== raw || url.username ||
+      url.password || url.port || !url.hostname.includes(".") ||
+      ["localhost", "example.com", "www.example.com", "127.0.0.1"].includes(url.hostname) ||
+      /^\d+(?:\.\d+){3}$/.test(url.hostname)) {
+    throw new Error("Configured HTTPS release origin required");
+  }
+  return url.origin;
+}
+
+// Match the existing delivery owner's canonical route contract: root retains
+// its slash, nested canonical URLs omit the final slash. Files stay directory
+// index.html assets. Private preview retains its directory-style paths.
+function canonicalPath(page: Page): string {
+  return page.url_path === "/" ? "/" : page.url_path.slice(0, -1);
+}
+
+export function pageHref(page: Page): string {
+  return releaseOrigin() === undefined ? page.url_path : canonicalPath(page);
+}
+
+export function canonicalUrl(origin: string, page: Page): string {
+  return origin + canonicalPath(page);
+}
+
+function xmlEscape(value: string): string {
+  return value.replace(/[&<>"']/g, ch =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[ch] ?? ch));
+}
+
+export function releaseSitemap(snapshot: Snapshot, origin: string): string {
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+    snapshot.pages.map(page => "  <url><loc>" +
+      xmlEscape(canonicalUrl(origin, page)) + "</loc></url>\n").join("") +
+    "</urlset>\n";
+}
+
+export function validateRoutes(snapshot: Snapshot): void {
+  const paths = new Set<string>();
+  for (const page of snapshot.pages) {
+    const path = page.url_path;
+    if (!path.startsWith("/") || !path.endsWith("/") || path.includes("//") ||
+        /[?#%\\\s\u0000-\u001f]/u.test(path) ||
+        path.split("/").some(part => part === "." || part === "..") ||
+        path.startsWith("/_alegria/") || path.startsWith("/_astro/") ||
+        paths.has(path.toLowerCase())) throw new Error("Unsafe or duplicate Astro route");
+    if (page.revision.page.tenant_id !== snapshot.design.scope.tenant_id ||
+        page.revision.page.site_key !== snapshot.design.scope.site_key) throw new Error("Foreign page");
+    paths.add(path.toLowerCase());
+  }
+  if (!paths.size) throw new Error("No pages in candidate");
+}
+
+export function decimal(value: number | bigint, places: number): string {
+  if (!Number.isInteger(places) || places < 0 || places > 18) throw new Error("Invalid chart scale");
+  const number = BigInt(value);
+  const sign = number < 0n ? "-" : "";
+  const digits = (number < 0n ? -number : number).toString().padStart(places + 1, "0");
+  return sign + (places ? digits.slice(0, -places) + "." + digits.slice(-places) : digits);
+}

@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CMS = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter.rs"
+ASTRO = CMS.parent / "astro_build_adapter.rs"
 MATERIALIZE = CMS.parent / "sqlx_seo_cms_adapter/publish_materialize.rs"
 STATIC = ROOT / "app/rust/crates/infrastructure/src/adapters/static_site_builder_adapter.rs"
 SNAPSHOT = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_static_site_adapter.rs"
@@ -22,27 +23,28 @@ def read_file_resolved(path: Path) -> str:
 def main() -> int:
     failures: list[str] = []
     cms = read_file_resolved(CMS)
-    materialize = MATERIALIZE.read_text(encoding="utf-8")
+    astro = ASTRO.read_text(encoding="utf-8")
     static = STATIC.read_text(encoding="utf-8")
     snapshot = SNAPSHOT.read_text(encoding="utf-8")
     schema = SCHEMA.read_text(encoding="utf-8")
 
-    # CMS materialization must build the explicitly approved candidate revision.
-    # The older public-snapshot incremental builder is not the publish entrypoint.
+    # The installed Astro owner materializes a complete exact snapshot into
+    # a private dispatch directory, never directly into the public tree.
+    if MATERIALIZE.exists() or "persist_publish_materialize_output(" in cms:
+        failures.append("retired CMS materialization still exists")
     for needle in [
-        "static_site_builder_adapter::build_static_site_candidate_incremental(",
-        '"build_scope": "candidate_page"',
-        '"candidate_isolated_from_public_output": true',
-        '"public_snapshot_fallback_allowed": false',
-        "site.publish_artifact_entries",
+        "prepare_private_build(work, media_root, tenant, snapshot)?",
+        'output_path: work.join("output")',
+        "observe_output(&paths.output_path, tenant, snapshot, origin)?",
+        "verify_private_candidate(work, tenant, candidate)?",
+        "current_approval_hash(pool, tenant, &candidate.selection, &snapshot).await?",
     ]:
-        if needle not in cms:
-            failures.append(f"cms adapter missing `{needle}`")
-    # A renderer-version refresh legitimately rebuilds the *previously approved*
-    # public release. The ordinary candidate-page publication entrypoint must
-    # still never fall back to a public full build.
-    if "static_site_builder_adapter::build_static_site(" in materialize:
-        failures.append("candidate materialization must not fall back to a public full build")
+        if needle not in astro:
+            failures.append(f"Astro exact materialization missing `{needle}`")
+    if "static_site_builder_adapter::" in astro:
+        failures.append("Astro candidate must not fall back to the retired renderer")
+    # Keep the older low-level snapshot regression until the remaining
+    # legacy publication fixtures have been replaced with Astro evidence.
     for needle in [
         "pub async fn build_static_site_candidate_incremental",
         "load_static_site_candidate_snapshot(",

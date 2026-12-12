@@ -5,7 +5,7 @@ use contracts::generated::alegria::temporal::v1::{
     RenderPreviewValidateOutputPayload,
 };
 use primitives::errors::DomainError;
-use seo_ports::{CmsApproval, CmsReviewPort, PublishArtifactRepository};
+use seo_ports::{CmsApproval, CmsReviewPort};
 
 pub async fn run_cms_publish<P: CmsReviewPort>(
     port: &P,
@@ -34,16 +34,6 @@ pub async fn load_cms_approval_decision<P: CmsReviewPort>(
                 Ok(approval)
             }
         })
-}
-
-pub async fn run_publish_materialize<P: PublishArtifactRepository>(
-    repo: &P,
-    input: &PublishMaterializeInputPayload,
-) -> Result<PublishMaterializeOutputPayload, DomainError> {
-    let resolved = repo.resolve_publish_materialize_input(input);
-    let output = plan_publish_materialization(&resolved);
-    repo.persist_publish_materialize_output(&resolved, &output)
-        .await
 }
 
 /// Prepare a release artifact without touching the filesystem or deployment.
@@ -97,14 +87,6 @@ pub fn run_render_preview_validate(
     seo_steps::render_preview_validate_step::execute(input)
 }
 
-pub async fn run_finalize_publish<P: PublishArtifactRepository>(
-    repo: &P,
-    input: &FinalizePublishInputPayload,
-) -> Result<FinalizePublishOutputPayload, DomainError> {
-    let output = plan_finalize_publish(input);
-    repo.persist_finalize_publish_output(input, &output).await
-}
-
 /// Render readiness only plans a release candidate; public HTTPS readback
 /// remains mandatory before a repository may report a published revision.
 pub fn plan_finalize_publish(input: &FinalizePublishInputPayload) -> FinalizePublishOutputPayload {
@@ -128,7 +110,7 @@ mod tests {
     use contracts::generated::alegria::temporal::v1::{
         DraftState, PageNodeState, PublishArtifact, RenderPreviewPageState,
     };
-    use seo_ports::{CmsReviewPort, PublishArtifactRepository};
+    use seo_ports::CmsReviewPort;
 
     #[test]
     fn missing_materialization_fields_keep_stable_temporal_reason_order() {
@@ -271,41 +253,6 @@ mod tests {
         }
     }
 
-    struct FakePublishRepo;
-
-    #[async_trait]
-    impl PublishArtifactRepository for FakePublishRepo {
-        fn resolve_publish_materialize_input(
-            &self,
-            input: &PublishMaterializeInputPayload,
-        ) -> PublishMaterializeInputPayload {
-            let mut resolved = input.clone();
-            if resolved.output_dir.trim().is_empty() {
-                resolved.output_dir = "/configured/static-site".to_string();
-            }
-            if resolved.base_url.trim().is_empty() {
-                resolved.base_url = "https://configured.example".to_string();
-            }
-            resolved
-        }
-
-        async fn persist_publish_materialize_output(
-            &self,
-            _input: &PublishMaterializeInputPayload,
-            output: &PublishMaterializeOutputPayload,
-        ) -> Result<PublishMaterializeOutputPayload, DomainError> {
-            Ok(output.clone())
-        }
-
-        async fn persist_finalize_publish_output(
-            &self,
-            _input: &FinalizePublishInputPayload,
-            output: &FinalizePublishOutputPayload,
-        ) -> Result<FinalizePublishOutputPayload, DomainError> {
-            Ok(output.clone())
-        }
-    }
-
     #[tokio::test]
     async fn review_publish_uses_review_port() {
         let port = FakeReviewPort;
@@ -349,58 +296,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.class_str(), "contract_violation");
-    }
-
-    #[tokio::test]
-    async fn review_publish_resolves_runtime_before_materialize_gate() {
-        let repo = FakePublishRepo;
-        let output = run_publish_materialize(
-            &repo,
-            &PublishMaterializeInputPayload {
-                run_id: "run-1".to_string(),
-                page_node_key: "page-1".to_string(),
-                revision_id: "rev-1".to_string(),
-                canonical_url_path: "/visa/spain".to_string(),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(output.materialization_status, "ready_to_build");
-        assert!(output.blocking_reasons.is_empty());
-    }
-
-    #[tokio::test]
-    async fn review_publish_finalize_uses_publish_repo() {
-        let repo = FakePublishRepo;
-        let output = run_finalize_publish(
-            &repo,
-            &FinalizePublishInputPayload {
-                run_id: "run-1".to_string(),
-                page_node_key: "page-1".to_string(),
-                revision_id: "rev-1".to_string(),
-                render_validation: Some(RenderPreviewValidateOutputPayload {
-                    verdict: "render_ready".to_string(),
-                    blocking_reasons: Vec::new(),
-                    blockers: Vec::new(),
-                }),
-                publish_artifact: Some(PublishArtifact {
-                    artifact_key: "artifact-1".to_string(),
-                    page_node_key: "page-1".to_string(),
-                    revision_id: "rev-1".to_string(),
-                    artifact_type: "headless_snapshot".to_string(),
-                    artifact_uri: "/tmp".to_string(),
-                    manifest_json: "{}".to_string(),
-                    status: "built".to_string(),
-                }),
-            },
-        )
-        .await
-        .unwrap();
-        // The fake port cannot prove public HTTPS readback; it receives only
-        // the release candidate, never a false publication success.
-        assert_eq!(output.verdict, "ready_for_release");
-        assert_eq!(output.current_status, "approved");
     }
 
     #[test]

@@ -39,18 +39,18 @@ def main() -> int:
     review_inspect = CMS_REVIEW_INSPECT.read_text(encoding="utf-8")
     publishing_policy = PUBLISHING_POLICY.read_text(encoding="utf-8")
     publish_finalize = PUBLISH_FINALIZE.read_text(encoding="utf-8")
-    if "static_site_builder_adapter::build_static_site(" not in cli_static:
-        failures.append("headless CLI does not delegate to canonical shared renderer")
+    if "static_site_builder_adapter::build_static_site(" in cli_static or "BuildStaticSite" in cli:
+        failures.append("retired standalone headless renderer is still exposed")
     if "fn render_page(" in cli_static or "fn build_static_artifacts(" in cli_static:
         failures.append("duplicate headless CLI renderer must not exist")
+    if "CmsApprovePublish" in cli or "legacy_approval_with_publication_command_is_removed" not in cli:
+        failures.append("legacy approval-and-publication CLI must be removed")
     for needle in [
         "CmsReviewList",
         "CmsReviewShow",
-        "CmsApprovePublish",
         "CmsBlock",
         "CmsReopen",
         "cms_review_decision",
-        "build_static_site(database_url, &output_dir, &base_url)",
     ]:
         if needle not in cli:
             failures.append(f"cli_tools missing `{needle}`")

@@ -203,9 +203,6 @@ services:
     environment:
       <<: *context
       ALEGRIA_ENABLE_GOOGLE_OWNER_V1: "true"
-  publishing-admission:
-    <<: *publication
-    command: ["--publishing-owner", "postgres_store"]
   publishing-runtime:
     <<: *publication
     command: ["--publishing-owner", "publication_runtime"]

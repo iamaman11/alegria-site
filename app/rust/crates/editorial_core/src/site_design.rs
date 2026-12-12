@@ -585,10 +585,10 @@ impl SiteDesignHistoryV1 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn fixture() -> SiteDesignV2 {
+    pub(crate) fn fixture() -> SiteDesignV2 {
         let text = TypographyV2 {
             font: "body".into(),
             size_px: 16,

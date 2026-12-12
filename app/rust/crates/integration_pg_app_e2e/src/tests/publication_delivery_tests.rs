@@ -1056,8 +1056,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
     assert_eq!(outbox,3);
     assert!(!root.join(".alegria-pending-publication.json").exists());
     server.abort();
-    eprintln!("CI_GATE_A_OPERATION=publishing.release.deliver@1 evidence=native_immutable_release_cloudflare_preflight_only");
-    for op in ["publishing.release.deliver@1","publishing.release.verify@1","publishing.release.rollback@1"] {
-        eprintln!("CI_GATE_A_OPERATION={op} evidence=native_core_sql_files_loopback_http_no_temporal");
-    }
+    // These are retained low-level regression fixtures, not installed Astro
+    // operation evidence. Never credit the retired operation IDs to Gate A.
+    eprintln!("CI_LEGACY_PUBLICATION_CORE_REGRESSION=PASS");
 }
