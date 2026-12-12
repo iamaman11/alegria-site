@@ -304,3 +304,50 @@ pub async fn astro_finalization_matches_current_state(
     .fetch_one(conn)
     .await
 }
+
+/// Recover only the original verification invocation's committed proof.
+/// This is historical receipt recovery, NOT observation of the current
+/// public site. Finalization and its complete Outbox were committed together.
+pub async fn read_committed_astro_verification(
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    context: &str,
+    origin: &str,
+    run: &str,
+    receipt: &editorial_core::astro_snapshot::AstroDeliveryReceiptV1,
+) -> Result<Option<editorial_core::astro_snapshot::AstroReleaseVerificationV1>, sqlx::Error> {
+    use editorial_core::astro_snapshot::AstroReleaseVerificationV1;
+    use sqlx::types::Json;
+
+    let result: Option<Json<AstroReleaseVerificationV1>> = sqlx::query_scalar(
+        "SELECT v.result_payload
+         FROM pipeline.publishing_finalizations_v1 f
+         JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
+         JOIN pipeline.publishing_delivery_receipts_v1 r USING(delivery_key)
+         JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
+         JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
+         WHERE f.delivery_key=$1 AND f.run_id=$2
+           AND a.tenant_id=$3 AND a.context_key=$4 AND a.origin=$5
+           AND d.origin=$5 AND a.page_node_key IS NULL
+           AND r.result_payload=$6 AND a.result_payload=$7
+           AND v.result_payload->>'delivery_key'=f.delivery_key
+           AND v.result_payload#>>'{release,release_key}'=r.result_payload->>'release_key'
+           AND v.result_payload#>>'{release,site_context}'=a.context_key
+           AND v.result_payload#>>'{release,admission_key}'=a.admission_key
+           AND v.result_payload#>>'{release,candidate_hash}'=a.candidate_hash
+           AND v.result_payload#>>'{release,verification_key}'=v.verification_key
+           AND v.result_payload->'observations'=a.expected_observations
+           AND v.result_payload->'route_effects'=a.approved_payload->'route_effects'
+           AND f.published_links_v1 IS NOT NULL AND f.site_events_v1 IS NOT NULL",
+    )
+    .bind(&receipt.delivery_key)
+    .bind(run)
+    .bind(tenant)
+    .bind(context)
+    .bind(origin)
+    .bind(Json(receipt))
+    .bind(Json(&receipt.admission))
+    .fetch_optional(conn)
+    .await?;
+    Ok(result.map(|Json(proof)| proof))
+}

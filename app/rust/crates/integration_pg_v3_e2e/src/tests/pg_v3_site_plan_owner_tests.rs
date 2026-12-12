@@ -5577,6 +5577,31 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         .bind(sqlx::types::Json(&links)).bind(&run_id).bind(sqlx::types::Json(&events))
                         .fetch_one(&mut *tx).await.unwrap();
                     assert!(!replayed);
+                    // The original verification can recover its committed
+                    // receipt without a fresh HTTP effect. The SQL test is
+                    // isolated in this fixture transaction; the production
+                    // reader is the same one used on Temporal reconciliation.
+                    let delivery_typed:editorial_core::astro_snapshot::AstroDeliveryReceiptV1=
+                        serde_json::from_value(delivery.clone()).unwrap();
+                    let read=postgres_store::cms_evidence::read_committed_astro_verification(
+                        &mut *tx,tenant,context,origin,&run_id,&delivery_typed).await.unwrap();
+                    assert_eq!(read,Some(typed.clone()));
+                    for (wrong_tenant,wrong_context,wrong_origin,wrong_run) in [
+                        ("foreign",context,origin,run_id.clone()),
+                        (tenant,"site|other",origin,run_id.clone()),
+                        (tenant,context,"https://other.example.test",run_id.clone()),
+                        (tenant,context,origin,Uuid::new_v4().to_string()),
+                    ] {
+                        assert!(postgres_store::cms_evidence::read_committed_astro_verification(
+                            &mut *tx,wrong_tenant,wrong_context,wrong_origin,&wrong_run,&delivery_typed,
+                        ).await.unwrap().is_none());
+                    }
+                    let mut altered=delivery_typed.clone();
+                    altered.release_key="foreign-release".into();
+                    assert!(postgres_store::cms_evidence::read_committed_astro_verification(
+                        &mut *tx,tenant,context,origin,&run_id,&altered,
+                    ).await.unwrap().is_none());
+                    eprintln!("CI_NATIVE_ASTRO_COMMITTED_PROOF_REPLAY=PASS retire={retire} exact_run exact_receipt wrong_scope_denied");
                     tx.rollback().await.unwrap();
                     assert!(!files.media_root.join("public").exists());
                     eprintln!("CI_NATIVE_ASTRO_ROUTE_FINALIZATION_SQL=PASS retire={retire} signed_prepare exact_route_proof canonical_cms outbox replay retained_history no_external_effect");

@@ -680,6 +680,7 @@ impl PublishingOwnerAdapter {
         context: &str,
         run: Uuid,
         receipt: &seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
+        reconcile_only: bool,
     ) -> Result<
         seo_steps::publishing_operations::astro_snapshot::AstroReleaseVerificationV1,
         PublishingOwnerError,
@@ -687,6 +688,25 @@ impl PublishingOwnerAdapter {
         receipt.validate()?;
         let destination =
             self.astro_destination(tenant, context, &receipt.admission.request.prepared.scope)?;
+        if reconcile_only {
+            // Recover an already committed result before touching private
+            // build files or the mutable current public pointer. Only the
+            // exact verification run can reuse its historical proof.
+            let mut conn = self.runtime_pool.acquire().await.map_err(sql_error)?;
+            if let Some(proof) = postgres_store::cms_evidence::read_committed_astro_verification(
+                &mut conn,
+                tenant,
+                context,
+                &destination.origin,
+                &run.to_string(),
+                receipt,
+            )
+            .await
+            .map_err(sql_error)?
+            {
+                return Ok(proof);
+            }
+        }
         let files = self
             .admitted_astro_files(tenant, context, &receipt.admission)
             .await?;
@@ -846,7 +866,13 @@ impl PublishingOwnerAdapter {
         #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroReleaseVerify(receipt) = &prepared {
             let proof = self
-                .verify_astro_release(&authority.tenant_id, &authority.context_key, run, receipt)
+                .verify_astro_release(
+                    &authority.tenant_id,
+                    &authority.context_key,
+                    run,
+                    receipt,
+                    reconcile_only,
+                )
                 .await?;
             return Ok(PublishingEffectOutputV1::AstroVerification(Box::new(proof)));
         }
