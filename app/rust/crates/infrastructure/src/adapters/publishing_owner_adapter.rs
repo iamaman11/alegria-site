@@ -35,9 +35,7 @@ impl From<F> for PublishingOwnerError {
 // may have succeeded before its acknowledgement was lost. The next Activity
 // must re-enter the exact persisted owner fence and read the original result.
 fn transient_storage_sqlstate(code: Option<&str>) -> bool {
-    code.is_some_and(|code| {
-        code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03")
-    })
+    code.is_some_and(|code| code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03"))
 }
 
 fn sql_error(error: sqlx::Error) -> PublishingOwnerError {

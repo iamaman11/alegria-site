@@ -1212,7 +1212,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .expect("exact installed Astro Node executable required");
     let astro_entrypoint=env::var_os("ALEGRIA_ASTRO_ENTRYPOINT")
         .expect("exact installed Astro builder required");
-    let _publication_process=ChildGuard {child:Command::new(&publishing_bin)
+    let start_publication_worker=||ChildGuard {child:Command::new(&publishing_bin)
         .env("ALEGRIA_ASTRO_NODE",&astro_node)
         .env("ALEGRIA_ASTRO_ENTRYPOINT",&astro_entrypoint)
         .args(["--publishing-owner","publication_runtime"])
@@ -1237,6 +1237,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).spawn().unwrap()};
+    let mut publication_process=start_publication_worker();
     let client=connect_client(&temporal.temporal_url,format!("ci-site-plan-{marker}"),&temporal.namespace)
         .await.unwrap();
 
@@ -5217,6 +5218,25 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     String::from_utf8_lossy(&browser.stdout),String::from_utf8_lossy(&browser.stderr));
                 eprintln!("{}",String::from_utf8_lossy(&browser.stdout).trim());
 
+                // The worker is an actual separate process. Kill it after
+                // the durable preview receipt, then start the same installed
+                // binary with the same authority and artifact root. The
+                // following independent MCP reads must not rebuild the site.
+                let preview_run=Uuid::parse_str(&preview_id).unwrap();
+                let owner_receipt_before:(Vec<u8>,String)=sqlx::query_as(
+                    "SELECT result_bytes,result_sha256 FROM pipeline.publishing_owner_results_v1
+                     WHERE run_id=$1 AND dispatch_key=$2")
+                    .bind(preview_run).bind(dispatch).fetch_one(&pg.pool).await.unwrap();
+                let old_pid=publication_process.child.id();
+                publication_process.child.kill().unwrap();
+                assert!(!publication_process.child.wait().unwrap().success());
+                publication_process=start_publication_worker();
+                assert_ne!(publication_process.child.id(),old_pid);
+                let recovered=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&preview_id,json!({})).await;
+                assert_eq!(recovered["status"],"observed");
+                assert_eq!(recovered["result"]["receipt"],observed["result"]["receipt"]);
+                assert_eq!(recovered["result"]["dispatch_references"],observed["result"]["dispatch_references"]);
+
                 // Fresh independent signed MCP reads recover the confirmed
                 // build from its existing dispatch ledger, not caller HTML.
                 use editorial_core::astro_snapshot::{ReadPrivateAstroPage,PrivateAstroPageV1};
@@ -5267,6 +5287,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                 }
                 assert_eq!(actual_html,html);
+                let owner_receipt_after:(Vec<u8>,String)=sqlx::query_as(
+                    "SELECT result_bytes,result_sha256 FROM pipeline.publishing_owner_results_v1
+                     WHERE run_id=$1 AND dispatch_key=$2")
+                    .bind(preview_run).bind(dispatch).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(owner_receipt_after,owner_receipt_before);
+                let attempts_after:(i64,i64)=sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
+                    .bind(preview_run).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(attempts_after,(1,1));
+                assert_eq!(fs::read(output.parent().unwrap().join("snapshot.json")).unwrap(),snapshot_bytes);
+                assert_eq!(fs::read(output.join(page_path)).unwrap(),html.as_bytes());
+                assert!(publication_process.child.try_wait().unwrap().is_none());
+                eprintln!("CI_NATIVE_ASTRO_PREVIEW_RESTART=PASS killed_worker same_installed_binary signed_get_run exact_owner_receipt exact_html no_rebuild");
                 eprintln!("CI_NATIVE_ASTRO_PAGE_READ=PASS confirmed_dispatch exact_html foreign_hash_page_offset_denied");
                 use editorial_core::astro_snapshot::{ObservePrivateAstroPage,PrivateAstroBrowserObservationV1};
                 for width in [390,1280] {
