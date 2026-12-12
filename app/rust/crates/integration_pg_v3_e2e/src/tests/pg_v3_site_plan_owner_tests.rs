@@ -5472,6 +5472,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let path=if retire {old} else {moved};
                     let status=if retire {"deprecated"} else {"published"};
                     assert_eq!(state,(path.into(),path.into(),status.into(),status.into()));
+                    // Use the exact production journal recovery predicate.
+                    // A retirement has no new page artifact and must still
+                    // be recognized as a complete committed release.
+                    assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
+                        &mut *tx,&delivery_key,&uri,
+                    ).await.unwrap(),"committed Astro route release must permit journal cleanup");
+                    assert!(!postgres_store::cms_evidence::astro_finalization_matches_current_state(
+                        &mut *tx,&delivery_key,"/fixture/wrong-release",
+                    ).await.unwrap());
+                    assert!(!postgres_store::cms_evidence::astro_finalization_matches_current_state(
+                        &mut *tx,&"0".repeat(64),&uri,
+                    ).await.unwrap());
                     let sqlx::types::Json(history):sqlx::types::Json<AstroSiteSnapshotV1>=sqlx::query_scalar(sql)
                         .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selections))
                         .fetch_one(&mut *tx).await.unwrap();

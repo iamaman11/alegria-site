@@ -2532,24 +2532,9 @@ async fn reconcile_native_publication_journal_in_tx(
             return Err(validation_failure("Astro finalized site or live pointer differs"));
         }
         let uri = release.to_str().ok_or_else(|| validation_failure("Astro release path encoding"))?;
-        let exact: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_finalizations_v1 f
-             JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
-             JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
-             JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
-             WHERE f.delivery_key=$1 AND f.published_links_v1 IS NOT NULL
-               AND v.result_payload->'observations'=a.expected_observations
-               AND jsonb_array_length(f.site_events_v1)=jsonb_array_length(a.approved_payload#>'{selection,pages}')
-               AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(f.site_events_v1) e
-                   WHERE NOT EXISTS(SELECT 1 FROM site.cms_pages p
-                       JOIN site.cms_page_revisions r ON r.page_node_key=p.page_node_key AND r.revision_id=p.current_revision_id
-                       JOIN site.publish_artifacts pa ON pa.page_node_key=p.page_node_key AND pa.revision_id=r.revision_id
-                       WHERE p.page_node_key=e->>'page_key' AND r.revision_id=e->>'revision_id'
-                           AND p.current_status='published' AND r.revision_status='published'
-                           AND pa.status='ready' AND pa.artifact_uri=$2
-                           AND pa.manifest_json->>'native_delivery_key'=d.delivery_key
-                           AND pa.manifest_json->>'native_manifest_hash'=a.candidate_hash)))",
-        ).bind(key).bind(uri).fetch_one(&mut **tx).await.map_err(classify_sqlx)?;
+        let exact = postgres_store::cms_evidence::astro_finalization_matches_current_state(
+            &mut **tx, key, uri,
+        ).await.map_err(classify_sqlx)?;
         if !exact {
             return Err(validation_failure("Astro finalized CMS or proof differs"));
         }

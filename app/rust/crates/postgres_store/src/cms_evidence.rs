@@ -234,3 +234,73 @@ pub fn release_approval_hash(
     let bytes = serde_json::to_vec(&decisions).map_err(|_| F::ContentMismatch)?;
     Ok(owner_content_hash(&bytes))
 }
+
+/// Corroborate committed site release evidence before its journal may be
+/// removed. Retired pages have a deprecated CMS identity and a verified
+/// Gone route, not a document artifact in the new release.
+pub async fn astro_finalization_matches_current_state(
+    conn: &mut sqlx::PgConnection,
+    delivery_key: &str,
+    artifact_uri: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+            SELECT 1 FROM pipeline.publishing_finalizations_v1 f
+            JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
+            JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
+            JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
+            WHERE f.delivery_key=$1 AND a.page_node_key IS NULL
+              AND f.published_links_v1 IS NOT NULL
+              AND v.result_payload->'observations'=a.expected_observations
+              AND v.result_payload->'route_effects'=a.approved_payload->'route_effects'
+              AND jsonb_array_length(f.site_events_v1)=
+                  jsonb_array_length(a.approved_payload#>'{selection,pages}')+
+                  (SELECT count(*) FROM jsonb_array_elements(a.approved_payload->'route_plans') r
+                      WHERE r#>>'{plan,action,kind}'='retire')
+              AND NOT EXISTS(
+                  SELECT 1 FROM jsonb_array_elements(f.site_events_v1) e
+                  WHERE NOT EXISTS(
+                      SELECT 1 FROM site.cms_pages p
+                      JOIN site.cms_page_revisions r
+                        ON r.page_node_key=p.page_node_key AND r.revision_id=p.current_revision_id
+                      JOIN site.page_nodes n ON n.page_node_key=p.page_node_key
+                      JOIN site.site_scopes s ON s.scope_signature=p.scope_signature
+                      JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
+                      JOIN site.cms_publish_events ce ON ce.event_key=e->>'event_key'
+                      WHERE p.page_node_key=e->>'page_key' AND r.revision_id=e->>'revision_id'
+                        AND ce.page_node_key=p.page_node_key AND ce.revision_id=r.revision_id
+                        AND ce.event_payload->>'delivery_key'=d.delivery_key
+                        AND 'site|'||s.site_key=a.context_key AND o.tenant_id=a.tenant_id
+                        AND (
+                            (ce.event_type='seo_page_published'
+                             AND p.current_status='published' AND r.revision_status='published'
+                             AND n.lifecycle_state='published'
+                             AND EXISTS(SELECT 1 FROM jsonb_array_elements(a.approved_payload#>'{selection,pages}') sel
+                                 WHERE sel->>'page_key'=p.page_node_key AND sel->>'revision_id'=r.revision_id)
+                             AND EXISTS(SELECT 1 FROM site.publish_artifacts pa
+                                 WHERE pa.page_node_key=p.page_node_key AND pa.revision_id=r.revision_id
+                                   AND pa.status='ready' AND pa.artifact_uri=$2
+                                   AND pa.manifest_json->>'native_delivery_key'=d.delivery_key
+                                   AND pa.manifest_json->>'native_manifest_hash'=a.candidate_hash))
+                            OR
+                            (ce.event_type='seo_page_deprecated'
+                             AND p.current_status='deprecated' AND r.revision_status='deprecated'
+                             AND n.lifecycle_state='deprecated' AND p.deprecated_at IS NOT NULL
+                             AND EXISTS(
+                                 SELECT 1 FROM jsonb_array_elements(a.approved_payload->'route_plans') plan
+                                 JOIN LATERAL jsonb_array_elements(v.result_payload->'route_effects') effect
+                                   ON effect->>'kind'='gone'
+                                     AND rtrim(effect->>'path','/')=rtrim(plan#>>'{plan,public_path}','/')
+                                 WHERE plan#>>'{plan,action,kind}'='retire'
+                                   AND plan#>>'{page,page_key}'=p.page_node_key
+                                   AND plan#>>'{plan,content_revision}'=r.revision_id))
+                        )
+                  )
+              )
+        )"#,
+    )
+    .bind(delivery_key)
+    .bind(artifact_uri)
+    .fetch_one(conn)
+    .await
+}
