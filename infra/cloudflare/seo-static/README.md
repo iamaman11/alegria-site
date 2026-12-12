@@ -101,6 +101,9 @@ release with route effects.
 
 ## Evidence and physical acceptance
 
+Stage 8 source checkpoint: [CI #2084](https://github.com/iamaman11/alegria-site/actions/runs/49024985663), exact `d8990c69694bc5001f1cbc3f42f584d451df2062`, 50 successful jobs, 15 skipped, zero failures. The [native PostgreSQL job](https://github.com/iamaman11/alegria-site/actions/runs/49024985663/job/150797172160) confirms two actual signed Astro preparations, exact persisted transport manifest and HTML/media evidence, committed sequential CMS/Outbox finalizations, Move then Retire, unchanged CMS revision reused in two immutable releases, historical receipt replay and obsolete journal refusal. Provider observations in this fixture are local, not live HTTPS. Separate physical HTTP fixtures are not a complete joint Astro owner acceptance.
+
+
 Source evidence: [CI #2024](https://github.com/iamaman11/alegria-site/actions/runs/48891253316),
 exact SHA `ea5277b4fbc10f6c80750392c9e793d9a7ae57a1`, 50 successful jobs,
 15 skipped, zero failures. The
@@ -114,8 +117,11 @@ The native cf dry-run covers two technical origins without uploading.
 
 Before controlled physical acceptance, install an exact accepted source
 revision and obtain authorization for the dedicated destinations and actual
-approved site revisions. Use the sequence above for two distinct sites,
-then for an update of an existing site. Record exact request/run/dispatch
+approved site revisions. Prove the existing delivery/verify owner and
+site/environment isolation, with an update and independent readback.
+The full installed Gate A/B and two substantially different end-to-end
+product sites belong to stages 11–13 of issue #150; they are not additional
+stage 8 architecture or separate publication workflows. Record exact request/run/dispatch
 IDs, build SHA, manifest and approval hashes, actual delivery and
 verification receipts, HTTPS observations, finalization and Outbox, plus
 Temporal history replay. Confirm isolation and unchanged live pages.
@@ -123,9 +129,8 @@ Never publish disposable CI data. Do not reset a live database or release
 root, redeploy a previous version automatically, or claim success when
 provider acknowledgement or independent proof is absent.
 
-**Physical publication acceptance remains open.** CI #2038 accepted the
-route lifecycle source tests (including discarded SQL transactions and
-native Cloudflare dry-run), not an external deployment. The six old
+**Physical publication acceptance remains open.** CI #2084 accepts the
+committed route lifecycle and source tests, not an external deployment. The six old
 page-publication effects have been removed from the native owner catalog,
 typed decoder, execution adapter and planning matrix; SQL start rejects
 them. The empty former admission worker is removed; the same publication
