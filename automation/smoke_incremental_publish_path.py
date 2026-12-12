@@ -24,8 +24,6 @@ def main() -> int:
     failures: list[str] = []
     cms = read_file_resolved(CMS)
     astro = ASTRO.read_text(encoding="utf-8")
-    static = STATIC.read_text(encoding="utf-8")
-    snapshot = SNAPSHOT.read_text(encoding="utf-8")
     schema = SCHEMA.read_text(encoding="utf-8")
 
     # The installed Astro owner materializes a complete exact snapshot into
@@ -43,40 +41,8 @@ def main() -> int:
             failures.append(f"Astro exact materialization missing `{needle}`")
     if "static_site_builder_adapter::" in astro:
         failures.append("Astro candidate must not fall back to the retired renderer")
-    # Keep the older low-level snapshot regression until the remaining
-    # legacy publication fixtures have been replaced with Astro evidence.
-    for needle in [
-        "pub async fn build_static_site_candidate_incremental",
-        "load_static_site_candidate_snapshot(",
-        "pub async fn build_static_site_incremental",
-        "write_partial_artifacts",
-    ]:
-        if needle not in static:
-            failures.append(f"static builder missing `{needle}`")
-    # A new isolated release directory cannot contain only the changed page:
-    # its manifest and sitemap include previously published dependencies.
-    candidate_body = static.split("pub async fn build_static_site_candidate_incremental(", 1)
-    if len(candidate_body) != 2:
-        failures.append("candidate release builder is absent")
-    else:
-        candidate_body = candidate_body[1].split("#[cfg(test)]", 1)[0]
-        if "write_static_artifacts(output_dir, &artifacts)?" not in candidate_body:
-            failures.append("candidate release does not materialize a complete site tree")
-        if "build_incremental_from_snapshot(" in candidate_body:
-            failures.append("isolated candidate release cannot use partial-only output")
-        if "build_static_artifacts(&snapshot.pages, &snapshot.links, base_url)?" not in candidate_body:
-            failures.append("candidate release must include published dependencies")
-    if "AND p.scope_signature = (" not in snapshot or "WHERE target.page_node_key = $1" not in snapshot:
-        failures.append("candidate release includes published pages from foreign scopes")
-    # Replaying an older published revision can change its updated_at. The
-    # public snapshot and candidate dependencies must follow the committed
-    # CMS pointer, never choose the most recently touched revision.
-    if snapshot.count("r.revision_id = p.current_revision_id") != 2:
-        failures.append("public snapshot and candidate dependencies must use committed revision pointers")
-    if "ORDER BY published_revision.updated_at" in snapshot:
-        failures.append("public revision must not be selected by mutable updated_at")
-    if "r.revision_status = 'published'" not in snapshot:
-        failures.append("public snapshots must exclude non-published revisions")
+    if STATIC.exists() or SNAPSHOT.exists():
+        failures.append("retired Rust renderer/snapshot still exists")
     finalizer = (ROOT / "app/rust/crates/postgres_store/src/cms_publication.rs").read_text(encoding="utf-8")
     if "finalize_astro_site_in_tx(" not in finalizer or "outbox_emit_many_in_tx(tx, &outbox)" not in finalizer:
         failures.append("canonical Astro publishing must commit revision pointer and Outbox in one transaction")

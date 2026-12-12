@@ -52,16 +52,18 @@ def main() -> int:
     cargo = ROOT / "app/rust/services/cli_tools/Cargo.toml"
     compose = ROOT / "docker-compose.yml"
 
-    for path in [cli, adapter, builder, cms_adapter, astro_builder, renderer_refresh, publication_release, temporal_worker, adapter_mod, cargo, compose]:
+    for path in [cli, cms_adapter, astro_builder, renderer_refresh, publication_release, temporal_worker, adapter_mod, cargo, compose]:
         if not path.exists():
             failures.append(f"missing required file: {path.relative_to(ROOT)}")
 
     if not failures:
-        failures += require(adapter_mod, "pub mod sqlx_static_site_adapter;", "adapter registration")
-        renderer_cargo = ROOT / "app/rust/crates/infrastructure/Cargo.toml"
-        failures += require(
-            renderer_cargo, "pulldown-cmark", "canonical markdown rendering dependency"
-        )
+        for retired in (adapter, builder):
+            if retired.exists():
+                failures.append(f"retired renderer source: {retired.relative_to(ROOT)}")
+        for retired in ("pub mod sqlx_static_site_adapter;", "pub mod static_site_builder_adapter;"):
+            failures += forbid(adapter_mod, retired, "retired renderer registration")
+        failures += forbid(ROOT / "app/rust/crates/infrastructure/Cargo.toml",
+                           "pulldown-cmark", "retired renderer dependency")
         failures += forbid(cargo, "pulldown-cmark", "duplicate CLI markdown dependency")
         failures += forbid(cli, "BuildStaticSite", "retired standalone build command")
         cli_static = ROOT / "app/rust/services/cli_tools/src/cli/static_site.rs"
@@ -76,86 +78,6 @@ def main() -> int:
         )
         failures += forbid(cli_static, "fn build_static_artifacts(", "duplicate CLI builder")
         failures += forbid(cli_static, "fn render_page(", "duplicate CLI HTML renderer")
-        for needle, label in [
-            ("build_static_artifacts", "static artifact builder"),
-            ("sitemap.xml", "sitemap artifact"),
-            ("robots.txt", "robots artifact"),
-            ("render_breadcrumbs", "breadcrumb renderer"),
-            ("BreadcrumbList", "breadcrumb JSON-LD"),
-            ("FAQPage", "FAQ JSON-LD"),
-            ("alegria-static-manifest.json", "build manifest"),
-            ("no approved or published CMS pages", "empty publish guard"),
-        ]:
-            failures += require(builder, needle, label)
-
-        adapter_text = adapter.read_text(encoding="utf-8")
-        public_marker = "pub async fn load_static_site_snapshot"
-        candidate_marker = "pub async fn load_static_site_candidate_snapshot"
-        if public_marker not in adapter_text or candidate_marker not in adapter_text:
-            failures.append("static adapter must define separate public and candidate snapshot loaders")
-        else:
-            public_start = adapter_text.index(public_marker)
-            candidate_start = adapter_text.index(candidate_marker)
-            public_text = adapter_text[public_start:candidate_start]
-            candidate_text = adapter_text[candidate_start:]
-            if "revision_status = 'published'" not in public_text:
-                failures.append("public snapshot must select only published revisions")
-            if "revision_status = 'approved'" in public_text:
-                failures.append("approved revision leaked into public snapshot query")
-            if "r.revision_id = p.current_revision_id" not in public_text:
-                failures.append(
-                    "public snapshot must resolve the explicitly committed published revision"
-                )
-            if "r.revision_id = p.current_revision_id" not in candidate_text:
-                failures.append(
-                    "candidate dependencies must use explicitly committed published revisions"
-                )
-            if "ORDER BY published_revision.updated_at" in adapter_text:
-                failures.append("public revision must never be inferred from a mutable timestamp")
-            # The private native selector may read a review_required row only
-            # after exact current CMS receipt validation under transaction locks.
-            native_start = candidate_text.find("pub(super) async fn load_native_publishing_snapshot(")
-            native_end = candidate_text.find("async fn load_candidate_snapshot(", max(native_start, 0))
-            native_text = candidate_text[native_start:native_end] if 0 <= native_start < native_end else ""
-            selector = "SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)"
-            native_state = "CandidateRevisionState::NativeReviewed"
-            if (
-                selector not in native_text
-                or native_state not in native_text
-                or native_text.index(selector) >= native_text.index(native_state)
-                or "if &selected != approved" not in native_text
-                or ".fetch_one(&mut **tx)" not in native_text
-                or candidate_text.count(native_state) != 1
-            ):
-                failures.append("native candidate read must follow exact current CMS selection")
-            if "CandidateRevisionState::LegacyApproved" not in candidate_text[:native_start]:
-                failures.append("legacy candidate read must retain approved-only state")
-            for needle in [
-                "target_page_node_key",
-                "target_revision_id",
-                "r.revision_status = $3",
-                ".bind(state.as_str())",
-                'Self::LegacyApproved => "approved"',
-                'Self::NativeReviewed => "review_required"',
-                "published_dependencies",
-            ]:
-                if needle not in candidate_text:
-                    failures.append(f"candidate snapshot missing `{needle}`")
-
-        failures += require(adapter, "r.required_link_payload", "revision-owned public link source")
-        failures += forbid(adapter, "site.link_recommendations", "mutable planning links in public release")
-        for retired in [
-            "fn build_static_site_for_scope(",
-            "fn build_static_site_incremental(",
-            "fn write_partial_artifacts(",
-        ]:
-            failures += forbid(builder, retired, "retired mutable renderer output")
-        failures += require(builder, "build_static_site_candidate_incremental", "candidate builder")
-        failures += require(
-            builder,
-            "load_static_site_candidate_snapshot",
-            "candidate snapshot consumption",
-        )
         failures += forbid(cms_adapter, "publish_materialize.rs", "retired CMS renderer")
         if (cms_adapter.parent / "sqlx_seo_cms_adapter/publish_materialize.rs").exists():
             failures.append("retired CMS materialization source must be absent")
@@ -174,38 +96,22 @@ def main() -> int:
         for needle in ["build_static_site_incremental(", "static_site_builder_adapter::build_static_site("]:
             failures += forbid(astro_builder, needle, "legacy renderer fallback")
 
-        for needle, label in [
-            ("fn safe_markdown_destination(", "Markdown URL allowlist"),
-            ("fn sanitize_markdown_event(", "Markdown event sanitizer"),
-            (
-                "Event::Html(_) | Event::InlineHtml(_) => None",
-                "raw Markdown HTML removal",
-            ),
-            ("dest_url: safe_destination(dest_url)", "link/image destination sanitization"),
-            ("fn json_for_script(", "JSON-LD script-safe serializer"),
-            ('.replace(\'<\', "\\\\u003c")', "JSON-LD less-than escaping"),
-            (
-                "markdown_renderer_drops_raw_html_and_neutralizes_dangerous_urls",
-                "renderer security regression test",
-            ),
-            (
-                "json_ld_serialization_cannot_close_script_element",
-                "JSON-LD script-breakout regression test",
-            ),
-        ]:
-            failures += require(builder, needle, label)
-
         for retired in [
             "fn prepare_native_publishing_rollback_in_tx(",
             "fn rollback_native_publishing_release(",
             "fn reconcile_native_rollback_journal_in_tx(",
         ]:
             failures += forbid(publication_release, retired, "retired native rollback executor")
-        failures += require(
-            publication_release,
-            "retired native rollback journal requires explicit reconciliation",
-            "legacy rollback journal fail-closed",
-        )
+        failures += require(publication_release,
+            "retired_page_journal_is_not_a_site_journal", "retired journal fail-closed")
+        for retired in ("fn deliver_native_publishing_release(", "fn materialize_publishing_candidate(",
+                        "fn verify_and_finalize_native_publishing_release(", "fn record_native_publishing_admission_in_tx("):
+            failures += forbid(publication_release, retired, "retired page publication")
+        astro = ROOT / "infra/cloudflare/seo-static/astro"
+        for needle in ("pageStructuredData", "BreadcrumbList", "FAQPage", "Unsafe external link", "Foreign page"):
+            failures += require(astro / "src/lib/snapshot.ts", needle, "typed Astro projection")
+        for needle in ("CI_ASTRO_STRUCTURED_DATA=PASS", "CI_ASTRO_ROUTE_RENDER=PASS", "CI_ASTRO_RELEASE_BYTES=PASS"):
+            failures += require(astro / "test/build.mjs", needle, "Astro regression")
 
         for retired in ["pub async fn recover_pending_publication", "struct PublicationActivation", "fn restore_public_release(", "CloudflareDeploymentMode::Legacy", "fn promote_and_verify_public_release"]:
             failures += forbid(publication_release, retired, "retired global publication and rollback")
@@ -215,11 +121,6 @@ def main() -> int:
 
         failures += require(compose, "/dev/tcp/127.0.0.1/6333", "Qdrant healthcheck")
 
-        for needle, label in [
-            ("STATIC_SITE_BUILDER_VERSION", "versioned renderer"),
-            ("alegria_static_site_builder@5", "updated public navigation and revision-owned links"),
-        ]:
-            failures += require(builder, needle, label)
         for needle, label in [
             ("pub fn require_no_pending_legacy_publication", "read-only legacy journal guard"),
             ("std::fs::symlink_metadata(&path)", "pending journal detection without mutation"),

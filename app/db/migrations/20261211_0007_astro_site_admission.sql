@@ -140,48 +140,42 @@ BEGIN
     THEN RAISE EXCEPTION 'publishing exact admission missing' USING ERRCODE='AV001'; END IF;
     -- An installed site's origin is not a mutable caller choice. Serialize
     -- first reservations of the same site even if configurations differ.
-    IF a.page_node_key IS NULL THEN
-        PERFORM pg_advisory_xact_lock(hashtextextended('publishing-site|'||p_context,0));
+    IF a.page_node_key IS NOT NULL THEN
+        RAISE EXCEPTION 'retired page publication admission' USING ERRCODE='AV001';
     END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('publishing-site|'||p_context,0));
     PERFORM pg_advisory_xact_lock(hashtextextended('publishing-origin|'||p_origin,0));
-    IF a.page_node_key IS NULL THEN
-        v_selection:=a.approved_payload->'selection';
-        IF EXISTS(
-            SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
-            JOIN pipeline.publishing_release_admissions_v1 other ON other.admission_key=d.admission_key
-            WHERE other.page_node_key IS NULL AND other.context_key=p_context
-              AND other.tenant_id=p_tenant AND d.origin IS DISTINCT FROM p_origin)
-        THEN RAISE EXCEPTION 'Astro site has another reserved public origin' USING ERRCODE='AV001'; END IF;
-        -- The same origin cannot be reserved by another site or tenant.
-        -- Existing page admissions must resolve to this canonical site.
-        IF EXISTS(
-            SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
-            JOIN pipeline.publishing_release_admissions_v1 other ON other.admission_key=d.admission_key
-            WHERE d.origin=p_origin AND (
-                other.tenant_id IS DISTINCT FROM p_tenant
-                OR (other.page_node_key IS NULL AND other.context_key IS DISTINCT FROM p_context)
-                OR (other.page_node_key IS NOT NULL AND NOT EXISTS(
-                    SELECT 1 FROM site.site_scopes s WHERE s.scope_signature=other.scope_signature
-                    AND s.site_key=v_selection#>>'{scope,site_key}'))))
-        THEN RAISE EXCEPTION 'Astro origin belongs to another site' USING ERRCODE='AV001'; END IF;
-        v_snapshot:=pipeline.read_astro_snapshot_v1(p_tenant,
-            v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
-            v_selection->'pages');
-        IF encode(public.digest(v_snapshot::text,'sha256'),'hex')
-            IS DISTINCT FROM a.approved_payload->>'snapshot_sha256'
-        THEN RAISE EXCEPTION 'Astro snapshot no longer current' USING ERRCODE='AV005'; END IF;
-        v_selected:=pipeline.read_astro_release_preflight_v1(p_tenant,
-            v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
-            v_selection->'pages',v_snapshot);
-        IF encode(public.digest(v_selected::text,'sha256'),'hex')
-            IS DISTINCT FROM a.approved_payload->>'approvals_sha256'
-        THEN RAISE EXCEPTION 'Astro approval no longer current' USING ERRCODE='AV005'; END IF;
-    ELSE
-        v_selected:=pipeline.select_cms_approved_revision_v1(
-            p_tenant,p_context,a.approved_payload->'revision',a.approved_payload->'decision');
-        IF v_selected IS DISTINCT FROM a.approved_payload
-        THEN RAISE EXCEPTION 'publishing approval no longer current' USING ERRCODE='AV001'; END IF;
-    END IF;
+    v_selection:=a.approved_payload->'selection';
+    IF EXISTS(
+        SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+        JOIN pipeline.publishing_release_admissions_v1 other ON other.admission_key=d.admission_key
+        WHERE other.page_node_key IS NULL AND other.context_key=p_context
+          AND other.tenant_id=p_tenant AND d.origin IS DISTINCT FROM p_origin)
+    THEN RAISE EXCEPTION 'Astro site has another reserved public origin' USING ERRCODE='AV001'; END IF;
+    -- The same origin cannot be reserved by another site or tenant.
+    -- Existing page admissions must resolve to this canonical site.
+    IF EXISTS(
+        SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 d
+        JOIN pipeline.publishing_release_admissions_v1 other ON other.admission_key=d.admission_key
+        WHERE d.origin=p_origin AND (
+            other.tenant_id IS DISTINCT FROM p_tenant
+            OR (other.page_node_key IS NULL AND other.context_key IS DISTINCT FROM p_context)
+            OR (other.page_node_key IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM site.site_scopes s WHERE s.scope_signature=other.scope_signature
+                AND s.site_key=v_selection#>>'{scope,site_key}'))))
+    THEN RAISE EXCEPTION 'Astro origin belongs to another site' USING ERRCODE='AV001'; END IF;
+    v_snapshot:=pipeline.read_astro_snapshot_v1(p_tenant,
+        v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
+        v_selection->'pages');
+    IF encode(public.digest(v_snapshot::text,'sha256'),'hex')
+        IS DISTINCT FROM a.approved_payload->>'snapshot_sha256'
+    THEN RAISE EXCEPTION 'Astro snapshot no longer current' USING ERRCODE='AV005'; END IF;
+    v_selected:=pipeline.read_astro_release_preflight_v1(p_tenant,
+        v_selection#>>'{scope,site_key}',(v_selection->>'design_revision')::bigint,
+        v_selection->'pages',v_snapshot);
+    IF encode(public.digest(v_selected::text,'sha256'),'hex')
+        IS DISTINCT FROM a.approved_payload->>'approvals_sha256'
+    THEN RAISE EXCEPTION 'Astro approval no longer current' USING ERRCODE='AV005'; END IF;
     SELECT d.delivery_key INTO v_existing FROM pipeline.publishing_delivery_attempts_v1 d
         WHERE d.admission_key=a.admission_key;
     IF FOUND THEN RETURN QUERY SELECT v_existing,FALSE; RETURN; END IF;
@@ -207,7 +201,7 @@ BEGIN
 END;
 $$;
 
--- The single existing proof journal accepts either a page or a site release.
+-- The proof journal accepts only a site release; history is retained.
 -- A trusted runtime must compare every real HTTPS byte before calling it.
 CREATE OR REPLACE FUNCTION pipeline.record_publishing_verification_v1(
     p_tenant TEXT,p_context TEXT,p_origin TEXT,p_delivery JSONB,p_observations JSONB)
@@ -222,18 +216,17 @@ BEGIN
     THEN RAISE EXCEPTION 'publishing rollback already reserved' USING ERRCODE='AV001'; END IF;
     SELECT * INTO STRICT a FROM pipeline.publishing_release_admissions_v1
         WHERE admission_key=v_admission;
-    IF a.page_node_key IS NULL THEN
-        IF jsonb_typeof(p_observations) IS DISTINCT FROM 'object'
+    IF a.page_node_key IS NOT NULL THEN
+        RAISE EXCEPTION 'retired page publication verification' USING ERRCODE='AV001';
+    END IF;
+    IF jsonb_typeof(p_observations) IS DISTINCT FROM 'object'
            OR p_observations IS DISTINCT FROM jsonb_build_object(
                'observations',p_observations->'observations','route_effects',p_observations->'route_effects')
            OR jsonb_typeof(p_observations->'route_effects') IS DISTINCT FROM 'array'
            OR p_observations->'route_effects' IS DISTINCT FROM a.approved_payload->'route_effects'
         THEN RAISE EXCEPTION 'Astro observed route effects differ from admission' USING ERRCODE='AV001'; END IF;
         v_files:=p_observations->'observations';
-        v_routes:=p_observations->'route_effects';
-    ELSE
-        v_files:=p_observations;
-    END IF;
+    v_routes:=p_observations->'route_effects';
     IF v_files IS DISTINCT FROM a.expected_observations
     THEN RAISE EXCEPTION 'publishing observed files differ from admission' USING ERRCODE='AV001'; END IF;
     v_delivery:=p_delivery->>'delivery_key';
@@ -242,21 +235,12 @@ BEGIN
     IF FOUND THEN RETURN v_result; END IF;
     v_at:=clock_timestamp();
     v_key:=encode(public.digest('publishing-verification-v1|'||v_delivery,'sha256'),'hex');
-    IF a.page_node_key IS NULL THEN
-        v_result:=jsonb_build_object('delivery_key',v_delivery,
+    v_result:=jsonb_build_object('delivery_key',v_delivery,
             'release',jsonb_build_object('release_key',p_delivery->>'release_key',
                 'site_context',a.context_key,'admission_key',a.admission_key,
                 'candidate_hash',a.candidate_hash,'verification_key',v_key,
                 'verified_at',to_char(v_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
             'observations',v_files,'route_effects',v_routes);
-    ELSE
-        v_result:=jsonb_build_object('delivery_key',v_delivery,
-            'release',jsonb_build_object('release_key',p_delivery->>'release_key',
-                'scope_signature',a.scope_signature,'revision',a.result_payload->'revision',
-                'candidate_hash',a.candidate_hash,'verification_key',v_key,
-                'verified_at',to_char(v_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
-            'observations',p_observations);
-    END IF;
     INSERT INTO pipeline.publishing_verification_receipts_v1(
         delivery_key,verification_key,result_payload,verified_at)
     VALUES(v_delivery,v_key,v_result,v_at);

@@ -39,7 +39,6 @@ hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
-pulldown-cmark = "0.13.3"
 tower = { workspace = true }
 playwright-rs = { workspace = true }
 # PostgreSQL adapters own truth/outbox persistence; provider SDKs live in

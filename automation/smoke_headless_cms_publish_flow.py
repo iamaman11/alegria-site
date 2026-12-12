@@ -33,7 +33,8 @@ def main() -> int:
     cli = read_file_resolved(CLI)
     cms = read_file_resolved(CMS)
     schema = SCHEMA.read_text(encoding="utf-8")
-    static = STATIC.read_text(encoding="utf-8")
+    if STATIC.exists():
+        failures.append("retired Rust renderer still exists")
     cli_static = CLI_STATIC.read_text(encoding="utf-8")
     review_decision = CMS_REVIEW_DECISION.read_text(encoding="utf-8")
     review_inspect = CMS_REVIEW_INSPECT.read_text(encoding="utf-8")
@@ -93,16 +94,6 @@ def main() -> int:
     ]:
         if needle not in review_inspect:
             failures.append(f"live-pointer-safe review inspection missing `{needle}`")
-    for needle in [
-        "render_content_blocks",
-        "content-block--",
-        "content_blocks",
-        'section_role == "internal_links"',
-        "render_related_links",
-    ]:
-        if needle not in static:
-            failures.append(f"static/headless renderer missing `{needle}`")
-
     if failures:
         print("HEADLESS_CMS_PUBLISH_FLOW_SMOKE: FAILED")
         for failure in failures:

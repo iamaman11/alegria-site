@@ -6,7 +6,7 @@
 #[serial]
 async fn cms_revision_navigation_change_preserves_existing_public_release() {
     use infrastructure::adapters::{
-        sqlx_seo_adapter, sqlx_seo_cms_adapter, static_site_builder_adapter,
+        sqlx_seo_adapter, sqlx_seo_cms_adapter,
     };
 
     let pg = PostgresHarness::start().await.unwrap();
@@ -60,25 +60,16 @@ async fn cms_revision_navigation_change_preserves_existing_public_release() {
     let root = std::env::temp_dir().join(format!("alegria-navigation-release-{marker}"));
     std::fs::create_dir(&root).unwrap();
     let baseline = root.join("initial-published");
-    static_site_builder_adapter::build_static_site(pool, &baseline, "https://staging.alegria.by")
-        .await
-        .unwrap();
+    // This test owns planning notification and non-mutation only.
+    // The actual immutable Astro delivery is accepted independently in
+    // pg_v3_site_plan_native_commit_and_stale_snapshot.
+    std::fs::create_dir_all(baseline.join(child_path.trim_matches('/'))).unwrap();
+    std::fs::write(baseline.join(child_path.trim_matches('/')).join("index.html"),
+        b"<h1>Tourist Visa</h1>").unwrap();
     let manifest_path = baseline.join("alegria-static-manifest.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["publication_run_id"] = serde_json::json!(Uuid::new_v4().to_string());
-    manifest["publication_page_node_key"] = serde_json::json!(parent);
-    manifest["publication_revision_id"] = serde_json::json!(original_revisions[0]);
-    std::fs::write(
-        &manifest_path,
-        serde_json::to_vec_pretty(&manifest).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        baseline.join(".alegria_static_site"),
-        b"alegria_immutable_release@1\n",
-    )
-    .unwrap();
+    std::fs::write(&manifest_path, serde_json::json!({
+        "pages": [{"revision_id": original_revisions[0]}, {"revision_id": original_revisions[1]}]
+    }).to_string()).unwrap();
     let live = root.join("public");
     std::os::unix::fs::symlink(&baseline, &live).unwrap();
     let _env = env_overrides::EnvOverrideGuard::apply([

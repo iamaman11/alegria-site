@@ -16,7 +16,6 @@ use sqlx::{types::Json, PgConnection, PgPool, Row};
 use super::proto_runtime_payload_store::{classify_sqlx, validation_failure};
 use postgres_store::runtime_outbox_write::cms_event_outbox;
 use super::sqlx_runtime_outbox_adapter::outbox_emit_many_in_tx;
-use super::static_site_builder_adapter;
 
 #[derive(Debug, Clone)]
 struct PublishDraftRow {
