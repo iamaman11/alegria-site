@@ -170,6 +170,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql"),
         include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
         include_str!("../../../../../db/migrations/20261208_0002_monitoring_installed_policy.sql"),
+        // Independent CMS/browser tests use the current publication ledger
+        // and owner wire contract, not the historical four-column result.
+        include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql"),
+        include_str!("../../../../../db/migrations/20261211_0005_astro_preview_policy.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }

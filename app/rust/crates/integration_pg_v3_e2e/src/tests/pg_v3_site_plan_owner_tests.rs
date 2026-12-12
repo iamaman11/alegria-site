@@ -4492,6 +4492,51 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             "SELECT count(*) FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1")
                             .bind(&first.0).fetch_one(&pg.pool).await.unwrap();
                         assert_eq!(proofs,0);
+                        // Reuse the exact real Temporal Start bytes and persisted
+                        // owner attempt after these provider refusals. The SQL
+                        // fence returns only reconciliation mode, never a new
+                        // send authorization. No receipt is fabricated here.
+                        for (id,operation) in [(&delivery_id,"publishing.release.deliver_astro"),
+                            (&verify_id,"publishing.release.verify_astro")] {
+                            let run=Uuid::parse_str(id).unwrap();
+                            let (instance,parent_run,child_run,dispatch,nonce,authority):
+                                (String,String,String,String,Uuid,Value)=sqlx::query_as(
+                                "SELECT instance,parent_run,child_run,dispatch_key,send_nonce,authority
+                                 FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
+                                .bind(run).fetch_one(&pg.pool).await.unwrap();
+                            let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                                operation_dag_parent_workflow_id_v2(id));
+                            let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                                .into_events().await.unwrap();
+                            let parent=history.iter().find_map(|event|match &event.attributes {
+                                Some(Attributes::WorkflowExecutionStartedEventAttributes(start))=>
+                                    Some(start.input.as_ref().unwrap().payloads[0].data.clone()),
+                                _=>None,
+                            }).unwrap();
+                            let plan:Value=serde_json::from_slice(&parent).unwrap();
+                            let node=plan["plan"]["nodes"].as_array().unwrap().iter()
+                                .find(|node|node["instance"].as_str()==Some(instance.as_str())).unwrap();
+                            let artifact=node["inputs"]["input"]["artifact"].as_str().unwrap();
+                            let sources=json!({"instance":instance,"ports":{"input":plan["admitted"][artifact]["payload"]}});
+                            let owner=pool_for(publication_owner);
+                            let begin=|child:String,dispatch_key:String|sqlx::query_as::<_,
+                                (Value,Option<Uuid>,Option<Vec<u8>>,Option<String>,bool)>(
+                                "SELECT * FROM pipeline.begin_publishing_owner_v1($1,$2,$3,$4,$5,$6,$7)")
+                                .bind(run).bind(&parent_run).bind(child).bind(dispatch_key)
+                                .bind(&parent).bind(operation).bind(sqlx::types::Json(&sources));
+                            let reconciled=begin(child_run.clone(),dispatch.clone())
+                                .fetch_one(&owner).await.unwrap();
+                            assert_eq!(reconciled,(authority,Some(nonce),None,None,true));
+                            assert!(begin(Uuid::new_v4().to_string(),dispatch.clone())
+                                .fetch_one(&owner).await.is_err());
+                            assert!(begin(child_run,"0".repeat(64)).fetch_one(&owner).await.is_err());
+                            let counts:(i64,i64)=sqlx::query_as(
+                                "SELECT (SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1),
+                                        (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
+                                .bind(run).fetch_one(&pg.pool).await.unwrap();
+                            assert_eq!(counts,(1,0));
+                        }
+                        eprintln!("CI_NATIVE_ASTRO_OWNER_RECONCILE=PASS exact_history original_nonce reconcile_only foreign_dispatch_denied no_result");
                         assert!(!files.media_root.join("public").exists());
                         assert!(!files.media_root.join("site-output-ci-native-travel/public").exists());
                         assert!(!files.media_root.join("site-output-ci-native-catalog/public").exists());
