@@ -1101,6 +1101,7 @@ where
         destination.validate_public_parent(root, false).map_err(|_| F::InvalidPath)?;
     }
     let journal_path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
+    let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
     let mut pending_loader = Some(load_prepared_files);
     let mut prepared_files = None;
     let (files, key, newly_reserved) = loop {
@@ -1217,7 +1218,6 @@ where
             }
         };
         destination.validate_public_parent(root, reserved.is_none()).map_err(|_| F::StorageUnavailable)?;
-        let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
         let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
             .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
             .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
