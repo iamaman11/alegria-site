@@ -43,10 +43,11 @@ def main() -> int:
         failures.append("retired standalone headless renderer is still exposed")
     if "fn render_page(" in cli_static or "fn build_static_artifacts(" in cli_static:
         failures.append("duplicate headless CLI renderer must not exist")
+    if "CmsApprovePublish" in cli or "legacy_approval_with_publication_command_is_removed" not in cli:
+        failures.append("legacy approval-and-publication CLI must be removed")
     for needle in [
         "CmsReviewList",
         "CmsReviewShow",
-        "CmsApprovePublish",
         "CmsBlock",
         "CmsReopen",
         "cms_review_decision",
