@@ -6,7 +6,6 @@ pub use editorial_core::astro_snapshot;
 pub use editorial_core::browser_quality;
 pub use editorial_core::cms_review_contracts::{CmsApprovedRevisionV1, CmsRevisionIdentityV1};
 pub use editorial_core::media_asset;
-pub use editorial_core::publication_links::{astro_manifest_pages, extract_verified_release_links};
 pub use editorial_core::operation_owner_schema_json::{
     prepare_publishing_effect, prepare_publishing_effect_invocation,
     prepare_publishing_materialization, publishing_candidate_hash, publishing_effect_contracts,
@@ -15,6 +14,7 @@ pub use editorial_core::operation_owner_schema_json::{
     PublishingStartAuthorityV1,
 };
 use editorial_core::owner_pure_operations::EditorialContractEvidenceV1;
+pub use editorial_core::publication_links::{astro_manifest_pages, extract_verified_release_links};
 use editorial_core::publishing_contracts::{
     publishing_contract, publishing_key as key, validate_release_artifact,
 };
