@@ -46,6 +46,30 @@ FORBIDDEN_TOKENS = [
 def main() -> int:
     text = ACTIVITIES.read_text(encoding="utf-8")
     errors = [token for token in FORBIDDEN_TOKENS if token in text]
+    registry = (ACTIVITIES.parent / "registry" / "mod_registry_impl.rs").read_text(
+        encoding="utf-8"
+    )
+    for token in [
+        "review_publish::run_publish_materialize(",
+        "review_publish::run_finalize_publish(",
+        "static_site_builder_adapter::build_static_site(",
+        "persist_finalize_publish_output(",
+    ]:
+        if token in registry:
+            errors.append(f"retired legacy publication effect: {token}")
+    for method, operation in [
+        ("run_publish_materialize_step", "publishing.preview.build@1"),
+        ("run_finalize_publish_step", "publishing.release.verify_astro@1"),
+    ]:
+        body = registry.split(f"pub async fn {method}(", 1)[-1].split(
+            "#[activity]", 1
+        )[0]
+        if (
+            f"validation failure: legacy publication removed; use {operation}" not in body
+            or "Err(Self::into_activity_error(" not in body
+            or "self.execute_step(" in body
+        ):
+            errors.append(f"{method} must refuse without executing a legacy effect")
     if errors:
         for token in errors:
             print(f"FAIL temporal SEO planning cluster leaked back into activities/mod.rs: {token}")
