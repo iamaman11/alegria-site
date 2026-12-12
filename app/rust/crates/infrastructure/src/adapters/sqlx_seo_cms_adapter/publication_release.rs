@@ -1151,22 +1151,23 @@ pub(crate) async fn deliver_admitted_astro_release(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(F::StorageUnavailable),
     }
-    if reconcile_only {
-        // A replay of the exact owner attempt can only inspect a durable
-        // reservation. Do not call reserve for an absent delivery or create
-        // an output directory. The existing journal remains the effect fence.
-        let reserved: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1
-             WHERE admission_key=$1 AND origin=$2)",
-        ).bind(&admission.admission_key).bind(origin)
-            .fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-        if !reserved {
-            return Err(F::DeliveryUnavailable);
-        }
-    } else {
+    // Under the existing site-output lock, distinguish a new effect from
+    // an already reserved one even when the caller uses a new authorized run.
+    // Readback of a durable attempt must not depend on upload tooling or
+    // create an output directory. The journal and SQL admission still fence
+    // the exact effect; an absent journal never permits a second upload.
+    let reserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1
+         WHERE admission_key=$1 AND origin=$2)",
+    ).bind(&admission.admission_key).bind(origin)
+        .fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
+    if reconcile_only && !reserved {
+        return Err(F::DeliveryUnavailable);
+    }
+    if !reserved {
         delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
     }
-    destination.validate_public_parent(root, !reconcile_only).map_err(|_| F::StorageUnavailable)?;
+    destination.validate_public_parent(root, !reserved).map_err(|_| F::StorageUnavailable)?;
     let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
     let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
         .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
@@ -1594,7 +1595,11 @@ async fn activate_reserved_native_release(
                 return Err(F::StaleRelease);
             }
             verify_existing_immutable_release(release, files).map_err(|_| F::ContentMismatch)?;
-            delivery.verify(origin, files).await.map_err(|_| F::ReadbackMismatch)?;
+            if exact_site_predecessor {
+                observe_native_verified_bytes(origin, files, delivery).await?;
+            } else {
+                delivery.verify(origin, files).await.map_err(|_| F::ReadbackMismatch)?;
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && newly_reserved => {
             // Validate the admitted predecessor before creating any immutable
@@ -3896,6 +3901,104 @@ mod publication_release_tests {
         assert_eq!(delivery.uploads.load(Ordering::SeqCst), 2);
         assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 4);
         assert!(journal.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn astro_acknowledged_delivery_still_requires_independent_readback() {
+        use seo_steps::publishing_operations::PublishingFailureV1 as F;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct AcknowledgedDelivery {
+            provider: ReleasePathBuf,
+            uploads: AtomicUsize,
+            readbacks: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for AcknowledgedDelivery {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                panic!("readback must not invoke upload preflight");
+            }
+
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(self.uploads.fetch_add(1, Ordering::SeqCst), 0);
+                std::fs::create_dir(&self.provider).unwrap();
+                // The provider acknowledges the upload even though one
+                // public asset has not become available yet.
+                std::fs::copy(release.join("index.html"), self.provider.join("index.html")).unwrap();
+                Ok(())
+            }
+
+            async fn verify(&self, _origin: &str, files: &[PublicReleaseFile])
+                -> Result<(), ReleaseDeliveryError> {
+                self.readbacks.fetch_add(1, Ordering::SeqCst);
+                for file in files.iter().filter(|file| !file.public_route.is_empty()) {
+                    if std::fs::read(self.provider.join(&file.relative_path)).as_deref().ok()
+                        != Some(file.bytes.as_slice())
+                    {
+                        return Err(ReleaseDeliveryError {
+                            stage: ReleaseDeliveryStage::Readback,
+                            detail: format!("unconfirmed fixture file: {}", file.relative_path),
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("alegria-astro-ack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let public = root.join("live");
+        let journal = pending_publication_path(&public).unwrap();
+        let key = "a".repeat(64);
+        let release = root.join(native_release_key(&key).unwrap());
+        let expected = PendingPublication {
+            new_release: release.clone(),
+            previous: None,
+            subject: PendingPublicationSubject::Site {
+                site_context: "site|test".into(),
+                manifest_hash: "b".repeat(64),
+            },
+            artifact_key: format!("publishing-{key}"),
+        };
+        let files = vec![
+            ReleaseArtifact { relative_path: "index.html".into(), public_route: "/".into(),
+                bytes: b"<h1>Astro</h1>".to_vec() },
+            ReleaseArtifact { relative_path: "photo.png".into(), public_route: "/photo.png".into(),
+                bytes: vec![0,255,128,42] },
+        ];
+        let delivery = AcknowledgedDelivery {
+            provider: root.join("fixture-provider"),
+            uploads: AtomicUsize::new(0),
+            readbacks: AtomicUsize::new(0),
+        };
+        let origin = "https://example.test";
+
+        // A successful delivery acknowledgement is not verification.
+        activate_reserved_native_release(&public, &journal, &expected, true, true,
+            origin, &files, &delivery).await.unwrap();
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 0);
+        let journal_bytes = std::fs::read(&journal).unwrap();
+        assert!(matches!(observe_native_verified_bytes(origin, &files, &delivery).await,
+            Err(F::ReadbackMismatch)));
+        assert!(matches!(activate_reserved_native_release(&public, &journal, &expected,
+            false, false, origin, &files, &delivery).await, Err(F::ReadbackMismatch)));
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
+
+        // Independent later observation, with no second upload.
+        std::fs::copy(release.join("photo.png"), delivery.provider.join("photo.png")).unwrap();
+        activate_reserved_native_release(&public, &journal, &expected, false, false,
+            origin, &files, &delivery).await.unwrap();
+        assert_eq!(observe_native_verified_bytes(origin, &files, &delivery).await.unwrap(),
+            expected_public_file_observations(&files));
+        assert_eq!(delivery.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(delivery.readbacks.load(Ordering::SeqCst), 4);
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes);
+        assert_eq!(std::fs::read_link(&public).unwrap(), release);
         std::fs::remove_dir_all(root).unwrap();
     }
 
