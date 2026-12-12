@@ -4,7 +4,6 @@ async fn run_page_phase<
         + SourceContextSearchPort
         + EditorialGenerationPort
         + CmsReviewPort
-        + PublishArtifactRepository
         + GraphCapabilityPort,
 >(
     repo: &R,
@@ -268,95 +267,21 @@ async fn run_page_phase<
             if output.verdict != "approved" {
                 return Ok(Some(blocked_publish_gate_status().to_string()));
             }
-            page_state.cms_approved = Some(output);
             Ok(None)
         }
-        SeoPhaseKey::PublishMaterialize => {
-            let cms_requested =
-                require_state_ref(&page_state.cms_requested, "cms_request_review_required")?;
-            let output = review_publish::run_publish_materialize(
-                repo,
-                &PublishMaterializeInputPayload {
-                    run_id,
-                    page_node_key: page_node.page_node_key.clone(),
-                    revision_id: cms_requested.revision_id.clone(),
-                    cms_document_id: cms_requested.cms_document_id.clone(),
-                    canonical_url_path: page_node.canonical_url_path.clone(),
-                    publish_artifact: cms_requested.publish_artifact.clone().or(page_state
-                        .cms_approved
-                        .as_ref()
-                        .and_then(|approved| approved.publish_artifact.clone())),
-                    output_dir: request.output_dir.clone(),
-                    base_url: request.base_url.clone(),
-                },
-            )
-            .await?;
+        SeoPhaseKey::PublishMaterialize
+        | SeoPhaseKey::RenderPreviewValidate
+        | SeoPhaseKey::FinalizePublish => {
+            // The direct scenario may prepare content, but only the typed
+            // Astro owner may build, observe, deliver and finalize a release.
+            let status = "blocked:astro_publication_required";
             phase_reports.push(phase_report(
                 phase_label(key),
-                &output.materialization_status,
+                status,
                 &page_node.page_node_key,
-                output.blocking_reasons.join(","),
+                "use publishing.preview.build@1 and the Astro release operations",
             ));
-            if output.materialization_status.contains("failed") {
-                return Ok(Some(blocked_publish_gate_status().to_string()));
-            }
-            page_state.materialized = Some(output);
-            Ok(None)
-        }
-        SeoPhaseKey::RenderPreviewValidate => {
-            let materialized =
-                require_state_ref(&page_state.materialized, "publish_materialize_required")?;
-            let output =
-                review_publish::run_render_preview_validate(&RenderPreviewValidateInputPayload {
-                    run_id,
-                    preview_pages: materialized.preview_pages.clone(),
-                });
-            phase_reports.push(phase_report(
-                phase_label(key),
-                &output.verdict,
-                &page_node.page_node_key,
-                output.blocking_reasons.join(","),
-            ));
-            if output.verdict != "render_ready" {
-                return Ok(Some(blocked_publish_gate_status().to_string()));
-            }
-            page_state.render_validation = Some(output);
-            Ok(None)
-        }
-        SeoPhaseKey::FinalizePublish => {
-            let cms_requested =
-                require_state_ref(&page_state.cms_requested, "cms_request_review_required")?;
-            let materialized =
-                require_state_ref(&page_state.materialized, "publish_materialize_required")?;
-            let render_validation = require_state_ref(
-                &page_state.render_validation,
-                "render_preview_validate_required",
-            )?;
-            let output = review_publish::run_finalize_publish(
-                repo,
-                &FinalizePublishInputPayload {
-                    run_id,
-                    page_node_key: page_node.page_node_key.clone(),
-                    revision_id: cms_requested.revision_id.clone(),
-                    publish_artifact: materialized.publish_artifact.clone(),
-                    render_validation: Some(render_validation.clone()),
-                },
-            )
-            .await?;
-            phase_reports.push(phase_report(
-                phase_label(key),
-                &output.verdict,
-                &page_node.page_node_key,
-                output
-                    .publish_artifact
-                    .as_ref()
-                    .map(|artifact| artifact.artifact_uri.clone())
-                    .unwrap_or_default(),
-            ));
-            if output.verdict != "published" {
-                return Ok(Some(blocked_publish_gate_status().to_string()));
-            }
-            Ok(None)
+            Ok(Some(status.to_string()))
         }
         _ => unreachable!("invalid page phase"),
     }

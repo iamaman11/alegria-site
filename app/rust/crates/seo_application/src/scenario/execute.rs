@@ -323,7 +323,6 @@ where
         + SourceContextSearchPort
         + EditorialGenerationPort
         + CmsReviewPort
-        + PublishArtifactRepository
         + RebuildRepository
         + ProjectionStatusRepository
         + SerpSearchPort
@@ -356,7 +355,6 @@ where
         + SourceContextSearchPort
         + EditorialGenerationPort
         + CmsReviewPort
-        + PublishArtifactRepository
         + RebuildRepository
         + ProjectionStatusRepository
         + SerpSearchPort
@@ -407,7 +405,7 @@ where
 
     let mut cursor;
     let mut scenario_status = final_status;
-    let mut published_pages = 0u32;
+    let published_pages = 0u32;
     let page_keys = recipe.steps(SeoExecutionSegment::PerPage);
     let ia = require_state_ref(&state.ia, "ia_build_required")?;
     use seo_domain::page_readiness::PageAdmissibility;
@@ -416,7 +414,7 @@ where
         &require_state_ref(&state.reconciled, "global_site_reconcile_required")?.content_gaps;
     let requires_editorial = page_keys.contains(&SeoPhaseKey::EditorialDraftGenerate);
     let mut support_blocked = false;
-    let mut published_page_keys = std::collections::BTreeSet::new();
+    let published_page_keys = std::collections::BTreeSet::new();
     for page_node in page_nodes.iter().cloned() {
         let page_blueprint = ia
             .page_blueprints
@@ -486,10 +484,6 @@ where
                     {
                         scenario_status = status;
                         break;
-                    }
-                    if input.key == SeoPhaseKey::FinalizePublish {
-                        published_pages += 1;
-                        published_page_keys.insert(page_node.page_node_key.clone());
                     }
                 }
             }
