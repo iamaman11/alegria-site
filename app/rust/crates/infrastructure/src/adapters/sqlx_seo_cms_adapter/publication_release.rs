@@ -1433,17 +1433,23 @@ pub(crate) async fn verify_admitted_astro_release(
     if key != admission.admission_key {
         return Err(F::IdentityMismatch);
     }
-    let Json(expected): Json<Vec<PublicFileObservationV1>> = sqlx::query_scalar(
-        "SELECT expected_observations FROM pipeline.publishing_release_admissions_v1
-         WHERE admission_key=$1 AND page_node_key IS NULL AND result_payload=$2",
-    ).bind(&key).bind(Json(admission)).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-    let finalized: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1)",
-    ).bind(&receipt.delivery_key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
+    // Use the same latest-reservation evidence as startup and next-delivery
+    // reconciliation. The exact historical receipt is not a live authority
+    // to verify an older release once a successor has been reserved.
+    let evidence = postgres_store::cms_evidence::read_astro_journal_evidence(
+        &mut tx, &receipt.delivery_key, origin, context,
+        &admission.request.delivery_manifest_hash, tenant,
+    ).await.map_err(astro_delivery_sql_failure)?.ok_or(F::StaleRelease)?;
+    let postgres_store::cms_evidence::AstroJournalEvidence {
+        observations: expected, finalized, previous_delivery_key,
+    } = evidence;
+    let previous = previous_delivery_key.as_deref()
+        .map(|key| native_release_key(key).map(|name| root.join(name))).transpose()?;
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {
             let journal = read_pending_publication(&path).map_err(|_| F::StorageUnavailable)?;
             if journal.new_release != release
+                || journal.previous != previous
                 || journal.artifact_key != format!("publishing-{}", receipt.delivery_key)
                 || journal.subject != (PendingPublicationSubject::Site {
                     site_context: context.to_owned(),
