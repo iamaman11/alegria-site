@@ -236,6 +236,9 @@ fn adapter_error(error: PublishingOwnerError) -> ActivityError {
         PublishingOwnerError::AuthorityPending => ActivityError::application(
             ApplicationFailure::new(std::io::Error::other("publishing.authority_pending")),
         ),
+        PublishingOwnerError::StoragePending => {
+            failure_diagnostic(PublishingFailureV1::StorageUnavailable, true)
+        }
         PublishingOwnerError::Failure(failure) => terminal(failure),
     }
 }

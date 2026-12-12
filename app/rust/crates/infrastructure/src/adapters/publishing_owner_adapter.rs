@@ -21,6 +21,7 @@ use super::sqlx_seo_cms_adapter::{
 #[derive(Debug)]
 pub enum PublishingOwnerError {
     AuthorityPending,
+    StoragePending,
     Failure(F),
 }
 
@@ -30,13 +31,26 @@ impl From<F> for PublishingOwnerError {
     }
 }
 
+// A lost PostgreSQL response is not a denied grant. In particular, COMMIT
+// may have succeeded before its acknowledgement was lost. The next Activity
+// must re-enter the exact persisted owner fence and read the original result.
+fn transient_storage_sqlstate(code: Option<&str>) -> bool {
+    code.is_some_and(|code| {
+        code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03")
+    })
+}
+
 fn sql_error(error: sqlx::Error) -> PublishingOwnerError {
     let code = error.as_database_error().and_then(|error| error.code());
     tracing::warn!(
         sqlstate = code.as_deref().unwrap_or("unavailable"),
         "publication owner SQL rejected"
     );
-    if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01" | "55P03")) {
+    if matches!(&error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
+        || transient_storage_sqlstate(code.as_deref())
+    {
+        PublishingOwnerError::StoragePending
+    } else if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01" | "55P03")) {
         PublishingOwnerError::AuthorityPending
     } else {
         F::AuthorityMissing.into()
@@ -878,5 +892,40 @@ impl PublishingOwnerAdapter {
         }
         tx.commit().await.map_err(sql_error)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_authority_database_response_is_not_an_authorization_refusal() {
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::BrokenPipe,
+            std::io::ErrorKind::TimedOut,
+        ] {
+            let error = sqlx::Error::Io(std::io::Error::from(kind));
+            assert!(matches!(
+                sql_error(error),
+                PublishingOwnerError::StoragePending
+            ));
+        }
+        assert!(matches!(
+            sql_error(sqlx::Error::PoolTimedOut),
+            PublishingOwnerError::StoragePending
+        ));
+        for code in ["08003", "08006", "08007", "57P01", "57P02", "57P03"] {
+            assert!(transient_storage_sqlstate(Some(code)));
+        }
+        for code in ["AV001", "AV003", "AV005", "42501", "28P01", "22023"] {
+            assert!(!transient_storage_sqlstate(Some(code)));
+        }
+        assert!(!transient_storage_sqlstate(None));
+        assert!(matches!(
+            sql_error(sqlx::Error::RowNotFound),
+            PublishingOwnerError::Failure(F::AuthorityMissing)
+        ));
     }
 }
