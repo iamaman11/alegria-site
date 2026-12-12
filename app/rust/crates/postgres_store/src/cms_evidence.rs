@@ -274,11 +274,13 @@ pub async fn read_astro_journal_evidence(
     .bind(tenant)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(|(Json(observations), finalized, previous_delivery_key)| AstroJournalEvidence {
-        observations,
-        finalized,
-        previous_delivery_key,
-    }))
+    Ok(row.map(
+        |(Json(observations), finalized, previous_delivery_key)| AstroJournalEvidence {
+            observations,
+            finalized,
+            previous_delivery_key,
+        },
+    ))
 }
 
 /// Corroborate committed site release evidence before its journal may be
