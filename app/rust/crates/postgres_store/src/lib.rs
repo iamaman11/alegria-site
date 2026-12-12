@@ -5,6 +5,7 @@
 //! Other SQLx adapters can migrate into this owner as their dependencies allow.
 
 pub mod cms_evidence;
+pub mod cms_publication;
 pub mod knowledge_graph;
 pub mod knowledge_schema_store;
 pub mod monitoring_observations;

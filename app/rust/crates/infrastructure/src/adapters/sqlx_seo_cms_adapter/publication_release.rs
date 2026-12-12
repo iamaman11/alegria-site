@@ -1522,75 +1522,19 @@ pub(crate) async fn verify_admitted_astro_release(
             .map(|file| (file.relative_path.as_str(), file.bytes.as_slice())),
         &observations,
     )?;
-    #[derive(serde::Serialize)]
-    struct PageEvent {
-        page_key: String,
-        revision_id: String,
-        event_key: String,
-        outbox_idempotency_key: String,
-        outbox_payload_hash: String,
-    }
-    let run_id = run.to_string();
-    let root_event = format!("cms-published-{}", receipt.delivery_key);
-    // Resolve retired identities from the exact admitted planning receipts,
-    // not the provider response or mutable latest CMS rows. Published pages
-    // retain their sorted order; retirement events follow in page-key order.
-    use seo_steps::publishing_operations::astro_snapshot::{PageRouteActionV1, PageRouteReceiptV1};
-    let Json(plans): Json<Vec<PageRouteReceiptV1>> = sqlx::query_scalar(
-        "SELECT approved_payload->'route_plans' FROM pipeline.publishing_release_admissions_v1 WHERE admission_key=$1",
-    ).bind(&key).fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-    let mut subjects: Vec<_> = pages.iter()
-        .map(|page| (page.page_node_key.as_str(), page.revision_id.as_str(), "seo_page_published", "published"))
-        .collect();
-    let mut retired: Vec<_> = plans.iter().filter(|plan| plan.plan.action == PageRouteActionV1::Retire).collect();
-    retired.sort_by(|a,b| a.page.page_key.cmp(&b.page.page_key));
-    subjects.extend(retired.iter().map(|plan| (
-        plan.page.page_key.as_str(), plan.plan.content_revision.as_str(), "seo_page_deprecated", "deprecated")));
-    let mut events = Vec::with_capacity(subjects.len());
-    let mut outbox = Vec::with_capacity(subjects.len());
-    for (index,(page_key,revision_id,event_type,verdict)) in subjects.into_iter().enumerate() {
-        let event_key = if index == 0 { root_event.clone() } else { format!("{root_event}-{index}") };
-        let scope_signature: String = sqlx::query_scalar(
-            "SELECT p.scope_signature FROM site.cms_pages p
-             JOIN site.site_scopes s USING(scope_signature)
-             JOIN pipeline.tenant_context_ownership o ON o.context_key=s.context_key
-             WHERE p.page_node_key=$1 AND 'site|'||s.site_key=$2 AND o.tenant_id=$3",
-        ).bind(page_key).bind(context).bind(tenant)
-            .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-        let event = SeoCmsEventPayload {
-            event_key: event_key.clone(),
-            event_type: event_type.into(),
-            page_node_key: page_key.into(),
-            scope_signature,
-            revision_id: revision_id.into(),
-            actor_role: "seo_system".into(),
-            causal_step: "publishing.release.verify_astro".into(),
-            occurred_at: proof.release.verified_at.clone(),
-            payload_version: "seo_cms_event@1".into(),
-            metadata: HashMap::from([("verdict".into(), verdict.into())]),
-        };
-        let envelope = cms_event_outbox(&event, &run_id);
-        events.push(PageEvent {
-            page_key: page_key.into(), revision_id: revision_id.into(), event_key,
-            outbox_idempotency_key: envelope.idempotency_key.clone(),
-            outbox_payload_hash: primitives::hash::blake3_hex(envelope.payload_bytes()),
-        });
-        outbox.push(envelope);
-    }
     let uri = release.to_str().ok_or(F::InvalidPath)?;
-    let (event_key, inserted): (String,bool) = sqlx::query_as(
-        "SELECT * FROM pipeline.finalize_astro_publishing_release_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-    ).bind(tenant).bind(context).bind(origin).bind(Json(receipt)).bind(Json(&proof))
-        .bind(uri).bind(Json(&links)).bind(&run_id).bind(Json(&events))
-        .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-    if event_key != root_event || inserted == finalized {
-        return Err(F::IdentityMismatch);
-    }
-    if inserted && outbox_emit_many_in_tx(&mut tx, &outbox).await
-        .map_err(|_| F::StorageUnavailable)? != outbox.len() as i64
-    {
-        return Err(F::IdentityMismatch);
-    }
+    use postgres_store::cms_publication::{finalize_astro_site_in_tx, AstroFinalizationError};
+    finalize_astro_site_in_tx(
+        &mut tx, tenant, context, origin, receipt, &proof, &links,
+        uri, &run.to_string(), finalized,
+    ).await.map_err(|error| match error {
+        AstroFinalizationError::Sql(error) => astro_delivery_sql_failure(error),
+        AstroFinalizationError::Outbox(error) => {
+            tracing::warn!(reason = %error, "Astro canonical Outbox rejected");
+            F::StorageUnavailable
+        }
+        AstroFinalizationError::IdentityMismatch => F::IdentityMismatch,
+    })?;
     tx.commit().await.map_err(astro_delivery_sql_failure)?;
     if let Err(error) = recover_astro_site_journal(pool, root, destination, delivery).await {
         tracing::warn!(reason = %error, "committed Astro publication awaits journal reconciliation");
