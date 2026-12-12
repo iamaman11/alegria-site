@@ -5478,6 +5478,27 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         .bind(tenant).bind(context).bind(origin).bind(sqlx::types::Json(&admission)).bind(run)
                         .fetch_one(&mut *tx).await.unwrap();
                     assert!(reserved);
+                    let manifest_hash=prepared.delivery_manifest_hash.as_str();
+                    let evidence=postgres_store::cms_evidence::read_astro_journal_evidence(
+                        &mut *tx,&delivery_key,origin,context,manifest_hash,tenant,
+                    ).await.unwrap().expect("exact reserved journal");
+                    assert!(!evidence.finalized);
+                    assert_eq!(json!(evidence.observations),observations);
+                    assert_eq!(evidence.previous_delivery_key,None);
+                    assert!(!postgres_store::cms_evidence::astro_finalization_matches_current_state(
+                        &mut *tx,&delivery_key,"/fixture/not-finalized",
+                    ).await.unwrap());
+                    for (wrong_key,wrong_origin,wrong_context,wrong_manifest,wrong_tenant) in [
+                        ("absent",origin,context,manifest_hash,tenant),
+                        (delivery_key.as_str(),"https://other.example.test",context,manifest_hash,tenant),
+                        (delivery_key.as_str(),origin,"site|other",manifest_hash,tenant),
+                        (delivery_key.as_str(),origin,context,"wrong",tenant),
+                        (delivery_key.as_str(),origin,context,manifest_hash,"foreign"),
+                    ] {
+                        assert!(postgres_store::cms_evidence::read_astro_journal_evidence(
+                            &mut *tx,wrong_key,wrong_origin,wrong_context,wrong_manifest,wrong_tenant,
+                        ).await.unwrap().is_none());
+                    }
                     let delivery:serde_json::Value=sqlx::query_scalar(
                         "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)")
                         .bind(tenant).bind(context).bind(origin).bind(&delivery_key).bind(sqlx::types::Json(&admission))
@@ -5557,6 +5578,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
                         &mut *tx,&delivery_key,&uri,
                     ).await.unwrap(),"committed Astro route release must permit journal cleanup");
+                    let evidence=postgres_store::cms_evidence::read_astro_journal_evidence(
+                        &mut *tx,&delivery_key,origin,context,manifest_hash,tenant,
+                    ).await.unwrap().expect("exact finalized journal");
+                    assert!(evidence.finalized);
+                    assert_eq!(evidence.previous_delivery_key,None);
+                    assert_eq!(json!(evidence.observations),observations);
+                    eprintln!("CI_NATIVE_ASTRO_JOURNAL_EVIDENCE=PASS retire={retire} reserved_not_finalized exact_finalization foreign_identity_denied");
                     assert!(!postgres_store::cms_evidence::astro_finalization_matches_current_state(
                         &mut *tx,&delivery_key,"/fixture/wrong-release",
                     ).await.unwrap());

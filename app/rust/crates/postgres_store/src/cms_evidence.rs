@@ -235,6 +235,52 @@ pub fn release_approval_hash(
     Ok(owner_content_hash(&bytes))
 }
 
+/// Exact latest site reservation for journal reconciliation. This is
+/// persisted evidence only: the caller still checks the local predecessor,
+/// immutable bytes, current CMS state and independent public readback.
+#[derive(Debug)]
+pub struct AstroJournalEvidence {
+    pub observations: Vec<editorial_core::publishing_contracts::PublicFileObservationV1>,
+    pub finalized: bool,
+    pub previous_delivery_key: Option<String>,
+}
+
+pub async fn read_astro_journal_evidence(
+    conn: &mut sqlx::PgConnection,
+    delivery_key: &str,
+    origin: &str,
+    context: &str,
+    manifest_hash: &str,
+    tenant: &str,
+) -> Result<Option<AstroJournalEvidence>, sqlx::Error> {
+    use editorial_core::publishing_contracts::PublicFileObservationV1;
+    use sqlx::types::Json;
+
+    let row: Option<(Json<Vec<PublicFileObservationV1>>, bool, Option<String>)> = sqlx::query_as(
+        "SELECT a.expected_observations,f.delivery_key IS NOT NULL,d.previous_delivery_key
+             FROM pipeline.publishing_delivery_attempts_v1 d
+             JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
+             LEFT JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
+             WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
+               AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4
+               AND a.tenant_id=$5
+               AND NOT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 newer
+                   WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))"
+    )
+    .bind(delivery_key)
+    .bind(origin)
+    .bind(context)
+    .bind(manifest_hash)
+    .bind(tenant)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|(Json(observations), finalized, previous_delivery_key)| AstroJournalEvidence {
+        observations,
+        finalized,
+        previous_delivery_key,
+    }))
+}
+
 /// Corroborate committed site release evidence before its journal may be
 /// removed. Retired pages have a deprecated CMS identity and a verified
 /// Gone route, not a document artifact in the new release.

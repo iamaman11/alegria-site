@@ -2583,21 +2583,13 @@ async fn reconcile_native_publication_journal_in_tx(
         {
             return Err(validation_failure("Astro recovery site identity differs"));
         }
-        let row: Option<(Json<Vec<PublicFileObservationV1>>,bool,Option<String>)> = sqlx::query_as(
-            "SELECT a.expected_observations,f.delivery_key IS NOT NULL,d.previous_delivery_key
-             FROM pipeline.publishing_delivery_attempts_v1 d
-             JOIN pipeline.publishing_release_admissions_v1 a ON a.admission_key=d.admission_key
-             LEFT JOIN pipeline.publishing_finalizations_v1 f ON f.delivery_key=d.delivery_key
-             WHERE d.delivery_key=$1 AND d.origin=$2 AND a.origin=$2
-               AND a.page_node_key IS NULL AND a.context_key=$3 AND a.candidate_hash=$4
-               AND a.tenant_id=$5
-               AND NOT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1 newer
-                   WHERE newer.origin=d.origin AND (newer.reserved_at,newer.delivery_key)>(d.reserved_at,d.delivery_key))",
-        ).bind(key).bind(&origin).bind(site_context).bind(manifest_hash).bind(&destination.scope.tenant_id)
-            .fetch_optional(&mut **tx).await.map_err(classify_sqlx)?;
-        let Some((Json(expected),finalized,previous_key)) = row else {
-            return Err(validation_failure("Astro recovery reservation differs"));
-        };
+        let evidence = postgres_store::cms_evidence::read_astro_journal_evidence(
+            &mut **tx, key, &origin, site_context, manifest_hash, &destination.scope.tenant_id,
+        ).await.map_err(classify_sqlx)?
+            .ok_or_else(|| validation_failure("Astro recovery reservation differs"))?;
+        let postgres_store::cms_evidence::AstroJournalEvidence {
+            observations: expected, finalized, previous_delivery_key: previous_key,
+        } = evidence;
         let previous = previous_key.as_deref()
             .map(|key| native_release_key(key).map(|name| root.join(name)))
             .transpose().map_err(|error| validation_failure(error.to_string()))?;
