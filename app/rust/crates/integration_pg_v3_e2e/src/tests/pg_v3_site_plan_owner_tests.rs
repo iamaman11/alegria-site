@@ -5597,7 +5597,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(history.route_plans.is_empty());
                     assert_eq!(history.published_route_plans,snapshot.route_plans);
                     assert_eq!(history.release_route_effects(tenant).unwrap(),effects);
-                    let _:serde_json::Value=sqlx::query_scalar(preflight_sql)
+                    let current_approvals:serde_json::Value=sqlx::query_scalar(preflight_sql)
                         .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&selections))
                         .bind(sqlx::types::Json(&history)).fetch_one(&mut *tx).await.unwrap();
                     let (_,replayed):(String,bool)=sqlx::query_as(finalize).bind(tenant).bind(context).bind(origin)
@@ -5630,6 +5630,49 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         &mut *tx,tenant,context,origin,&run_id,&altered,
                     ).await.unwrap().is_none());
                     eprintln!("CI_NATIVE_ASTRO_COMMITTED_PROOF_REPLAY=PASS retire={retire} exact_run exact_receipt wrong_scope_denied");
+
+                    // A second disposable SQL admission represents a new
+                    // prepared manifest after the first finalization. Use
+                    // the actual current snapshot, approvals and route
+                    // effects; synthetic manifest identity is a fixture
+                    // only, not a second Astro build or provider effect.
+                    let next_manifest=owner_content_hash(format!("journal-successor|{delivery_key}").as_bytes());
+                    let snapshot_hash=owner_content_hash(&serde_json::to_vec(&history).unwrap());
+                    let approval_hash=owner_content_hash(&serde_json::to_vec(&current_approvals).unwrap());
+                    let mut next_request=admission["request"].clone();
+                    next_request["prepared"]["snapshot_hash"]=json!(snapshot_hash);
+                    next_request["delivery_manifest_hash"]=json!(next_manifest);
+                    let selection=serde_json::to_value(&request).unwrap();
+                    let next_admission:serde_json::Value=sqlx::query_scalar(
+                        "SELECT pipeline.record_astro_publishing_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+                        .bind(tenant).bind(context).bind(origin)
+                        .bind(&next_manifest).bind(&snapshot_hash).bind(&approval_hash)
+                        .bind(sqlx::types::Json(&selection)).bind(sqlx::types::Json(&history))
+                        .bind(sqlx::types::Json(&current_approvals)).bind(sqlx::types::Json(&observations))
+                        .bind(sqlx::types::Json(&next_request))
+                        .bind(owner_content_hash(b"disposable successor preparation"))
+                        .bind(sqlx::types::Json(&effects))
+                        .fetch_one(&mut *tx).await.unwrap();
+                    let (next_key,newly_reserved):(String,bool)=sqlx::query_as(
+                        "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)")
+                        .bind(tenant).bind(context).bind(origin).bind(sqlx::types::Json(&next_admission))
+                        .bind(Uuid::new_v4()).fetch_one(&mut *tx).await.unwrap();
+                    assert!(newly_reserved);
+                    assert_ne!(next_key,delivery_key);
+                    let next_evidence=postgres_store::cms_evidence::read_astro_journal_evidence(
+                        &mut *tx,&next_key,origin,context,&next_manifest,tenant,
+                    ).await.unwrap().expect("successor reservation is latest");
+                    assert!(!next_evidence.finalized);
+                    assert_eq!(next_evidence.previous_delivery_key.as_deref(),Some(delivery_key.as_str()));
+                    assert!(postgres_store::cms_evidence::read_astro_journal_evidence(
+                        &mut *tx,&delivery_key,origin,context,manifest_hash,tenant,
+                    ).await.unwrap().is_none(),"old journal is not the latest reservation");
+                    // Historical exact-run receipt remains available but
+                    // does not authorize clearing a different live journal.
+                    assert_eq!(postgres_store::cms_evidence::read_committed_astro_verification(
+                        &mut *tx,tenant,context,origin,&run_id,&delivery_typed,
+                    ).await.unwrap(),Some(typed.clone()));
+                    eprintln!("CI_NATIVE_ASTRO_JOURNAL_SUCCESSOR=PASS retire={retire} exact_predecessor old_journal_denied historical_receipt_retained");
                     tx.rollback().await.unwrap();
                     assert!(!files.media_root.join("public").exists());
                     eprintln!("CI_NATIVE_ASTRO_ROUTE_FINALIZATION_SQL=PASS retire={retire} signed_prepare exact_route_proof canonical_cms outbox replay retained_history no_external_effect");
