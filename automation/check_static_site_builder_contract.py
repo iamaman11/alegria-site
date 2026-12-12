@@ -195,6 +195,18 @@ def main() -> int:
         ]:
             failures += require(builder, needle, label)
 
+        for retired in [
+            "fn prepare_native_publishing_rollback_in_tx(",
+            "fn rollback_native_publishing_release(",
+            "fn reconcile_native_rollback_journal_in_tx(",
+        ]:
+            failures += forbid(publication_release, retired, "retired native rollback executor")
+        failures += require(
+            publication_release,
+            "retired native rollback journal requires explicit reconciliation",
+            "legacy rollback journal fail-closed",
+        )
+
         failures += require(compose, "/dev/tcp/127.0.0.1/6333", "Qdrant healthcheck")
 
         for needle, label in [

@@ -759,7 +759,7 @@ async fn publishing_a17_postgres_outbox_http_faults_and_recovery() {
 #[cfg(all(feature = "e2e", unix))]
 #[tokio::test]
 #[serial]
-async fn publishing_a17_native_core_delivery_verification_and_rollback() {
+async fn publishing_a17_native_core_delivery_verification_and_history() {
     use editorial_core::cms_review_contracts::{
         cms_document_id, CheckCmsReviewDecision, CmsApprovedRevisionV1,
         CmsDecisionCheckInputV1, CmsDecisionReceiptV1, CmsReviewRequestV1,
@@ -772,11 +772,11 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
     use editorial_core::publishing_contracts::{
         PreviewAssessmentV1, PreviewStatusV1, PublishingFailureV1,
         ReleaseCheckInputV1, ReleaseDeliverInputV1, ReleaseVerifyInputV1,
-        ReleaseRollbackInputV1, ReleaseVerificationV1,
+        ReleaseVerificationV1,
     };
     use infrastructure::adapters::sqlx_seo_cms_adapter::{
         deliver_native_publishing_release, materialize_publishing_candidate,
-        record_native_publishing_admission_in_tx, rollback_native_publishing_release,
+        record_native_publishing_admission_in_tx,
         verify_and_finalize_native_publishing_release,
     };
     use infrastructure::adapters::static_site_builder_adapter::render_native_publishing_candidate_in_tx;
@@ -870,7 +870,7 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         assert!(!String::from_utf8_lossy(&output.stdout).contains("SEO_CLOUDFLARE_STAGE=upload"));
     };
     let mut previous: Option<ReleaseVerificationV1> = None;
-    let mut latest = None;
+    let mut latest: Option<ReleaseVerificationV1> = None;
     for ordinal in 1..=2 {
         let draft_key = format!("native-publishing-draft-{ordinal}");
         let revision_id = format!("native-publishing-revision-{ordinal}");
@@ -1023,37 +1023,38 @@ async fn publishing_a17_native_core_delivery_verification_and_rollback() {
         assert_eq!(current,(revision_id,"published".into()));
         assert!(!root.join(".alegria-pending-publication.json").exists());
         assert_eq!(delivery.deployments.load(Ordering::SeqCst), ordinal as usize);
-        if ordinal==1 { previous=Some(proof); } else { latest=Some(receipt); }
+        if ordinal==1 { previous=Some(proof); } else { latest=Some(proof); }
     }
     let previous = previous.unwrap();
-    let rollback = ReleaseRollbackInputV1 { delivery: latest.unwrap(), previous: previous.clone() };
-    let receipt = rollback_native_publishing_release(
-        pool,TENANT,CONTEXT,ORIGIN,root,&Uuid::new_v4().to_string(),&rollback,&delivery).await.unwrap();
-    assert_eq!(receipt.restored,previous.release);
-    assert_eq!(receipt.superseded_delivery_key,rollback.delivery.delivery_key);
-    assert_eq!(std::fs::read_link(root.join("public")).unwrap(),root.join(&receipt.restored.release_key));
-    cloudflare_preflight(&root.join(&receipt.restored.release_key));
-    assert!(delivery.read_page("/review").await.contains("Native release number 1"));
+    let latest = latest.unwrap();
+    // Keeping immutable history does not authorize another deployment.
+    assert_ne!(previous.delivery_key, latest.delivery_key);
+    assert_eq!(std::fs::read_link(root.join("public")).unwrap(),root.join(&latest.release.release_key));
+    let earlier_html = std::fs::read_to_string(
+        root.join(&previous.release.release_key).join("review/index.html"),
+    ).unwrap();
+    assert!(earlier_html.contains("Native release number 1"));
+    assert!(delivery.read_page("/review").await.contains("Native release number 2"));
     let stored: Value = sqlx::query_scalar(
-        "SELECT result_payload FROM pipeline.publishing_rollback_receipts_v1 WHERE delivery_key=$1")
-        .bind(&rollback.delivery.delivery_key).fetch_one(pool).await.unwrap();
-    assert_eq!(stored,serde_json::to_value(&receipt).unwrap());
+        "SELECT result_payload FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1")
+        .bind(&previous.delivery_key).fetch_one(pool).await.unwrap();
+    assert_eq!(stored,serde_json::to_value(&previous).unwrap());
     let state: (String,String) = sqlx::query_as(
         "SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
         .bind(PAGE).fetch_one(pool).await.unwrap();
-    assert_eq!(state,("native-publishing-revision-1".into(),"published".into()));
-    assert_eq!(delivery.deployments.load(Ordering::SeqCst),3);
+    assert_eq!(state,("native-publishing-revision-2".into(),"published".into()));
+    assert_eq!(delivery.deployments.load(Ordering::SeqCst),2);
     let counts: (i64,i64,i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM pipeline.publishing_delivery_receipts_v1),
                 (SELECT count(*) FROM pipeline.publishing_finalizations_v1),
                 (SELECT count(*) FROM pipeline.publishing_rollback_receipts_v1)")
         .fetch_one(pool).await.unwrap();
-    assert_eq!(counts,(2,2,1));
+    assert_eq!(counts,(2,2,0));
     let outbox: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1
             AND event_type IN ('seo_page_published','seo_page_rolled_back')")
         .bind(PAGE).fetch_one(pool).await.unwrap();
-    assert_eq!(outbox,3);
+    assert_eq!(outbox,2);
     assert!(!root.join(".alegria-pending-publication.json").exists());
     server.abort();
     // These are retained low-level regression fixtures, not installed Astro
