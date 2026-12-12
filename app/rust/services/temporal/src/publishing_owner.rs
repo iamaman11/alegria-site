@@ -470,7 +470,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_routes_keep_the_two_owner_queues_separate() {
+    fn exact_routes_use_only_the_native_publication_queue() {
         let build = "a".repeat(40);
         let document = export_catalog(&build).unwrap();
         let contracts = publishing_effect_contracts();
@@ -479,14 +479,14 @@ mod tests {
                 .iter()
                 .filter(|c| queue(c) == ADMISSION_QUEUE)
                 .count(),
-            1
+            0
         );
         assert_eq!(
             contracts
                 .iter()
                 .filter(|c| queue(c) == PUBLICATION_QUEUE)
                 .count(),
-            16
+            11
         );
         let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts

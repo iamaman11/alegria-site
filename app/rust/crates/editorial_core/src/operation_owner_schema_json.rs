@@ -1215,7 +1215,6 @@ pub fn prepare_publishing_materialization(
 pub fn publishing_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
-    use crate::cms_review_contracts::CmsApprovedRevisionV1;
     use crate::media_asset::{
         ImageRenditionRequestV1, InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition,
         SiteMediaSourceV2,
@@ -1265,31 +1264,6 @@ pub fn publishing_effect_owner_schemas(
         Ok((id, descriptor::<T>(artifact, WireRole::DeserializeInput)?))
     }
     let entries = [
-        schema::<RenderPublishingCandidate>(BTreeMap::from([port::<
-            RenderPublishingCandidate,
-            CmsApprovedRevisionV1,
-        >("approved")?]))?,
-        schema::<MaterializePublishingArtifact>(BTreeMap::from([port::<
-            MaterializePublishingArtifact,
-            RenderedCandidateV1,
-        >("candidate")?]))?,
-        schema::<CheckPublishingRelease>(BTreeMap::from([
-            port::<CheckPublishingRelease, CmsApprovedRevisionV1>("approved")?,
-            port::<CheckPublishingRelease, ReleaseArtifactV1>("artifact")?,
-            port::<CheckPublishingRelease, PreviewAssessmentV1>("preview")?,
-        ]))?,
-        schema::<DeliverPublishingRelease>(BTreeMap::from([
-            port::<DeliverPublishingRelease, ReleaseAdmissionV1>("admission")?,
-            port::<DeliverPublishingRelease, ReleaseArtifactV1>("artifact")?,
-        ]))?,
-        schema::<VerifyPublishingRelease>(BTreeMap::from([
-            port::<VerifyPublishingRelease, DeliveryReceiptV1>("delivery")?,
-            port::<VerifyPublishingRelease, ReleaseArtifactV1>("artifact")?,
-        ]))?,
-        schema::<RollbackPublishingRelease>(BTreeMap::from([
-            port::<RollbackPublishingRelease, DeliveryReceiptV1>("delivery")?,
-            port::<RollbackPublishingRelease, ReleaseVerificationV1>("previous")?,
-        ]))?,
         schema::<InspectMediaAsset>(BTreeMap::from([port::<
             InspectMediaAsset,
             SiteMediaSourceV2,
@@ -1351,12 +1325,6 @@ pub fn publishing_effect_owner_schemas(
 /// established from the existing admission and canonical state.
 #[derive(Debug)]
 pub enum PreparedPublishingEffectV1 {
-    Render(Box<crate::cms_review_contracts::CmsApprovedRevisionV1>),
-    Materialize(Box<crate::publishing_contracts::RenderedCandidateV1>),
-    Check(Box<crate::publishing_contracts::ReleaseCheckInputV1>),
-    Deliver(Box<crate::publishing_contracts::ReleaseDeliverInputV1>),
-    Verify(Box<crate::publishing_contracts::ReleaseVerifyInputV1>),
-    Rollback(Box<crate::publishing_contracts::ReleaseRollbackInputV1>),
     InspectMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     ImageRendition(Box<crate::media_asset::ImageRenditionRequestV1>),
@@ -1467,64 +1435,14 @@ pub fn prepare_publishing_effect(
         input.validate()?;
         return Ok(Prepared::AstroReleaseVerify(Box::new(input)));
     }
-    if operation == &RenderPublishingCandidate::contract().reference && inputs.len() == 1 {
-        let input = decode(inputs, "approved")?;
-        validate_publishing_approval(&input)?;
-        return Ok(Prepared::Render(Box::new(input)));
-    }
-    if operation == &MaterializePublishingArtifact::contract().reference && inputs.len() == 1 {
-        let input = decode(inputs, "candidate")?;
-        prepare_publishing_materialization(&input)?;
-        return Ok(Prepared::Materialize(Box::new(input)));
-    }
-    if operation == &CheckPublishingRelease::contract().reference && inputs.len() == 3 {
-        let input = ReleaseCheckInputV1 {
-            approved: decode(inputs, "approved")?,
-            artifact: decode(inputs, "artifact")?,
-            preview: decode(inputs, "preview")?,
-        };
-        validate_release_check(&input)?;
-        return Ok(Prepared::Check(Box::new(input)));
-    }
-    if operation == &DeliverPublishingRelease::contract().reference && inputs.len() == 2 {
-        let input = ReleaseDeliverInputV1 {
-            admission: decode(inputs, "admission")?,
-            artifact: decode(inputs, "artifact")?,
-        };
-        validate_release_delivery(&input)?;
-        return Ok(Prepared::Deliver(Box::new(input)));
-    }
-    if operation == &VerifyPublishingRelease::contract().reference && inputs.len() == 2 {
-        let input = ReleaseVerifyInputV1 {
-            delivery: decode(inputs, "delivery")?,
-            artifact: decode(inputs, "artifact")?,
-        };
-        validate_release_verification(&input)?;
-        return Ok(Prepared::Verify(Box::new(input)));
-    }
-    if operation == &RollbackPublishingRelease::contract().reference && inputs.len() == 2 {
-        let input = ReleaseRollbackInputV1 {
-            delivery: decode(inputs, "delivery")?,
-            previous: decode(inputs, "previous")?,
-        };
-        validate_release_rollback(&input)?;
-        return Ok(Prepared::Rollback(Box::new(input)));
-    }
     Err(F::InvalidInput)
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 17] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 11] {
     use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
-    use crate::publishing_contracts::*;
     [
-        RenderPublishingCandidate::contract(),
-        MaterializePublishingArtifact::contract(),
-        CheckPublishingRelease::contract(),
-        DeliverPublishingRelease::contract(),
-        VerifyPublishingRelease::contract(),
-        RollbackPublishingRelease::contract(),
         InspectMediaAsset::contract(),
         MaterializeMediaAsset::contract(),
         RenderImageRendition::contract(),
@@ -1734,12 +1652,6 @@ pub fn publishing_start_source_bytes(
 /// Strict output union. Neither the runtime nor a caller chooses the port
 /// independently of the concrete result variant.
 pub enum PublishingEffectOutputV1 {
-    Candidate(Box<crate::publishing_contracts::RenderedCandidateV1>),
-    Artifact(Box<crate::publishing_contracts::ReleaseArtifactV1>),
-    Admission(Box<crate::publishing_contracts::ReleaseAdmissionV1>),
-    Delivery(Box<crate::publishing_contracts::DeliveryReceiptV1>),
-    Verification(Box<crate::publishing_contracts::ReleaseVerificationV1>),
-    Rollback(Box<crate::publishing_contracts::RollbackReceiptV1>),
     MediaInspection(Box<crate::media_asset::MediaInspectionV1>),
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
     ImageRendition(Box<crate::media_asset::ImageRenditionV1>),
@@ -1818,36 +1730,6 @@ impl PublishingEffectOutputV1 {
                 "output",
                 serde_json::to_vec(value),
             ),
-            Self::Candidate(value) => (
-                RenderPublishingCandidate::contract(),
-                "candidate",
-                serde_json::to_vec(value),
-            ),
-            Self::Artifact(value) => (
-                MaterializePublishingArtifact::contract(),
-                "artifact",
-                serde_json::to_vec(value),
-            ),
-            Self::Admission(value) => (
-                CheckPublishingRelease::contract(),
-                "admission",
-                serde_json::to_vec(value),
-            ),
-            Self::Delivery(value) => (
-                DeliverPublishingRelease::contract(),
-                "delivery",
-                serde_json::to_vec(value),
-            ),
-            Self::Verification(value) => (
-                VerifyPublishingRelease::contract(),
-                "proof",
-                serde_json::to_vec(value),
-            ),
-            Self::Rollback(value) => (
-                RollbackPublishingRelease::contract(),
-                "receipt",
-                serde_json::to_vec(value),
-            ),
         };
         if &expected.reference != operation {
             return Err(F::IdentityMismatch);
@@ -1863,131 +1745,117 @@ impl PublishingEffectOutputV1 {
 #[cfg(test)]
 mod publishing_effect_tests {
     use super::*;
-    use crate::cms_review_contracts::CmsRevisionIdentityV1;
-    use crate::publishing_contracts::*;
+    use crate::astro_snapshot::*;
+    use crate::publishing_contracts::PublishingFailureV1;
+    use crate::site_design::SiteDesignScopeV1;
 
-    fn candidate() -> RenderedCandidateV1 {
-        let content = "page";
-        RenderedCandidateV1 {
-            revision: CmsRevisionIdentityV1 {
-                page_node_key: "page".into(),
-                revision_id: "revision".into(),
-                draft_key: "draft".into(),
-                revision_hash: "a".repeat(64),
+    fn selection() -> AstroBuildRequestV1 {
+        AstroBuildRequestV1 {
+            scope: SiteDesignScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
             },
-            decision_key: "decision".into(),
-            scope_signature: "scope".into(),
-            builder_version: "builder".into(),
-            base_url: "https://example.test".into(),
-            files: vec![RenderedReleaseFileV1 {
-                relative_path: "index.html".into(),
-                content: content.into(),
-                content_hash: operation_protocol::owner_content_hash(content.as_bytes()),
-            }],
-            pages: vec![ReleasePreviewPageV1 {
-                page_node_key: "page".into(),
+            design_revision: 1,
+            pages: vec![AstroPageSelectionV1 {
+                page_key: "home".into(),
                 revision_id: "revision".into(),
-                canonical_url_path: "/".into(),
-                relative_path: "index.html".into(),
-                required_link_paths: Vec::new(),
             }],
         }
     }
 
     #[test]
-    fn typed_output_cannot_be_substituted_across_operations() {
-        let candidate = candidate();
-        let operation = RenderPublishingCandidate::contract().reference;
-        let output = PublishingEffectOutputV1::Candidate(Box::new(candidate.clone()));
-        let (port, bytes) = output.encode(&operation).unwrap();
-        assert_eq!(port, PortId::from("candidate"));
+    fn native_catalog_and_decoder_exclude_superseded_publication() {
+        let contracts = publishing_effect_contracts();
+        let schemas = publishing_effect_owner_schemas().unwrap();
+        assert_eq!(contracts.len(), schemas.len());
+        assert_eq!(contracts.len(), 11);
+        assert!(contracts
+            .iter()
+            .all(|contract| contract.owner.as_str() == "publication_runtime"));
+        let bytes = serde_json::to_vec(&selection()).unwrap();
+        let inputs = BTreeMap::from([(PortId::from("input"), bytes.as_slice())]);
+        for id in [
+            "publishing.render_candidate",
+            "publishing.artifact.materialize",
+            "publishing.release.check",
+            "publishing.release.deliver",
+            "publishing.release.verify",
+            "publishing.release.rollback",
+        ] {
+            let operation = OperationRef {
+                id: id.into(),
+                revision: 1,
+            };
+            assert!(!schemas.contains_key(&operation));
+            assert!(publishing_effect_contract(&operation).is_none());
+            assert!(matches!(
+                prepare_publishing_effect(&operation, &inputs),
+                Err(PublishingFailureV1::InvalidInput)
+            ));
+        }
+        let preview = BuildPrivateAstroPreview::contract();
+        assert!(schemas.contains_key(&preview.reference));
+        assert!(matches!(
+            prepare_publishing_effect(&preview.reference, &inputs),
+            Ok(PreparedPublishingEffectV1::AstroPreview(_))
+        ));
+    }
+
+    #[test]
+    fn astro_preview_output_cannot_be_substituted_and_release_ports_match() {
+        let candidate = PrivateAstroCandidateV1 {
+            selection: selection(),
+            snapshot_hash: "a".repeat(64),
+            builder_version: "astro".into(),
+            builder_source_sha: "b".repeat(40),
+            files: BTreeMap::new(),
+        };
+        let output = PublishingEffectOutputV1::AstroPreview(Box::new(candidate.clone()));
+        let preview = BuildPrivateAstroPreview::contract();
+        let (port, bytes) = output.encode(&preview.reference).unwrap();
+        assert_eq!(port, PortId::from("output"));
         assert_eq!(
-            serde_json::from_slice::<RenderedCandidateV1>(&bytes).unwrap(),
+            serde_json::from_slice::<PrivateAstroCandidateV1>(&bytes).unwrap(),
             candidate
         );
         assert_eq!(
-            output.encode(&MaterializePublishingArtifact::contract().reference),
+            output.encode(&PrepareAstroRelease::contract().reference),
             Err(PublishingFailureV1::IdentityMismatch)
         );
-        let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 17);
-        let preview = crate::astro_snapshot::BuildPrivateAstroPreview::contract();
-        assert!(contracts.iter().any(|contract| contract == &preview));
-        assert_eq!(
-            output.encode(&preview.reference),
-            Err(PublishingFailureV1::IdentityMismatch)
-        );
-        assert_eq!(
-            contracts
-                .iter()
-                .filter(|contract| contract.owner.as_str() == "postgres_store")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn exact_effect_schemas_and_verification_to_rollback_port() {
         let schemas = publishing_effect_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), publishing_effect_contracts().len());
-        let preview = crate::astro_snapshot::BuildPrivateAstroPreview::contract();
-        assert!(schemas.contains_key(&preview.reference));
-        let check = crate::astro_snapshot::CheckAstroRelease::contract();
-        let deliver = crate::astro_snapshot::DeliverAstroRelease::contract();
-        assert_eq!(
-            check.outputs.get(&PortId::from("output")),
-            deliver.inputs.get(&PortId::from("input"))
-        );
-        let astro_verify = crate::astro_snapshot::VerifyAstroRelease::contract();
-        assert_eq!(
-            deliver.outputs.get(&PortId::from("output")),
-            astro_verify.inputs.get(&PortId::from("input"))
-        );
-        let verification = VerifyPublishingRelease::contract();
-        let rollback = RollbackPublishingRelease::contract();
-        assert_eq!(
-            verification.outputs.get(&PortId::from("proof")),
-            rollback.inputs.get(&PortId::from("previous"))
-        );
-        assert_eq!(
-            schemas[&verification.reference].schema.outputs[&PortId::from("proof")].schema_id,
-            schemas[&rollback.reference].schema.inputs[&PortId::from("previous")].schema_id
-        );
+        let check = CheckAstroRelease::contract();
+        let deliver = DeliverAstroRelease::contract();
+        let verify = VerifyAstroRelease::contract();
+        for (from, to) in [(check, deliver.clone()), (deliver, verify)] {
+            assert_eq!(
+                from.outputs.get(&PortId::from("output")),
+                to.inputs.get(&PortId::from("input"))
+            );
+            assert_eq!(
+                schemas[&from.reference].schema.outputs[&PortId::from("output")].schema_id,
+                schemas[&to.reference].schema.inputs[&PortId::from("input")].schema_id
+            );
+        }
     }
 
     #[test]
-    fn materialization_rejects_altered_bytes_paths_and_wire_authority() {
-        let operation = MaterializePublishingArtifact::contract().reference;
-        let prepare = |input: &RenderedCandidateV1| {
-            let bytes = serde_json::to_vec(input).unwrap();
-            prepare_publishing_effect(
-                &operation,
-                &BTreeMap::from([("candidate".into(), bytes.as_slice())]),
-            )
-        };
-        let mut input = candidate();
-        assert!(matches!(
-            prepare(&input),
-            Ok(PreparedPublishingEffectV1::Materialize(_))
-        ));
-        input.files[0].content.push('!');
-        assert!(matches!(
-            prepare(&input),
-            Err(PublishingFailureV1::ContentMismatch)
-        ));
-        let mut input = candidate();
-        let mut extra = input.files[0].clone();
-        extra.relative_path = "index.html/child.txt".into();
-        input.files.push(extra);
-        assert!(matches!(
-            prepare(&input),
-            Err(PublishingFailureV1::InvalidPath)
-        ));
-        let duplicate = br#"{"revision":{},"revision":{}}"#;
+    fn preview_decoder_rejects_duplicate_and_untyped_input() {
+        let operation = BuildPrivateAstroPreview::contract().reference;
+        let mut request = selection();
+        request.pages.push(request.pages[0].clone());
+        let bytes = serde_json::to_vec(&request).unwrap();
         assert!(matches!(
             prepare_publishing_effect(
                 &operation,
-                &BTreeMap::from([("candidate".into(), duplicate.as_slice())]),
+                &BTreeMap::from([(PortId::from("input"), bytes.as_slice())]),
+            ),
+            Err(PublishingFailureV1::InvalidInput)
+        ));
+        let duplicate = br#"{"scope":{},"scope":{}}"#;
+        assert!(matches!(
+            prepare_publishing_effect(
+                &operation,
+                &BTreeMap::from([(PortId::from("input"), duplicate.as_slice())]),
             ),
             Err(PublishingFailureV1::InvalidInput)
         ));

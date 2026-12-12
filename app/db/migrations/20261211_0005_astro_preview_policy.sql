@@ -112,9 +112,11 @@ BEGIN
     IF p_operation IN ('media.asset.inspect','media.asset.materialize','media.asset.rendition','publishing.preview.build','publishing.preview.read','quality.browser.observe_private','publishing.release.prepare','publishing.release.check_astro','publishing.release.deliver_astro','publishing.release.verify_astro') THEN
         v_authority:=pipeline.require_site_media_start_v2(p_run,p_parent_run,p_parent,p_operation,p_sources);
         v_instance:=p_sources->>'instance';
-    ELSE
+    ELSIF p_operation='quality.browser.observe' THEN
         v_authority:=pipeline.require_publishing_start_v1(p_run,p_parent_run,p_parent,p_operation,p_sources);
         v_instance:=convert_from(p_parent,'UTF8')::jsonb#>>'{plan,nodes,0,instance}';
+    ELSE
+        RAISE EXCEPTION 'Superseded or unknown Publishing effect denied' USING ERRCODE='AV001';
     END IF;
     IF v_instance IS NULL OR octet_length(v_instance) NOT BETWEEN 1 AND 128
     THEN RAISE EXCEPTION 'Publishing instance denied' USING ERRCODE='AV001'; END IF;

@@ -14,8 +14,8 @@ use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
 
 use super::sqlx_seo_cms_adapter::{
-    execute_native_publication_runtime, execute_native_publishing_admission_in_tx,
-    parse_astro_destinations, recover_astro_site_journal, AstroPublicationDestination,
+    execute_native_publication_runtime, parse_astro_destinations, recover_astro_site_journal,
+    AstroPublicationDestination,
     NativeCloudflareStaticDelivery,
 };
 
@@ -54,7 +54,6 @@ pub struct PublishingOwnerAdapter {
     authority_pool: PgPool,
     runtime_pool: PgPool,
     root: PathBuf,
-    origin: String,
     destinations: Vec<AstroPublicationDestination>,
 }
 
@@ -68,9 +67,6 @@ impl PublishingOwnerAdapter {
             root.is_absolute() && root_meta.is_dir() && !root_meta.file_type().is_symlink(),
             "invalid immutable release root"
         );
-        // Legacy page publication retains its installed origin until the
-        // stage-8 cutover; Astro never resolves its destination through it.
-        let origin = std::env::var("SEO_STATIC_BASE_URL").unwrap_or_default();
         let raw = match std::env::var("SEO_STATIC_SITE_DESTINATIONS_JSON") {
             Ok(value) => value,
             Err(std::env::VarError::NotPresent) => "[]".into(),
@@ -146,7 +142,6 @@ impl PublishingOwnerAdapter {
             authority_pool,
             runtime_pool,
             root,
-            origin,
             destinations,
         })
     }
@@ -815,34 +810,14 @@ impl PublishingOwnerAdapter {
                 .await?;
             return Ok(PublishingEffectOutputV1::AstroVerification(Box::new(proof)));
         }
-        let output = if matches!(&prepared, PreparedPublishingEffectV1::Check(_)) {
-            let mut tx = self.runtime_pool.begin().await.map_err(sql_error)?;
-            let output = execute_native_publishing_admission_in_tx(
-                &mut tx,
-                &authority.tenant_id,
-                &authority.context_key,
-                &self.origin,
-                &self.root,
-                prepared,
-            )
-            .await?;
-            output.encode(operation)?;
-            tx.commit().await.map_err(sql_error)?;
-            output
-        } else {
-            execute_native_publication_runtime(
-                &self.runtime_pool,
-                &authority.tenant_id,
-                &authority.context_key,
-                &self.origin,
-                &self.root,
-                run,
-                prepared,
-                authority.browser_egress.as_ref(),
-                &NativeCloudflareStaticDelivery::new(&self.origin),
-            )
-            .await?
-        };
+        let output = execute_native_publication_runtime(
+            &authority.tenant_id,
+            &authority.context_key,
+            &self.root,
+            prepared,
+            authority.browser_egress.as_ref(),
+        )
+        .await?;
         Ok(output)
     }
 
