@@ -10,7 +10,7 @@ CLI_STATIC = ROOT / "app/rust/services/cli_tools/src/cli/static_site.rs"
 CMS_REVIEW_DECISION = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/human_review_decision.rs"
 CMS_REVIEW_INSPECT = ROOT / "app/rust/services/cli_tools/src/cli/cms_inspect.rs"
 PUBLISHING_POLICY = ROOT / "app/rust/crates/seo_domain/src/publishing.rs"
-PUBLISH_FINALIZE = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/finalize_publish.rs"
+PUBLISH_FINALIZE = ROOT / "app/rust/crates/postgres_store/src/cms_publication.rs"
 
 
 def read_file_resolved(path: Path) -> str:
@@ -74,8 +74,9 @@ def main() -> int:
             failures.append(f"CMS adapter missing `{needle}`")
     if 'Self::Published => "seo_page_published"' not in publishing_policy:
         failures.append("Publishing policy must own the published event type")
-    if "let event_type = outcome.event_type();" not in publish_finalize:
-        failures.append("CMS adapter must use the Publishing event decision")
+    for needle in ["pub async fn finalize_astro_site_in_tx(", '"seo_page_published"', "outbox_emit_many_in_tx(tx, &outbox)"]:
+        if needle not in publish_finalize:
+            failures.append(f"canonical Astro CMS finalizer missing `{needle}`")
     if '"section_role": "internal_links"' in cms:
         failures.append("CMS must not duplicate the static builder's related-links section")
     for needle in [

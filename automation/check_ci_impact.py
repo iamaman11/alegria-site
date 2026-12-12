@@ -715,7 +715,7 @@ class ImpactFixtures(unittest.TestCase):
                     [(suite, filter_, count) for suite, _, filter_, count in
                      e2e_shard_commands_for_report(report)["vector"]],
                 )
-        self.assertIn(("publishing_a17", "publishing_a17_", 2),
+        self.assertIn(("publishing_a17", "publishing_a17_", 1),
                       E2E_SHARD_RUNS["pg_app_delivery"])
 
     def test_real_qdrant_owner_discovers_each_native_projection_test_exactly_once(self) -> None:

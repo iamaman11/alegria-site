@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use contracts::generated::alegria::sync::v1::SeoCmsEventPayload;
 use contracts::generated::alegria::temporal::v1::{
     CmsPublishInputPayload, CmsPublishOutputPayload,
-    FinalizePublishInputPayload, FinalizePublishOutputPayload, PublishArtifact,
+    PublishArtifact,
 };
 use primitives::errors::DomainError;
 use seo_ports::{

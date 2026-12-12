@@ -77,8 +77,9 @@ def main() -> int:
         failures.append("public revision must not be selected by mutable updated_at")
     if "r.revision_status = 'published'" not in snapshot:
         failures.append("public snapshots must exclude non-published revisions")
-    if "outbox_emit_many_in_tx(" not in cms or "rollback_revision_id" not in cms:
-        failures.append("publishing must commit revision pointer and outbox in one transaction")
+    finalizer = (ROOT / "app/rust/crates/postgres_store/src/cms_publication.rs").read_text(encoding="utf-8")
+    if "finalize_astro_site_in_tx(" not in finalizer or "outbox_emit_many_in_tx(tx, &outbox)" not in finalizer:
+        failures.append("canonical Astro publishing must commit revision pointer and Outbox in one transaction")
     for needle in [
         "CREATE TABLE IF NOT EXISTS site.publish_artifact_entries",
     ]:

@@ -1907,7 +1907,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
     "pg_app_planning": (("planning_atomicity", "planning_atomic_", 7),),
     "pg_app_delivery": (
         ("draft_qa_pg_persistence", "draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft", 1),
-        ("publishing_a17", "publishing_a17_", 2),
+        ("publishing_a17", "publishing_a17_", 1),
     ),
     "outbox": (("outbox_a14", "outbox_a14_", 9),),
     # Reuse the same verified PG harness on independent physical runners.

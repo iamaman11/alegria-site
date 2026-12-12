@@ -101,7 +101,7 @@ release with route effects.
 
 ## Evidence and physical acceptance
 
-Stage 8 source checkpoint: [CI #2090](https://github.com/iamaman11/alegria-site/actions/runs/49035762432), exact `b9c8caf11ce2789d023680874eab99bb90f45ea7`, 50 successful jobs, 15 skipped, zero failures. The [native PostgreSQL job](https://github.com/iamaman11/alegria-site/actions/runs/49035762432/job/150831604423) emits `CI_ASTRO_JOINT_PG_HTTP=PASS`: the actual site delivery and verification core, real PostgreSQL, actual signed Astro preparation, independent loopback HTTP, refusal without a durable reservation, lost acknowledgement, one upload, independent verification, committed CMS/Outbox and journal cleanup/replay. The predecessor was a committed SQL fixture with real immutable files. The next acceptance slice replaces that seeded predecessor with a first publication from an empty site and exercises both subsequent updates through the same owner core. That extension requires its own CI result. Neither local scenario is a live Cloudflare deployment or installed MCP acceptance.
+Stage 8 source checkpoint: [CI #2091](https://github.com/iamaman11/alegria-site/actions/runs/49037567281), exact `78537f6cf15ac6541496c7edc7c8d78877fcf6ac`, 50 successful jobs, 15 skipped, zero failures. The [native PostgreSQL job](https://github.com/iamaman11/alegria-site/actions/runs/49037567281/job/150837580424) emits `CI_ASTRO_FIRST_PG_HTTP=PASS` and two `CI_ASTRO_JOINT_PG_HTTP=PASS` markers: first publication from an empty site and two sequential updates (Move, Retire), actual site delivery and verification core, real PostgreSQL, actual signed Astro preparation, independent loopback HTTP, refusal before reservation, lost acknowledgement, one upload per release, independent verification, committed CMS/Outbox, historical receipts and journal cleanup/replay. No synthetic delivery predecessor. These are source acceptance proofs, not a live Cloudflare deployment or installed MCP acceptance.
 
 
 Source evidence: [CI #2024](https://github.com/iamaman11/alegria-site/actions/runs/48891253316),
@@ -129,8 +129,7 @@ Never publish disposable CI data. Do not reset a live database or release
 root, redeploy a previous version automatically, or claim success when
 provider acknowledgement or independent proof is absent.
 
-**Physical publication acceptance remains open.** CI #2090 accepts joint
-local delivery and verification of an update, not an external deployment. The six old
+**Physical publication acceptance remains open (stage 11 of #150).** CI #2091 accepts the first publication and two updates with real PostgreSQL and local HTTP, not an external deployment. The obsolete global finalizer, automatic recovery and implicit provider rollback are removed in the next source slice; exact CI for that deletion is required. The old page-specific renderer and its remaining low-level fixtures still require retirement. The six old
 page-publication effects have been removed from the native owner catalog,
 typed decoder, execution adapter and planning matrix; SQL start rejects
 them. The empty former admission worker is removed; the same publication

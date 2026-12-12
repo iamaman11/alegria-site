@@ -14,7 +14,7 @@ import subprocess
 
 from deploy_seo_static_cloudflare import (
     CLOUD_CONFIG, EXPECTED_ACCOUNT, EXPECTED_ORIGIN, main, preflight,
-    prepare_cf_project, prepare_public_assets, run_cf_deploy, static_worker_name, validate_release, verify_with_retry,
+    prepare_cf_project, prepare_public_assets, run_cf_deploy, static_worker_name, validate_release,
 )
 
 
@@ -419,10 +419,8 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                     with self.subTest(uploaded=uploaded):
                         with mock.patch("deploy_seo_static_cloudflare.run_cf_deploy",
                                         return_value=uploaded) as upload:
-                            with mock.patch("deploy_seo_static_cloudflare.verify_with_retry") as readback:
-                                self.assertEqual(main(argv), 0 if uploaded else 1)
-                                upload.assert_called_once_with(cf, self.release, origin=EXPECTED_ORIGIN)
-                                readback.assert_not_called()
+                            self.assertEqual(main(argv), 0 if uploaded else 1)
+                            upload.assert_called_once_with(cf, self.release, origin=EXPECTED_ORIGIN)
 
     def test_native_destination_is_explicit_and_never_uses_foreign_worker(self) -> None:
         second = "https://alegria-seo-second-site.alegria-site.workers.dev"
@@ -465,6 +463,9 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                     upload.assert_not_called()
 
     def test_native_upload_only_rejects_combined_effect_arguments(self) -> None:
+        with mock.patch("deploy_seo_static_cloudflare.run_cf_deploy") as upload:
+            self.assertEqual(main([str(self.release), "--release-root", str(self.root), "--deploy"]), 1)
+            upload.assert_not_called()
         base = [str(self.release), "--release-root", str(self.root), "--upload-only"]
         for extra in ([], ["--deploy", "--previous-release", str(self.release)],
                       ["--deploy", "--report", str(self.root / "report.json")]):
@@ -474,22 +475,6 @@ class CloudflareStaticDeploymentSmoke(unittest.TestCase):
                         main(base + extra)
                     self.assertEqual(error.exception.code, 2)
                     upload.assert_not_called()
-
-    def test_readback_retries_without_upload(self) -> None:
-        report = {"published_page_count": 1}
-        with mock.patch("deploy_seo_static_cloudflare.verify", side_effect=[ValueError("not ready"), report]) as readback:
-            with mock.patch("deploy_seo_static_cloudflare.time.sleep") as sleep:
-                self.assertEqual(verify_with_retry(self.release), report)
-                self.assertEqual(readback.call_count, 2)
-                sleep.assert_called_once_with(1)
-
-    def test_readback_failure_is_bounded_and_not_accepted(self) -> None:
-        with mock.patch("deploy_seo_static_cloudflare.verify", side_effect=ValueError("mismatch")) as readback:
-            with mock.patch("deploy_seo_static_cloudflare.time.sleep") as sleep:
-                with self.assertRaisesRegex(ValueError, "mismatch"):
-                    verify_with_retry(self.release)
-                self.assertEqual(readback.call_count, 3)
-                self.assertEqual(sleep.call_count, 2)
 
     def test_offline_prebuilt_command_cannot_upload(self) -> None:
         commands = []

@@ -207,6 +207,12 @@ def main() -> int:
             "legacy rollback journal fail-closed",
         )
 
+        for retired in ["pub async fn recover_pending_publication", "struct PublicationActivation", "fn restore_public_release(", "CloudflareDeploymentMode::Legacy", "fn promote_and_verify_public_release"]:
+            failures += forbid(publication_release, retired, "retired global publication and rollback")
+        if (cms_adapter.parent / "sqlx_seo_cms_adapter/finalize_publish.rs").exists():
+            failures.append("retired global finalizer must be absent")
+        failures += forbid(cms_adapter, "finalize_publish.rs", "retired global finalizer registration")
+
         failures += require(compose, "/dev/tcp/127.0.0.1/6333", "Qdrant healthcheck")
 
         for needle, label in [
@@ -221,10 +227,9 @@ def main() -> int:
         ]:
             failures += require(renderer_refresh, needle, label)
         for needle, label in [
-            ("impl PublicReleaseDelivery for CloudflareStaticDelivery", "native production delivery binding"),
             ("deploy_cloudflare_static_release", "native Cloudflare publishing"),
             ("impl PublicReleaseDelivery for NativeCloudflareStaticDelivery", "independent Publishing upload binding"),
-            ("CloudflareDeploymentMode::UploadOnly", "native upload without implicit readback or rollback"),
+            ('command.arg("--upload-only").env("SEO_STATIC_BASE_URL", origin)', "native upload without implicit readback or rollback"),
             ("verify_live_release", "public HTTPS verification"),
         ]:
             failures += require(publication_release, needle, label)

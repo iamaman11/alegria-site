@@ -742,26 +742,8 @@ async fn cms_revision_native_publishing_delivery_verify_and_history() {
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_published'")
             .bind(page).fetch_one(pool).await.unwrap();
         assert_eq!(count,i64::from(ordinal));
-        // The retired renderer has no executable entrypoint. The remaining
-        // legacy finalizer must still refuse to replace a native release,
-        // even after its pending journal was removed.
+        // The retired global finalizer is absent; the startup guard is read-only.
         assert!(cms::require_no_pending_legacy_publication().is_ok());
-        use contracts::generated::alegria::temporal::v1::{
-            FinalizePublishInputPayload, RenderPreviewValidateOutputPayload,
-        };
-        let legacy = FinalizePublishInputPayload {
-            run_id:Uuid::new_v4().to_string(),page_node_key:page.into(),
-            revision_id:revision_id.clone(),
-            render_validation:Some(RenderPreviewValidateOutputPayload {
-                verdict:"render_ready".into(),..Default::default()
-            }),
-            ..Default::default()
-        };
-        let planned=seo_application::review_publish::plan_finalize_publish(&legacy);
-        let denied=cms::persist_finalize_publish_output_with_delivery(
-            pool,&legacy,&planned,&transport,
-        ).await.unwrap_err();
-        assert!(denied.to_string().contains("native Publishing owns this public origin"));
         assert_eq!(std::fs::read_link(&public).unwrap(),root.join(&delivery.release_key));
         assert_eq!(transport.deployments.load(Ordering::SeqCst),ordinal as usize);
         let repeated = cms::verify_and_finalize_native_publishing_release(

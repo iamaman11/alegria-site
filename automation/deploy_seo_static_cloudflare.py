@@ -16,9 +16,8 @@ import subprocess
 import sys
 import tempfile
 import shutil
-import time
 
-from check_public_http_readback import public_paths, verify
+from check_public_http_readback import public_paths
 from check_public_static_output import validate_origin, verify_manifest_assets
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,33 +225,20 @@ def run_cf_deploy(
         return uploaded.returncode == 0
 
 
-def verify_with_retry(release: Path) -> dict:
-    """Bounded propagation wait, never another deployment on readback failure."""
-    print("SEO_CLOUDFLARE_STAGE=https_readback", flush=True)
-    for delay in (1, 3, None):
-        try:
-            return verify(release, timeout=20.0)
-        except (OSError, ValueError, KeyError):
-            if delay is None:
-                raise
-            time.sleep(delay)
-    raise AssertionError("unreachable readback retry state")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path)
     parser.add_argument("--release-root", type=Path, required=True)
-    parser.add_argument("--previous-release", type=Path)
     parser.add_argument("--deploy", action="store_true", help="explicitly allow Cloudflare deployment")
     parser.add_argument("--upload-only", action="store_true",
                         help="independent Publishing delivery; no readback or implicit rollback")
-    parser.add_argument("--report", type=Path)
     args = parser.parse_args(argv)
-    if args.upload_only and (not args.deploy or args.previous_release is not None or args.report is not None):
-        parser.error("--upload-only requires --deploy and excludes --previous-release and --report")
+    if args.upload_only and not args.deploy:
+        parser.error("--upload-only requires --deploy")
 
     try:
+        if args.deploy and not args.upload_only:
+            raise ValueError("publication requires the independent owner upload-only path")
         print("SEO_CLOUDFLARE_STAGE=preflight", flush=True)
         # The native upload path has no staging fallback. The installed
         # owner is bound to this exact public origin before reservation.
@@ -260,23 +246,11 @@ def main(argv: list[str] | None = None) -> int:
         static_worker_name(origin)
         release = validate_release(args.release, root=args.release_root, expected_origin=origin)
         preflight(release)
-        manifest = json.loads((release / "alegria-static-manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("route_effects") and args.deploy and not args.upload_only:
-            raise ValueError("native route effects require --upload-only and independent Rust verification")
-        previous = None
-        if args.previous_release is not None:
-            previous = validate_release(
-                args.previous_release, root=args.release_root, expected_origin=origin
-            )
-            preflight(previous)
-
         if not args.deploy:
             # Exercise the exact same public-only asset extraction and route
             # set check as the real upload. Never start cf or need credentials.
             with tempfile.TemporaryDirectory(prefix="alegria-cloudflare-preflight-") as directory:
                 prepare_public_assets(release, Path(directory) / "public")
-                if previous is not None:
-                    prepare_public_assets(previous, Path(directory) / "previous")
             print("SEO_CLOUDFLARE_DEPLOY: PREFLIGHT_ONLY; no public change made")
             return 0
 
@@ -288,37 +262,11 @@ def main(argv: list[str] | None = None) -> int:
         if not cf.is_file():
             raise ValueError("pinned cf CLI missing; install infra/cloudflare/seo-static dependencies")
 
-        # Native Publishing separates a single provider upload from the
-        # independent verification and explicitly authorized rollback effects.
-        # Neither an ambiguous upload nor a readback failure can cause a
-        # second deployment here. The owner retains its durable reservation.
-        if args.upload_only:
-            if not run_cf_deploy(cf, release, origin=origin):
-                raise RuntimeError("Cloudflare CLI deployment returned non-zero")
-            print("SEO_CLOUDFLARE_DEPLOY: UPLOAD_ACKNOWLEDGED")
-            return 0
-
-        try:
-            if not run_cf_deploy(cf, release, origin=origin):
-                raise RuntimeError("Cloudflare CLI deployment returned non-zero")
-            report = verify_with_retry(release)
-        except Exception:
-            if previous is not None:
-                print("SEO_CLOUDFLARE_STAGE=rollback", flush=True)
-                if not run_cf_deploy(cf, previous, origin=origin):
-                    raise RuntimeError("Cloudflare rollback failed; manual recovery required")
-                verify_with_retry(previous)
-            else:
-                print(
-                    "WARNING: first deployment has no prior release; inspect the live Worker "
-                    "before any CMS publication", file=sys.stderr
-                )
-            raise
-
-        if args.report is not None:
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        print(f"SEO_CLOUDFLARE_DEPLOY: HTTPS_VERIFIED pages={report['published_page_count']}")
+        # The owner holds the durable reservation. This adapter sends once
+        # and reports acknowledgement only; it cannot verify or restore.
+        if not run_cf_deploy(cf, release, origin=origin):
+            raise RuntimeError("Cloudflare CLI deployment returned non-zero")
+        print("SEO_CLOUDFLARE_DEPLOY: UPLOAD_ACKNOWLEDGED")
         return 0
     except Exception as exc:  # Fail closed on unexpected provider/validation errors.
         print(f"SEO_CLOUDFLARE_DEPLOY: FAILED - {exc}", file=sys.stderr)
