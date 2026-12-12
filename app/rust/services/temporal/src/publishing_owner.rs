@@ -26,8 +26,8 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
-    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext,
-    WorkflowContextView, WorkflowResult, WorkflowTermination,
+    ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
+    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use uuid::Uuid;
 
@@ -126,7 +126,7 @@ fn export_catalog(build: &str) -> Result<String> {
     Ok(serde_json::to_string(&build_catalog(build)?)?)
 }
 
-fn terminal(failure: PublishingFailureV1) -> ActivityError {
+fn failure_diagnostic(failure: PublishingFailureV1, retryable: bool) -> ActivityError {
     use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 
     // The closed enum supplies a bounded public code, never a provider
@@ -167,9 +167,62 @@ fn terminal(failure: PublishingFailureV1) -> ActivityError {
         item_index: None,
     };
     eprintln!("PUBLISHING_OWNER_FAILURE={}", diagnostic.code);
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        diagnostic.temporal_message(),
-    )))
+    let error = std::io::Error::other(diagnostic.temporal_message());
+    ActivityError::application(if retryable {
+        ApplicationFailure::new(error)
+    } else {
+        ApplicationFailure::non_retryable(error)
+    })
+}
+
+fn terminal(failure: PublishingFailureV1) -> ActivityError {
+    failure_diagnostic(failure, false)
+}
+
+fn astro_reconcilable_operation(operation: &OperationRef) -> bool {
+    operation.revision == 1
+        && matches!(
+            operation.id.as_str(),
+            "publishing.release.deliver_astro" | "publishing.release.verify_astro"
+        )
+}
+
+// After the exact owner attempt has been recorded, only an inconclusive
+// readback may request another observation. The SQL owner fence will return
+// reconciliation mode, not a second upload permit.
+fn retry_astro_readback(operation: &OperationRef, failure: &PublishingFailureV1) -> bool {
+    astro_reconcilable_operation(operation)
+        && matches!(failure, PublishingFailureV1::ReadbackMismatch)
+}
+
+fn execution_error(operation: &OperationRef, error: PublishingOwnerError) -> ActivityError {
+    match error {
+        PublishingOwnerError::Failure(failure) => {
+            let retryable = retry_astro_readback(operation, &failure);
+            failure_diagnostic(failure, retryable)
+        }
+        other => adapter_error(other),
+    }
+}
+
+fn publication_activity_options(operation: &OperationRef) -> ActivityOptions {
+    let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(600));
+    if astro_reconcilable_operation(operation) {
+        // A lost worker must not consume the entire operation budget.
+        // This is a per-attempt execution deadline, not a propagation sleep.
+        // The persisted reservation prevents overlapping attempts from
+        // ever starting a second upload.
+        options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+            schedule_to_close: Duration::from_secs(600),
+            start_to_close: Duration::from_secs(240),
+        };
+    }
+    options.retry_policy = Some(
+        temporalio_common::RetryPolicy::builder()
+            .maximum_attempts(3)
+            .build(),
+    );
+    options
 }
 
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
@@ -263,7 +316,7 @@ impl PublishingActivities {
                 reconcile_only,
             )
             .await
-            .map_err(adapter_error)?;
+            .map_err(|error| execution_error(&checked.operation, error))?;
         let (port, payload) = output.encode(&checked.operation).map_err(terminal)?;
         let schema = operation
             .outputs
@@ -350,12 +403,7 @@ impl AlegriaOwnerOperationV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|s| s.invocation.clone());
         prepare_publishing_effect_invocation(&invocation).map_err(workflow_error)?;
-        let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(600));
-        options.retry_policy = Some(
-            temporalio_common::RetryPolicy::builder()
-                .maximum_attempts(3)
-                .build(),
-        );
+        let options = publication_activity_options(&invocation.checked_dispatch.operation);
         Ok(ctx
             .execute_activity(
                 PublishingActivities::execute_publishing_owner_v1,
@@ -461,6 +509,48 @@ pub(super) async fn command(mut args: impl Iterator<Item = std::ffi::OsString>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_astro_delivery_and_verification_retry_inconclusive_readback() {
+        use PublishingFailureV1 as F;
+        for contract in publishing_effect_contracts() {
+            let operation = &contract.reference;
+            let reconcilable = matches!(
+                operation.id.as_str(),
+                "publishing.release.deliver_astro" | "publishing.release.verify_astro"
+            );
+            assert_eq!(
+                retry_astro_readback(operation, &F::ReadbackMismatch),
+                reconcilable
+            );
+            for failure in [
+                F::AuthorityMissing,
+                F::IdentityMismatch,
+                F::ContentMismatch,
+                F::StaleRelease,
+                F::DeliveryUnavailable,
+                F::StorageUnavailable,
+            ] {
+                assert!(!retry_astro_readback(operation, &failure));
+            }
+            let options = publication_activity_options(operation);
+            if reconcilable {
+                assert!(matches!(
+                    options.close_timeouts,
+                    ActivityCloseTimeouts::ScheduleAndStartToClose {
+                        schedule_to_close,
+                        start_to_close,
+                    } if schedule_to_close == Duration::from_secs(600)
+                        && start_to_close == Duration::from_secs(240)
+                ));
+            } else {
+                assert!(!matches!(
+                    options.close_timeouts,
+                    ActivityCloseTimeouts::ScheduleAndStartToClose { .. }
+                ));
+            }
+        }
+    }
 
     #[test]
     fn exact_routes_use_only_the_native_publication_queue() {
