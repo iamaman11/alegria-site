@@ -1066,7 +1066,7 @@ pub(crate) fn parse_astro_destinations(raw: &str) -> Result<Vec<AstroPublication
 /// immutable writer, native activation and Cloudflare port. This does not
 /// mark CMS pages published; the independent readback/finalizer owns that.
 #[cfg(target_os = "linux")]
-pub(crate) async fn deliver_admitted_astro_release(
+pub(crate) async fn deliver_admitted_astro_release<E>(
     pool: &PgPool,
     tenant: &str,
     context: &str,
@@ -1074,11 +1074,13 @@ pub(crate) async fn deliver_admitted_astro_release(
     root: &ReleasePath,
     run: uuid::Uuid,
     admission: &seo_steps::publishing_operations::astro_snapshot::AstroReleaseAdmissionV1,
-    files: &[PublicReleaseFile],
+    load_prepared_files: impl std::future::Future<Output = Result<Vec<PublicReleaseFile>, E>>,
     delivery: &dyn PublicReleaseDelivery,
     reconcile_only: bool,
-) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1,
-             seo_steps::publishing_operations::PublishingFailureV1> {
+) -> Result<seo_steps::publishing_operations::astro_snapshot::AstroDeliveryReceiptV1, E>
+where
+    E: From<seo_steps::publishing_operations::PublishingFailureV1>,
+{
     use seo_steps::publishing_operations::{
         astro_snapshot::AstroDeliveryReceiptV1, publishing_content_hash,
         PublicFileObservationV1, PublishingFailureV1 as F,
@@ -1089,15 +1091,9 @@ pub(crate) async fn deliver_admitted_astro_release(
     if !destination.matches(tenant, context, scope) || admission.origin != origin
         || std::env::var("SEO_STATIC_RELEASE_ROOT").ok().as_deref().map(ReleasePath::new) != Some(root)
     {
-        return Err(F::AuthorityMissing);
+        return Err(F::AuthorityMissing.into());
     }
     publication_origin(origin).map_err(|_| F::InvalidInput)?;
-    validate_immutable_release_paths(files).map_err(|_| F::InvalidPath)?;
-    let manifest = files.iter().find(|f| f.relative_path == "alegria-static-manifest.json"
-        && f.public_route.is_empty()).ok_or(F::ContentMismatch)?;
-    if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash {
-        return Err(F::ContentMismatch);
-    }
     let public_path = destination.public_path(root);
     let public = public_path.to_str().ok_or(F::InvalidPath)?.to_owned();
     // Reject an existing symlinked parent before inspecting any journal.
@@ -1105,7 +1101,6 @@ pub(crate) async fn deliver_admitted_astro_release(
         destination.validate_public_parent(root, false).map_err(|_| F::InvalidPath)?;
     }
     let journal_path = pending_publication_path(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
-    let expected_observations = expected_public_file_observations(files);
     let mut tx = pool.begin().await.map_err(|_| F::StorageUnavailable)?;
     sqlx::query("SELECT pg_advisory_xact_lock(21917, hashtext($1))")
         .bind(&public).execute(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
@@ -1115,9 +1110,6 @@ pub(crate) async fn deliver_admitted_astro_release(
            AND page_node_key IS NULL AND result_payload=$5",
     ).bind(&admission.admission_key).bind(tenant).bind(context).bind(origin)
         .bind(Json(admission)).fetch_one(&mut *tx).await.map_err(|_| F::AuthorityMissing)?;
-    if observations != expected_observations {
-        return Err(F::ContentMismatch);
-    }
     let prior: Option<Json<AstroDeliveryReceiptV1>> = sqlx::query_scalar(
         "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
          JOIN pipeline.publishing_delivery_attempts_v1 d ON d.delivery_key=r.delivery_key
@@ -1125,55 +1117,83 @@ pub(crate) async fn deliver_admitted_astro_release(
     ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
     if let Some(Json(receipt)) = prior {
         if receipt.admission != *admission || receipt.release_key != native_release_key(&receipt.delivery_key)? {
-            return Err(F::IdentityMismatch);
+            return Err(F::IdentityMismatch.into());
         }
         tx.commit().await.map_err(|_| F::StorageUnavailable)?;
         return Ok(receipt);
     }
+    let reserved: Option<String> = sqlx::query_scalar(
+        "SELECT delivery_key FROM pipeline.publishing_delivery_attempts_v1
+         WHERE admission_key=$1 AND origin=$2",
+    ).bind(&admission.admission_key).bind(origin)
+        .fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
     match std::fs::symlink_metadata(&journal_path) {
         Ok(_) => {
             let journal = read_pending_publication(&journal_path).map_err(|_| F::StorageUnavailable)?;
-            let existing: Option<String> = sqlx::query_scalar(
-                "SELECT delivery_key FROM pipeline.publishing_delivery_attempts_v1 WHERE admission_key=$1",
-            ).bind(&admission.admission_key).fetch_optional(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-            if existing.as_ref().map(|key| format!("publishing-{key}")).as_deref()
+            if reserved.as_ref().map(|key| format!("publishing-{key}")).as_deref()
                 != Some(journal.artifact_key.as_str())
             {
-                return Err(F::StaleRelease);
+                return Err(F::StaleRelease.into());
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(F::StorageUnavailable),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if reserved.is_some() {
+                return Err(F::DeliveryUnavailable.into());
+            }
+        }
+        Err(_) => return Err(F::StorageUnavailable.into()),
     }
     let renderer_journal = renderer_refresh_journal(ReleasePath::new(&public)).map_err(|_| F::StorageUnavailable)?;
     match std::fs::symlink_metadata(renderer_journal) {
-        Ok(_) => return Err(F::StaleRelease),
+        Ok(_) => return Err(F::StaleRelease.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(F::StorageUnavailable),
+        Err(_) => return Err(F::StorageUnavailable.into()),
     }
     // Under the existing site-output lock, distinguish a new effect from
     // an already reserved one even when the caller uses a new authorized run.
     // Readback of a durable attempt must not depend on upload tooling or
     // create an output directory. The journal and SQL admission still fence
     // the exact effect; an absent journal never permits a second upload.
-    let reserved: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pipeline.publishing_delivery_attempts_v1
-         WHERE admission_key=$1 AND origin=$2)",
-    ).bind(&admission.admission_key).bind(origin)
-        .fetch_one(&mut *tx).await.map_err(|_| F::StorageUnavailable)?;
-    if reconcile_only && !reserved {
-        return Err(F::DeliveryUnavailable);
+    if reconcile_only && reserved.is_none() {
+        return Err(F::DeliveryUnavailable.into());
     }
-    if !reserved {
-        delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
-    }
-    destination.validate_public_parent(root, !reserved).map_err(|_| F::StorageUnavailable)?;
+    let files = match reserved.as_deref() {
+        Some(key) => {
+            // Recover only the already staged, SQL-admitted immutable
+            // release. No preparation directory or upload tooling is needed.
+            let release = root.join(native_release_key(key)?);
+            read_admitted_astro_deployment(
+                &release, origin, &admission.request.delivery_manifest_hash, &observations,
+            ).map_err(|detail| {
+                tracing::warn!(reason = %detail, "reserved Astro delivery readback failed");
+                F::ContentMismatch
+            })?
+        }
+        None => {
+            // A new effect still requires the exact confirmed preparation.
+            let files = load_prepared_files.await?;
+            validate_immutable_release_paths(&files).map_err(|_| F::InvalidPath)?;
+            let manifest = files.iter().find(|file| file.relative_path == "alegria-static-manifest.json"
+                && file.public_route.is_empty()).ok_or(F::ContentMismatch)?;
+            if publishing_content_hash(&manifest.bytes) != admission.request.delivery_manifest_hash
+                || expected_public_file_observations(&files) != observations
+            {
+                return Err(F::ContentMismatch.into());
+            }
+            delivery.preflight().map_err(|_| F::DeliveryUnavailable)?;
+            files
+        }
+    };
+    destination.validate_public_parent(root, reserved.is_none()).map_err(|_| F::StorageUnavailable)?;
     let reserve = "SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
     let (key, newly_reserved): (String, bool) = sqlx::query_as(reserve)
         .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
         .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
-    if reconcile_only && newly_reserved {
-        return Err(F::IdentityMismatch);
+    if newly_reserved != reserved.is_none()
+        || reserved.as_deref().is_some_and(|existing| existing != key.as_str())
+        || (reconcile_only && newly_reserved)
+    {
+        return Err(F::IdentityMismatch.into());
     }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
 
@@ -1193,7 +1213,7 @@ pub(crate) async fn deliver_admitted_astro_release(
         .bind(tenant).bind(context).bind(origin).bind(Json(admission)).bind(run)
         .fetch_one(&mut *tx).await.map_err(astro_delivery_sql_failure)?;
     if repeated != (key.clone(), false) {
-        return Err(F::IdentityMismatch);
+        return Err(F::IdentityMismatch.into());
     }
     let previous_key: Option<String> = sqlx::query_scalar(
         "SELECT previous_delivery_key FROM pipeline.publishing_delivery_attempts_v1
@@ -1219,7 +1239,7 @@ pub(crate) async fn deliver_admitted_astro_release(
     } else { false };
     activate_reserved_native_release(
         ReleasePath::new(&public), &journal_path, &expected, newly_reserved && !reconcile_only,
-        allow_first, origin, files, delivery,
+        allow_first, origin, &files, delivery,
     ).await?;
     let Json(receipt): Json<AstroDeliveryReceiptV1> = sqlx::query_scalar(
         "SELECT pipeline.record_publishing_delivery_v1($1,$2,$3,$4,$5)",
@@ -1228,7 +1248,7 @@ pub(crate) async fn deliver_admitted_astro_release(
     if receipt.admission != *admission || receipt.delivery_key != key
         || receipt.release_key != native_release_key(&key)?
     {
-        return Err(F::IdentityMismatch);
+        return Err(F::IdentityMismatch.into());
     }
     tx.commit().await.map_err(|_| F::StorageUnavailable)?;
     Ok(receipt)

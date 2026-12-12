@@ -654,11 +654,8 @@ impl PublishingOwnerAdapter {
     > {
         let destination =
             self.astro_destination(tenant, context, &admission.request.prepared.scope)?;
-        let files = self
-            .admitted_astro_files(tenant, context, admission)
-            .await?;
         let delivery = NativeCloudflareStaticDelivery::new(&destination.origin);
-        Ok(super::sqlx_seo_cms_adapter::deliver_admitted_astro_release(
+        super::sqlx_seo_cms_adapter::deliver_admitted_astro_release(
             &self.runtime_pool,
             tenant,
             context,
@@ -666,11 +663,11 @@ impl PublishingOwnerAdapter {
             &self.root,
             run,
             admission,
-            &files,
+            self.admitted_astro_files(tenant, context, admission),
             &delivery,
             reconcile_only,
         )
-        .await?)
+        .await
     }
 
     #[cfg(target_os = "linux")]
