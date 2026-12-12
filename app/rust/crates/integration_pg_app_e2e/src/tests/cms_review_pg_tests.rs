@@ -572,7 +572,7 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
 #[cfg(all(feature = "e2e", unix))]
 #[tokio::test]
 #[serial]
-async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
+async fn cms_revision_native_publishing_delivery_verify_and_history() {
     use editorial_core::cms_review_contracts::CmsApprovedRevisionV1;
     use editorial_core::operation_owner_schema_json::cms_revision_hash;
     use editorial_core::owner_pure_operations::{EditorialDraftInputV1, NormalizeEditorialDraft};
@@ -581,7 +581,7 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
     use publication_http_fixture::Fault;
     use seo_steps::publishing_operations::{
         ReleaseCheckInputV1, ReleaseDeliverInputV1, ReleaseVerifyInputV1,
-        ReleaseRollbackInputV1, ReleaseVerificationV1, ValidatePublishingPreview,
+        ReleaseVerificationV1, ValidatePublishingPreview,
     };
     use std::sync::atomic::Ordering;
 
@@ -622,7 +622,7 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
     let context = "native-cms-context";
     let page = "native-cms-page";
     let document = editorial_core::cms_review_contracts::cms_document_id(page);
-    let mut previous: Option<(ReleaseVerificationV1, String)> = None;
+    let mut previous: Option<(ReleaseVerificationV1, String, ReleaseVerifyInputV1)> = None;
     for ordinal in 1_i32..=2 {
         let draft_key = format!("native-cms-draft-{ordinal}");
         let revision_id = format!("native-cms-revision-{ordinal}");
@@ -770,45 +770,49 @@ async fn cms_revision_native_publishing_delivery_verify_and_rollback() {
         assert_eq!(repeated,proof);
         assert_eq!(transport.deployments.load(Ordering::SeqCst),ordinal as usize);
 
-        if let Some((first, first_route)) = previous.take() {
+        if let Some((first, first_route, first_verify)) = previous.take() {
             assert_eq!(canonical_route,first_route);
-            let rollback = ReleaseRollbackInputV1 {delivery,previous:first.clone()};
-            let mut forged = rollback.clone();
-            forged.previous.release.verification_key = "forged-verification".into();
-            let rollback_run = Uuid::new_v4().to_string();
-            assert!(cms::rollback_native_publishing_release(
-                pool,tenant,context,origin,&root,&rollback_run,&forged,&transport,
+            // The predecessor is immutable historical evidence, not an
+            // executable release target. A stale verification must not
+            // change the public pointer or create another CMS event.
+            assert!(cms::verify_and_finalize_native_publishing_release(
+                pool,tenant,context,origin,&root,&verify_run,&first_verify,&transport,
             ).await.is_err());
+            let historical: sqlx::types::Json<ReleaseVerificationV1> = sqlx::query_scalar(
+                "SELECT result_payload FROM pipeline.publishing_verification_receipts_v1 WHERE delivery_key=$1",
+            ).bind(&first.delivery_key).fetch_one(pool).await.unwrap();
+            assert_eq!(historical.0,first);
+            assert!(!first.observations.is_empty());
+            for observation in &first.observations {
+                let bytes = std::fs::read(root.join(&first.release.release_key).join(&observation.relative_path)).unwrap();
+                assert_eq!(bytes.len() as u64,observation.byte_len);
+                assert_eq!(operation_protocol::owner_content_hash(&bytes),observation.content_hash);
+            }
+            assert_eq!(std::fs::read_link(&public).unwrap(),root.join(&delivery.release_key));
             assert_eq!(transport.deployments.load(Ordering::SeqCst),2);
-            let restored = cms::rollback_native_publishing_release(
-                pool,tenant,context,origin,&root,&rollback_run,&rollback,&transport,
-            ).await.unwrap();
-            assert_eq!(restored.restored,first.release);
-            assert_eq!(std::fs::read_link(&public).unwrap(),root.join(&first.release.release_key));
-            assert_eq!(transport.deployments.load(Ordering::SeqCst),3);
-            let replay = cms::rollback_native_publishing_release(
-                pool,tenant,context,origin,&root,&rollback_run,&rollback,&transport,
-            ).await.unwrap();
-            assert_eq!(replay,restored);
-            assert_eq!(transport.deployments.load(Ordering::SeqCst),3);
             assert!(!root.join(".alegria-pending-publication.json").exists());
             let live:(String,String)=sqlx::query_as("SELECT current_revision_id,current_status FROM site.cms_pages WHERE page_node_key=$1")
                 .bind(page).fetch_one(pool).await.unwrap();
-            assert_eq!(live,(first.release.revision.revision_id.clone(),"published".into()));
+            assert_eq!(live,(revision_id.clone(),"published".into()));
             let counts:(i64,i64)=sqlx::query_as("SELECT
                 (SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_published'),
                 (SELECT count(*) FROM system.sync_outbox WHERE aggregate_key=$1 AND event_type='seo_page_rolled_back')")
                 .bind(page).fetch_one(pool).await.unwrap();
-            assert_eq!(counts,(2,1));
-            let html = transport.read_page(&first_route).await;
-            assert!(html.contains("Current release 1"));
-            assert!(!html.contains("Current release 2"));
+            assert_eq!(counts,(2,0));
+            let counts:(i64,i64)=sqlx::query_as("SELECT
+                (SELECT count(*) FROM pipeline.publishing_finalizations_v1),
+                (SELECT count(*) FROM pipeline.publishing_rollback_receipts_v1)")
+                .fetch_one(pool).await.unwrap();
+            assert_eq!(counts,(2,0));
+            let html = transport.read_page(&canonical_route).await;
+            assert!(html.contains("Current release 2"));
+            assert!(!html.contains("Current release 1"));
         } else {
-            previous = Some((proof, canonical_route));
+            previous = Some((proof, canonical_route, verify));
         }
     }
     server.abort();
     std::fs::remove_dir_all(&root).unwrap();
     eprintln!("CI_PG_NATIVE_PUBLISHING_EXCLUSIVE_ORIGIN_OWNER=PASS");
-    eprintln!("CI_PG_NATIVE_PUBLISHING_LOCAL_HTTP_DELIVER_VERIFY_ROLLBACK=PASS");
+    eprintln!("CI_PG_NATIVE_PUBLISHING_LOCAL_HTTP_DELIVER_VERIFY_HISTORY=PASS");
 }
