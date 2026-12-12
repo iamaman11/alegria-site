@@ -5557,7 +5557,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(links.pages.iter().any(|page|page.page_node_key=="ci-travel-paris"),!retire);
                     eprintln!("CI_NATIVE_ASTRO_GRAPH_EXTRACTOR=PASS retire={retire} persisted_transport_manifest actual_html actual_media shared_extractor");
                     let run_id=run.to_string();
-                    let uri=format!("/fixture/{}",typed.release.release_key);
+                    let uri=files.media_root.join(&typed.release.release_key).to_str().unwrap().to_owned();
                     let delivery_typed:editorial_core::astro_snapshot::AstroDeliveryReceiptV1=
                         serde_json::from_value(delivery.clone()).unwrap();
                     // Refuse tampered graph evidence before any CMS or
@@ -5648,10 +5648,56 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     ).await.unwrap().is_none());
                     eprintln!("CI_NATIVE_ASTRO_COMMITTED_PROOF_REPLAY=PASS retire={retire} exact_run exact_receipt wrong_scope_denied");
 
-                    // Commit the actual selected Astro release in the
-                    // disposable harness. A separate connection must see
-                    // the finalized CMS and receipt, not uncommitted rows.
-                    tx.commit().await.unwrap();
+                    // Reuse the exact infrastructure test executable already
+                    // installed by this shard. No provider override is exposed
+                    // by the installed publishing worker. The first release is
+                    // fixture history; the second is delivered and verified by
+                    // the actual owner core against real loopback HTTP.
+                    let physical=std::env::var_os("ALEGRIA_ASTRO_PHYSICAL_TEST_BIN")
+                        .expect("exact infrastructure acceptance executable required");
+                    let run_physical=|mode:&str, marker:&str| {
+                        let result=Command::new(&physical)
+                            .args(["--ignored","--exact","--nocapture",
+                                "adapters::sqlx_seo_cms_adapter::publication_release_tests::astro_site_delivery_joint_pg_http"])
+                            .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
+                            .env("ALEGRIA_TEST_ASTRO_DATABASE_URL",&pg.database_url)
+                            .env("ALEGRIA_TEST_ASTRO_TENANT",tenant)
+                            .env("ALEGRIA_TEST_ASTRO_CONTEXT",context)
+                            .env("ALEGRIA_TEST_ASTRO_ADMISSION",admission.to_string())
+                            .env("ALEGRIA_TEST_ASTRO_PREPARED",serde_json::to_string(&prepared).unwrap())
+                            .env("ALEGRIA_TEST_ASTRO_RUN",&run_id)
+                            .env("ALEGRIA_TEST_ASTRO_MODE",mode)
+                            .output().unwrap();
+                        let stdout=String::from_utf8_lossy(&result.stdout);
+                        let stderr=String::from_utf8_lossy(&result.stderr);
+                        assert!(result.status.success(),"physical Astro fixture failed: {stdout} {stderr}");
+                        assert!(stdout.contains("1 passed; 0 failed"),"{stdout}");
+                        assert!(stderr.contains(marker),"{stderr}");
+                        eprintln!("{stderr}");
+                    };
+                    let (delivery_typed,typed)=if retire {
+                        // Retain every SQL negative and positive check above,
+                        // but discard simulated effects before executing the
+                        // real delivery/verification core for this update.
+                        tx.rollback().await.unwrap();
+                        run_physical("deliver_verify","CI_ASTRO_JOINT_PG_HTTP=PASS");
+                        let (sqlx::types::Json(receipt),sqlx::types::Json(verified)):
+                            (sqlx::types::Json<editorial_core::astro_snapshot::AstroDeliveryReceiptV1>,
+                             sqlx::types::Json<AstroReleaseVerificationV1>)=sqlx::query_as(
+                            "SELECT r.result_payload,v.result_payload
+                             FROM pipeline.publishing_delivery_receipts_v1 r
+                             JOIN pipeline.publishing_verification_receipts_v1 v USING(delivery_key)
+                             WHERE r.delivery_key=$1")
+                            .bind(&delivery_key).fetch_one(pool).await.unwrap();
+                        assert_eq!(verified.observations,typed.observations);
+                        assert_eq!(verified.route_effects,typed.route_effects);
+                        assert_eq!(receipt.admission,delivery_typed.admission);
+                        (receipt,verified)
+                    } else {
+                        tx.commit().await.unwrap();
+                        run_physical("seed_predecessor","CI_ASTRO_PHYSICAL_PREDECESSOR_FIXTURE=PASS");
+                        (delivery_typed,typed)
+                    };
                     let mut committed=pool.acquire().await.unwrap();
                     assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
                         &mut committed,&delivery_key,&uri,
@@ -5677,7 +5723,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                              ORDER BY created_at,artifact_key")
                             .bind(&city_revision).fetch_all(&mut *committed).await.unwrap();
                         assert_eq!(artifacts.len(),2);
-                        assert!(artifacts.contains(&(prior.delivery_key.clone(),format!("/fixture/{}",prior.release_key))));
+                        assert!(artifacts.contains(&(prior.delivery_key.clone(),
+                            files.media_root.join(&prior.release_key).to_str().unwrap().to_owned())));
                         assert!(artifacts.contains(&(delivery_key.clone(),uri.clone())));
                         eprintln!("CI_NATIVE_ASTRO_REUSED_REVISION=PASS two_immutable_release_artifacts");
                         eprintln!("CI_NATIVE_ASTRO_JOURNAL_SUCCESSOR=PASS retire={retire} exact_predecessor old_journal_denied historical_receipt_retained committed_sequential_releases");

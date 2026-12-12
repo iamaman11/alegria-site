@@ -3030,6 +3030,239 @@ async fn promote_and_verify_public_release<'a>(
 mod publication_release_tests {
     use super::*;
 
+    // Invoked only by the existing isolated PG/Temporal site-planning E2E,
+    // with an exact signed preparation and admission from that fixture.
+    // The test executable, not the installed owner, supplies the HTTP port.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires the existing PG site planning acceptance fixture"]
+    async fn astro_site_delivery_joint_pg_http() {
+        use seo_steps::publishing_operations::{
+            astro_snapshot::{AstroDeliveryReceiptV1, AstroReleaseAdmissionV1, AstroRouteEffectV1, PreparedAstroReleaseV1},
+            PublishingFailureV1 as F,
+        };
+        use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
+        use hyper::{Request, Response, StatusCode, body::Incoming, service::service_fn};
+        use http_body_util::Full;
+        use bytes::Bytes;
+
+        let root = ReleasePathBuf::from(std::env::var_os("SEO_STATIC_RELEASE_ROOT").unwrap());
+        let tenant = std::env::var("ALEGRIA_TEST_ASTRO_TENANT").unwrap();
+        let context = std::env::var("ALEGRIA_TEST_ASTRO_CONTEXT").unwrap();
+        let admission: AstroReleaseAdmissionV1 = serde_json::from_str(
+            &std::env::var("ALEGRIA_TEST_ASTRO_ADMISSION").unwrap()).unwrap();
+        let prepared: PreparedAstroReleaseV1 = serde_json::from_str(
+            &std::env::var("ALEGRIA_TEST_ASTRO_PREPARED").unwrap()).unwrap();
+        let run = uuid::Uuid::parse_str(&std::env::var("ALEGRIA_TEST_ASTRO_RUN").unwrap()).unwrap();
+        let destination = AstroPublicationDestination {
+            scope: admission.request.prepared.scope.clone(),
+            origin: admission.origin.clone(),
+        };
+        assert!(destination.matches(&tenant, &context, &prepared.selection.scope));
+        let work = crate::adapters::astro_build_adapter::private_work(
+            &root, &admission.request.prepared.dispatch_key).unwrap();
+        let files = crate::adapters::astro_build_adapter::verified_delivery_files(
+            &work, &tenant, &prepared).unwrap();
+        let pool = PgPool::connect(&std::env::var("ALEGRIA_TEST_ASTRO_DATABASE_URL").unwrap()).await.unwrap();
+        let public = destination.public_path(&root);
+        let journal = pending_publication_path(&public).unwrap();
+        let origin = &destination.origin;
+
+        if std::env::var("ALEGRIA_TEST_ASTRO_MODE").unwrap() == "seed_predecessor" {
+            // The first release is the existing SQL acceptance fixture. Give
+            // that already committed proof its exact physical predecessor.
+            // This branch is explicitly fixture setup, NOT a delivery proof.
+            let Json(receipt): Json<AstroDeliveryReceiptV1> = sqlx::query_scalar(
+                "SELECT r.result_payload FROM pipeline.publishing_delivery_receipts_v1 r
+                 JOIN pipeline.publishing_delivery_attempts_v1 d USING(delivery_key)
+                 WHERE d.admission_key=$1",
+            ).bind(&admission.admission_key).fetch_one(&pool).await.unwrap();
+            let release = root.join(native_release_key(&receipt.delivery_key).unwrap());
+            let mut connection = pool.acquire().await.unwrap();
+            assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
+                &mut connection, &receipt.delivery_key, release.to_str().unwrap(),
+            ).await.unwrap());
+            destination.validate_public_parent(&root, true).unwrap();
+            assert!(std::fs::symlink_metadata(&public).is_err());
+            assert!(!journal.exists());
+            write_immutable_release(&release, &files).unwrap();
+            assert!(swap_public_release(&public, &release).unwrap().is_none());
+            eprintln!("CI_ASTRO_PHYSICAL_PREDECESSOR_FIXTURE=PASS");
+            return;
+        }
+        assert_eq!(std::env::var("ALEGRIA_TEST_ASTRO_MODE").unwrap(), "deliver_verify");
+        let previous = std::fs::read_link(&public).unwrap();
+        let previous_manifest = std::fs::read(previous.join("alegria-static-manifest.json")).unwrap();
+
+        // Independent local provider storage and real loopback HTTP. Only the
+        // private manifest's origin is translated for the production HTTP
+        // observer; all public file bytes and route effects are unchanged.
+        type Responses = std::collections::BTreeMap<String, (StatusCode, Option<String>, Vec<u8>)>;
+        struct HttpPort {
+            responses: Arc<Mutex<Responses>>,
+            fail_next: Arc<AtomicBool>,
+            uploads: AtomicUsize,
+            preflights: AtomicUsize,
+            loopback: reqwest::Url,
+            expected_origin: String,
+            routes: Vec<(String, String)>,
+        }
+        #[async_trait::async_trait]
+        impl PublicReleaseDelivery for HttpPort {
+            fn preflight(&self) -> Result<(), ReleaseDeliveryError> {
+                self.preflights.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn deploy(&self, release: &ReleasePath, _previous: Option<&ReleasePath>)
+                -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(self.uploads.fetch_add(1, Ordering::SeqCst), 0);
+                let mut responses = Responses::new();
+                for (relative, route) in &self.routes {
+                    responses.insert(route.clone(), (StatusCode::OK, None,
+                        std::fs::read(release.join(relative)).unwrap()));
+                }
+                let manifest: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(release.join("alegria-static-manifest.json")).unwrap()).unwrap();
+                let effects: Vec<AstroRouteEffectV1> = serde_json::from_value(manifest["route_effects"].clone()).unwrap();
+                for effect in effects {
+                    let (path, status, location) = match effect {
+                        AstroRouteEffectV1::PermanentRedirect { from_path, to_path } =>
+                            (from_path, StatusCode::MOVED_PERMANENTLY, Some(self.loopback.join(&to_path).unwrap().to_string())),
+                        AstroRouteEffectV1::Gone { path } => (path, StatusCode::GONE, None),
+                    };
+                    assert!(responses.insert(path.clone(), (status, location.clone(), Vec::new())).is_none());
+                    if path != "/" {
+                        assert!(responses.insert(format!("{path}/"), (status, location, Vec::new())).is_none());
+                    }
+                }
+                *self.responses.lock().unwrap() = responses;
+                // The provider accepted the bytes but its acknowledgement
+                // was lost, and the first independent read is unavailable.
+                self.fail_next.store(true, Ordering::SeqCst);
+                Err(ReleaseDeliveryError { stage: ReleaseDeliveryStage::Upload, detail: "fixture lost acknowledgement".into() })
+            }
+            async fn verify(&self, origin: &str, files: &[PublicReleaseFile]) -> Result<(), ReleaseDeliveryError> {
+                assert_eq!(origin, self.expected_origin);
+                let mut local = files.to_vec();
+                let manifest = local.iter_mut().find(|f| f.relative_path=="alegria-static-manifest.json").unwrap();
+                assert!(manifest.public_route.is_empty());
+                let mut value: serde_json::Value = serde_json::from_slice(&manifest.bytes).unwrap();
+                assert_eq!(value["base_url"], origin);
+                value["base_url"] = serde_json::json!(self.loopback.as_str().trim_end_matches('/'));
+                manifest.bytes = serde_json::to_vec(&value).unwrap();
+                verify_live_release(&self.loopback, &local).await.map_err(|detail| ReleaseDeliveryError {
+                    stage: ReleaseDeliveryStage::Readback, detail,
+                })
+            }
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let loopback = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let responses = Arc::new(Mutex::new(Responses::new()));
+        let fail_next = Arc::new(AtomicBool::new(false));
+        let server_responses = responses.clone();
+        let server_fault = fail_next.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let responses = server_responses.clone();
+                let fault = server_fault.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let response = if fault.swap(false, Ordering::SeqCst) {
+                            (StatusCode::SERVICE_UNAVAILABLE, None, Vec::new())
+                        } else {
+                            responses.lock().unwrap().get(request.uri().path()).cloned()
+                                .unwrap_or((StatusCode::NOT_FOUND, None, Vec::new()))
+                        };
+                        async move {
+                            let (status, location, body) = response;
+                            let mut builder = Response::builder().status(status);
+                            if let Some(location) = location {
+                                builder = builder.header(hyper::header::LOCATION, location);
+                            }
+                            Ok::<_, std::convert::Infallible>(builder.body(Full::new(Bytes::from(body))).unwrap())
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
+                });
+            }
+        });
+        let port = HttpPort {
+            responses, fail_next, uploads: AtomicUsize::new(0), preflights: AtomicUsize::new(0),
+            loopback, expected_origin: origin.clone(),
+            routes: files.iter().filter(|f| !f.public_route.is_empty())
+                .map(|f| (f.relative_path.clone(), f.public_route.clone())).collect(),
+        };
+
+        // Known local refusal must leave no committed reservation. Restore
+        // only the deliberately displaced fixture link, never a provider effect.
+        let foreign = root.join("fixture-foreign-predecessor");
+        std::fs::create_dir(&foreign).unwrap();
+        swap_public_release(&public, &foreign).unwrap();
+        let refused = deliver_admitted_astro_release::<F>(&pool, &tenant, &context, &destination, &root,
+            run, &admission, async { Ok(files.clone()) }, &port, false).await;
+        assert_eq!(refused.unwrap_err(), F::StaleRelease);
+        let attempts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1 WHERE admission_key=$1",
+        ).bind(&admission.admission_key).fetch_one(&pool).await.unwrap();
+        assert_eq!(attempts, 0);
+        assert_eq!(port.uploads.load(Ordering::SeqCst), 0);
+        assert!(!journal.exists());
+        assert_eq!(std::fs::read_link(&public).unwrap(), foreign);
+        swap_public_release(&public, &previous).unwrap();
+        std::fs::remove_dir(&foreign).unwrap();
+
+        let lost = deliver_admitted_astro_release::<F>(&pool, &tenant, &context, &destination, &root,
+            run, &admission, async { Ok(files) }, &port, false).await;
+        assert_eq!(lost.unwrap_err(), F::ReadbackMismatch);
+        let pending = read_pending_publication(&journal).unwrap();
+        assert_eq!(pending.previous.as_ref(), Some(&previous));
+        let key = pending.artifact_key.strip_prefix("publishing-").unwrap();
+        let counts = || sqlx::query_as::<_, (i64,i64,i64)>(
+            "SELECT (SELECT count(*) FROM pipeline.publishing_delivery_attempts_v1 WHERE delivery_key=$1),
+                    (SELECT count(*) FROM pipeline.publishing_delivery_receipts_v1 WHERE delivery_key=$1),
+                    (SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1)",
+        ).bind(key).fetch_one(&pool);
+        assert_eq!(counts().await.unwrap(), (1,0,0));
+        recover_astro_site_journal(&pool, &root, &destination, &port).await.unwrap();
+        assert!(journal.exists());
+        assert_eq!(port.uploads.load(Ordering::SeqCst), 1);
+
+        // A reconciliation invocation has no private-file loader or upload
+        // capability. Its exact durable tree and public bytes suffice.
+        let receipt = deliver_admitted_astro_release::<F>(&pool, &tenant, &context, &destination, &root,
+            run, &admission, async { panic!("reconciliation must not load preparation") }, &port, true).await.unwrap();
+        assert_eq!(counts().await.unwrap(), (1,1,0));
+        assert_eq!(receipt.delivery_key, key);
+        port.fail_next.store(true, Ordering::SeqCst);
+        assert_eq!(verify_admitted_astro_release(&pool, &tenant, &context, &destination, &root,
+            run, &receipt, &port).await.unwrap_err(), F::ReadbackMismatch);
+        assert_eq!(counts().await.unwrap(), (1,1,0));
+        assert!(journal.exists());
+        let proof = verify_admitted_astro_release(&pool, &tenant, &context, &destination, &root,
+            run, &receipt, &port).await.unwrap();
+        assert_eq!(counts().await.unwrap(), (1,1,1));
+        assert_eq!(port.uploads.load(Ordering::SeqCst), 1);
+        assert_eq!(port.preflights.load(Ordering::SeqCst), 2);
+        assert!(!journal.exists());
+        assert_eq!(std::fs::read_link(&public).unwrap(), pending.new_release);
+        assert_eq!(std::fs::read(previous.join("alegria-static-manifest.json")).unwrap(), previous_manifest);
+        let replay = verify_admitted_astro_release(&pool, &tenant, &context, &destination, &root,
+            run, &receipt, &port).await.unwrap();
+        assert_eq!(replay, proof);
+        assert_eq!(port.uploads.load(Ordering::SeqCst), 1);
+        assert!(!journal.exists());
+        let mut connection = pool.acquire().await.unwrap();
+        assert!(postgres_store::cms_evidence::astro_finalization_matches_current_state(
+            &mut connection, key, pending.new_release.to_str().unwrap()).await.unwrap());
+        assert_eq!(postgres_store::cms_evidence::read_committed_astro_verification(
+            &mut connection, &tenant, &context, origin, &run.to_string(), &receipt,
+        ).await.unwrap(), Some(proof));
+        server.abort();
+        eprintln!("CI_ASTRO_JOINT_PG_HTTP=PASS local_refusal lost_ack readback_denial single_upload committed_cms journal_cleanup replay");
+    }
+
     #[cfg(unix)]
     #[test]
     fn native_journal_requires_exact_release_and_canonical_identity() {
