@@ -142,7 +142,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
     use seo_steps::site_plan_author::{AuthorSitePlan,SitePlanEditsV1,PageEditV1,AuthoredPageKindV1,AuthoredIntentV1};
-    assert_eq!(schemas.len(), 22);
+    assert_eq!(schemas.len(), 23);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -347,7 +347,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_ports_case(AuthorSitePlan::contract(), author_ports, &build_id),
         seo_steps_native_v2_ports_case(CompareMonitoringPages::contract(), monitoring_ports, &build_id),
     ];
-    let entries = cases.iter()
+    let mut entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
         .map(|(route, routes)| {
             let contract = routes.catalog().contract(&route.operation).unwrap();
@@ -360,10 +360,21 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 "owner_schema": pinned,
             })
         }).collect::<Vec<_>>();
+    // Produced-only projection is installed but cannot run as an external one-step case.
+    let projection=seo_steps::monitoring_projection::ProjectHttpProbe::contract();
+    let route=operation_protocol::PinnedOwnerRouteV1 {
+        operation:projection.reference.clone(),owner:projection.owner.clone(),
+        contract_hash:projection.fingerprint().unwrap(),
+        workflow_type:operation_protocol::OWNER_OPERATION_CHILD_TYPE_V1.into(),
+        task_queue:"alegria-seo-steps-pure-owner-v1".into(),build_id:build_id.clone(),
+    };
+    entries.push(serde_json::json!({"contract":projection,"route":route,
+        "parameter_schema":{"type":"object","additionalProperties":false},
+        "owner_schema":schemas[&route.operation]}));
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), cases.len());
+    assert_eq!(installed.routes.catalog().contracts().count(), cases.len()+1);
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");

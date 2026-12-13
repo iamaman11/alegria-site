@@ -5,7 +5,6 @@ pub mod author;
 pub mod global_reconcile;
 pub mod link_wire;
 pub mod monitoring;
-pub mod monitoring_projection;
 pub mod operation_owner_schema_json;
 pub mod page_route;
 pub mod reconcile;

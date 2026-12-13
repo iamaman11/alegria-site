@@ -514,6 +514,13 @@
       ]
     },
     {
+      "id": "MON-06",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.http_probe@1"
+      ]
+    },
+    {
       "id": "STATE-01",
       "decision": "KEEP",
       "operations": [
@@ -1135,6 +1142,7 @@
     "google.crux.metrics.query@1": "app/rust/crates/google_contracts/src/lib.rs",
     "monitoring.series.compare@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
     "monitoring.series.compare_pages@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
+    "monitoring.projection.http_probe@1": "app/rust/crates/seo_steps/src/monitoring_projection.rs",
     "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs",
     "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs",

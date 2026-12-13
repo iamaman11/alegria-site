@@ -19,6 +19,9 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use seo_steps::monitoring_projection::{
+    decode_http_probe_selection, project_http_probe, HttpProbeSourceIdentityV1, ProjectHttpProbe,
+};
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
     execute_cms_decision_check_ports, execute_monitoring_page_ports, execute_publishing_pure_ports,
@@ -67,6 +70,7 @@ fn supports_produced(operation: &OperationRef) -> bool {
         || operation == &BuildSeoOpportunities::contract().reference
         || operation == &AuthorSitePlan::contract().reference
         || operation == &CompareMonitoringPages::contract().reference
+        || operation == &ProjectHttpProbe::contract().reference
 }
 
 fn publishing_pure_owner(operation: &OperationRef) -> bool {
@@ -79,6 +83,7 @@ fn exact_multi_port_owner(operation: &OperationRef) -> bool {
         || operation == &AuthorSitePlan::contract().reference
         || operation == &CheckCmsReviewDecision::contract().reference
         || operation == &CompareMonitoringPages::contract().reference
+        || operation == &ProjectHttpProbe::contract().reference
         || publishing_pure_owner(operation)
 }
 
@@ -117,6 +122,20 @@ fn verify_owner_validation_with_produced(
                     == operation_dag_parent_workflow_id_v2(&request.scope.run_id),
             "SEO Produced validation is outside the installed owner route or parent"
         );
+    }
+    if request.operation == ProjectHttpProbe::contract().reference {
+        ensure!(
+            request.produced_input_ports.len() == 1
+                && request.produced_input_ports.contains(&PortId::from("observation"))
+                && request.external_inputs.len() == 1,
+            "HTTP probe projection requires a Produced observation and external selection"
+        );
+        let selection = request
+            .external_inputs
+            .get(&PortId::from("selection"))
+            .context("HTTP probe projection selection missing")?;
+        decode_http_probe_selection(&selection.payload, &request.scope.tenant_id)?;
+        return Ok(());
     }
     if exact_multi_port_owner(&request.operation) {
         ensure!(
@@ -195,6 +214,23 @@ fn checked_invocation(
             && invocation.command_bytes == b"{}",
         "SEO steps owner refuses foreign scope, owner or settings"
     );
+    if checked.operation == ProjectHttpProbe::contract().reference {
+        let selection = invocation
+            .bound_inputs
+            .get(&PortId::from("selection"))
+            .context("HTTP probe selection missing")?;
+        let observation = invocation
+            .bound_inputs
+            .get(&PortId::from("observation"))
+            .context("HTTP probe observation missing")?;
+        ensure!(
+            matches!(&selection.source, ArtifactBinding::External { .. })
+                && matches!(&observation.source, ArtifactBinding::Produced { .. })
+                && observation.produced_evidence.is_some(),
+            "HTTP probe projection requires exact Produced observation"
+        );
+        decode_http_probe_selection(&selection.artifact.payload, &checked.scope.tenant_id)?;
+    }
     if checked.operation == CompareMonitoringPages::contract().reference {
         let produced_count = invocation
             .bound_inputs
@@ -224,7 +260,23 @@ fn execute_checked(
     installed: &OperationContract,
 ) -> Result<OwnerResultV1> {
     let checked = &invocation.checked_dispatch;
-    let (output_port, output_bytes) = if exact_multi_port_owner(&checked.operation) {
+    let (output_port, output_bytes) = if checked.operation == ProjectHttpProbe::contract().reference
+    {
+        let selection = &invocation.bound_inputs[&PortId::from("selection")];
+        let observation = &invocation.bound_inputs[&PortId::from("observation")];
+        let evidence = observation
+            .produced_evidence
+            .as_ref()
+            .context("HTTP probe evidence missing")?;
+        let source = HttpProbeSourceIdentityV1 {
+            run_id: observation.artifact.scope.run_id.clone(),
+            dispatch_key: evidence.dispatch_execution_key.clone(),
+        };
+        let selection =
+            decode_http_probe_selection(&selection.artifact.payload, &checked.scope.tenant_id)?;
+        let output = project_http_probe(&selection, &source, &observation.artifact.payload)?;
+        ("output", Ok(serde_json::to_vec(&output)?))
+    } else if exact_multi_port_owner(&checked.operation) {
         let inputs = invocation
             .bound_inputs
             .iter()
@@ -260,6 +312,10 @@ fn execute_checked(
     };
     let output_bytes = output_bytes
         .map_err(|error| anyhow::anyhow!("SEO steps pure execution rejected: {error:?}"))?;
+    ensure!(
+        output_bytes.len() <= operation_protocol::DAG_MAX_RESULT_BYTES,
+        "SEO steps output exceeds result budget"
+    );
     let output_hash = owner_content_hash(&output_bytes);
     // A deterministic *pure* receipt, not a durable provider receipt or
     // attestation of the authenticity of an external source document.
@@ -431,7 +487,28 @@ impl SeoStepsHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        if invocation.checked_dispatch.operation == CompareMonitoringPages::contract().reference {
+        if invocation.checked_dispatch.operation == ProjectHttpProbe::contract().reference {
+            let operation = OperationRef {
+                id: "monitoring.availability.observe".into(),
+                revision: 1,
+            };
+            let observation = PortId::from("observation");
+            let output = PortId::from("output");
+            temporal_owner_history::attest_owner_invocation_with_producers(
+                &self.client,
+                &self.namespace,
+                invocation,
+                &execution,
+                catalog,
+                &[temporal_owner_history::RequiredProducer {
+                    consumer_port: &observation,
+                    operation: &operation,
+                    output_port: &output,
+                }],
+            )
+            .await
+            .map(|_| ())
+        } else if invocation.checked_dispatch.operation == CompareMonitoringPages::contract().reference {
             let query = OperationRef {
                 id: "monitoring.observations.query".into(),
                 revision: 1,
@@ -970,7 +1047,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 5);
+        assert_eq!(entries.len(), sample_operations().len() + 6);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),

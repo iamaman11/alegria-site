@@ -1,17 +1,22 @@
 //! Deterministic conversion of an exact Web probe result into the existing
 //! monitoring persistence contract. A locator is not provider authority:
 //! the PostgreSQL owner must still verify the immutable Web receipt.
-use operation_protocol::{decode_unique_schema_json, DAG_MAX_INPUT_BYTES};
+use editorial_core::owner_pure_operations::pure_contract;
+use operation_protocol::{
+    decode_unique_schema_json, Operation, OperationContract, PortId, DAG_MAX_INPUT_BYTES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use truth_domain::observation_contract::ObservationScopeV1;
-use web_fetch_contracts::availability::{AvailabilityObservationV1, AvailabilityStatusV1};
+use std::collections::BTreeMap;
+use web_fetch_contracts::availability::{
+    AvailabilityObservationV1, AvailabilityStatusV1, ObserveAvailabilityV1,
+};
 
-use crate::monitoring::{
+use planning_contracts::monitoring::{
     MonitoringFailureV1 as Failure, MonitoringMeasurementV1, MonitoringMetricV1,
     MonitoringPersistRequestV1, MonitoringProviderSourceV1, MonitoringSampleV1,
-    MonitoringSeriesIdentityV1,
+    MonitoringSeriesIdentityV1, ObservationScopeV1, PersistMonitoringObservationsV1,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -26,6 +31,59 @@ pub enum HttpProbeMetricV1 {
 pub struct HttpProbeProjectionSelectionV1 {
     pub scope: ObservationScopeV1,
     pub metric: HttpProbeMetricV1,
+}
+
+/// The observation port must be Produced by the installed Web operation.
+/// The selection is caller-authored; the receipt locator is not a port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HttpProbeProjectionInputV1 {
+    pub selection: HttpProbeProjectionSelectionV1,
+    pub observation: AvailabilityObservationV1,
+}
+
+pub struct ProjectHttpProbe;
+
+impl Operation for ProjectHttpProbe {
+    type Input = HttpProbeProjectionInputV1;
+    type Output = MonitoringPersistRequestV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = pure_contract(
+            "monitoring.projection.http_probe",
+            "monitoring.projection.http_probe_selection",
+            "monitoring.observations.persist_request",
+        );
+        let selection = contract.inputs[&PortId::from("input")].clone();
+        let observation =
+            ObserveAvailabilityV1::contract().outputs[&PortId::from("output")].clone();
+        contract.inputs = BTreeMap::from([
+            ("selection".into(), selection),
+            ("observation".into(), observation),
+        ]);
+        contract.outputs = BTreeMap::from([(
+            "output".into(),
+            PersistMonitoringObservationsV1::contract().inputs[&PortId::from("input")].clone(),
+        )]);
+        contract
+    }
+}
+
+pub fn decode_http_probe_selection(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<HttpProbeProjectionSelectionV1, Failure> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidInput);
+    }
+    let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
+    let selection =
+        HttpProbeProjectionSelectionV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+    if !selection.scope.valid_for(tenant) {
+        return Err(Failure::AdmissionDenied);
+    }
+    Ok(selection)
 }
 
 /// Producer identity from the admitted artifact and its independently

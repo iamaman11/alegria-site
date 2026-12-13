@@ -3749,9 +3749,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2",
  "truth_domain",
- "web_fetch_contracts",
 ]
 
 [[package]]
@@ -4950,8 +4948,10 @@ dependencies = [
  "seo_domain",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "url",
+ "web_fetch_contracts",
 ]
 
 [[package]]

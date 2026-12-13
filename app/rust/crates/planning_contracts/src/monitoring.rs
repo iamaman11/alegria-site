@@ -7,7 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use truth_domain::observation_contract::{ObservationScopeV1, MAX_OBSERVATION_ROWS};
+pub use truth_domain::observation_contract::ObservationScopeV1;
+use truth_domain::observation_contract::MAX_OBSERVATION_ROWS;
 
 /// Metric identity includes the source and unit, not just a numeric value.
 /// Availability values are individual successful (1) or failed (0) probes.

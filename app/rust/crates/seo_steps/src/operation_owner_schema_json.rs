@@ -23,6 +23,7 @@ use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
     SubmitManualEditorialDraftInputV1,
 };
+use crate::monitoring_projection::{HttpProbeProjectionSelectionV1, ProjectHttpProbe};
 use crate::monitoring_series::{
     validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
     MonitoringPageAssessmentV1, MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
@@ -38,7 +39,11 @@ use crate::owner_pure_operations::{
     RedactEditorialPii, SerpNormalizeFailureV1,
 };
 use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, QualityFailureV1};
-use planning_contracts::monitoring::{MonitoringEvidenceBasisV1, MonitoringObservationPageV1};
+use planning_contracts::monitoring::{
+    MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
+    MonitoringPersistRequestV1,
+};
+use web_fetch_contracts::availability::AvailabilityObservationV1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeoStepsPureWireError {
@@ -547,6 +552,47 @@ pub fn execute_monitoring_page_ports(
     serialize_output(&output)
 }
 
+fn http_probe_projection_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = ProjectHttpProbe::contract();
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                "selection".into(),
+                descriptor::<HttpProbeProjectionSelectionV1>(
+                    &contract.inputs[&PortId::from("selection")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+            (
+                "observation".into(),
+                descriptor::<AvailabilityObservationV1>(
+                    &contract.inputs[&PortId::from("observation")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            "output".into(),
+            descriptor::<MonitoringPersistRequestV1>(
+                &contract.outputs[&PortId::from("output")],
+                WireRole::SerializeOutput,
+            )?,
+        )]),
+        failure: descriptor::<MonitoringFailureV1>(
+            &ArtifactSchema {
+                id: "monitoring.failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?,
+    }
+    .seal(&contract)
+}
+
 fn monitoring_page_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     let contract = CompareMonitoringPages::contract();
     let input = |port: &str| {
@@ -645,6 +691,7 @@ pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
         monitoring_page_schema()?,
+        http_probe_projection_schema()?,
         owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("monitoring.series.compare_failure"),
@@ -963,11 +1010,12 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 22);
+        assert_eq!(schemas.len(), 23);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
                 CompareMonitoringPages::contract(),
+                ProjectHttpProbe::contract(),
                 AuditTechnicalQuality::contract(),
                 AuditBrowserQuality::contract(),
                 ValidateDesignSiteSpec::contract(),
