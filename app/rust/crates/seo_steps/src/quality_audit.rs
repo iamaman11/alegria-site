@@ -178,8 +178,7 @@ impl OwnerPureOperation for AuditTechnicalQuality {
         }
         match &input.x_robots_tag {
             None => issues.push(Issue::RobotsHeadersUnverified),
-            Some(values) if values.iter().any(|value| has_noindex_directive(value)) =>
-            {
+            Some(values) if values.iter().any(|value| has_noindex_directive(value)) => {
                 // Reports a directive present, not crawler-specific precedence.
                 issues.push(Issue::HeaderNoindexDirective);
             }
