@@ -139,6 +139,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261127_0001_dataforseo_owner_v1_admission.sql",include_str!("../../../../../db/migrations/20261127_0001_dataforseo_owner_v1_admission.sql")),
         ("20261127_0002_operation_dag_external_source_attestation_v1.sql",include_str!("../../../../../db/migrations/20261127_0002_operation_dag_external_source_attestation_v1.sql")),
         ("20261127_0003_operation_dag_one_step_request_grants_v1.sql",include_str!("../../../../../db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql")),
+        ("20261128_0001_dataforseo_paid_owner_v2.sql",include_str!("../../../../../db/migrations/20261128_0001_dataforseo_paid_owner_v2.sql")),
         ("20261130_0004_ex02_pure_one_step_grant_v1.sql",include_str!("../../../../../db/migrations/20261130_0004_ex02_pure_one_step_grant_v1.sql")),
         ("20261203_0001_truth_source_policy_confirmation.sql",include_str!("../../../../../db/migrations/20261203_0001_truth_source_policy_confirmation.sql")),
         ("20261203_0002_truth_run_context_observation.sql",include_str!("../../../../../db/migrations/20261203_0002_truth_run_context_observation.sql")),
@@ -178,6 +179,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0002_monitoring_probe_evidence.sql",include_str!("../../../../../db/migrations/20261213_0002_monitoring_probe_evidence.sql")),
         ("20261213_0003_monitoring_google_evidence.sql",include_str!("../../../../../db/migrations/20261213_0003_monitoring_google_evidence.sql")),
         ("20261213_0004_monitoring_google_reports.sql",include_str!("../../../../../db/migrations/20261213_0004_monitoring_google_reports.sql")),
+        ("20261213_0005_monitoring_dataforseo_receipt.sql",include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
+        ("20261213_0006_monitoring_dataforseo_rank.sql",include_str!("../../../../../db/migrations/20261213_0006_monitoring_dataforseo_rank.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -794,7 +797,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..67) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..70) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -814,11 +817,37 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(policy.rows_affected(),1);
         }
         let granted = !matches!(case,7|21|39|41|42);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=66).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case);
         let installed=google || monitoring;
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            67|68=>{
+                // A manually supplied rank is never promoted to paid evidence.
+                let mut row=serde_json::json!({"sample":{"observed_at_utc_seconds":speed_time+4,"value":1},
+                    "declared_source_reference":null});
+                if case==68 {
+                    row["provider_source"]=serde_json::json!({"kind":"data_for_seo_serp",
+                        "run_id":probe_run,"dispatch_key":probe_dispatch,"provider_response_hash":"a".repeat(64)});
+                }
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.org/","segment":"dataforseo:organic:2840:en:depth=10:keyword=kitchen",
+                        "metric":"data_for_seo_organic_rank"},
+                    "measurements":[row]
+                });
+                (PersistMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
+            69=>{
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.org/","segment":"dataforseo:organic:2840:en:depth=10:keyword=kitchen",
+                        "metric":"data_for_seo_organic_rank"},
+                    "start_utc_seconds":speed_time,"end_utc_seconds":speed_time+5,
+                    "page":{"limit":10,"after_utc_seconds":null}
+                });
+                (QueryMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
             61..=64=>{
                 let gsc=matches!(case,61|63);
                 let mut row=if gsc {gsc_row.clone()} else {ga_row.clone()};
@@ -1198,7 +1227,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
         }
-        if matches!(case,46|47|51|52|53|57|58|59|63|64) {
+        if matches!(case,46|47|51|52|53|57|58|59|63|64|68) {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.evidence_invalid"));
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
@@ -1218,6 +1247,20 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                67=>{
+                    let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.newly_inserted,1);
+                    assert_eq!(value.observations.len(),1);
+                    assert_eq!(value.observations[0].evidence_basis,MonitoringEvidenceBasisV1::CallerSupplied);
+                    assert_eq!(value.observations[0].measurement.sample.value,1.0);
+                },
+                69=>{
+                    let value:MonitoringObservationPageV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.observations.len(),1);
+                    assert_eq!(value.observations[0].evidence_basis,MonitoringEvidenceBasisV1::CallerSupplied);
+                    assert_eq!(value.observations[0].measurement.sample.value,1.0);
+                    assert!(value.observations[0].measurement.provider_source.is_none());
+                },
                 61|62=>{
                     let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.newly_inserted,1);
@@ -1496,7 +1539,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
             (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(monitoring_counts,(10,10));
+    assert_eq!(monitoring_counts,(11,11));
+    eprintln!("CI_TEMPORAL_MONITORING_SERP_RANK=PASS caller_supplied readback false_provider_locator_denied");
     eprintln!("CI_TEMPORAL_MONITORING_GOOGLE_REPORT_PROJECTION=PASS sql_fixture all_six_metrics period zero no_data coverage grouped_refusal readback");
     eprintln!("CI_TEMPORAL_MONITORING_CRUX_RECEIPT_PROJECTION=PASS sql_fixture p75 period target device missing metric readback");
     eprintln!("CI_TEMPORAL_MONITORING_PAGESPEED_RECEIPT_PROJECTION=PASS sql_fixture zero null score segment scope readback");
@@ -1615,7 +1659,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(12,2,0,0));
+        assert_eq!(counts,(13,2,0,0));
         let observed=native_command().arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();

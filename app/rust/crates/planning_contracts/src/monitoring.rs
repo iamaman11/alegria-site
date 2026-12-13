@@ -29,6 +29,7 @@ pub enum MonitoringMetricV1 {
     CruxLcpMs,
     CruxInpMs,
     CruxCls,
+    DataForSeoOrganicRank,
 }
 
 impl MonitoringMetricV1 {
@@ -43,6 +44,7 @@ impl MonitoringMetricV1 {
             | Self::LighthouseAccessibilityRatio
             | Self::LighthouseSeoRatio => value <= 1.0,
             Self::SearchConsolePosition => value >= 1.0,
+            Self::DataForSeoOrganicRank => (1.0..=100.0).contains(&value) && value.fract() == 0.0,
             Self::SearchConsoleClicks
             | Self::SearchConsoleImpressions
             | Self::AnalyticsSessions
@@ -166,6 +168,12 @@ pub enum MonitoringProviderSourceV1 {
         period: MonitoringReportPeriodV1,
         coverage: MonitoringAnalyticsCoverageV1,
     },
+    /// Rank-group evidence in the existing paid SERP ledger.
+    DataForSeoSerp {
+        run_id: String,
+        dispatch_key: String,
+        provider_response_hash: String,
+    },
 }
 
 fn valid_calendar_date(value: &str) -> bool {
@@ -281,6 +289,19 @@ impl MonitoringProviderSourceV1 {
                         MonitoringMetricV1::AnalyticsSessions | MonitoringMetricV1::AnalyticsUsers
                     )
             }
+            Self::DataForSeoSerp {
+                run_id,
+                dispatch_key,
+                provider_response_hash,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(provider_response_hash)
+                    && identity.subject.starts_with("https://")
+                    && identity.segment.starts_with("dataforseo:organic:")
+                    && identity.metric == MonitoringMetricV1::DataForSeoOrganicRank
+            }
         }
     }
 
@@ -293,6 +314,7 @@ impl MonitoringProviderSourceV1 {
                 MonitoringEvidenceBasisV1::ConfirmedGoogleSearchConsole
             }
             Self::GoogleAnalytics { .. } => MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics,
+            Self::DataForSeoSerp { .. } => MonitoringEvidenceBasisV1::ConfirmedDataForSeoSerp,
         }
     }
 }
@@ -343,6 +365,8 @@ pub enum MonitoringEvidenceBasisV1 {
     ConfirmedGoogleSearchConsole,
     /// Exact provider-reported total with explicit coverage metadata.
     ConfirmedGoogleAnalytics,
+    /// Exact paid SERP rank_group, not Google Search Console average position.
+    ConfirmedDataForSeoSerp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -784,6 +808,30 @@ mod tests {
             MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics
         );
         input.identity.metric = MonitoringMetricV1::SearchConsoleClicks;
+        assert!(input.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn dataforseo_rank_is_not_an_average_or_missing_rank() {
+        let mut input = request();
+        input.identity.metric = MonitoringMetricV1::DataForSeoOrganicRank;
+        input.identity.segment = "dataforseo:organic:2840:en:depth=10:keyword=kitchen".into();
+        input.measurements[0].provider_source = Some(MonitoringProviderSourceV1::DataForSeoSerp {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            provider_response_hash: "b".repeat(64),
+        });
+        for value in [0.0, 1.5, 101.0] {
+            input.measurements[0].sample.value = value;
+            assert!(input.validate("tenant").is_err());
+        }
+        input.measurements[0].sample.value = 1.0;
+        assert!(input.validate("tenant").is_ok());
+        assert_eq!(
+            input.measurements[0].expected_evidence_basis(),
+            MonitoringEvidenceBasisV1::ConfirmedDataForSeoSerp
+        );
+        input.identity.metric = MonitoringMetricV1::SearchConsolePosition;
         assert!(input.validate("tenant").is_err());
     }
 

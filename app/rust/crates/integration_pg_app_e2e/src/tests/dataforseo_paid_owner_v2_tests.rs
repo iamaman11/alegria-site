@@ -22,6 +22,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("SERP snapshot persistence", include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
         ("paid evidence readback", include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
         ("shared demand ledger", include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
+        ("monitoring rank receipt", include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -388,7 +389,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
      .bind("forged_other_task").bind(&post_raw).bind(10000_i64)
      .fetch_one(&worker_pg).await.is_err(),
      "posted provider task ID is immutable");
-    let result_raw=b"real-provider-raw-bytes-fixture".to_vec();
+    let result_raw=br#"{"status_code":20000,"tasks":[{"status_code":20000,"id":"paid_task_2","cost":0.005,"result":[{"items":[{"type":"organic","rank_group":1,"rank_absolute":3,"title":"Source fixture","url":"https://example.org/","description":"Discovery only"}]}]}]}"#.to_vec();
     let typed=serde_json::to_vec(&serde_json::json!({
         "schema_revision":1,"source_status":"serp_discovery_only",
         "provider_task_id":"paid_task_2",
@@ -400,7 +401,16 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             "domain_norm":"example.org","snippet":"Discovery only",
         }],
     })).unwrap();
-    let receipt=b"owner-receipt-fixture".to_vec();
+    let receipt=serde_json::to_vec(&serde_json::json!({
+        "dispatch_execution_key":dispatch_key,
+        "outputs":{"organic_serp":{
+            "schema":{"id":"dataforseo.google_organic.discovery","revision":1},
+            "scope":{"tenant_id":tenant,"run_id":run_id.to_string()},
+            "provenance":format!("dataforseo:paid-serp-discovery:{dispatch_key}"),
+            "payload":typed
+        }},
+        "receipt_bytes":typed
+    })).unwrap();
     let confirm=|cost:i64|sqlx::query_scalar::<_,bool>(
         "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)"
     ).bind(admission_id).bind(&command).bind(&dispatch_key).bind("paid_task_2")
@@ -431,6 +441,54 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     assert_eq!(complete,("paid_task_2".into(),post_raw,10000,
         Some(result_raw.clone()),Some(typed.clone()),Some(receipt.clone()),Some(15000)));
     eprintln!("CI_PG_DATAFORSEO_PAID_EVIDENCE_READBACK=PASS");
+
+    // SQL-only upstream receipt. Verify rank-group against both the typed
+    // output and raw result; no actual paid request or Temporal run claimed.
+    let rank_time:i64=sqlx::query_scalar(
+        "SELECT floor(extract(epoch FROM committed_at))::bigint FROM pipeline.dataforseo_paid_owner_receipts_v2 WHERE admission_id=$1"
+    ).bind(admission_id).fetch_one(&pg.pool).await.unwrap();
+    let rank_row=serde_json::json!({
+        "sample":{"observed_at_utc_seconds":rank_time,"value":1},
+        "declared_source_reference":null,
+        "provider_source":{"kind":"data_for_seo_serp","run_id":run_id,"dispatch_key":dispatch_key,
+            "provider_response_hash":operation_protocol::owner_content_hash(&result_raw)}
+    });
+    let segment="dataforseo:organic:2840:en:depth=10:keyword=visa requirements";
+    let rank_sql="SELECT pipeline.monitoring_dataforseo_serp_basis_v1($1,$2,$3,$4,$5,$6)";
+    let rank=|tenant:&str,context:&str,subject:&str,segment:&str,row:serde_json::Value| {
+        sqlx::query_scalar::<_,String>(rank_sql).bind(tenant.to_owned()).bind(context.to_owned())
+            .bind(subject.to_owned()).bind(segment.to_owned()).bind("data_for_seo_organic_rank").bind(row)
+    };
+    assert_eq!(rank(&tenant,&context,"https://example.org/",segment,rank_row.clone())
+        .fetch_one(&pg.pool).await.unwrap(),"confirmed_data_for_seo_serp");
+    // Restricted owner cannot bypass the installed monitoring request gate.
+    assert!(rank(&tenant,&context,"https://example.org/",segment,rank_row.clone())
+        .fetch_one(&worker_pg).await.is_err());
+    for (checked_tenant,checked_context,subject,checked_segment) in [
+        ("other-tenant",context.as_str(),"https://example.org/",segment),
+        (tenant.as_str(),"other-context","https://example.org/",segment),
+        (tenant.as_str(),context.as_str(),"https://absent.example/",segment),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:2840:en:depth=100:keyword=visa requirements"),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:2840:en:depth=10:keyword=other"),
+    ] {
+        assert!(rank(checked_tenant,checked_context,subject,checked_segment,rank_row.clone())
+            .fetch_one(&pg.pool).await.is_err());
+    }
+    for (field,wrong) in [
+        ("value",serde_json::json!(3)),
+        ("value",serde_json::json!(0)),
+        ("observed_at_utc_seconds",serde_json::json!(rank_time+1)),
+    ] {
+        let mut bad=rank_row.clone();
+        bad["sample"][field]=wrong;
+        assert!(rank(&tenant,&context,"https://example.org/",segment,bad)
+            .fetch_one(&pg.pool).await.is_err());
+    }
+    let mut bad=rank_row.clone();
+    bad["provider_source"]["provider_response_hash"]=serde_json::json!("a".repeat(64));
+    assert!(rank(&tenant,&context,"https://example.org/",segment,bad)
+        .fetch_one(&pg.pool).await.is_err());
+    eprintln!("CI_PG_DATAFORSEO_MONITORING_ORGANIC_RANK=PASS sql_fixture rank_group scope query depth timestamp hash no_absent_rank");
 
     // Independent second run with exactly one external discovery. No paid
     // grant or provider effect belongs to this new persistence operation.

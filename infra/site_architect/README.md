@@ -1565,3 +1565,28 @@ Original provider reports (including grouped/paginated reports) remain
 available from the existing owner. Projection of arbitrary row/dimension
 series, independent reporting-period comparisons, automatic composition,
 site-revision linkage and live provider acceptance are separate work.
+
+### Monitoring: DataForSEO organic rank
+
+The existing persist/query operations accept the
+`data_for_seo_organic_rank` metric. Its value is an integer 1–100.
+For authenticated provenance use the `data_for_seo_serp` locator
+with source run ID, dispatch key and the provider response hash from
+the completed paid discovery. Subject is the exact direct HTTPS URL;
+segment is `dataforseo:organic:<location_code>:<language_code>:depth=<depth>:keyword=<keyword>`.
+The private PostgreSQL check resolves the already committed paid
+receipt in the same tenant/context; its typed output and raw response
+must agree on the best observed organic rank_group for that URL.
+An absolute rank fallback is not accepted as a group rank; absence
+is not a numeric rank. The sample time is the durable receipt commit
+instant, not a purported provider observation timestamp. This is
+SERP discovery evidence, not proof of page contents or a site's
+Search Console average position. No new provider charge is made by
+the projection; manually supplied measurements remain caller_supplied.
+
+The paid owner still requires its existing exact one-use admission
+and budget fence. Its conversion to installed policy (with independent
+spend ceilings) and demand/keyword-series projection are separate
+unfinished work. SQL-only paid ledger fixtures and native monitoring
+refusal/readback tests do not establish live paid acceptance or an
+automatically composed provider-to-monitoring DAG.
