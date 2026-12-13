@@ -192,8 +192,7 @@ impl SuppliedPdfImportV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !self.original.valid()
-            || !(1..=i64::MAX as u64).contains(&self.observed_at_utc_seconds)
+        if !self.original.valid() || !(1..=i64::MAX as u64).contains(&self.observed_at_utc_seconds)
         {
             return Err(Failure::InvalidInput);
         }
@@ -228,7 +227,9 @@ impl SuppliedPdfImportV1 {
             if section.section_order != order
                 || section.content_md.trim().is_empty()
                 || section.content_hash
-                    != blake3::hash(section.content_md.as_bytes()).to_hex().as_str()
+                    != blake3::hash(section.content_md.as_bytes())
+                        .to_hex()
+                        .as_str()
             {
                 return Err(Failure::ReceiptInvalid);
             }

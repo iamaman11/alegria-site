@@ -231,21 +231,20 @@ pub async fn resolve_supplied_pdf_in_tx(
     dispatch_key: &str,
 ) -> Result<MaterializedMediaV1, Failure> {
     request.validate(run.tenant_id)?;
-    let stored: Json<MaterializedMediaV1> = sqlx::query_scalar(
-        "SELECT pipeline.import_supplied_pdf_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(dispatch_key)
-    .bind(run.instance)
-    .bind(Option::<Json<AuthoredSourceImportV1>>::None)
-    .bind(Option::<String>::None)
-    .bind(Option::<i32>::None)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_error)?;
+    let stored: Json<MaterializedMediaV1> =
+        sqlx::query_scalar("SELECT pipeline.import_supplied_pdf_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .bind(Option::<Json<AuthoredSourceImportV1>>::None)
+            .bind(Option::<String>::None)
+            .bind(Option::<i32>::None)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_error)?;
     if stored.0.reference != request.original {
         return Err(Failure::ReceiptInvalid);
     }
@@ -261,21 +260,20 @@ pub async fn persist_supplied_pdf_in_tx(
     material.validate(run.tenant_id)?;
     let summary = material.summary();
     summary.validate(run.tenant_id)?;
-    let stored: Json<AuthoredSourceSummaryV1> = sqlx::query_scalar(
-        "SELECT pipeline.import_supplied_pdf_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-    )
-    .bind(run.run_id)
-    .bind(run.parent_run)
-    .bind(run.parent_start)
-    .bind(run.input_bytes)
-    .bind(dispatch_key)
-    .bind(run.instance)
-    .bind(Json(material))
-    .bind(&summary.content_hash)
-    .bind(i32::try_from(summary.section_count).map_err(|_| Failure::InvalidInput)?)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_error)?;
+    let stored: Json<AuthoredSourceSummaryV1> =
+        sqlx::query_scalar("SELECT pipeline.import_supplied_pdf_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch_key)
+            .bind(run.instance)
+            .bind(Json(material))
+            .bind(&summary.content_hash)
+            .bind(i32::try_from(summary.section_count).map_err(|_| Failure::InvalidInput)?)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_error)?;
     if stored.0 != summary {
         return Err(Failure::ReceiptInvalid);
     }

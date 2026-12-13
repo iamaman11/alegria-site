@@ -26,12 +26,11 @@ use postgres_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
         persist_supplied_pdf_in_tx, prepare_source_embeddings, prepare_source_rerank,
-        query_expert_decisions,
-        query_research_questions, read, read_admissibility, read_candidate, read_dictionary,
-        read_source_catalog, read_source_fragment_decision, read_source_matrix, read_source_policy,
-        read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
-        resolve_supplied_pdf_in_tx, review_source_search, search_verified_knowledge,
-        KnowledgeSchemaRun,
+        query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
+        read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_matrix,
+        read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
+        record_source_fragment_decision, resolve_supplied_pdf_in_tx, review_source_search,
+        search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
         commit_page_route, commit_site_project, commit_site_topic, list_site_projects,
@@ -46,7 +45,9 @@ use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
 };
-use truth_domain::authored_source::{AuthoredSourceReceiptV1, ImportAuthoredSource, ImportSuppliedPdf};
+use truth_domain::authored_source::{
+    AuthoredSourceReceiptV1, ImportAuthoredSource, ImportSuppliedPdf,
+};
 use truth_domain::knowledge_candidate_store::{
     AssessKnowledgeAdmissibility, CommitKnowledgeCandidate, CommitVerifiedKnowledge,
     QueryExpertDecisions, ReadKnowledgeCandidate, RecordCandidateExpertDecision,
@@ -731,14 +732,10 @@ impl KnowledgeSchemaOwner {
                     .begin()
                     .await
                     .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?;
-                let original = resolve_supplied_pdf_in_tx(
-                    &mut tx,
-                    &input,
-                    &run,
-                    &checked.execution_key,
-                )
-                .await
-                .map_err(activity_failure)?;
+                let original =
+                    resolve_supplied_pdf_in_tx(&mut tx, &input, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
                 let tenant = run.tenant_id.to_owned();
                 let material = tokio::task::spawn_blocking(move || {
                     use source_pdf::media::MediaPdfPreparationFailureV1 as PdfFailure;
@@ -746,14 +743,18 @@ impl KnowledgeSchemaOwner {
                         tenant_id: tenant.clone(),
                         site_key: input.scope.site_key.clone(),
                     };
-                    let prepared =
-                        source_pdf::media::prepare_media_pdf_v1(&root, &site, &site, &original.manifest)
-                            .map_err(|error| match error {
-                                PdfFailure::ScopeMismatch => Failure::AdmissionDenied,
-                                PdfFailure::UnsupportedFormat => Failure::InvalidInput,
-                                PdfFailure::Storage(_) => Failure::ReceiptInvalid,
-                                PdfFailure::Parse(_) => Failure::InvalidInput,
-                            })?;
+                    let prepared = source_pdf::media::prepare_media_pdf_v1(
+                        &root,
+                        &site,
+                        &site,
+                        &original.manifest,
+                    )
+                    .map_err(|error| match error {
+                        PdfFailure::ScopeMismatch => Failure::AdmissionDenied,
+                        PdfFailure::UnsupportedFormat => Failure::InvalidInput,
+                        PdfFailure::Storage(_) => Failure::ReceiptInvalid,
+                        PdfFailure::Parse(_) => Failure::InvalidInput,
+                    })?;
                     input.prepare_material(&tenant, &original, &prepared.sections)
                 })
                 .await

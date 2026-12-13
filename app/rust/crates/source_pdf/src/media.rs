@@ -2,8 +2,8 @@
 //! This is deterministic preparation, not a catalog registration receipt.
 use std::path::Path;
 
-use media_asset_contracts::{MediaFailureV1, MediaFormatV1, MediaManifestV1, MediaSiteV1};
 use crate::{parse_original_pdf_v1, PdfParseFailureV1, MAX_ORIGINAL_PDF_BYTES_V1};
+use media_asset_contracts::{MediaFailureV1, MediaFormatV1, MediaManifestV1, MediaSiteV1};
 use source_section_contracts::DocumentSectionsV1;
 
 #[derive(Debug)]
