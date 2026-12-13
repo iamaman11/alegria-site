@@ -59,11 +59,14 @@ impl<'a> Package<'a> {
         if archive.offset() != 0
             || archive.has_duplicate_names()
             || archive
-                .has_overlapping_files()
+                .has_overlapping_entries()
                 .map_err(|_| Failure::InvalidPackage)?
         {
             return Err(Failure::InvalidPackage);
         }
+        archive
+            .validate_header_consistency()
+            .map_err(|_| Failure::InvalidPackage)?;
         Ok(Self {
             archive,
             read_bytes: 0,
@@ -574,6 +577,21 @@ mod tests {
         assert!(text.contains("A1 [stored value]: EUR 25"));
         assert!(text.contains("B1 [formula, not evaluated]: 10+15 [cached value]: 25"));
         assert!(text.contains("C1 [stored value]: Delivery"));
+    }
+
+    #[test]
+    fn mismatched_zip_local_and_central_names_are_rejected() {
+        let mut bytes = include_bytes!("../tests/fixtures/supplied.docx").to_vec();
+        // The first local header starts with a 30-byte fixed prefix.
+        // Leave the central directory and the payload CRC unchanged.
+        assert_eq!(&bytes[0..4], b"PK\x03\x04");
+        assert_eq!(bytes[30], b'[');
+        bytes[30] = b'X';
+        assert_eq!(
+            extract_office_v1(&bytes, &media_content_hash(&bytes), OfficeFormatV1::Docx)
+                .unwrap_err(),
+            Failure::InvalidPackage
+        );
     }
 
     #[test]
