@@ -126,7 +126,9 @@ fn verify_owner_validation_with_produced(
     if request.operation == ProjectHttpProbe::contract().reference {
         ensure!(
             request.produced_input_ports.len() == 1
-                && request.produced_input_ports.contains(&PortId::from("observation"))
+                && request
+                    .produced_input_ports
+                    .contains(&PortId::from("observation"))
                 && request.external_inputs.len() == 1,
             "HTTP probe projection requires a Produced observation and external selection"
         );
@@ -508,7 +510,9 @@ impl SeoStepsHistoryActivities {
             )
             .await
             .map(|_| ())
-        } else if invocation.checked_dispatch.operation == CompareMonitoringPages::contract().reference {
+        } else if invocation.checked_dispatch.operation
+            == CompareMonitoringPages::contract().reference
+        {
             let query = OperationRef {
                 id: "monitoring.observations.query".into(),
                 revision: 1,
@@ -886,6 +890,56 @@ mod tests {
     }
 
     #[test]
+    fn probe_projection_requires_produced_observation_and_scoped_selection() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let installed = ProjectHttpProbe::contract();
+        let mut request = valid_owner_validation(
+            &NormalizeSerpQueries::contract().reference,
+            br#"{"run_id":"fixture","queries":[]}"#,
+        );
+        request.operation = installed.reference.clone();
+        request.owner = installed.owner.clone();
+        request.contract_hash = installed.fingerprint().unwrap();
+        request.input_schemas = installed.inputs.clone();
+        let selection = PortId::from("selection");
+        let observation = PortId::from("observation");
+        let mut artifact = request
+            .external_inputs
+            .remove(&PortId::from("input"))
+            .unwrap();
+        artifact.schema = installed.inputs[&selection].clone();
+        artifact.payload =
+            br#"{"scope":{"tenant_id":"tenant-a","context_key":"site"},"metric":"availability"}"#
+                .to_vec();
+        request.external_inputs.insert(selection.clone(), artifact);
+        request.produced_input_ports.insert(observation.clone());
+        assert!(verify_owner_validation_with_produced(&request, true).is_ok());
+        assert!(verify_owner_validation_with_produced(&request, false).is_err());
+
+        let mut foreign = request.clone();
+        foreign.external_inputs.get_mut(&selection).unwrap().payload =
+            br#"{"scope":{"tenant_id":"foreign","context_key":"site"},"metric":"availability"}"#
+                .to_vec();
+        assert!(verify_owner_validation_with_produced(&foreign, true).is_err());
+
+        let mut external = request.clone();
+        external.produced_input_ports.clear();
+        let mut fake = external.external_inputs[&selection].clone();
+        fake.schema = installed.inputs[&observation].clone();
+        fake.payload = b"{}".to_vec();
+        external.external_inputs.insert(observation.clone(), fake);
+        assert!(verify_owner_validation_with_produced(&external, true).is_err());
+
+        let mut wrong_port = request;
+        wrong_port.produced_input_ports.clear();
+        wrong_port.produced_input_ports.insert(selection.clone());
+        let mut fake = wrong_port.external_inputs.remove(&selection).unwrap();
+        fake.schema = installed.inputs[&observation].clone();
+        wrong_port.external_inputs.insert(observation, fake);
+        assert!(verify_owner_validation_with_produced(&wrong_port, true).is_err());
+    }
+
+    #[test]
     fn validate_only_denies_semantically_invalid_domain_input_before_child() {
         let op = NormalizeSerpQueries::contract().reference;
         let request = valid_owner_validation(&op, br#"{"run_id":"  ","queries":[]}"#);
@@ -1047,11 +1101,13 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 6);
+        assert_eq!(entries.len(), sample_operations().len() + 7);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),
             DetectPublishingRebuildImpact::contract(),
+            CompareMonitoringPages::contract(),
+            ProjectHttpProbe::contract(),
         ] {
             assert_eq!(
                 installed.catalog().contract(&contract.reference),
