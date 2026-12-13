@@ -91,6 +91,7 @@ struct CatalogEntry {
     route: PinnedOwnerRouteV1,
     parameter_schema: ParameterSchema,
     owner_schema: PinnedOwnerOperationSchemaV3,
+    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
 }
 
 #[derive(Serialize)]
@@ -107,6 +108,8 @@ fn export_catalog(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schemas[&contract.reference].clone(),
+                native_effect_admission:
+                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -695,6 +698,10 @@ mod tests {
         assert_eq!(route(&page, &build).unwrap().task_queue, QUEUE);
         assert_eq!(route(&crawl, &build).unwrap().task_queue, QUEUE);
         assert!(route(&page, "dev").is_err());
-        assert!(export_catalog(&build).is_ok());
+        let document: serde_json::Value =
+            serde_json::from_str(&export_catalog(&build).unwrap()).unwrap();
+        for entry in document["entries"].as_array().unwrap() {
+            assert_eq!(entry["native_effect_admission"], "local_policy_v1");
+        }
     }
 }

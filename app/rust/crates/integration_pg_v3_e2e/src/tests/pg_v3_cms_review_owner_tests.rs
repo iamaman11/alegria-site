@@ -227,6 +227,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0007_dataforseo_installed_budget.sql",include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
         ("20261213_0008_monitoring_dataforseo_demand_receipt.sql",include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
         ("20261213_0009_monitoring_dataforseo_demand_series.sql",include_str!("../../../../../db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql")),
+        ("20261213_0010_web_installed_policy.sql",include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -354,6 +355,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,
             dataforseo_max_run_cost_usd_micros,dataforseo_max_day_cost_usd_micros)
         VALUES($1::name,$2,$3,'ci-cms-editor',1,ARRAY['postgres.monitoring.persist','postgres.monitoring.query',
+            'monitoring.availability.probe',
             'google.search_console.performance.read','google.search_console.url_inspection.read',
             'google.search_console.sitemaps.read','google.search_console.sitemap.submit',
             'google.analytics_data.report.read','google.pagespeed.audit','google.crux.metrics.read',
@@ -695,8 +697,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     probe_catalog.register_contract(probe_contract.clone()).unwrap();
     let probe_run=Uuid::new_v4();
     let probe_scope=RunScope{tenant_id:tenant.into(),run_id:probe_run.to_string()};
-    let probe_parent=operation_dag_parent_workflow_id_v2(&probe_scope.run_id);
-    let probe_parent_run=Uuid::new_v4().to_string();
+     let probe_parent_run=Uuid::new_v4().to_string();
     let probe_child_run=Uuid::new_v4().to_string();
     let probe_dispatch=owner_content_hash(probe_child_run.as_bytes());
     let probe_request=serde_json::json!({"probe":{
@@ -730,31 +731,32 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         })]),pinned_routes:Vec::new(),plan:probe_plan,
     };
     let probe_start_bytes=serde_json::to_vec(&probe_start).unwrap();
-    let probe_start_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-        .bind(&probe_start_bytes).fetch_one(&pg.pool).await.unwrap();
-    sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-        (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-        VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
-        .bind(probe_run).bind(tenant).bind(context).bind(probe_start.plan.hash.as_str()).bind(&probe_parent)
-        .execute(&business_pg).await.unwrap();
-    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-        (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
-         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '10 minutes')")
-        .bind(&probe_parent_run).bind(probe_run).bind(tenant).bind(context).bind(&probe_parent)
-        .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
-        .bind(probe_start.plan.hash.as_str()).bind(&probe_start_sha).execute(&governance_pg).await.unwrap();
-    sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+    let probe_pool=pool_for(probe_writer);
+    let begin_probe=||sqlx::query_as::<_,(String,Option<Uuid>,Option<String>)>(
+        "SELECT state,send_permit,result_hash FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(probe_run).bind("probe").bind(tenant).bind(probe_contract.reference.id.as_str())
+        .bind(&probe_parent_run).bind(&probe_child_run).bind(&probe_dispatch).bind(&probe_start_bytes).bind(&probe_bytes);
+    assert!(begin_probe().fetch_one(&probe_pool).await.is_err(),"unadmitted probe");
+    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+        .bind(probe_run).bind(context).bind("ci-cms-editor").bind(&probe_start_bytes)
+        .fetch_one(&policy_start_pg).await.unwrap());
+    assert!(begin_probe().fetch_one(&probe_pool).await.is_err(),"missing site egress policy");
+    assert!(sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
         (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
          max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
         VALUES($1::name,$2,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
          clock_timestamp()+interval '10 minutes')")
-        .bind(probe_writer).bind(tenant).execute(&pg.pool).await.unwrap();
-    let probe_pool=pool_for(probe_writer);
-    let probe_permit:Uuid=sqlx::query_scalar("SELECT send_permit FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-        .bind(probe_run).bind("probe").bind(tenant).bind(probe_contract.reference.id.as_str())
-        .bind(&probe_parent_run).bind(&probe_child_run).bind(&probe_dispatch).bind(&probe_start_bytes).bind(&probe_bytes)
-        .fetch_one(&probe_pool).await.unwrap();
+        .bind(probe_writer).bind(tenant).execute(&pg.pool).await.is_err(),"unscoped policy denied");
+    sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+        (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
+         max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+        VALUES($1::name,$2,$3,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
+         clock_timestamp()+interval '10 minutes')")
+        .bind(probe_writer).bind(tenant).bind(context).execute(&pg.pool).await.unwrap();
+    let (state,permit,_)=begin_probe().fetch_one(&probe_pool).await.unwrap();
+    assert_eq!(state,"started");
+    let probe_permit=permit.unwrap();
+    assert_eq!(begin_probe().fetch_one(&probe_pool).await.unwrap(),("uncertain".into(),None,None));
     let probe_observation=serde_json::json!({"request":probe_request,"observed_at_utc_millis":100000,
         "final_url":"https://example.org/","http_status":503,"status":"http_non_success",
         "elapsed_ms":125,"redirects":[],"robots_proof_hashes":{"https://example.org/":"a".repeat(64)}});
@@ -763,6 +765,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let probe_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
         .bind(&probe_dispatch).bind(probe_permit).bind(serde_json::to_vec(&typed_probe).unwrap())
         .fetch_one(&probe_pool).await.unwrap();
+    assert_eq!(begin_probe().fetch_one(&probe_pool).await.unwrap(),("confirmed".into(),None,Some(probe_sha.clone())));
+    eprintln!("CI_WEB_INSTALLED_POLICY_PROBE=PASS exact_start context_policy unscoped_denied at_most_once receipt_readback sql_fixture");
     let probe_locator=serde_json::json!({"kind":"http_probe","run_id":probe_run,
         "dispatch_key":probe_dispatch,"receipt_sha256":probe_sha});
     let verified_row=serde_json::json!({"sample":{"observed_at_utc_seconds":100,"value":0},
