@@ -1296,6 +1296,7 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_cms_review_owner_tests.rs",
             "app/db/migrations/20261207_0001_google_owner_admission.sql",
+            "app/db/migrations/20261213_0001_google_installed_policy.sql",
             "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
             "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
             "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",

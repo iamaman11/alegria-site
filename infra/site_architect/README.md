@@ -1437,3 +1437,27 @@ with an existing delivery reservation cannot switch origins merely by
 editing the installed configuration, and the local pointer must agree
 with the exact reserved predecessor even for first delivery. This is
 installed transport configuration, not a new CMS or a user-selectable target.
+
+### Google owner: installed policy cutover
+
+The Google owner uses the canonical installed execution policy (one Start per
+single operation or DAG) and its existing separately provisioned resource
+policy. Explicitly allow the necessary Google effects in the installed site
+policy, and provision each Google resource policy row with the exact tenant,
+`context_key`, operation, resource, timeout and response budget. Legacy rows
+without a context are retained as history and do not authorize a new call.
+Sitemap submission requires its own explicitly authorized mutation and write
+credential; a read policy or credential does not authorize submission.
+
+The restricted Google owner LOGIN needs EXECUTE on exactly these entrypoints
+(in addition to its ordinary connection/schema access):
+
+- `pipeline.read_google_owner_authority_v2(uuid,text,bytea,text,bytea,text)`
+- `pipeline.begin_google_owner_v2(uuid,text,text,text,bytea,text,bytea,jsonb,text)`
+- `pipeline.confirm_google_owner_v2(uuid,text,uuid,bytea,text)`
+
+Do not grant direct table access to provider evidence or policy writes. The
+migration retains legacy attempt/result rows, removes the old grant-based
+Google entrypoints, and makes permits and receipts independent per DAG node.
+No external provider call or Windows installation is established by migration
+or catalog export alone.
