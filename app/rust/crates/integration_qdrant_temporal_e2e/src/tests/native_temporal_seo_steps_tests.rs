@@ -801,6 +801,17 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         (CompareMonitoringSeries::contract(), b"null".as_slice()),
     ].into_iter().map(|(contract,payload)| seo_steps_native_v2_case(contract,payload.to_vec(),&build_id))
         .collect::<Vec<_>>();
+    // Both pages are well-formed on their own, but foreign context data
+    // must not be compared even when metric, subject and windows match.
+    let mut foreign_page: serde_json::Value =
+        serde_json::from_slice(&monitoring_page(200,300,210,150.0)).unwrap();
+    foreign_page["request"]["scope"]["context_key"] = serde_json::json!("foreign");
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        CompareMonitoringPages::contract(),std::collections::BTreeMap::from([
+            ("baseline".into(),monitoring_page(100,200,110,100.0)),
+            ("current".into(),serde_json::to_vec(&foreign_page).unwrap()),
+        ]),&build_id,
+    ));
     let mut invalid_reconcile = reconcile_input.clone();
     invalid_reconcile.tree.page_nodes[0].scope_signature = "foreign".into();
     invalid_cases.push(seo_steps_native_v2_ports_case(

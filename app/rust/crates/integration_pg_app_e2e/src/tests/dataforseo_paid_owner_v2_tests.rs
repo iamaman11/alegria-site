@@ -25,6 +25,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("monitoring rank receipt", include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
         ("monitoring paid receipt and demand projection", include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
         ("monitoring receipt-derived request", include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
+        ("authored knowledge schema", include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
         ("installed execution policy", include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
         ("produced input History", include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
         ("monitoring projection owner", include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),

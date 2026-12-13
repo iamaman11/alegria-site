@@ -88,6 +88,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
         include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
         include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
+        include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
         include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
         include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
         include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql"),

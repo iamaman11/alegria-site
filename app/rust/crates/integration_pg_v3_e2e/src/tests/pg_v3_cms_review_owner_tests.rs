@@ -227,6 +227,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261203_0008_editorial_evidence_observation.sql",include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql")),
         ("20261203_0009_editorial_generation_evidence_issuance.sql",include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql")),
         ("20261203_0011_web_owner_effect_fence.sql",include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql")),
+        ("20261204_0007_native_serp_snapshot_persist.sql",include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
         ("20261204_0008_native_site_plan_commit.sql",include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql")),
         ("20261204_0010_knowledge_vector_at_most_once.sql",include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
         ("20261204_0011_dataforseo_paid_evidence_readback.sql",include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
