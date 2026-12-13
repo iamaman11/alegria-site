@@ -215,48 +215,57 @@ fn parse_organic_hits(value: &Value, depth: u32) -> Result<Vec<DataForSeoOrganic
     let results = value["result"]
         .as_array()
         .context("missing completed provider result")?;
+    ensure!(!results.is_empty(), "completed provider result is empty");
     for result in results {
-        if let Some(items) = result["items"].as_array() {
-            for item in items {
-                if item["type"].as_str() != Some("organic") {
-                    continue;
-                }
-                let rank = item["rank_group"]
-                    .as_u64()
-                    .and_then(|rank| u32::try_from(rank).ok())
-                    .context("organic rank_group missing or invalid")?;
-                ensure!(
-                    rank > 0 && rank <= depth && ranks.insert(rank),
-                    "invalid organic rank"
-                );
-                let title = item["title"].as_str().context("missing organic title")?;
-                let url = item["url"].as_str().context("missing organic source URL")?;
-                let source = Url::parse(url)?;
-                ensure!(
-                    source.scheme() == "https"
-                        && source.username().is_empty()
-                        && source.password().is_none()
-                        && source.host_str().is_some()
-                        && source.fragment().is_none(),
-                    "organic discovery URL must be direct HTTPS"
-                );
-                let snippet = item["description"].as_str().unwrap_or_default();
-                let domain = source.host_str().unwrap_or_default().to_ascii_lowercase();
-                ensure!(
-                    title.len() <= 4096
-                        && url.len() <= 2048
-                        && snippet.len() <= 8192
-                        && domain.len() <= 256,
-                    "organic discovery fields exceed typed bounds"
-                );
-                hits.push(DataForSeoOrganicHitV1 {
-                    rank,
-                    title: title.to_owned(),
-                    source_url: url.to_owned(),
-                    domain_norm: domain,
-                    snippet: snippet.to_owned(),
-                });
+        let items = result["items"]
+            .as_array()
+            .context("missing or invalid SERP items")?;
+        if let Some(count) = result.get("items_count") {
+            ensure!(
+                count.as_u64() == u64::try_from(items.len()).ok(),
+                "SERP item count differs from returned items"
+            );
+        }
+        for item in items {
+            let item_type = item["type"].as_str().context("missing SERP item type")?;
+            if item_type != "organic" {
+                continue;
             }
+            let rank = item["rank_group"]
+                .as_u64()
+                .and_then(|rank| u32::try_from(rank).ok())
+                .context("organic rank_group missing or invalid")?;
+            ensure!(
+                rank > 0 && rank <= depth && ranks.insert(rank),
+                "invalid organic rank"
+            );
+            let title = item["title"].as_str().context("missing organic title")?;
+            let url = item["url"].as_str().context("missing organic source URL")?;
+            let source = Url::parse(url)?;
+            ensure!(
+                source.scheme() == "https"
+                    && source.username().is_empty()
+                    && source.password().is_none()
+                    && source.host_str().is_some()
+                    && source.fragment().is_none(),
+                "organic discovery URL must be direct HTTPS"
+            );
+            let snippet = item["description"].as_str().unwrap_or_default();
+            let domain = source.host_str().unwrap_or_default().to_ascii_lowercase();
+            ensure!(
+                title.len() <= 4096
+                    && url.len() <= 2048
+                    && snippet.len() <= 8192
+                    && domain.len() <= 256,
+                "organic discovery fields exceed typed bounds"
+            );
+            hits.push(DataForSeoOrganicHitV1 {
+                rank,
+                title: title.to_owned(),
+                source_url: url.to_owned(),
+                domain_norm: domain,
+                snippet: snippet.to_owned(),
+            });
         }
     }
     ensure!(
@@ -749,6 +758,42 @@ mod tests {
         assert!(
             parse_get_response(&serde_json::to_vec(&response).unwrap(), task_id, &input).is_err()
         );
+    }
+
+    #[test]
+    fn malformed_serp_is_not_a_confirmed_empty_organic_result() {
+        let input = query();
+        let task_id = "11151548-1307-0066-0000-aecf8c56ea58";
+        let original: Value = serde_json::from_slice(&get()).unwrap();
+        for malformed in [
+            json!([]),
+            json!([{}]),
+            json!([{"items": null}]),
+            json!([{"items": {}}]),
+            json!([{"items": [{}]}]),
+            json!([{"items": [{"type": null}]}]),
+            json!([{"items_count": 1, "items": []}]),
+        ] {
+            let mut response = original.clone();
+            response["tasks"][0]["result"] = malformed;
+            let bytes = serde_json::to_vec(&response).unwrap();
+            assert!(parse_get_response(&bytes, task_id, &input).is_err());
+        }
+
+        for valid in [
+            json!([{"items_count": 0, "items": []}]),
+            json!([{"items_count": 1, "items": [{"type": "paid"}]}]),
+        ] {
+            let mut response = original.clone();
+            response["tasks"][0]["result"] = valid;
+            let bytes = serde_json::to_vec(&response).unwrap();
+            let TaskRead::Completed(result) =
+                parse_get_response(&bytes, task_id, &input).unwrap()
+            else {
+                panic!("expected complete");
+            };
+            assert!(result.organic_hits.is_empty());
+        }
     }
 
     #[test]
