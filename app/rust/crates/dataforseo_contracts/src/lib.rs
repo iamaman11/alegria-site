@@ -282,8 +282,8 @@ impl Operation for DataForSeoGoogleOrganicSearchV2 {
     fn contract() -> OperationContract {
         OperationContract {
             reference: OperationRef {
-                id: OperationId(OPERATION_ID.to_owned()),
-                revision: OPERATION_REVISION,
+                id: "dataforseo.google_organic.search".into(),
+                revision: 2,
             },
             owner: OperationOwnerId(OWNER_ID.to_owned()),
             inputs: BTreeMap::from([(
@@ -624,7 +624,7 @@ impl Operation for PersistSerpSnapshotV2 {
     fn contract() -> OperationContract {
         OperationContract {
             reference: OperationRef {
-                id: SERP_PERSIST_OPERATION_ID.into(),
+                id: "seo.serp_snapshot.persist".into(),
                 revision: 2,
             },
             owner: "postgres_store".into(),

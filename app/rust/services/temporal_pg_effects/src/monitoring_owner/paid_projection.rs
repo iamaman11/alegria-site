@@ -31,14 +31,12 @@ pub struct FreshSelectionV1 {
 }
 
 fn contract(
-    id: &str,
-    revision: u32,
+    reference: OperationRef,
     producer: OperationContract,
     producer_port: &str,
 ) -> OperationContract {
     let mut contract = ProjectDataForSeoReceiptV1::contract();
-    contract.reference.id = id.into();
-    contract.reference.revision = revision;
+    contract.reference = reference;
     let mut selection = contract.inputs.remove(&PortId::from("input")).unwrap();
     selection.id = "monitoring.projection.dataforseo_selection".into();
     contract.inputs = BTreeMap::from([
@@ -67,8 +65,10 @@ impl Operation for ProjectFreshRankV2 {
 
     fn contract() -> OperationContract {
         contract(
-            "monitoring.projection.dataforseo_rank",
-            2,
+            OperationRef {
+                id: "monitoring.projection.dataforseo_rank".into(),
+                revision: 2,
+            },
             DataForSeoGoogleOrganicSearchV2::contract(),
             "organic_serp",
         )
@@ -91,8 +91,10 @@ impl Operation for ProjectFreshIdeasV1 {
 
     fn contract() -> OperationContract {
         contract(
-            "monitoring.projection.dataforseo_ideas",
-            1,
+            OperationRef {
+                id: "monitoring.projection.dataforseo_ideas".into(),
+                revision: 1,
+            },
             DiscoverKeywordIdeasV1::contract(),
             "output",
         )
@@ -115,8 +117,10 @@ impl Operation for ProjectFreshMetricsV1 {
 
     fn contract() -> OperationContract {
         contract(
-            "monitoring.projection.dataforseo_metrics",
-            1,
+            OperationRef {
+                id: "monitoring.projection.dataforseo_metrics".into(),
+                revision: 1,
+            },
             QueryKeywordMetricsV1::contract(),
             "output",
         )

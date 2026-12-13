@@ -53,7 +53,7 @@ impl SerpTarget {
         device == Some(self.device()) && os == Some(self.os())
     }
 
-    pub const fn from_provider_values(device: &str, os: &str) -> Option<Self> {
+    pub fn from_provider_values(device: &str, os: &str) -> Option<Self> {
         match (device, os) {
             ("desktop", "windows") => Some(Self::Desktop(DesktopOs::Windows)),
             ("desktop", "macos") => Some(Self::Desktop(DesktopOs::Macos)),

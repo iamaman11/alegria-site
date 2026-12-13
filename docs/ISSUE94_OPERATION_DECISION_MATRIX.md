@@ -64,8 +64,8 @@ KGEN-02 (`knowledge.schema.commit@1`) и KGEN-03
 - `RawSourceCaptureV1` требует capture dispatch и source URL; доказать штатный
   импорт предоставленных пользователем файлов через существующий архив/регистрацию,
   включая извлечение из PDF и поддерживаемых офисных форматов. Не добавлять второй архив.
-- `DataForSeoGoogleOrganicSearchInputV2` не имеет device; расширить существующий
-  SERP контракт, сохранять сопоставимые наблюдения/coverage и не дублировать поиск.
+- `DataForSeoGoogleOrganicSearchInputV2` явно задаёт device/OS; проверить единый
+  SERP контракт, сохранение сопоставимых наблюдений/coverage и отсутствие дублирования поиска.
 - `VerifiedSupportResultV1` возвращает правила и поддержку в специализированном
   scope; проверить полноценный авторизованный поиск источников, фактов, правил,
   актуальности и lineage, а также reuse `site.state.read` / `knowledge.evidence.query`.
