@@ -59,7 +59,8 @@ BEGIN
     SELECT jsonb_agg(get_byte(p_selection,n) ORDER BY n) INTO v_selection_array
       FROM generate_series(0,octet_length(p_selection)-1) AS bytes(n);
     IF v_artifact IS NULL
-       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',v_operation,'revision',1)
+       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',v_operation,'revision',
+           CASE WHEN v_operation='monitoring.projection.dataforseo_rank' THEN 2 ELSE 1 END)
        OR v_node->'permitted_effects' IS DISTINCT FROM '["postgres.monitoring.project_dataforseo"]'::jsonb
        OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object(
            'selection',jsonb_build_object('source','external','artifact',v_artifact),'observation',v_binding)
@@ -80,7 +81,8 @@ BEGIN
       WHERE a.run_id=p_run AND a.instance=p_instance AND a.port='observation'
         AND a.tenant_id=v_tenant AND a.context_key=v_context AND a.parent_run=p_parent_run
         AND a.parent_sha256=encode(public.digest(p_parent,'sha256'),'hex')
-        AND a.schema_id=v_schema AND a.schema_revision=1
+        AND a.schema_id=v_schema AND a.schema_revision=
+            CASE WHEN v_provider='dataforseo.google_organic.search' THEN 2 ELSE 1 END
         AND a.input_sha256=encode(public.digest(p_observation,'sha256'),'hex')
         AND a.recorded_by<>session_user
         AND v_binding=jsonb_build_object('source','produced',
@@ -90,14 +92,16 @@ BEGIN
     THEN RAISE EXCEPTION 'Fresh paid projection History evidence denied' USING ERRCODE='AV001'; END IF;
     SELECT n INTO v_producer FROM jsonb_array_elements(v_parent#>'{plan,nodes}') n
       WHERE n->>'instance'=v_proof.producer_evidence->>'producer';
-    IF v_producer->'operation' IS DISTINCT FROM jsonb_build_object('id',v_provider,'revision',1)
+    IF v_producer->'operation' IS DISTINCT FROM jsonb_build_object('id',v_provider,'revision',
+           CASE WHEN v_provider='dataforseo.google_organic.search' THEN 2 ELSE 1 END)
        OR v_producer->'outputs'->>v_port IS DISTINCT FROM v_proof.producer_evidence->>'artifact_id'
        OR v_parent->'owner_commands'->(v_proof.producer_evidence->>'producer')->>'owner' IS DISTINCT FROM 'dataforseo'
     THEN RAISE EXCEPTION 'Fresh paid projection producer identity denied' USING ERRCODE='AV001'; END IF;
     v_dispatch:=v_proof.producer_evidence->>'dispatch_execution_key';
     SELECT r.output_bytes INTO STRICT v_output
       FROM pipeline.monitoring_dataforseo_paid_receipt_v1(
-        v_tenant,v_context,p_run,v_dispatch,v_provider||'@1') r;
+        v_tenant,v_context,p_run,v_dispatch,v_provider||
+          CASE WHEN v_provider='dataforseo.google_organic.search' THEN '@2' ELSE '@1' END) r;
     IF v_output IS DISTINCT FROM p_observation
     THEN RAISE EXCEPTION 'Fresh paid projection receipt bytes differ' USING ERRCODE='AV003'; END IF;
     IF v_provider='dataforseo.google_organic.search' THEN

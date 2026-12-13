@@ -22,7 +22,7 @@ BEGIN
            r.task_id,r.cost,r.commit_seconds,convert_from(r.receipt_bytes,'UTF8')::jsonb,r.output_bytes
       INTO v_cmd,v_output,v_raw,v_task_id,v_cost,v_time,v_receipt,v_output_bytes
       FROM pipeline.monitoring_dataforseo_paid_receipt_v1(p_tenant,p_context,
-          p_run,p_dispatch,'dataforseo.google_organic.search@1') r;
+          p_run,p_dispatch,'dataforseo.google_organic.search@2') r;
     IF NOT FOUND THEN RAISE EXCEPTION 'DataForSEO paid rank receipt not found in scope' USING ERRCODE='AV003'; END IF;
     -- The durable owner result must contain the same typed bytes in both
     -- its receipt and its output port. Do not accept the SQL stub format.
@@ -30,8 +30,14 @@ BEGIN
         FROM generate_series(0,octet_length(v_output_bytes)-1) AS bytes(n);
     IF v_cmd#>>'{scope,tenant_id}' IS DISTINCT FROM p_tenant
        OR v_cmd#>>'{scope,run_id}' IS DISTINCT FROM p_run::text
-       OR v_cmd->>'schema_revision' IS DISTINCT FROM '1'
-       OR v_output->>'schema_revision' IS DISTINCT FROM '1'
+       OR v_cmd->>'schema_revision' IS DISTINCT FROM '2'
+       OR v_output->>'schema_revision' IS DISTINCT FROM '2'
+       OR jsonb_typeof(v_cmd->'target') IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_output->'target') IS DISTINCT FROM 'object'
+       OR v_output#>>'{target,device}' IS DISTINCT FROM v_cmd#>>'{target,device}'
+       OR v_output#>>'{target,os}' IS DISTINCT FROM v_cmd#>>'{target,os}'
+       OR NOT ((v_cmd#>>'{target,device}'='desktop' AND v_cmd#>>'{target,os}' IN ('windows','macos'))
+            OR (v_cmd#>>'{target,device}'='mobile' AND v_cmd#>>'{target,os}' IN ('android','ios')))
        OR v_output->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
        OR v_output->>'provider_task_id' IS DISTINCT FROM v_task_id
        OR coalesce(v_output->>'provider_response_hash','') !~ '^[0-9a-f]{64}$'
@@ -41,7 +47,7 @@ BEGIN
        OR v_receipt->'receipt_bytes' IS DISTINCT FROM v_output_array
        OR v_receipt#>'{outputs,organic_serp,payload}' IS DISTINCT FROM v_output_array
        OR v_receipt#>'{outputs,organic_serp,schema}' IS DISTINCT FROM
-          '{"id":"dataforseo.google_organic.discovery","revision":1}'::jsonb
+          '{"id":"dataforseo.google_organic.discovery","revision":2}'::jsonb
        OR v_receipt#>'{outputs,organic_serp,scope}' IS DISTINCT FROM v_cmd->'scope'
        OR jsonb_typeof(v_cmd->'depth') IS DISTINCT FROM 'number'
        OR jsonb_typeof(v_cmd->'location_code') IS DISTINCT FROM 'number'
@@ -59,6 +65,8 @@ BEGIN
     THEN RAISE EXCEPTION 'DataForSEO task identity differs' USING ERRCODE='AV003'; END IF;
     v_task:=v_raw#>'{tasks,0}';
     IF v_task->>'id' IS DISTINCT FROM v_task_id OR v_task->'status_code' IS DISTINCT FROM '20000'::jsonb
+       OR v_task#>>'{data,device}' IS DISTINCT FROM v_cmd#>>'{target,device}'
+       OR v_task#>>'{data,os}' IS DISTINCT FROM v_cmd#>>'{target,os}'
        OR jsonb_typeof(v_task->'result') IS DISTINCT FROM 'array'
     THEN RAISE EXCEPTION 'DataForSEO completed task unavailable' USING ERRCODE='AV003'; END IF;
     -- Existing typed discovery can contain rank_absolute fallback. Refuse
@@ -77,7 +85,7 @@ BEGIN
     THEN RAISE EXCEPTION 'DataForSEO organic rank unavailable or differs' USING ERRCODE='AV003'; END IF;
     RETURN jsonb_build_object(
         'scope',jsonb_build_object('tenant_id',p_tenant,'context_key',p_context),
-        'identity',jsonb_build_object('subject',p_subject,'segment','dataforseo:organic:'||(v_cmd->>'location_code')||':'||(v_cmd->>'language_code')||':depth='||(v_cmd->>'depth')||':keyword='||(v_cmd->>'keyword'),
+        'identity',jsonb_build_object('subject',p_subject,'segment','dataforseo:organic:'||(v_cmd#>>'{target,device}')||':'||(v_cmd#>>'{target,os}')||':'||(v_cmd->>'location_code')||':'||(v_cmd->>'language_code')||':depth='||(v_cmd->>'depth')||':keyword='||(v_cmd->>'keyword'),
             'metric','data_for_seo_organic_rank'),
         'measurements',jsonb_build_array(jsonb_build_object(
             'sample',jsonb_build_object('observed_at_utc_seconds',v_time,'value',v_rank),

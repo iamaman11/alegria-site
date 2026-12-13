@@ -23,8 +23,8 @@ CREATE TABLE pipeline.dataforseo_paid_owner_admissions_v2 (
         AND tenant_id=btrim(tenant_id)),
     context_key TEXT NOT NULL CHECK (length(context_key) BETWEEN 1 AND 512
         AND context_key=btrim(context_key)),
-    operation_id TEXT NOT NULL DEFAULT 'dataforseo.google_organic.search@1'
-        CHECK (operation_id='dataforseo.google_organic.search@1'),
+    operation_id TEXT NOT NULL DEFAULT 'dataforseo.google_organic.search@2'
+        CHECK (operation_id='dataforseo.google_organic.search@2'),
     operation_instance TEXT NOT NULL CHECK (length(operation_instance) BETWEEN 1 AND 128
         AND operation_instance=btrim(operation_instance)),
     plan_hash TEXT NOT NULL CHECK (plan_hash ~ '^[0-9a-f]{64}$'),

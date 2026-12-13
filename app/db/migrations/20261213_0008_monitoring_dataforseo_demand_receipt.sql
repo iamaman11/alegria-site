@@ -9,7 +9,7 @@ RETURNS TABLE(command_bytes BYTEA,output_bytes BYTEA,raw_bytes BYTEA,task_id TEX
     cost BIGINT,commit_seconds BIGINT,receipt_bytes BYTEA,admission_id UUID)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $body$
 BEGIN
-    IF p_operation NOT IN ('dataforseo.google_organic.search@1',
+    IF p_operation NOT IN ('dataforseo.google_organic.search@2',
         'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1')
     THEN RAISE EXCEPTION 'DataForSEO receipt operation denied' USING ERRCODE='AV003'; END IF;
     RETURN QUERY SELECT a.command_bytes,r.output_bytes,r.provider_result_raw_bytes,
@@ -34,7 +34,7 @@ BEGIN
         AND r.command_sha256=a.command_sha256 AND r.dispatch_execution_key=a.dispatch_execution_key
         AND r.provider_task_id=p.provider_task_id
         AND r.actual_cost_usd_micros BETWEEN p.post_reported_cost_usd_micros AND a.max_cost_usd_micros
-        AND octet_length(r.provider_result_raw_bytes)<=CASE WHEN p_operation='dataforseo.google_organic.search@1' THEN 4194304 ELSE 134217728 END;
+        AND octet_length(r.provider_result_raw_bytes)<=CASE WHEN p_operation='dataforseo.google_organic.search@2' THEN 4194304 ELSE 134217728 END;
     IF NOT FOUND THEN RAISE EXCEPTION 'DataForSEO paid receipt not found in scope' USING ERRCODE='AV003'; END IF;
 END;
 $body$;
@@ -68,7 +68,7 @@ BEGIN
            r.task_id,r.cost,r.commit_seconds,convert_from(r.receipt_bytes,'UTF8')::jsonb,r.output_bytes
       INTO v_cmd,v_output,v_raw,v_task_id,v_cost,v_time,v_receipt,v_output_bytes
       FROM pipeline.monitoring_dataforseo_paid_receipt_v1(p_tenant,p_context,
-          (v_source->>'run_id')::uuid,v_source->>'dispatch_key','dataforseo.google_organic.search@1') r;
+          (v_source->>'run_id')::uuid,v_source->>'dispatch_key','dataforseo.google_organic.search@2') r;
     IF NOT FOUND THEN RAISE EXCEPTION 'DataForSEO paid rank receipt not found in scope' USING ERRCODE='AV003'; END IF;
     -- The durable owner result must contain the same typed bytes in both
     -- its receipt and its output port. Do not accept the SQL stub format.

@@ -7,7 +7,7 @@ SET LOCAL lock_timeout='5s';
 ALTER TABLE pipeline.dataforseo_paid_owner_admissions_v2
     DROP CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check,
     ADD CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check
-        CHECK (operation_id IN ('dataforseo.google_organic.search@1',
+        CHECK (operation_id IN ('dataforseo.google_organic.search@2',
              'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1'));
 
 -- Raw demand results may contain 20,000 rows and years of monthly history.
@@ -65,7 +65,7 @@ BEGIN
        OR a.command_sha256<>encode(public.digest(p_command_bytes,'sha256'),'hex')
        OR p_provider_task_id !~ '^[A-Za-z0-9_-]{1,128}$'
        OR octet_length(p_post_raw_bytes) NOT BETWEEN 1 AND 134217728
-       OR (a.operation_id='dataforseo.google_organic.search@1'
+       OR (a.operation_id='dataforseo.google_organic.search@2'
            AND octet_length(p_post_raw_bytes)>4194304)
        OR p_post_reported_cost_micros IS NULL
        OR p_post_reported_cost_micros NOT BETWEEN 0 AND 900000000000000000
@@ -320,7 +320,7 @@ BEGIN
        OR p_actual_cost_micros IS NULL
        OR p_actual_cost_micros NOT BETWEEN 0 AND a.max_cost_usd_micros
        OR octet_length(p_provider_result_raw_bytes) NOT BETWEEN 1 AND 134217728
-       OR (a.operation_id='dataforseo.google_organic.search@1'
+       OR (a.operation_id='dataforseo.google_organic.search@2'
            AND octet_length(p_provider_result_raw_bytes)>4194304)
        OR octet_length(p_output_bytes) NOT BETWEEN 1 AND 524288
        OR octet_length(p_receipt_bytes) NOT BETWEEN 1 AND 524288
@@ -389,7 +389,7 @@ BEGIN
                 ON a.admission_id=src.admission_id
             WHERE r.raw_run_id=NEW.run_id AND r.job_id=NEW.job_id
               AND r.recorded_by=session_user
-              AND a.operation_id='dataforseo.google_organic.search@1'
+              AND a.operation_id='dataforseo.google_organic.search@2'
               AND NEW.raw_result=convert_from(src.output_bytes,'UTF8')::jsonb
               AND NEW.query=convert_from(a.command_bytes,'UTF8')::jsonb->>'keyword'
               AND NEW.recorded_at=src.committed_at
@@ -490,7 +490,7 @@ BEGIN
       JOIN pipeline.dataforseo_paid_owner_admissions_v2 a USING(admission_id)
      WHERE r.tenant_id=p_tenant AND a.tenant_id=p_tenant AND a.context_key=g.context_key
        AND a.run_id<>p_run AND a.issued_by<>session_user
-       AND a.operation_id='dataforseo.google_organic.search@1'
+       AND a.operation_id='dataforseo.google_organic.search@2'
        AND r.output_sha256=v_hash AND r.output_bytes=p_discovery
        AND r.dispatch_execution_key=a.dispatch_execution_key
      LIMIT 1;
@@ -543,7 +543,7 @@ SET search_path=pg_catalog SET row_security=off AS $$
     WHERE s.snapshot_id=p_snapshot AND s.recorded_by=session_user
       AND s.tenant_id=pipeline.current_session_tenant_v1()
       AND a.tenant_id=s.tenant_id AND a.context_key=s.context_key
-      AND a.operation_id='dataforseo.google_organic.search@1'
+      AND a.operation_id='dataforseo.google_organic.search@2'
       AND r.tenant_id=s.tenant_id
       AND r.output_sha256=s.discovery_sha256
       AND r.dispatch_execution_key=s.source_dispatch_key

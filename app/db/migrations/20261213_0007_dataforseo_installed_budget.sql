@@ -14,7 +14,7 @@ ALTER TABLE pipeline.dataforseo_paid_owner_admissions_v2
     ALTER COLUMN grant_request_id DROP NOT NULL,
     DROP CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check,
     ADD CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check
-        CHECK(operation_id IN ('dataforseo.google_organic.search@1',
+        CHECK(operation_id IN ('dataforseo.google_organic.search@2',
            'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1'));
 
 -- The immutable attempt is the conservative cost reservation. Never refund
@@ -107,7 +107,13 @@ BEGIN
       ELSE RAISE EXCEPTION 'DataForSEO installed operation denied' USING ERRCODE='AV001';
     END CASE;
     IF v_cost IS NULL OR v_cost NOT BETWEEN 1 AND 1000000000
-       OR v_cmd->>'schema_revision' IS DISTINCT FROM '1'
+       OR v_cmd->>'schema_revision' IS DISTINCT FROM
+            CASE WHEN v_op='dataforseo.google_organic.search' THEN '2' ELSE '1' END
+       OR (v_op='dataforseo.google_organic.search' AND (
+            jsonb_typeof(v_cmd->'target') IS DISTINCT FROM 'object'
+            OR (SELECT count(*) FROM jsonb_object_keys(v_cmd->'target'))<>2
+            OR NOT ((v_cmd#>>'{target,device}'='desktop' AND v_cmd#>>'{target,os}' IN ('windows','macos'))
+                 OR (v_cmd#>>'{target,device}'='mobile' AND v_cmd#>>'{target,os}' IN ('android','ios'))))
        OR (CASE WHEN v_port='query' THEN v_cmd->'scope' ELSE v_cmd#>'{target,scope}' END)
             IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR coalesce(v_key,'') !~ '^[0-9a-f]{64}$' OR coalesce(v_hash,'') !~ '^[0-9a-f]{64}$'
@@ -119,7 +125,8 @@ BEGIN
        OR v_dispatch->'scope' IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR v_dispatch->>'plan_hash' IS DISTINCT FROM v_parent#>>'{plan,hash}'
        OR v_dispatch->>'owner' IS DISTINCT FROM 'dataforseo'
-       OR v_dispatch->'operation' IS DISTINCT FROM jsonb_build_object('id',v_op,'revision',1)
+       OR v_dispatch->'operation' IS DISTINCT FROM jsonb_build_object('id',v_op,'revision',
+            CASE WHEN v_op='dataforseo.google_organic.search' THEN 2 ELSE 1 END)
        OR v_dispatch->'effects' IS DISTINCT FROM jsonb_build_array(v_effect)
        OR v_child#>>'{parent,run_id}' IS DISTINCT FROM p_parent_run
        OR v_child#>>'{parent,workflow_id}' IS DISTINCT FROM ('alegria-operation-dag-v2-'||p_run::text)
@@ -141,7 +148,8 @@ BEGIN
        OR v_parent->'owner_commands'->v_instance->>'owner' IS DISTINCT FROM 'dataforseo'
        OR v_parent->'owner_commands'->v_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->v_instance->'command_bytes' IS DISTINCT FROM v_bytes
-       OR v_source->'schema' IS DISTINCT FROM jsonb_build_object('id',v_schema,'revision',1)
+       OR v_source->'schema' IS DISTINCT FROM jsonb_build_object('id',v_schema,'revision',
+            CASE WHEN v_op='dataforseo.google_organic.search' THEN 2 ELSE 1 END)
        OR v_source->'scope' IS DISTINCT FROM v_dispatch->'scope'
        OR v_source->'payload' IS DISTINCT FROM v_bytes
        OR v_child->'command_bytes' IS DISTINCT FROM v_bytes
@@ -160,7 +168,8 @@ BEGIN
       WHERE run_id=p_run AND plan_hash=b.plan_hash AND operation_instance=v_instance;
     IF FOUND THEN
         IF prior.grant_request_id IS NOT NULL OR prior.tenant_id IS DISTINCT FROM v_tenant
-           OR prior.context_key IS DISTINCT FROM b.context_key OR prior.operation_id IS DISTINCT FROM v_op||'@1'
+           OR prior.context_key IS DISTINCT FROM b.context_key OR prior.operation_id IS DISTINCT FROM v_op||
+               CASE WHEN v_op='dataforseo.google_organic.search' THEN '@2' ELSE '@1' END
            OR prior.parent_workflow_run_id IS DISTINCT FROM p_parent_run OR prior.parent_sha256 IS DISTINCT FROM v_parent_sha
            OR prior.child_workflow_run_id IS DISTINCT FROM p_child_run OR prior.child_sha256 IS DISTINCT FROM v_child_sha
            OR prior.child_started_event_id IS DISTINCT FROM p_child_started
@@ -401,7 +410,7 @@ BEGIN
         v_now:=clock_timestamp();
         PERFORM pipeline.require_dataforseo_installed_budget_v1(
             a.run_id,a.tenant_id,a.context_key,CASE a.operation_id
-                WHEN 'dataforseo.google_organic.search@1' THEN 'dataforseo.google_organic.paid_task_post'
+                WHEN 'dataforseo.google_organic.search@2' THEN 'dataforseo.google_organic.paid_task_post'
                 WHEN 'dataforseo.keyword_ideas.discover@1' THEN 'dataforseo.keyword_ideas.paid_task_post'
                 WHEN 'dataforseo.keyword_metrics.query@1' THEN 'dataforseo.keyword_metrics.paid_task_post'
                 END,

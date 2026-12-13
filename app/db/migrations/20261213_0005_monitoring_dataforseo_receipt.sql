@@ -40,7 +40,7 @@ BEGIN
       JOIN pipeline.operation_dag_run_governance_v2 g ON g.canonical_run_id=a.run_id
           AND g.parent_workflow_run_id=a.parent_workflow_run_id
       WHERE a.run_id=(v_source->>'run_id')::uuid AND a.dispatch_execution_key=v_source->>'dispatch_key'
-        AND a.operation_id='dataforseo.google_organic.search@1' AND a.provider_mode='paid'
+        AND a.operation_id='dataforseo.google_organic.search@2' AND a.provider_mode='paid'
         AND a.tenant_id=p_tenant AND a.context_key=p_context
         AND b.tenant_id=p_tenant AND b.context_key=p_context
         AND g.tenant_id=p_tenant AND g.context_key=p_context
@@ -59,8 +59,12 @@ BEGIN
         FROM generate_series(0,octet_length(v_output_bytes)-1) AS bytes(n);
     IF v_cmd#>>'{scope,tenant_id}' IS DISTINCT FROM p_tenant
        OR v_cmd#>>'{scope,run_id}' IS DISTINCT FROM v_source->>'run_id'
-       OR v_cmd->>'schema_revision' IS DISTINCT FROM '1'
-       OR v_output->>'schema_revision' IS DISTINCT FROM '1'
+       OR v_cmd->>'schema_revision' IS DISTINCT FROM '2'
+       OR v_output->>'schema_revision' IS DISTINCT FROM '2'
+       OR jsonb_typeof(v_cmd->'target') IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_output->'target') IS DISTINCT FROM 'object'
+       OR v_output#>>'{target,device}' IS DISTINCT FROM v_cmd#>>'{target,device}'
+       OR v_output#>>'{target,os}' IS DISTINCT FROM v_cmd#>>'{target,os}'
        OR v_output->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
        OR v_output->>'provider_task_id' IS DISTINCT FROM v_task_id
        OR v_output->>'provider_response_hash' IS DISTINCT FROM v_source->>'provider_response_hash'
@@ -70,13 +74,13 @@ BEGIN
        OR v_receipt->'receipt_bytes' IS DISTINCT FROM v_output_array
        OR v_receipt#>'{outputs,organic_serp,payload}' IS DISTINCT FROM v_output_array
        OR v_receipt#>'{outputs,organic_serp,schema}' IS DISTINCT FROM
-          '{"id":"dataforseo.google_organic.discovery","revision":1}'::jsonb
+          '{"id":"dataforseo.google_organic.discovery","revision":2}'::jsonb
        OR v_receipt#>'{outputs,organic_serp,scope}' IS DISTINCT FROM v_cmd->'scope'
        OR jsonb_typeof(v_cmd->'depth') IS DISTINCT FROM 'number'
        OR jsonb_typeof(v_cmd->'location_code') IS DISTINCT FROM 'number'
        OR jsonb_typeof(v_cmd->'language_code') IS DISTINCT FROM 'string'
        OR jsonb_typeof(v_cmd->'keyword') IS DISTINCT FROM 'string'
-       OR p_segment IS DISTINCT FROM ('dataforseo:organic:'||(v_cmd->>'location_code')||':'
+       OR p_segment IS DISTINCT FROM ('dataforseo:organic:'||(v_cmd#>>'{target,device}')||':'||(v_cmd#>>'{target,os}')||':'||(v_cmd->>'location_code')||':'
            ||(v_cmd->>'language_code')||':depth='||(v_cmd->>'depth')||':keyword='||(v_cmd->>'keyword'))
        OR v_time<=0 OR v_time IS DISTINCT FROM (p_row#>>'{sample,observed_at_utc_seconds}')::numeric
     THEN RAISE EXCEPTION 'DataForSEO rank receipt or series identity differs' USING ERRCODE='AV003'; END IF;
