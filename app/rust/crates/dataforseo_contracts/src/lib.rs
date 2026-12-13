@@ -1014,7 +1014,8 @@ mod tests {
             change(&mut input);
             assert!(validate_parameters_only(&input, &scope).is_err());
         };
-        check(|input| input.schema_revision = 2);
+        check(|input| input.schema_revision = 1);
+        check(|input| input.schema_revision = 3);
         check(|input| input.scope.tenant_id = "other-tenant".into());
         check(|input| input.scope.tenant_id = " tenant-a".into());
         check(|input| input.scope.run_id = "arbitrary-client-string".into());
