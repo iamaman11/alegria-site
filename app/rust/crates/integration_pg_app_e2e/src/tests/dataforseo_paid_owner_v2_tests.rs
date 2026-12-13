@@ -566,30 +566,40 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
+    let prior_reserved:i64=sqlx::query_scalar("SELECT coalesce(sum(a.max_cost_usd_micros),0)::bigint
+        FROM pipeline.dataforseo_paid_owner_admissions_v2 a
+        JOIN pipeline.dataforseo_paid_owner_attempts_v2 at USING(admission_id)
+        WHERE a.tenant_id=$1 AND a.context_key=$2 AND at.tenant_id=$1
+            AND at.started_at>=date_trunc('day',clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+            AND at.started_at<(date_trunc('day',clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')+interval '24 hours'")
+        .bind(&tenant).bind(&context).fetch_one(&pg.pool).await.unwrap();
     sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1
         SET revision=revision+1,allowed_effects=ARRAY[
             'dataforseo.competitor_domains.paid_task_post',
             'dataforseo.backlinks_summary.paid_task_post',
             'dataforseo.google_organic.paid_task_post'],
-            dataforseo_max_run_cost_usd_micros=100000,
-            dataforseo_max_day_cost_usd_micros=1000000000
+            dataforseo_max_run_cost_usd_micros=20000,
+            dataforseo_max_day_cost_usd_micros=$3
         WHERE start_role=$1::name AND context_key=$2")
-        .bind(&starter).bind(&context).execute(&pg.pool).await.unwrap();
+        .bind(&starter).bind(&context).bind(prior_reserved+60000).execute(&pg.pool).await.unwrap();
 
-    for (op_id,revision,schema,effect,port) in [
+    for (op_id,revision,schema,effect,port,cap,denied) in [
         ("dataforseo.competitor_domains.discover",1,"dataforseo.competitor_domains.request",
-            "dataforseo.competitor_domains.paid_task_post","input"),
+            "dataforseo.competitor_domains.paid_task_post","input",20000_i64,false),
         ("dataforseo.backlinks_summary.read",1,"dataforseo.backlinks_summary.request",
-            "dataforseo.backlinks_summary.paid_task_post","input"),
+            "dataforseo.backlinks_summary.paid_task_post","input",20000_i64,false),
         ("dataforseo.google_organic.search",2,"dataforseo.google_organic.query",
-            "dataforseo.google_organic.paid_task_post","query"),
+            "dataforseo.google_organic.paid_task_post","query",20000_i64,false),
+        ("dataforseo.competitor_domains.discover",1,"dataforseo.competitor_domains.request",
+            "dataforseo.competitor_domains.paid_task_post","input",20001_i64,true),
+        ("dataforseo.backlinks_summary.read",1,"dataforseo.backlinks_summary.request",
+            "dataforseo.backlinks_summary.paid_task_post","input",20000_i64,true),
     ] {
         let run=Uuid::new_v4();
         let parent_run=Uuid::new_v4().to_string();
         let child_run=Uuid::new_v4().to_string();
         let scope=serde_json::json!({"tenant_id":tenant,"run_id":run});
         let operation=serde_json::json!({"id":op_id,"revision":revision});
-        let cap=20000_i64;
         let mut dto=serde_json::json!({"schema_revision":revision,"scope":scope,
             "max_cost_usd_micros":cap});
         match op_id {
@@ -654,6 +664,15 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         let mut changed:serde_json::Value=serde_json::from_slice(&child).unwrap();
         changed["checked_dispatch"]["effects"]=serde_json::json!(["dataforseo.unknown.paid_task_post"]);
         assert!(admit(serde_json::to_vec(&changed).unwrap()).fetch_one(&worker_pg).await.is_err(),"wrong effect");
+        if denied {
+            let error=admit(child).fetch_one(&worker_pg).await.unwrap_err();
+            assert_eq!(error.as_database_error().and_then(|db|db.code()).as_deref(),Some("AV006"));
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1")
+                .bind(run).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(count,0);
+            eprintln!("CI_PG_DATAFORSEO_INSTALLED_BUDGET_DENIAL=PASS {op_id} cap={cap}");
+            continue;
+        }
         let id=admit(child.clone()).fetch_one(&worker_pg).await.unwrap();
         assert_eq!(admit(child).fetch_one(&worker_pg).await.unwrap(),id);
         let stored_op:String=sqlx::query_scalar("SELECT operation_id FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE admission_id=$1")
