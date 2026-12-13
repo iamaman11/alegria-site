@@ -1488,3 +1488,25 @@ database role, MCP command or table access is required. This mechanism
 certifies matching owner receipt provenance, not live provider acceptance.
 The integration fixture supplies a controlled upstream SQL receipt and
 exercises the native monitoring owner separately.
+
+### Monitoring: PageSpeed category scores
+
+Use the same persist/query operations with a `provider_source` of kind
+`google_page_speed`: source run ID, dispatch key and the output BLAKE3 hash
+from the Google owner receipt. The database resolves the committed Google
+result and checks the installed policy's tenant, context, resource, exact
+operation and receipt identity. The projected metric is one of
+`lighthouse_performance_ratio`, `lighthouse_accessibility_ratio`,
+`lighthouse_seo_ratio`. Scores remain ratios (0–1), not percentages.
+A null/missing score is not a measurement; a measured zero is valid.
+
+The subject must exactly match both the requested URL and final URL.
+The segment is `lighthouse:<strategy>:<version>:locale=<locale-or-empty>`,
+for example `lighthouse:mobile:13.0.0:locale=`. The sample timestamp is
+the provider Lighthouse fetch time in whole UTC seconds, not the receipt
+commit time. This intentionally rejects redirected URLs and separates
+mobile/desktop, Lighthouse versions and requested locales. The original
+report remains intact in the existing Google ledger. This is lab data,
+not CrUX field measurements or evidence of a particular site revision.
+The native monitoring integration test uses a controlled SQL-only
+upstream receipt; real external Google acceptance remains separate.

@@ -102,6 +102,12 @@ pub enum MonitoringProviderSourceV1 {
         dispatch_key: String,
         receipt_sha256: String,
     },
+    /// The output hash is exposed in the existing Google owner receipt.
+    GooglePageSpeed {
+        run_id: String,
+        dispatch_key: String,
+        output_hash: String,
+    },
 }
 
 impl MonitoringProviderSourceV1 {
@@ -123,12 +129,30 @@ impl MonitoringProviderSourceV1 {
                             | MonitoringMetricV1::HttpProbeLatencyMs
                     )
             }
+            Self::GooglePageSpeed {
+                run_id,
+                dispatch_key,
+                output_hash,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(output_hash)
+                    && identity.segment.starts_with("lighthouse:")
+                    && matches!(
+                        identity.metric,
+                        MonitoringMetricV1::LighthousePerformanceRatio
+                            | MonitoringMetricV1::LighthouseAccessibilityRatio
+                            | MonitoringMetricV1::LighthouseSeoRatio
+                    )
+            }
         }
     }
 
     fn evidence_basis(&self) -> MonitoringEvidenceBasisV1 {
         match self {
             Self::HttpProbe { .. } => MonitoringEvidenceBasisV1::ConfirmedHttpProbe,
+            Self::GooglePageSpeed { .. } => MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed,
         }
     }
 }
@@ -171,6 +195,8 @@ pub enum MonitoringEvidenceBasisV1 {
     CallerSupplied,
     /// Exact immutable Web owner receipt, not a continuous uptime claim.
     ConfirmedHttpProbe,
+    /// Exact immutable PageSpeed owner receipt; a lab score, not CrUX field data.
+    ConfirmedGooglePageSpeed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -513,6 +539,30 @@ mod tests {
         assert!(input.validate("tenant").is_err());
         input.identity.segment = "https_probe".into();
         input.identity.metric = MonitoringMetricV1::SearchConsoleClicks;
+        assert!(input.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn pagespeed_source_requires_a_lighthouse_metric_and_segment() {
+        let mut input = request();
+        input.identity.metric = MonitoringMetricV1::LighthousePerformanceRatio;
+        input.identity.segment = "lighthouse:mobile:13.0.0:locale=".into();
+        input.measurements[0].sample.value = 0.0;
+        input.measurements[0].provider_source = Some(MonitoringProviderSourceV1::GooglePageSpeed {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            output_hash: "b".repeat(64),
+        });
+        assert!(input.validate("tenant").is_ok());
+        let row = &input.measurements[0];
+        assert_eq!(
+            row.expected_evidence_basis(),
+            MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed
+        );
+        input.identity.metric = MonitoringMetricV1::CruxLcpMs;
+        assert!(input.validate("tenant").is_err());
+        input.identity.metric = MonitoringMetricV1::LighthousePerformanceRatio;
+        input.identity.segment = "https_probe".into();
         assert!(input.validate("tenant").is_err());
     }
 

@@ -176,6 +176,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261211_0005_astro_preview_policy.sql"),
         include_str!("../../../../../db/migrations/20261213_0001_google_installed_policy.sql"),
         include_str!("../../../../../db/migrations/20261213_0002_monitoring_probe_evidence.sql"),
+        include_str!("../../../../../db/migrations/20261213_0003_monitoring_pagespeed_evidence.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -587,9 +588,99 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .bind("http_probe_availability").bind(wrong).fetch_one(&pg.pool).await.is_err());
     }
 
+    // Independent SQL-only Google receipt fixture. The real Google owner
+    // remains credential-denied below; no synthetic provider call is claimed.
+    let speed_contract=google_contracts::PageSpeedAuditV1::contract();
+    let speed_command=GoogleCommand::decode(&speed_contract.reference,br#"{"url":"https://fixture.example/","strategy":"mobile","categories":["performance","accessibility","seo"],"locale":null}"#).unwrap();
+    let speed_input=speed_command.canonical_input().unwrap();
+    let speed_run=Uuid::new_v4();
+    let speed_scope=RunScope{tenant_id:tenant.into(),run_id:speed_run.to_string()};
+    let speed_parent=Uuid::new_v4().to_string();
+    let speed_child=Uuid::new_v4().to_string();
+    let speed_dispatch=owner_content_hash(speed_child.as_bytes());
+    let speed_plan=ExecutionPlan{
+        schema_revision:PLAN_SCHEMA_REVISION,scope:speed_scope.clone(),
+        allowed_effects:speed_contract.effects.clone(),
+        external_artifacts:BTreeMap::from([("request".into(),ExternalArtifact{
+            schema:speed_contract.inputs[&PortId::from("input")].clone(),scope:speed_scope.clone(),provenance:"sql-fixture".into()
+        })]),pinned_contracts:Vec::new(),
+        nodes:vec![OperationNode{
+            instance:"speed".into(),operation:speed_contract.reference.clone(),
+            inputs:BTreeMap::from([("input".into(),ArtifactBinding::External{artifact:"request".into()})]),
+            outputs:BTreeMap::from([("output".into(),"observation".into())]),
+            after:BTreeSet::new(),permitted_effects:speed_contract.effects.clone()
+        }],hash:PlanHash(String::new()),
+    }.seal(&catalog).unwrap();
+    let speed_start=OperationDagRunV6{
+        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+        admitted:BTreeMap::from([("request".into(),AdmittedArtifactV1{
+            schema:speed_contract.inputs[&PortId::from("input")].clone(),scope:speed_scope.clone(),
+            provenance:"sql-fixture".into(),payload:speed_input.clone()
+        })]),
+        owner_commands:BTreeMap::from([("speed".into(),OwnerCommandWireV1{
+            operation:speed_contract.reference.clone(),owner:speed_contract.owner.clone(),
+            contract_hash:speed_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec()
+        })]),pinned_routes:routes.trusted_snapshot_for([&speed_contract.reference]).unwrap(),plan:speed_plan,
+    };
+    let speed_start_bytes=serde_json::to_vec(&speed_start).unwrap();
+    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+        .bind(speed_run).bind(context).bind("ci-cms-editor").bind(&speed_start_bytes)
+        .fetch_one(&policy_start_pg).await.unwrap());
+    let speed_policy:Uuid=sqlx::query_scalar("INSERT INTO pipeline.google_owner_policies_v1
+        (role_name,tenant_id,context_key,operation_id,resource,max_response_bytes,timeout_seconds,expires_at)
+        VALUES($1::name,$2,$3,'google.pagespeed.audit',$4,65536,5,clock_timestamp()+interval '10 minutes')
+        RETURNING policy_id").bind(google_writer).bind(tenant).bind(context)
+        .bind(serde_json::json!("https://fixture.example/")).fetch_one(&pg.pool).await.unwrap();
+    let speed_pool=pool_for(google_writer);
+    let speed_authority:serde_json::Value=sqlx::query_scalar("SELECT pipeline.read_google_owner_authority_v2($1,$2,$3,$4,$5,$6)")
+        .bind(speed_run).bind(&speed_parent).bind(&speed_start_bytes).bind(speed_contract.reference.id.as_str())
+        .bind(&speed_input).bind("speed").fetch_one(&speed_pool).await.unwrap();
+    let speed_permit:Uuid=sqlx::query_scalar("SELECT send_permit FROM pipeline.begin_google_owner_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(speed_run).bind(&speed_parent).bind(&speed_child).bind(&speed_dispatch).bind(&speed_start_bytes)
+        .bind(speed_contract.reference.id.as_str()).bind(&speed_input).bind(&speed_authority).bind("speed")
+        .fetch_one(&speed_pool).await.unwrap();
+    let speed_fixture=br#"{"lighthouseResult":{"requestedUrl":"https://fixture.example/","finalUrl":"https://fixture.example/","lighthouseVersion":"13.0.0","fetchTime":"2026-12-07T00:00:00Z","categories":{"performance":{"score":0},"accessibility":{"score":null},"seo":{"score":0.95}},"audits":{}}}"#;
+    let speed_observation=google_contracts::response::decode_response(&speed_contract.reference,&speed_input,
+        200,speed_fixture,"2026-12-07T00:00:01Z",google_contracts::ProviderSourceV1::GoogleResponse).unwrap();
+    let speed_payload=speed_observation.encode().unwrap();
+    let speed_hash=owner_content_hash(&speed_payload);
+    let speed_evidence=speed_observation.evidence();
+    let speed_receipt=serde_json::json!({"policy_id":speed_policy,"dispatch_execution_key":speed_dispatch,
+        "input_hash":speed_evidence.input_hash,"response_hash":speed_evidence.response_hash,
+        "output_hash":speed_hash,"source":"google_response"});
+    let speed_result=operation_protocol::OwnerResultV1{
+        dispatch_execution_key:speed_dispatch.clone(),
+        outputs:BTreeMap::from([("output".into(),AdmittedArtifactV1{
+            schema:speed_contract.outputs[&PortId::from("output")].clone(),scope:speed_scope,
+            provenance:format!("google.owner:{speed_policy}"),payload:speed_payload
+        })]),
+        receipt_bytes:serde_json::to_vec(&speed_receipt).unwrap()
+    };
+    let _:String=sqlx::query_scalar("SELECT pipeline.confirm_google_owner_v2($1,$2,$3,$4,$5)")
+        .bind(speed_run).bind(&speed_dispatch).bind(speed_permit).bind(serde_json::to_vec(&speed_result).unwrap())
+        .bind("speed").fetch_one(&speed_pool).await.unwrap();
+    let speed_locator=serde_json::json!({"kind":"google_page_speed","run_id":speed_run,
+        "dispatch_key":speed_dispatch,"output_hash":speed_hash});
+    let speed_time:i64=sqlx::query_scalar("SELECT extract(epoch FROM '2026-12-07T00:00:00Z'::timestamptz)::bigint")
+        .fetch_one(&pg.pool).await.unwrap();
+    let speed_row=serde_json::json!({"sample":{"observed_at_utc_seconds":speed_time,"value":0},
+        "declared_source_reference":null,"provider_source":speed_locator});
+    for (checked_tenant,checked_context,checked_url,segment,metric) in [
+        ("foreign-tenant",context,"https://fixture.example/","lighthouse:mobile:13.0.0:locale=","lighthouse_performance_ratio"),
+        (tenant,"foreign-context","https://fixture.example/","lighthouse:mobile:13.0.0:locale=","lighthouse_performance_ratio"),
+        (tenant,context,"https://other.example/","lighthouse:mobile:13.0.0:locale=","lighthouse_performance_ratio"),
+        (tenant,context,"https://fixture.example/","lighthouse:desktop:13.0.0:locale=","lighthouse_performance_ratio"),
+        (tenant,context,"https://fixture.example/","lighthouse:mobile:12.0.0:locale=","lighthouse_performance_ratio"),
+        (tenant,context,"https://fixture.example/","lighthouse:mobile:13.0.0:locale=en","lighthouse_performance_ratio"),
+    ] {
+        assert!(sqlx::query_scalar::<_,String>(basis_sql)
+            .bind(checked_tenant).bind(checked_context).bind(checked_url).bind(segment)
+            .bind(metric).bind(&speed_row).fetch_one(&pg.pool).await.is_err());
+    }
+
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..49) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..55) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -609,11 +700,37 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(policy.rows_affected(),1);
         }
         let granted = !matches!(case,7|21|39|41|42);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=48).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=54).contains(&case);
         let installed=google || monitoring;
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            49..=53=>{
+                let mut row=speed_row.clone();
+                if case==50 {
+                    row["sample"]["value"]=serde_json::json!(0.95);
+                } else if case==51 {
+                    row["sample"]["value"]=serde_json::json!(0.5);
+                } else if case==52 {
+                    row["provider_source"]["output_hash"]=serde_json::json!("b".repeat(64));
+                }
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://fixture.example/","segment":"lighthouse:mobile:13.0.0:locale=",
+                        "metric":match case {50=>"lighthouse_seo_ratio",53=>"lighthouse_accessibility_ratio",_=>"lighthouse_performance_ratio"}},
+                    "measurements":[row]
+                });
+                (PersistMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
+            54=>{
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://fixture.example/","segment":"lighthouse:mobile:13.0.0:locale=","metric":"lighthouse_performance_ratio"},
+                    "start_utc_seconds":speed_time,"end_utc_seconds":speed_time+1,
+                    "page":{"limit":10,"after_utc_seconds":null}
+                });
+                (QueryMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
             44..=47=>{
                 let mut row=verified_row.clone();
                 if case==45 {
@@ -914,7 +1031,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
         }
-        if matches!(case,46|47) {
+        if matches!(case,46|47|51|52|53) {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.evidence_invalid"));
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
@@ -934,6 +1051,23 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                49|50=>{
+                    let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.newly_inserted,1);
+                    assert_eq!(value.observations.len(),1);
+                    let row=&value.observations[0];
+                    assert_eq!(row.evidence_basis,MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed);
+                    assert_eq!(row.measurement.sample.value,if case==50 {0.95} else {0.0});
+                    assert_eq!(serde_json::to_value(&row.measurement).unwrap()["provider_source"],speed_locator);
+                },
+                54=>{
+                    let value:MonitoringObservationPageV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.observations.len(),1);
+                    let row=&value.observations[0];
+                    assert_eq!(row.evidence_basis,MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed);
+                    assert_eq!(row.measurement.sample.value,0.0);
+                    assert_eq!(serde_json::to_value(&row.measurement).unwrap()["provider_source"],speed_locator);
+                },
                 44|45=>{
                     let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.newly_inserted,1);
@@ -1159,7 +1293,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
             (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(monitoring_counts,(4,4));
+    assert_eq!(monitoring_counts,(6,6));
+    eprintln!("CI_TEMPORAL_MONITORING_PAGESPEED_RECEIPT_PROJECTION=PASS sql_fixture zero null score segment scope readback");
     eprintln!("CI_TEMPORAL_MONITORING_PROBE_RECEIPT_PROJECTION=PASS sql_fixture non_success latency readback forged_value_hash_scope_denied");
     // The same native Start compiler and installed policy must also handle
     // repeated writes and reads inside one DAG, not only isolated runs.
@@ -1275,7 +1410,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(6,2,0,0));
+        assert_eq!(counts,(8,2,0,0));
         let observed=native_command().arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
