@@ -26,7 +26,9 @@ use temporalio_client::{
 use temporalio_common::protos::temporal::api::history::v1::{history_event::Attributes, History};
 use uuid::Uuid;
 
-use super::{is_demand_operation, validate_owner_request, CheckedRequest, OwnerMode};
+use super::{
+    is_demand_operation, is_research_operation, validate_owner_request, CheckedRequest, OwnerMode,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -487,6 +489,7 @@ async fn prove_all_validations(
         if node.operation
             == dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract().reference
             || is_demand_operation(&node.operation)
+            || is_research_operation(&node.operation)
         {
             let independently_checked = validate_owner_request(&typed)?;
             ensure!(

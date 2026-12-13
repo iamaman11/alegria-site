@@ -12,6 +12,10 @@ use dataforseo_contracts::demand::{
     DiscoverKeywordIdeasV1, QueryKeywordMetricsV1,
 };
 use dataforseo_contracts::demand_wire::{validate_demand_owner_request, DemandTaskRequest};
+use dataforseo_contracts::research::{
+    DiscoverCompetitorDomainsV1, ReadBacklinksSummaryV1, ResearchFailureV1,
+};
+use dataforseo_contracts::research_wire::{validate_research_owner_request, ResearchTaskRequest};
 use dataforseo_contracts::{
     validate_dataforseo_owner_request, validate_discovery_shape_only,
     verify_dataforseo_owner_invocation, DataForSeoContractError,
@@ -128,6 +132,7 @@ fn typed_failure_message(error: DataForSeoContractError) -> String {
 enum CheckedRequest {
     Serp(DataForSeoGoogleOrganicSearchInputV2),
     Demand(Box<DemandTaskRequest>),
+    Research(Box<ResearchTaskRequest>),
 }
 
 impl CheckedRequest {
@@ -136,6 +141,10 @@ impl CheckedRequest {
             == DataForSeoGoogleOrganicSearchV2::contract().reference
         {
             Ok(Self::Serp(verify_dataforseo_owner_invocation(invocation)?))
+        } else if is_research_operation(&invocation.checked_dispatch.operation) {
+            Ok(Self::Research(Box::new(ResearchTaskRequest::from_invocation(
+                invocation,
+            )?)))
         } else {
             Ok(Self::Demand(Box::new(DemandTaskRequest::from_invocation(
                 invocation,
@@ -143,14 +152,11 @@ impl CheckedRequest {
         }
     }
 
-    fn is_demand(&self) -> bool {
-        matches!(self, Self::Demand(_))
-    }
-
     fn scope(&self) -> &operation_protocol::RunScope {
         match self {
             Self::Serp(input) => &input.scope,
             Self::Demand(request) => request.scope(),
+            Self::Research(request) => request.scope(),
         }
     }
 
@@ -158,6 +164,7 @@ impl CheckedRequest {
         match self {
             Self::Serp(input) => input.max_cost_usd_micros,
             Self::Demand(request) => request.max_cost_usd_micros(),
+            Self::Research(request) => request.max_cost_usd_micros(),
         }
     }
 
@@ -165,20 +172,24 @@ impl CheckedRequest {
         match self {
             Self::Serp(_) => DataForSeoGoogleOrganicSearchV2::contract(),
             Self::Demand(request) => request.contract(),
+            Self::Research(request) => match request.as_ref() {
+                ResearchTaskRequest::Competitors(_) => DiscoverCompetitorDomainsV1::contract(),
+                ResearchTaskRequest::Backlinks(_) => ReadBacklinksSummaryV1::contract(),
+            },
         }
     }
 
     fn input_port(&self) -> &'static str {
         match self {
             Self::Serp(_) => INPUT_PORT,
-            Self::Demand(_) => "input",
+            Self::Demand(_) | Self::Research(_) => "input",
         }
     }
 
     fn ensure_mode(&self, mode: OwnerMode) -> Result<()> {
         ensure!(
-            !self.is_demand() || mode == OwnerMode::Paid,
-            "DataForSEO Demand requires paid owner mode"
+            matches!(self, Self::Serp(_)) || mode == OwnerMode::Paid,
+            "DataForSEO Demand and Research require paid owner mode"
         );
         Ok(())
     }
@@ -187,6 +198,22 @@ impl CheckedRequest {
 fn is_demand_operation(operation: &operation_protocol::OperationRef) -> bool {
     operation == &DiscoverKeywordIdeasV1::contract().reference
         || operation == &QueryKeywordMetricsV1::contract().reference
+}
+
+fn is_research_operation(operation: &operation_protocol::OperationRef) -> bool {
+    operation == &DiscoverCompetitorDomainsV1::contract().reference
+        || operation == &ReadBacklinksSummaryV1::contract().reference
+}
+
+fn research_validation_failure(error: ResearchFailureV1) -> WorkflowTermination {
+    let message = format!(
+        "{} {}",
+        error,
+        serde_json::to_string(&error).expect("closed Research failure DTO")
+    );
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+        std::io::Error::other(message),
+    ))
 }
 
 fn demand_validation_failure(error: DemandFailureV1) -> WorkflowTermination {
@@ -212,6 +239,8 @@ fn validation_failure(error: DataForSeoContractError) -> WorkflowTermination {
 fn validate_owner_request(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1> {
     if is_demand_operation(&request.operation) {
         Ok(validate_demand_owner_request(request)?)
+    } else if is_research_operation(&request.operation) {
+        Ok(validate_research_owner_request(request)?)
     } else {
         Ok(validate_dataforseo_owner_request(request)?)
     }
@@ -253,6 +282,15 @@ fn demand_activity_options() -> ActivityOptions {
     options
 }
 
+fn research_activity_options() -> ActivityOptions {
+    let mut options = paid_activity_options(true);
+    options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+        schedule_to_close: Duration::from_secs(900),
+        start_to_close: Duration::from_secs(120),
+    };
+    options
+}
+
 fn paid_activity_options(effect: bool) -> ActivityOptions {
     let mut options = probe_options();
     if effect {
@@ -284,6 +322,8 @@ impl AlegriaOwnerValidateV1Workflow {
         let request = ctx.state(|state| state.request.clone());
         if is_demand_operation(&request.operation) {
             validate_demand_owner_request(&request).map_err(demand_validation_failure)
+        } else if is_research_operation(&request.operation) {
+            validate_research_owner_request(&request).map_err(research_validation_failure)
         } else {
             validate_dataforseo_owner_request(&request).map_err(validation_failure)
         }
@@ -412,8 +452,11 @@ impl InstalledDataForSeoWorkflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|state| state.invocation.clone());
         let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        let research = is_research_operation(&invocation.checked_dispatch.operation);
         if demand {
             DemandTaskRequest::from_invocation(&invocation).map_err(demand_validation_failure)?;
+        } else if research {
+            ResearchTaskRequest::from_invocation(&invocation).map_err(research_validation_failure)?;
         } else {
             verify_dataforseo_owner_invocation(&invocation).map_err(validation_failure)?;
         }
@@ -423,6 +466,8 @@ impl InstalledDataForSeoWorkflow {
                 invocation,
                 if demand {
                     demand_activity_options()
+                } else if research {
+                    research_activity_options()
                 } else {
                     paid_activity_options(true)
                 },
@@ -753,8 +798,15 @@ impl DataForSeoActivities {
     }
 }
 
-fn paid_activity_error(demand: bool, error: PaidFailure) -> ActivityError {
-    let message = if demand {
+fn paid_activity_error(demand: bool, research: bool, error: PaidFailure) -> ActivityError {
+    let message = if research {
+        let failure = ResearchFailureV1::Paid(error);
+        format!(
+            "{} {}",
+            failure,
+            serde_json::to_string(&failure).expect("closed Research failure DTO")
+        )
+    } else if demand {
         let failure = DemandFailureV1::Paid(error);
         format!(
             "{} {}",
@@ -784,9 +836,10 @@ impl DataForSeoActivities {
             .as_ref()
             .ok_or_else(|| non_retryable("installed paid Activity forbidden on fixture owner"))?;
         let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        let research = is_research_operation(&invocation.checked_dispatch.operation);
         let (child_id, child_run) =
             checked_activity_identity(&ctx, &invocation, OwnerMode::Paid)
-                .map_err(|_| paid_activity_error(demand, PaidFailure::AdmissionDenied))?;
+                .map_err(|_| paid_activity_error(demand, research, PaidFailure::AdmissionDenied))?;
         let admission = operator::admit_installed(
             &authority.client,
             &authority.namespace,
@@ -798,10 +851,10 @@ impl DataForSeoActivities {
         )
         .await
         .map_err(|error| match error.downcast::<sqlx::Error>() {
-            Ok(sql) => paid_activity_error(demand, paid_runtime::paid_failure_from_sql(sql)),
+            Ok(sql) => paid_activity_error(demand, research, paid_runtime::paid_failure_from_sql(sql)),
             Err(error) => {
                 eprintln!("DataForSEO exact History admission denied: {error:#}");
-                paid_activity_error(demand, PaidFailure::AdmissionDenied)
+                paid_activity_error(demand, research, PaidFailure::AdmissionDenied)
             }
         })?;
         // Never load provider credentials before the exact policy and spend
@@ -812,14 +865,18 @@ impl DataForSeoActivities {
             .await
             .map_err(|error| {
                 eprintln!("DataForSEO provider configuration unavailable: {error:#}");
-                paid_activity_error(demand, PaidFailure::ProviderUnavailable)
+                paid_activity_error(demand, research, PaidFailure::ProviderUnavailable)
             })?;
         let result = if demand {
             paid.execute_demand(admission, &invocation).await
+        } else if research {
+            let quote = research_quote(&invocation.checked_dispatch.operation)
+                .map_err(|_| paid_activity_error(false, true, PaidFailure::BudgetDenied))?;
+            paid.execute_research(admission, &invocation, quote).await
         } else {
             paid.execute(admission, &invocation).await
         };
-        result.map_err(|error| paid_activity_error(demand, error))
+        result.map_err(|error| paid_activity_error(demand, research, error))
     }
 
     #[activity]
@@ -863,7 +920,7 @@ impl DataForSeoActivities {
         } else {
             paid.execute(admission, &invocation).await
         };
-        result.map_err(|error| paid_activity_error(demand, error))
+        result.map_err(|error| paid_activity_error(demand, false, error))
     }
 
     #[activity]
@@ -1222,6 +1279,28 @@ fn demand_settings() -> Result<Option<DemandSettings>> {
     }
 }
 
+fn research_quote(operation: &operation_protocol::OperationRef) -> Result<Option<u64>> {
+    let name = if operation == &DiscoverCompetitorDomainsV1::contract().reference {
+        "DATAFORSEO_COMPETITORS_TASK_CEILING_USD_MICROS"
+    } else if operation == &ReadBacklinksSummaryV1::contract().reference {
+        "DATAFORSEO_BACKLINKS_TASK_CEILING_USD_MICROS"
+    } else {
+        anyhow::bail!("unknown DataForSEO research tariff");
+    };
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(value) => {
+            let quote = value.parse::<u64>()?;
+            ensure!(
+                (1..=dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS).contains(&quote),
+                "invalid operator-owned DataForSEO research tariff"
+            );
+            Ok(Some(quote))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn build_paid_runtime(pool: &PgPool) -> Result<PaidRuntime> {
     let ceiling: u64 =
         std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
@@ -1359,6 +1438,16 @@ fn export_catalog(build: &str) -> Result<String> {
         (
             QueryKeywordMetricsV1::contract(),
             dataforseo_contracts::demand::keyword_metrics_schema_v3()?,
+            "input",
+        ),
+        (
+            DiscoverCompetitorDomainsV1::contract(),
+            dataforseo_contracts::research::competitor_domains_schema_v3()?,
+            "input",
+        ),
+        (
+            ReadBacklinksSummaryV1::contract(),
+            dataforseo_contracts::research::backlinks_summary_schema_v3()?,
             "input",
         ),
     ] {
@@ -1529,11 +1618,11 @@ mod tests {
     }
 
     #[test]
-    fn installed_catalog_declares_all_three_paid_operations() {
+    fn installed_catalog_declares_all_five_paid_operations() {
         let catalog: Value =
             serde_json::from_str(&export_catalog(&"a".repeat(40)).unwrap()).unwrap();
         let entries = catalog["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
         assert!(entries
             .iter()
             .all(|entry| entry["native_effect_admission"] == "local_policy_v1"));
