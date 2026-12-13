@@ -574,8 +574,13 @@ pub(super) async fn attest_archive_owner(
     step: &OperationInstanceId,
 ) -> Result<(temporal_owner_history::ObservedCompletedOwnerV1, String)> {
     let observation = observe(client.clone(), config, request_id, tenant, Some(policy)).await?;
-    let receipt = observation.receipt.context("archive requires a completed execution")?;
-    let result = receipt.owner_results.get(step).context("archive step not observed")?;
+    let receipt = observation
+        .receipt
+        .context("archive requires a completed execution")?;
+    let result = receipt
+        .owner_results
+        .get(step)
+        .context("archive step not observed")?;
     let parent = TemporalExecutionIdentityV4 {
         workflow_id: observation.parent_workflow_id,
         run_id: observation.parent_workflow_run_id,
@@ -594,7 +599,11 @@ pub(super) async fn attest_archive_owner(
     };
     ensure!(!child.run_id.is_empty(), "archive Child Run ID missing");
     let proof = temporal_owner_history::attest_completed_owner_v1(
-        &client, config.namespace(), &parent, &child, routes,
+        &client,
+        config.namespace(),
+        &parent,
+        &child,
+        routes,
     )
     .await?;
     ensure!(

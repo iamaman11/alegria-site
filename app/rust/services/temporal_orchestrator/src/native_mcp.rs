@@ -214,7 +214,9 @@ async fn dispatch(
         }
         #[cfg(feature = "native-policy")]
         {
-            let Ok(request) = serde_json::from_value::<crate::native_policy::ArchiveReadRequest>(payload) else {
+            let Ok(request) =
+                serde_json::from_value::<crate::native_policy::ArchiveReadRequest>(payload)
+            else {
                 return invalid();
             };
             if !request.valid() {
@@ -237,12 +239,24 @@ async fn dispatch(
                 Err(error) => return Reply::application(command, error),
             };
             return match pure_application::read_paid_archive(
-                client, &config, &request_id, &tenant, policy, &application, request,
-            ).await {
+                client,
+                &config,
+                &request_id,
+                &tenant,
+                policy,
+                &application,
+                request,
+            )
+            .await
+            {
                 Ok(result) => Reply::result(command, Status::Observed, result),
                 Err(error) => {
                     tracing::warn!(error = %error, "native paid archive read refused");
-                    Reply::error(command, Status::Unavailable, "paid_archive_unavailable_or_untrusted")
+                    Reply::error(
+                        command,
+                        Status::Unavailable,
+                        "paid_archive_unavailable_or_untrusted",
+                    )
                 }
             };
         }

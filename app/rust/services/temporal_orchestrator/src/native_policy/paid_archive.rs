@@ -33,7 +33,9 @@ impl ArchiveReadRequest {
         let selection = &self.archive_page;
         let step = selection.step.as_str();
         (1..=64).contains(&step.len())
-            && step.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            && step
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
             && (1..=MAX_DEMAND_READ_PAGE_ROWS).contains(&selection.limit)
     }
 }
@@ -71,11 +73,21 @@ impl NativePolicy {
         let checked = &invocation.checked_dispatch;
         let result = proof.result();
         let selection = request.archive_page;
-        ensure!(checked.instance == selection.step, "archive step differs from History");
-        let page = DemandPageRequestV1 { offset: selection.offset, limit: selection.limit };
-        let (archive, archived_request) = if checked.operation == DiscoverCompetitorDomainsV1::contract().reference {
-            ensure!(page.limit <= dataforseo_contracts::research::MAX_COMPETITOR_READ_PAGE_ROWS,
-                "competitor page exceeds bounded read limit");
+        ensure!(
+            checked.instance == selection.step,
+            "archive step differs from History"
+        );
+        let page = DemandPageRequestV1 {
+            offset: selection.offset,
+            limit: selection.limit,
+        };
+        let (archive, archived_request) = if checked.operation
+            == DiscoverCompetitorDomainsV1::contract().reference
+        {
+            ensure!(
+                page.limit <= dataforseo_contracts::research::MAX_COMPETITOR_READ_PAGE_ROWS,
+                "competitor page exceeds bounded read limit"
+            );
             let request = ResearchTaskRequest::from_invocation(invocation)?;
             let compact: CompetitorDomainsResultV1 = serde_json::from_slice(&result.receipt_bytes)?;
             (compact.archive, ArchivedRequest::Competitors(request))
@@ -93,25 +105,32 @@ impl NativePolicy {
         // Start, original Child bytes and identity. The caller never selects
         // an admission, raw command, principal or database credential.
         type Evidence = (
-            String, Vec<u8>, i64, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>,
+            String,
+            Vec<u8>,
+            i64,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<i64>,
         );
-        let (task, post, post_cost, raw, output, receipt, actual_cost): Evidence =
-            sqlx::query_as("SELECT * FROM pipeline.read_dataforseo_installed_archive_v1(
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
-                .bind(Uuid::parse_str(&checked.scope.run_id)?)
-                .bind(&self.context)
-                .bind(&self.principal)
-                .bind(proof.parent_start_bytes())
-                .bind(&invocation.parent.run_id)
-                .bind(child_run_id)
-                .bind(serde_json::to_vec(invocation)?)
-                .bind(checked.instance.as_str())
-                .bind(archive.admission_id)
-                .bind(&invocation.command_bytes)
-                .bind(&checked.execution_key)
-                .fetch_one(&self.pool)
-                .await
-                .context("installed archive evidence unavailable")?;
+        let (task, post, post_cost, raw, output, receipt, actual_cost): Evidence = sqlx::query_as(
+            "SELECT * FROM pipeline.read_dataforseo_installed_archive_v1(
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        )
+        .bind(Uuid::parse_str(&checked.scope.run_id)?)
+        .bind(&self.context)
+        .bind(&self.principal)
+        .bind(proof.parent_start_bytes())
+        .bind(&invocation.parent.run_id)
+        .bind(child_run_id)
+        .bind(serde_json::to_vec(invocation)?)
+        .bind(checked.instance.as_str())
+        .bind(archive.admission_id)
+        .bind(&invocation.command_bytes)
+        .bind(&checked.execution_key)
+        .fetch_one(&self.pool)
+        .await
+        .context("installed archive evidence unavailable")?;
         ensure!(
             receipt.as_deref() == Some(serde_json::to_vec(result)?.as_slice()),
             "archive SQL receipt differs from exact Child result"
@@ -126,10 +145,12 @@ impl NativePolicy {
             actual_cost,
         };
         let archive_page = match archived_request {
-            ArchivedRequest::Demand(request) => ArchivePage::Demand(
-                request.verify_stored_page(&archive, page, stored)?),
-            ArchivedRequest::Competitors(request) => ArchivePage::Competitors(
-                request.verify_competitor_page(result, page, stored)?),
+            ArchivedRequest::Demand(request) => {
+                ArchivePage::Demand(request.verify_stored_page(&archive, page, stored)?)
+            }
+            ArchivedRequest::Competitors(request) => {
+                ArchivePage::Competitors(request.verify_competitor_page(result, page, stored)?)
+            }
         };
         let response = VerifiedArchivePage {
             status: "verified_paid_archive_page",
@@ -154,13 +175,17 @@ mod tests {
     #[test]
     fn archive_selection_is_bounded_and_has_no_raw_authority() {
         let valid = br#"{"archive_page":{"step":"one_step","offset":0,"limit":100}}"#;
-        assert!(serde_json::from_slice::<ArchiveReadRequest>(valid).unwrap().valid());
+        assert!(serde_json::from_slice::<ArchiveReadRequest>(valid)
+            .unwrap()
+            .valid());
         for invalid in [
             br#"{"archive_page":{"step":"one_step","offset":0,"limit":0}}"#.as_slice(),
             br#"{"archive_page":{"step":"one_step","offset":0,"limit":251}}"#.as_slice(),
             br#"{"archive_page":{"step":"a/b","offset":0,"limit":1}}"#.as_slice(),
-            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1,"admission_id":"forged"}}"#.as_slice(),
-            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1},"target":"schedule"}"#.as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1,"admission_id":"forged"}}"#
+                .as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1},"target":"schedule"}"#
+                .as_slice(),
         ] {
             assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
         }

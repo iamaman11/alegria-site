@@ -538,10 +538,18 @@ pub(super) async fn read_paid_archive(
     request: crate::native_policy::ArchiveReadRequest,
 ) -> Result<crate::native_policy::VerifiedArchivePage> {
     let (proof, child_run_id) = history::attest_archive_owner(
-        client, config, request_id.as_str(), tenant.as_str(), policy,
-        &application.catalog.routes, &request.archive_page.step,
-    ).await?;
-    policy.read_paid_archive(request, &proof, &child_run_id).await
+        client,
+        config,
+        request_id.as_str(),
+        tenant.as_str(),
+        policy,
+        &application.catalog.routes,
+        &request.archive_page.step,
+    )
+    .await?;
+    policy
+        .read_paid_archive(request, &proof, &child_run_id)
+        .await
 }
 
 pub(super) async fn cancel(

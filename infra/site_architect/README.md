@@ -416,7 +416,9 @@ this optional SQL dependency. Configure the function-only Start DSN via
 `SITE_ARCHITECT_NATIVE_POLICY_CONTEXT` and the authenticated subject via
 `SITE_ARCHITECT_NATIVE_MCP_SUBJECT`. Grant only EXECUTE on
 `authorize_site_architect_local_run_v1(uuid,text,text,bytea)` and
-`verify_site_architect_local_start_v1(uuid,text,text,bytea)` plus schema USAGE.
+`verify_site_architect_local_start_v1(uuid,text,text,bytea)`, and for archived
+paid results `read_dataforseo_installed_archive_v1(uuid,text,text,bytea,text,text,bytea,text,uuid,bytea,text)`
+plus schema USAGE.
 No policy credentials or context-selection fields enter MCP commands.
 The existing CI fixture starts a real five-node, cross-domain DAG via the native CLI
 and checks exact History, duplicate refusal and foreign-context refusal.
