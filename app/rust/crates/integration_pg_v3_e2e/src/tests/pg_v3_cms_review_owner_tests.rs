@@ -155,6 +155,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let seo_document:serde_json::Value=serde_json::from_slice(&seo_export.stdout).unwrap();
     let seo_entries=seo_document["entries"].as_array().unwrap();
     let mut compare_op=None;
+    let mut projection_op=None;
     for entry in seo_entries {
         let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
@@ -162,11 +163,30 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if contract.reference.id.as_str()=="monitoring.series.compare_pages" {
             assert!(compare_op.replace(contract.reference.clone()).is_none());
         }
+        if contract.reference.id.as_str()=="monitoring.projection.http_probe" {
+            assert!(projection_op.replace(contract.reference.clone()).is_none());
+        }
         catalog.register_contract(contract.clone()).unwrap();
         routes.register(contract,route).unwrap();
     }
     let compare_op=compare_op.expect("installed monitoring page comparison");
     combined["entries"].as_array_mut().unwrap().extend(seo_entries.iter().cloned());
+    let projection_op=projection_op.expect("installed HTTPS projection");
+    let web_bin=PathBuf::from(env::var_os("INTEGRATION_WEB_OWNER_BIN").expect("exact-source Web owner binary"));
+    let web_export=Command::new(&web_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(web_export.status.success(),"Web catalog export failed: {}",String::from_utf8_lossy(&web_export.stderr));
+    let web_document:serde_json::Value=serde_json::from_slice(&web_export.stdout).unwrap();
+    let web_entries=web_document["entries"].as_array().unwrap();
+    for entry in web_entries {
+        assert_eq!(entry["native_effect_admission"],"local_policy_v1");
+        let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract,route).unwrap();
+    }
+    combined["entries"].as_array_mut().unwrap().extend(web_entries.iter().cloned());
     let pg = PostgresHarness::start().await.unwrap();
     for (name,migration) in [
         ("20261125_0017_qdrant_mixed_owner_v2.sql",include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql")),
@@ -214,6 +234,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261207_0010_knowledge_schema_start_admission.sql",include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql")),
         ("20261208_0001_installed_execution_policy.sql",include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
         ("20261208_0002_monitoring_installed_policy.sql",include_str!("../../../../../db/migrations/20261208_0002_monitoring_installed_policy.sql")),
+        ("20261208_0013_produced_input_history.sql",include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
         // Independent CMS/browser tests use the current publication ledger
         // and owner wire contract, not the historical four-column result.
         ("20261211_0002_publication_dispatch_ledger.sql",include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql")),
@@ -562,7 +583,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
             .open(file).unwrap().write_all(url.as_bytes()).unwrap();
     }
-    let (_effect_pool,effect_url)=pg_v3_unprivileged_effect_identity(&pg).await;
+    let (effect_pool,effect_url)=pg_v3_unprivileged_effect_identity_for_tenant(&pg,tenant).await;
+    let effect_role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&effect_pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb) TO {effect_role};"
+    ))).execute(&pg.pool).await.unwrap();
     let temporal=TemporalHarness::start().await.unwrap();
     let _parent=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
@@ -2013,6 +2038,100 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
         assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
         eprintln!("CI_NATIVE_MONITORING_PAGE_COMPOSITION=PASS postgres_query_two_produced_ports_history_verified");
+
+        // One real HTTPS observation supplies both monitoring metrics.
+        // Mandatory CI never assumes public egress or fabricates a positive
+        // provider result. The public-web label opts into this exact path.
+        if env::var("ALEGRIA_CI_PUBLIC_WEB_MONITORING_ACCEPTANCE").as_deref()==Ok("true") {
+            use std::os::unix::fs::DirBuilderExt;
+            let archive=files.release_root.join("web-archive");
+            fs::DirBuilder::new().mode(0o700).create(&archive).unwrap();
+            let web_url=pg.database_url.replacen("postgres://postgres:postgres_password@",
+                &format!("postgres://{probe_writer}:{password}@"),1);
+            let _web=ChildGuard {child:Command::new(&web_bin)
+                .env("ALEGRIA_ENABLE_WEB_OWNER_V1","true")
+                .env("WEB_OWNER_DATABASE_URL",&web_url)
+                .env("WEB_OWNER_ARCHIVE_ROOT",&archive)
+                .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+                .env("WORKER_BUILD_ID",&build)
+                .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+                .env_remove("DATABASE_URL").spawn().unwrap()};
+            sqlx::query("UPDATE pipeline.web_owner_policies_v1
+                SET max_response_bytes=65536,max_total_bytes=65536,timeout_seconds=15,
+                    max_total_seconds=30,expires_at=clock_timestamp()+interval '10 minutes'
+                WHERE role_name=$1::name AND tenant_id=$2 AND context_key=$3
+                    AND operation_id='monitoring.availability.observe'")
+                .bind(probe_writer).bind(tenant).bind(context).execute(&pg.pool).await.unwrap();
+            let source=json!({"probe":{"tenant_id":tenant,"source_url":"https://example.org/",
+                "allowed_hosts":["example.org"],"max_response_bytes":65536,
+                "max_redirects":1,"timeout_seconds":15}});
+            let select=|metric|json!({"scope":scope,"metric":metric});
+            let web_recipe=json!({"steps":[
+                {"id":"probe","operation":probe_contract.reference,"inputs":{"input":{"kind":"literal","value":source}},"after":[]},
+                {"id":"availability","operation":projection_op,"inputs":{
+                    "selection":{"kind":"literal","value":select("availability")},
+                    "observation":{"kind":"produced","step":"probe","port":"output"}},"after":[]},
+                {"id":"latency","operation":projection_op,"inputs":{
+                    "selection":{"kind":"literal","value":select("latency_ms")},
+                    "observation":{"kind":"produced","step":"probe","port":"output"}},"after":[]},
+                {"id":"persist_availability","operation":persist_op,"inputs":{
+                    "input":{"kind":"produced","step":"availability","port":"output"}},"after":[]},
+                {"id":"persist_latency","operation":persist_op,"inputs":{
+                    "input":{"kind":"produced","step":"latency","port":"output"}},"after":[]}
+            ]});
+            let web_id=Uuid::new_v4();
+            let started=start(web_id,&web_recipe);
+            assert!(started.status.success(),"native HTTPS composition Start failed: {}",String::from_utf8_lossy(&started.stderr));
+            let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&web_id.to_string()));
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            assert_eq!(receipt.order.len(),5);
+            let observation_bytes=&receipt.artifacts[&"produced:probe:output".into()].payload;
+            let observation:web_fetch_contracts::availability::AvailabilityObservationV1=serde_json::from_slice(observation_bytes).unwrap();
+            observation.validate(&observation.request).unwrap();
+            assert_eq!(observation.status,web_fetch_contracts::availability::AvailabilityStatusV1::HttpSuccess);
+            let (dispatch,sha,stored_bytes):(String,String,Vec<u8>)=sqlx::query_as(
+                "SELECT a.dispatch_key,r.result_sha256,r.result_bytes
+                 FROM pipeline.web_owner_attempts_v1 a JOIN pipeline.web_owner_receipts_v1 r USING(dispatch_key)
+                 WHERE a.run_id=$1").bind(web_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(&stored_bytes,observation_bytes);
+            assert_eq!(dispatch,receipt.owner_results[&"probe".into()].dispatch_execution_key);
+            let expected_source=json!({"kind":"http_probe","run_id":web_id,"dispatch_key":dispatch,"receipt_sha256":sha});
+            for (project,write,metric,value) in [
+                ("availability","persist_availability","http_probe_availability",1.0),
+                ("latency","persist_latency","http_probe_latency_ms",observation.elapsed_ms as f64)
+            ] {
+                let key=|id|operation_protocol::ArtifactId::from(format!("produced:{id}:output").as_str());
+                let request:MonitoringPersistRequestV1=serde_json::from_slice(&receipt.artifacts[&key(project)].payload).unwrap();
+                let result:MonitoringPersistReceiptV1=serde_json::from_slice(&receipt.artifacts[&key(write)].payload).unwrap();
+                result.validate_for(&request,&receipt.owner_results[&write.into()].dispatch_execution_key).unwrap();
+                assert_eq!(result.newly_inserted,1);
+                assert_eq!(result.observations.len(),1);
+                let row=&result.observations[0];
+                assert_eq!(row.evidence_basis,MonitoringEvidenceBasisV1::ConfirmedHttpProbe);
+                assert_eq!(row.measurement.sample.value,value);
+                assert_eq!(row.measurement.sample.observed_at_utc_seconds,observation.observed_at_utc_millis/1000);
+                assert_eq!(serde_json::to_value(&row.measurement.provider_source).unwrap(),expected_source);
+                assert_eq!(serde_json::to_value(request.identity.metric).unwrap(),metric);
+                let stored:Value=sqlx::query_scalar("SELECT receipt FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1 AND instance=$2")
+                    .bind(web_id).bind(write).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(stored,serde_json::to_value(result).unwrap());
+            }
+            let counts:(i64,i64,i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.web_owner_attempts_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1)")
+                .bind(web_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(1,2,2,0));
+            let observed=native_command(web_id).arg("--read-pure-run").output().unwrap();
+            assert!(observed.status.success(),"HTTPS composition History read failed: {}",String::from_utf8_lossy(&observed.stderr));
+            let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
+            assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
+            assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
+            eprintln!("CI_NATIVE_HTTPS_MONITORING_COMPOSITION=PASS one_probe two_projections two_confirmed_pg_receipts no_grant");
+        }
     }
     for role in [monitoring_writer,monitoring_reader] {
         assert!(sqlx::query("SELECT * FROM monitoring.series_observations_v1").fetch_all(&pool_for(role)).await.is_err());

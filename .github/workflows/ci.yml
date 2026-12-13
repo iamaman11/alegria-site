@@ -2646,6 +2646,7 @@ jobs:
           # Explicit same-repository opt-in for a fixed read-only public URL.
           # The mandatory offline/refusal fixtures still run without the label.
           ALEGRIA_CI_PUBLIC_BROWSER_ACCEPTANCE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && contains(github.event.pull_request.labels.*.name, 'public-browser-acceptance') && matrix.shard == 'pg_effect_cms_planning' }}
+          ALEGRIA_CI_PUBLIC_WEB_MONITORING_ACCEPTANCE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && contains(github.event.pull_request.labels.*.name, 'public-web-acceptance') && matrix.shard == 'pg_effect_cms_planning' }}
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json --suite-job verify \
