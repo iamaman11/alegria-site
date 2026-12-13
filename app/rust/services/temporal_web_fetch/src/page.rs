@@ -55,11 +55,8 @@ fn persist_page_v1(
     capture: NativePageCaptureV1,
     captured_at_unix_millis: i64,
 ) -> Result<WebPageSnapshotV1, WebPageFetchFailureV1> {
-    let timestamp = checked_capture_timestamp(
-        request,
-        &capture.checked_transport,
-        captured_at_unix_millis,
-    )?;
+    let timestamp =
+        checked_capture_timestamp(request, &capture.checked_transport, captured_at_unix_millis)?;
     let stored = persist_captured_html_v1(trusted_archive_root, &request.tenant_id, &capture)
         .map_err(|_| WebPageFetchFailureV1::Archive)?;
     Ok(WebPageSnapshotV1 {
@@ -92,9 +89,11 @@ fn checked_capture_timestamp(
     {
         return Err(RuntimeWebFetchError::TransportNotVerified.into());
     }
-    Ok(DateTime::<Utc>::from_timestamp_millis(captured_at_unix_millis)
-        .ok_or(WebPageFetchFailureV1::Clock)?
-        .to_rfc3339_opts(SecondsFormat::Millis, true))
+    Ok(
+        DateTime::<Utc>::from_timestamp_millis(captured_at_unix_millis)
+            .ok_or(WebPageFetchFailureV1::Clock)?
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    )
 }
 
 fn persist_pdf_v1(
@@ -103,11 +102,8 @@ fn persist_pdf_v1(
     capture: NativePdfCaptureV1,
     captured_at_unix_millis: i64,
 ) -> Result<WebPdfSnapshotV1, WebPageFetchFailureV1> {
-    let timestamp = checked_capture_timestamp(
-        request,
-        &capture.checked_transport,
-        captured_at_unix_millis,
-    )?;
+    let timestamp =
+        checked_capture_timestamp(request, &capture.checked_transport, captured_at_unix_millis)?;
     let stored = persist_captured_pdf_v1(trusted_archive_root, &request.tenant_id, &capture)
         .map_err(|_| WebPageFetchFailureV1::Archive)?;
     Ok(WebPdfSnapshotV1 {

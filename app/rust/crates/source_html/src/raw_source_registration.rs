@@ -24,7 +24,7 @@ pub struct PreparedRawSourceV1 {
     pub sections: DocumentSectionsV1,
 }
 
-fn public_https_url(value: &str) -> Result<Url, Failure> {
+pub fn public_https_url(value: &str) -> Result<Url, Failure> {
     let url = Url::parse(value).map_err(|_| Failure::InvalidInput)?;
     if value.len() > 4096
         || value.trim() != value

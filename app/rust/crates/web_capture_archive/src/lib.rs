@@ -69,11 +69,16 @@ impl VerifiedArchivedPageV1 {
 /// A verified PDF archive read is not an HTML document or source admission.
 #[derive(Debug)]
 pub struct VerifiedArchivedPdfV1 {
+    snapshot: web_fetch_contracts::WebPdfSnapshotV1,
     pdf: Vec<u8>,
     evidence: ReadSourceEvidenceV1,
 }
 
 impl VerifiedArchivedPdfV1 {
+    pub fn snapshot(&self) -> &web_fetch_contracts::WebPdfSnapshotV1 {
+        &self.snapshot
+    }
+
     pub fn pdf(&self) -> &[u8] {
         &self.pdf
     }
@@ -217,7 +222,7 @@ pub fn read_archived_pdf_v1(
     root: &Path,
     pdf: &web_fetch_contracts::WebPdfSnapshotV1,
 ) -> io::Result<VerifiedArchivedPdfV1> {
-    let (pdf, evidence) = read_document(
+    let (bytes, evidence) = read_document(
         root,
         SnapshotRef {
             tenant: &pdf.tenant_id,
@@ -232,7 +237,11 @@ pub fn read_archived_pdf_v1(
         },
         DocumentKind::Pdf,
     )?;
-    Ok(VerifiedArchivedPdfV1 { pdf, evidence })
+    Ok(VerifiedArchivedPdfV1 {
+        snapshot: pdf.clone(),
+        pdf: bytes,
+        evidence,
+    })
 }
 
 fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {
