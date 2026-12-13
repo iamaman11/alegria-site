@@ -292,6 +292,7 @@ pub fn verify_archived_output_v1(
 
     match output {
         WebResultV1::Availability(_) => Err(invalid_data("availability has no HTML archive")),
+        WebResultV1::Pdf(pdf) => read_archived_pdf_v1(root, pdf).map(|_| ()),
         WebResultV1::Page(page) => verify_snapshot(
             root,
             SnapshotRef {

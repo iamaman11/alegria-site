@@ -53,6 +53,7 @@
       "decision": "SPLIT",
       "operations": [
         "web.public_page.fetch@1",
+        "web.public_pdf.fetch@1",
         "web.site.crawl@1",
         "evidence.raw_source.register@1"
       ]
@@ -1136,6 +1137,7 @@
     "truth.detect_contradictions@1": "app/rust/crates/truth_domain/src/operations.rs",
     "dataforseo.google_organic.search@2": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "web.public_page.fetch@1": "app/rust/crates/web_fetch_contracts/src/lib.rs",
+    "web.public_pdf.fetch@1": "app/rust/crates/web_fetch_contracts/src/lib.rs",
     "seo_steps.normalize_serp_queries@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "seo_steps.build_seo_opportunities@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "planning.ia.build@1": "app/rust/crates/seo_steps/src/owner_pure_operations/planning.rs",
@@ -1394,7 +1396,7 @@
     }
   },
   "open_source_gaps": [
-    "Explicit public PDF download and file import actions need source inventory before claiming complete external-provider coverage.",
+    "Public PDF capture requires end-to-end acceptance and registration; file import actions remain to be completed before claiming complete external-provider coverage.",
     "Expand provider inventory by actual useful SEO actions, not by declaring the existing 52 code candidates deployable."
   ]
 }

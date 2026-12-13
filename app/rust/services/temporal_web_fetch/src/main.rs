@@ -41,13 +41,15 @@ use web_fetch_contracts::site_crawl::{
 };
 use web_fetch_contracts::{
     WebOwnerLifecycleFailureV1 as Lifecycle, WebPageFetchFailureV1, WebPublicPageFetchV1,
+    WebPublicPdfFetchV1,
 };
 
 const QUEUE: &str = "alegria-web-owner-v1";
 
-fn contracts() -> [OperationContract; 3] {
+fn contracts() -> [OperationContract; 4] {
     [
         WebPublicPageFetchV1::contract(),
+        WebPublicPdfFetchV1::contract(),
         WebSiteCrawlV1::contract(),
         ObserveAvailabilityV1::contract(),
     ]
@@ -256,7 +258,7 @@ impl BeginResult {
                     )?,
                 };
                 match request {
-                    WebRequestV1::Page(input) => {
+                    WebRequestV1::Page(input) | WebRequestV1::Pdf(input) => {
                         policy.fetch.authorize(input)?;
                     }
                     WebRequestV1::Crawl(input) => policy.authorize(input)?,
@@ -481,6 +483,13 @@ fn capture(
         WebRequestV1::Page(input) => {
             let result =
                 page::capture_admitted_public_page_and_persist_v1(input, &policy.fetch, root)
+                    .map_err(CaptureFailure::Page)?;
+            serde_json::to_vec(&result)
+                .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))
+        }
+        WebRequestV1::Pdf(input) => {
+            let result =
+                page::capture_admitted_public_pdf_and_persist_v1(input, &policy.fetch, root)
                     .map_err(CaptureFailure::Page)?;
             serde_json::to_vec(&result)
                 .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))

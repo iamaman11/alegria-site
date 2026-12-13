@@ -8,6 +8,14 @@ ALTER TABLE pipeline.web_owner_policies_v1
     DROP CONSTRAINT web_owner_policies_v1_pkey,
     ADD UNIQUE NULLS NOT DISTINCT(role_name,tenant_id,context_key,operation_id);
 
+-- PDF is a distinct typed operation under the same public HTTPS policy.
+-- Attempts preserve the exact operation; no second egress grant is required.
+ALTER TABLE pipeline.web_owner_attempts_v1
+    DROP CONSTRAINT web_owner_attempts_v1_operation_id_check,
+    ADD CONSTRAINT web_owner_attempts_v1_operation_id_check
+        CHECK (operation_id IN ('web.public_page.fetch','web.public_pdf.fetch',
+            'web.site.crawl','monitoring.availability.observe'));
+
 CREATE OR REPLACE FUNCTION pipeline.guard_web_owner_policy_v1()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
@@ -59,6 +67,8 @@ BEGIN
     END IF;
     CASE p_operation
         WHEN 'web.public_page.fetch' THEN
+            v_port:='request';v_effect:='web.public_page.fetch_and_persist';v_schema:='web.public_fetch_request';
+        WHEN 'web.public_pdf.fetch' THEN
             v_port:='request';v_effect:='web.public_page.fetch_and_persist';v_schema:='web.public_fetch_request';
         WHEN 'web.site.crawl' THEN
             v_port:='seed';v_effect:='web.site.crawl_and_persist';v_schema:='web.crawl_seed';
@@ -133,7 +143,8 @@ BEGIN
         p_run,p_parent_run,p_parent,b.context_key,v_effect);
     SELECT p.* INTO policy FROM pipeline.web_owner_policies_v1 p
         WHERE p.role_name=session_user AND p.tenant_id=p_tenant AND p.context_key=b.context_key
-        AND p.operation_id=p_operation
+        AND p.operation_id=CASE WHEN p_operation='web.public_pdf.fetch'
+            THEN 'web.public_page.fetch' ELSE p_operation END
         AND p.expires_at>clock_timestamp()+make_interval(secs=>p.max_total_seconds)
         AND b.expires_at>clock_timestamp()+make_interval(secs=>p.max_total_seconds)
         FOR SHARE;
