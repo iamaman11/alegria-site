@@ -177,4 +177,3 @@ fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfP
     }
     Ok(DocumentSectionsV1 { sections })
 }
-

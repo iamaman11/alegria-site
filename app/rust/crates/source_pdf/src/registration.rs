@@ -1,8 +1,8 @@
 //! Prepare an independently authenticated archived PDF for source registration.
+use source_html::raw_source_registration::{public_https_url, PreparedRawSourceV1};
 use source_section_contracts::raw_source_registration::{
     RawSourceCaptureV1, RawSourceRegistrationFailureV1 as Failure,
 };
-use source_html::raw_source_registration::{public_https_url, PreparedRawSourceV1};
 use web_capture_archive::VerifiedArchivedPdfV1;
 
 use crate::{parse_verified_archived_pdf_v1, PdfParseFailureV1};
@@ -68,4 +68,3 @@ pub fn prepare_raw_pdf_registration_v1(
         body_bytes: snapshot.body_bytes,
     })
 }
-

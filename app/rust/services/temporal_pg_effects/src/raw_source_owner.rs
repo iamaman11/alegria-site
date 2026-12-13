@@ -18,8 +18,7 @@ use operation_protocol::{
 use postgres_store::{
     raw_snapshot_write::{
         insert_raw_snapshot_in_tx, RawPdfArchiveRef, RawSectionWrite, RawSnapshotBody,
-        RawSnapshotTime,
-        RawSnapshotWrite,
+        RawSnapshotTime, RawSnapshotWrite,
     },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
@@ -519,7 +518,11 @@ impl RawSourceOwner {
                     let prepared =
                         prepare_raw_pdf_registration_v1(&locator, &expected_tenant, &archive)?;
                     let captured_at = Ok(snapshot.captured_at_utc.clone());
-                    return Ok((RegisteredArchive::Pdf(archive), prepared.source, captured_at));
+                    return Ok((
+                        RegisteredArchive::Pdf(archive),
+                        prepared.source,
+                        captured_at,
+                    ));
                 }
                 let archive = web_capture_archive::read_selected_capture_v1(&root, &selected)
                     .map_err(|_| Failure::ArchiveUnavailable)?;
