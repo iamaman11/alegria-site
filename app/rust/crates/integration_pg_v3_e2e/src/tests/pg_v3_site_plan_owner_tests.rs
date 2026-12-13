@@ -759,6 +759,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          'ci-foreign-nav-page',$1,'page','Foreign warranty','/foreign-shop/warranty/')",
     ).bind(&foreign_signature).execute(&pg.pool).await.unwrap();
     for (name,migration) in [
+        ("20261207_0003_monitoring_observations.sql",include_str!("../../../../../db/migrations/20261207_0003_monitoring_observations.sql")),
         ("20261207_0007_navigation_scope_identity.sql",include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql")),
         ("20261207_0008_navigation_scope_admission.sql",include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql")),
         ("20261207_0009_authored_knowledge_schema.sql",include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
@@ -809,6 +810,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0008_astro_site_finalization.sql",include_str!("../../../../../db/migrations/20261211_0008_astro_site_finalization.sql")),
         ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
+        ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -5786,6 +5788,64 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(!files.media_root.join("public").exists());
                     eprintln!("CI_NATIVE_ASTRO_ROUTE_FINALIZATION_SQL=PASS retire={retire} signed_prepare exact_route_proof canonical_cms outbox replay retained_history no_external_effect");
                 }
+                    // Resolve historical observations against two actual,
+                    // separately finalized Astro releases. The same city
+                    // revision is present in all releases; association must
+                    // follow the observation instant and immutable delivery,
+                    // not whichever release is current when queried.
+                    let releases:Vec<(String,f64,f64,sqlx::types::Json<serde_json::Value>)>=sqlx::query_as(
+                        "SELECT d.delivery_key,
+                                extract(epoch FROM d.reserved_at)::double precision,
+                                extract(epoch FROM f.finalized_at)::double precision,
+                                f.published_links_v1
+                         FROM pipeline.publishing_delivery_attempts_v1 d
+                         JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
+                         JOIN pipeline.publishing_finalizations_v1 f USING(delivery_key)
+                         WHERE d.origin=$1 AND a.tenant_id=$2 AND a.context_key=$3
+                         ORDER BY d.reserved_at,d.delivery_key")
+                        .bind(origin).bind(tenant).bind(context).fetch_all(pool).await.unwrap();
+                    assert_eq!(releases.len(),3,"first release plus two sequential Astro releases");
+                    let first_at=releases[0].2.ceil() as i64;
+                    let second_at=releases[1].2.ceil() as i64;
+                    assert!((first_at+1) as f64<=releases[1].1,
+                        "first release needs a full observation second before its successor");
+                    assert!((second_at+1) as f64<=releases[2].1,
+                        "second release needs a full observation second before its successor");
+                    let first_links=&releases[0].3.0;
+                    let second_links=&releases[1].3.0;
+                    assert_eq!(first_links["origin"],origin);
+                    assert_eq!(second_links["origin"],origin);
+                    let first_page=first_links["pages"].as_array().unwrap().iter()
+                        .find(|page|page["page_node_key"]=="ci-travel-cities").unwrap();
+                    let second_page=second_links["pages"].as_array().unwrap().iter()
+                        .find(|page|page["page_node_key"]=="ci-travel-cities").unwrap();
+                    assert_eq!(first_page["canonical_url_path"],second_page["canonical_url_path"]);
+                    assert_eq!(first_page["revision_id"],city_revision);
+                    assert_eq!(second_page["revision_id"],city_revision);
+                    let subject=format!("{}{}",origin,first_page["canonical_url_path"].as_str().unwrap());
+                    for (release,links,page,at,basis) in [
+                        (&releases[0],first_links,first_page,first_at,"confirmed_http_probe"),
+                        (&releases[1],second_links,second_page,second_at,"confirmed_google_page_speed"),
+                    ] {
+                        let association:serde_json::Value=sqlx::query_scalar(
+                            "SELECT pipeline.monitoring_revision_at_v1($1,$2,$3,$4,$5)")
+                            .bind(tenant).bind(context).bind(&subject).bind(at).bind(basis)
+                            .fetch_one(pool).await.unwrap();
+                        assert_eq!(association["kind"],"associated","{association}");
+                        assert_eq!(association["origin"],origin);
+                        assert_eq!(association["delivery_key"],release.0);
+                        assert_eq!(association["verification_key"],links["verification_key"]);
+                        assert_eq!(association["candidate_hash"],links["candidate_hash"]);
+                        assert_eq!(association["page_node_key"],page["page_node_key"]);
+                        assert_eq!(association["revision_id"],page["revision_id"]);
+                        assert_eq!(association["html_sha256"],page["html_sha256"]);
+                    }
+                    let unconfirmed:serde_json::Value=sqlx::query_scalar(
+                        "SELECT pipeline.monitoring_revision_at_v1($1,$2,$3,$4,'caller_supplied')")
+                        .bind(tenant).bind(context).bind(&subject).bind(first_at)
+                        .fetch_one(pool).await.unwrap();
+                    assert_eq!(unconfirmed["kind"],"unconfirmed_observation");
+                    eprintln!("CI_NATIVE_MONITORING_REVISION_ASSOCIATION=PASS actual_first_second_releases exact_page_revision delivery_verification_html_proof historical_instant http_probe google_pagespeed caller_supplied_refusal");
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=route_finalization");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=research_and_source");
