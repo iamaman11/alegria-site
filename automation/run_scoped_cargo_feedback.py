@@ -89,6 +89,7 @@ EXACT_EXECUTABLE_NAMES = {
     TEMPORAL_E2E_PACKAGE: "integration_temporal_e2e-ci-exact",
     PG_APP_E2E_PACKAGE: "integration_pg_app_e2e-ci-exact",
 }
+RUNTIME_SUFFIX = ".exe" if os.name == "nt" else ""
 E2E_MAX_PROCESSES = 2
 TEST_RESULT_COUNT = re.compile(r"test result: ok\. (\d+) passed;")
 GATE_A_MARKER = re.compile(
@@ -99,6 +100,7 @@ GATE_A_NEGATIVE_PURE = "invalid_input_validate_only_no_execution"
 GATE_A_EVIDENCE_KINDS = frozenset({
     GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
     "one_node_typed_result_child_readback",
+    "composed_child_history_result_readback",
     "execution_replay_after_typed_fixture_checks",
     "native_effect_refused_execution_replay",
     "sql_receipt_readback_and_execution_replay",
@@ -135,13 +137,15 @@ GATE_A_EVIDENCE_KINDS = frozenset({
 # negative fixtures. Count the paired observations, not the number of Rust
 # test functions or a successful group marker. The SEO suite additionally
 # exercises one internal helper that is intentionally outside the canonical action matrix.
-GATE_A_PURE_SUITE_COUNTS = {
-    "semantic_pure_native_v2": 8,
-}
 # These pure suites cover every public contract in their subject owner files.
 # The matrix is authoritative; adding another operation must not require
 # editing a second hard-coded total.
 GATE_A_PURE_SUITE_PATHS = {
+    "semantic_pure_native_v2": {
+        "app/rust/crates/seo_domain/src/extraction/operations.rs",
+        "app/rust/crates/seo_domain/src/extraction/signal_owner_operations.rs",
+        "app/rust/crates/seo_domain/src/knowledge_operations.rs",
+    },
     "seo_steps_native_v2": {
         "app/rust/crates/seo_steps/src/owner_pure_operations/procedural.rs",
         "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
@@ -176,8 +180,7 @@ def gate_a_fixture_observations(
     A failed process may retain diagnostic records but cannot confer coverage.
     The canonical matrix owns the operation IDs, not this feedback runner.
     """
-    if (not marker_lines and suite not in GATE_A_PURE_SUITE_COUNTS
-            and suite not in GATE_A_PURE_SUITE_PATHS):
+    if not marker_lines and suite not in GATE_A_PURE_SUITE_PATHS:
         return {"status": "not_observed", "operations": []}
     matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
     canonical = set(matrix["declared_rust_contracts"])
@@ -212,7 +215,7 @@ def gate_a_fixture_observations(
             expected.update(GATE_A_INTERNAL_OPERATIONS)
         if not expected:
             raise ValueError(f"Gate A pure suite has no canonical contracts: {suite}")
-    required = len(expected) if expected is not None else GATE_A_PURE_SUITE_COUNTS.get(suite)
+    required = len(expected) if expected is not None else None
     if successful and required is not None:
         positive = {op for op, evidence in observations.items() if GATE_A_POSITIVE_PURE in evidence}
         negative = {op for op, evidence in observations.items() if GATE_A_NEGATIVE_PURE in evidence}
@@ -343,12 +346,12 @@ def suite_runtime_environment(report: dict, name: str, *, shard: str | None = No
         # operator CLI only, not a parent or provider executable.
         binaries = {"INTEGRATION_PG_EFFECT_WORKER_BIN":
                     binaries["INTEGRATION_PG_EFFECT_WORKER_BIN"]}
-    if name == "pg_effect_v3" and shard is not None and shard != "pg_effect_cms_planning":
-        # Only the CMS/monitoring shard composes the independent SEO owner.
+    if name == "pg_effect_v3" and shard is not None and shard not in {"pg_effect_cms_planning", "pg_effect_site_plan"}:
+        # Only the CMS and site plan shards compose the independent SEO owner.
         binaries = {key: binary for key, binary in binaries.items()
                     if key != "INTEGRATION_SEO_STEPS_PURE_OWNER_BIN"}
     for variable, binary in binaries.items():
-        path = target / "debug" / (binary + (".exe" if os.name == "nt" else ""))
+        path = target / "debug" / (binary + RUNTIME_SUFFIX)
         if not path.is_file() or not os.access(path, os.X_OK):
             raise FileNotFoundError(f"selected suite {name} lacks prebuilt runtime binary: {path}")
         runtime_env[variable] = str(path)
@@ -369,8 +372,8 @@ def stage_selected_runtime_binaries(name: str) -> None:
     for alias, compiled_name in SUITE_OWNERS[name].get("stage_binaries", {}).items():
         if not all(re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in (alias, compiled_name)):
             raise ValueError(f"invalid typed runtime staging name for {name}")
-        source = target / "debug" / compiled_name
-        staged = target / "debug" / alias
+        source = target / "debug" / (compiled_name + RUNTIME_SUFFIX)
+        staged = target / "debug" / (alias + RUNTIME_SUFFIX)
         if (not source.is_file() or source.is_symlink() or not os.access(source, os.X_OK)
                 or staged.is_symlink()):
             raise RuntimeError(f"suite {name} lacks trusted feature-built executable: {source}")

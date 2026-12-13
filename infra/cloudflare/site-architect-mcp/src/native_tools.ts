@@ -1,3 +1,4 @@
+import { browse, diagnose, diagnosis, discovery } from "./operation_views.ts";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { VerifiedSubject, AdmissionService } from "./admission.js";
@@ -21,16 +22,18 @@ function output(result: NativeResponse) {
 
 /** ChatGPT sees a fixed small tool surface, never one tool per owner route. */
 export function registerNativeSiteArchitectTools(server: McpServer, subject: VerifiedSubject, env: NativeMcpEnv): void {
+  const readOrDispatch = <A extends NativeAction>(action: A, requestId: string, args: NativePayload<A>) =>
+    invokeNativeCommand(env.NATIVE_COMMAND, subject, env.NATIVE_MCP_SIGNING_KEY_HEX, action, requestId, args);
   const invoke = <A extends NativeAction>(action: A, requestId: string, args: NativePayload<A>) =>
-    invokeNativeCommand(env.NATIVE_COMMAND, subject, env.NATIVE_MCP_SIGNING_KEY_HEX, action, requestId, args).then(output);
+    readOrDispatch(action, requestId, args).then(output);
   const newReadId = () => crypto.randomUUID();
   const resultOutput = z.strictObject({ schema_revision: z.literal(1), result: nativeResponseSchema });
 
   server.registerTool("site_architect_list_operations", {
-    description: "List versioned operations from the installed catalog, with structural contract/readiness evidence only. Execution uses installed contracts and, for migrated effects, the installed policy; catalog discovery itself grants nothing.",
-    inputSchema: nativePayloadSchemas.list_operations, outputSchema: resultOutput,
+    description: "Discover installed operations. Start with {limit:15} or query words matching IDs, owners, effects and artifact IDs, e.g. site project. Filter by owner, idempotency, accepts or produces (exact artifact id and revision). Use next_after as after with unchanged filters. Inspect a match with get_operation. Empty {} returns the full legacy view. Structural declarations grant no execution.",
+    inputSchema: discovery, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async () => invoke("list_operations", newReadId(), {}));
+  }, async options => output(browse(await readOrDispatch("list_operations", newReadId(), {}), options)));
 
   server.registerTool("site_architect_get_operation", {
     description: "Inspect one operation to learn its purpose, exact installed input/output ports, typed schemas and limits. Use the returned business types, not provider IDs or database commands. Inspection is read-only and does not attest execution readiness.",
@@ -79,10 +82,16 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_diagnostics", {
-    description: "Read native operator/Temporal/catalog readiness and bounded correlation diagnostics; never disclose credentials or infrastructure commands.",
-    inputSchema: nativePayloadSchemas.diagnostics, outputSchema: resultOutput,
+    description: "Diagnose the installation with {}, inspect an exact operation with {operation}, or trace a run with {request_id}. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
+    inputSchema: diagnosis, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async () => invoke("diagnostics", newReadId(), {}));
+  }, async ({ operation, request_id }) => {
+    const started = Date.now();
+    const reply = operation ? await readOrDispatch("get_operation", newReadId(), { operation })
+      : request_id ? await readOrDispatch("get_run", request_id, {})
+      : await readOrDispatch("diagnostics", newReadId(), {});
+    return output(diagnose(reply, Date.now() - started));
+  });
 
   server.registerTool("site_architect_compare_runs", {
     description: "Compare independently read completed parent Histories by exact plan hash and observed output bytes/schemas, not run-specific owner receipts. No owner attestation.",

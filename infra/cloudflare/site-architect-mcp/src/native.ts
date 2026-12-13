@@ -125,7 +125,7 @@ const successStatus: Record<NativeAction, z.infer<typeof resultStatus>> = {
   cancel_run: "cancel_requested", diagnostics: "available", compare_runs: "available",
 };
 const fingerprint = z.string().regex(/^[0-9a-f]{64}$/);
-const artifact = z.strictObject({ id: z.string().min(1), revision: z.number().int().positive() });
+export const artifact = z.strictObject({ id: z.string().min(1), revision: z.number().int().positive() });
 const descriptorBase = { schema_id: z.string().min(1), revision: z.number().int().positive() };
 const descriptor = z.discriminatedUnion("format", [
   z.strictObject({ ...descriptorBase, format: z.literal("json_schema2020_12"),
@@ -137,7 +137,13 @@ const ownerSchema = z.strictObject({
   fingerprint, inputs: z.record(z.string(), descriptor), outputs: z.record(z.string(), descriptor),
   failure: descriptor,
 });
-const declarationSchema = z.object({
+export const readiness = z.object({
+  operation: operationRefSchema,
+  native_start_mode: z.enum(["pure", "installed_policy", "unavailable"]).optional(),
+  evidence: z.object({ route_pin: z.enum(["pinned_in_trusted_catalog", "not_present", "not_assessed"]) }).optional(),
+});
+
+export const declarationSchema = z.object({
   contract: z.object({ reference: operationRefSchema, owner: z.string().min(1),
     inputs: z.record(z.string(), artifact), outputs: z.record(z.string(), artifact),
     effects: z.array(z.string()), idempotency: z.enum(["pure", "idempotent", "at_most_once"]) }),
@@ -192,7 +198,7 @@ const ownerValidationReport = z.strictObject({
     deferred_input_ports: z.array(z.string().min(1)),
   })),
 });
-const observedRunResultSchema = z.object({
+export const observedRunResultSchema = z.object({
   request_id: nativeRequestIdSchema, parent_workflow_id: z.string().min(1),
   parent_workflow_run_id: z.string().min(1),
   history_event_count: z.number().int().positive(),
@@ -289,18 +295,18 @@ function nativeResultMatchesAction(
   switch (action) {
     case "list_operations": {
       const parsed = z.object({ operations: z.array(declarationSchema),
-        operation_readiness: z.array(z.object({ operation: operationRefSchema })),
+        operation_readiness: z.array(readiness),
         readiness: z.literal("declarations_only; live_temporal_owner_and_history_not_assessed") }).safeParse(result);
       if (!parsed.success) return false;
       const key = (operation: z.infer<typeof operationRefSchema>) => operation.id + "@" + operation.revision;
       const ids = new Set(parsed.data.operations.map(row => key(row.contract.reference)));
-      const readiness = new Set(parsed.data.operation_readiness.map(row => key(row.operation)));
-      return ids.size === parsed.data.operations.length && readiness.size === parsed.data.operation_readiness.length
-        && ids.size === readiness.size && [...ids].every(id => readiness.has(id));
+      const readyIds = new Set(parsed.data.operation_readiness.map(row => key(row.operation)));
+      return ids.size === parsed.data.operations.length && readyIds.size === parsed.data.operation_readiness.length
+        && ids.size === readyIds.size && [...ids].every(id => readyIds.has(id));
     }
     case "get_operation": {
       const parsed = z.object({ operation: declarationSchema, owner_schema: ownerSchema.nullable(),
-        operation_readiness: z.object({ operation: operationRefSchema }),
+        operation_readiness: readiness,
         readiness: z.literal("declaration_only; runtime_not_attested") }).safeParse(result);
       const requested = operationRefSchema.safeParse(payload.operation);
       return parsed.success && requested.success
@@ -526,7 +532,14 @@ export async function invokeNativeCommand(
     stage: NativeDiagnosticStage = "private_transport", httpStatus?: number,
   ): NativeResponse => {
     logNativeCommand(action, requestId, stage, status, startedAt, code, httpStatus);
-    return { schema_revision: 1, action, request_id: requestId, status, code };
+    const next_action = status === "start_outcome_unknown"
+      ? "inspect_original_run_before_retry"
+      : stage === "configuration" ? "inspect_private_route_and_signer"
+      : stage === "identity" ? "verify_identity_and_request_id"
+      : stage === "preflight" ? "check_schema_and_command_size"
+      : "inspect_correlated_native_logs";
+    return { schema_revision: 1, action, request_id: requestId, status, code,
+      diagnostic: { stage, code, next_action } };
   };
   if (!nativeRequestIdSchema.safeParse(requestId).success || !validVerifiedSubject(subject)) {
     return unavailable("invalid_identity_or_request", "unavailable", "identity");
