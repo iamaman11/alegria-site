@@ -21,9 +21,9 @@ async fn publishing_a17_retired_page_writers_absent_and_history_preserved() {
          WHERE n.nspname='pipeline' AND p.proname IN (
            'record_publishing_admission_v1','finalize_publishing_release_v1',
            'require_publishing_rollback_v1','reserve_publishing_rollback_v1',
-           'record_publishing_rollback_v1','lock_publishing_cms_state_v1')")
+           'record_publishing_rollback_v1')")
         .fetch_one(pool).await.unwrap();
-    assert_eq!(before, 6);
+    assert_eq!(before, 5);
     sqlx::raw_sql(include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql"))
         .execute(pool).await.unwrap();
     let retired: i64 = sqlx::query_scalar(
@@ -31,9 +31,13 @@ async fn publishing_a17_retired_page_writers_absent_and_history_preserved() {
          WHERE n.nspname='pipeline' AND p.proname IN (
            'record_publishing_admission_v1','finalize_publishing_release_v1',
            'require_publishing_rollback_v1','reserve_publishing_rollback_v1',
-           'record_publishing_rollback_v1','lock_publishing_cms_state_v1')")
+           'record_publishing_rollback_v1')")
         .fetch_one(pool).await.unwrap();
     assert_eq!(retired, 0);
+    let lock_retained: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure('pipeline.lock_publishing_cms_state_v1(text,text)') IS NOT NULL")
+        .fetch_one(pool).await.unwrap();
+    assert!(lock_retained, "shared CMS transactional row lock must remain");
     for table in [
         "pipeline.publishing_release_admissions_v1",
         "pipeline.publishing_delivery_attempts_v1",

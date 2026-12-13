@@ -818,9 +818,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          WHERE n.nspname='pipeline' AND p.proname IN (
            'record_publishing_admission_v1','finalize_publishing_release_v1',
            'require_publishing_rollback_v1','reserve_publishing_rollback_v1',
-           'record_publishing_rollback_v1','lock_publishing_cms_state_v1')")
+           'record_publishing_rollback_v1')")
         .fetch_one(&pg.pool).await.unwrap();
     assert_eq!(retired_writers,0);
+    let lock_retained: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure('pipeline.lock_publishing_cms_state_v1(text,text)') IS NOT NULL")
+        .fetch_one(&pg.pool).await.unwrap();
+    assert!(lock_retained,"Astro finalization requires the shared CMS row lock");
     let site_writers: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
          WHERE n.nspname='pipeline' AND p.proname IN (
