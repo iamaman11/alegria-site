@@ -204,8 +204,22 @@ pub fn parse_pdf_sections_v1(
     input: &PdfSnapshotV1,
 ) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {
     validate_pdf_snapshot_v1(input)?;
+    parse_pdf_bytes(&input.pdf_bytes)
+}
+
+/// The archive reader has already checked the tenant, canonical locator,
+/// original bytes, digest, body length and source evidence. Do not copy
+/// the PDF into an inline History artifact or apply the inline DTO limit.
+/// Receipt/History authorization remains the responsibility of the owner.
+pub fn parse_verified_archived_pdf_v1(
+    input: &web_capture_archive::VerifiedArchivedPdfV1,
+) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {
+    parse_pdf_bytes(input.pdf())
+}
+
+fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {
     let doc = lopdf::Document::load_mem_with_options(
-        &input.pdf_bytes,
+        bytes,
         lopdf::LoadOptions {
             strict: true,
             max_decompressed_size: Some(MAX_PDF_STREAM_BYTES_V1),

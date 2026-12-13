@@ -19,6 +19,7 @@ dependencies = [
  "source_html",
  "source_section_contracts",
  "url",
+ "web_capture_archive",
 ]
 
 [[package]]

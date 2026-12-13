@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::crawl::NativeSiteCaptureV1;
+use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
 use web_fetch_contracts::site_crawl::{
     ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
 };
-use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
 use web_https_transport::{NativePageCaptureV1, NativePdfCaptureV1, RobotsResponseEvidenceV1};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,8 +151,8 @@ fn persist_document(
     let evidence_bytes = serde_json::to_vec(&evidence)
         .map_err(|_| invalid_data("source evidence serialization failed"))?;
     let evidence_hash = blake3::hash(&evidence_bytes).to_hex().to_string();
-    let body_bytes = u32::try_from(bytes.len())
-        .map_err(|_| invalid_data("snapshot byte length exceeds u32"))?;
+    let body_bytes =
+        u32::try_from(bytes.len()).map_err(|_| invalid_data("snapshot byte length exceeds u32"))?;
     let tenant_hash = blake3::hash(tenant_id.as_bytes()).to_hex().to_string();
     let rel_dir = PathBuf::from(ARCHIVE_DIRECTORY).join(&tenant_hash);
     let directory = trusted_archive_root.join(&rel_dir);
