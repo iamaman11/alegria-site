@@ -585,13 +585,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
 
     for (op_id,revision,schema,effect,port,cap,denied) in [
         ("dataforseo.competitor_domains.discover",1,"dataforseo.competitor_domains.request",
+            "dataforseo.competitor_domains.paid_task_post","input",20001_i64,true),
+        ("dataforseo.competitor_domains.discover",1,"dataforseo.competitor_domains.request",
             "dataforseo.competitor_domains.paid_task_post","input",20000_i64,false),
         ("dataforseo.backlinks_summary.read",1,"dataforseo.backlinks_summary.request",
             "dataforseo.backlinks_summary.paid_task_post","input",20000_i64,false),
         ("dataforseo.google_organic.search",2,"dataforseo.google_organic.query",
             "dataforseo.google_organic.paid_task_post","query",20000_i64,false),
-        ("dataforseo.competitor_domains.discover",1,"dataforseo.competitor_domains.request",
-            "dataforseo.competitor_domains.paid_task_post","input",20001_i64,true),
         ("dataforseo.backlinks_summary.read",1,"dataforseo.backlinks_summary.request",
             "dataforseo.backlinks_summary.paid_task_post","input",20000_i64,true),
     ] {
