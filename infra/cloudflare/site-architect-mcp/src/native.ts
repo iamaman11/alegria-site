@@ -56,6 +56,11 @@ function canonicalTiming(timing: z.infer<typeof scheduleTimingSchema>): Record<s
   return timing;
 }
 
+const archivePageSelectionSchema = z.strictObject({
+  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  offset: z.number().int().min(0).max(4_294_967_295),
+  limit: z.number().int().min(1).max(250),
+});
 const emptyPayload = z.strictObject({});
 const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json());
 
@@ -75,7 +80,10 @@ export const nativePayloadSchemas = {
       && (args.control === "resume" && args.schedule === undefined
         || args.control === "update" && args.schedule !== undefined)
     : args.steps !== undefined, "provide a recipe or exclusive schedule control"),
-  get_run: z.strictObject({ target: z.literal("schedule").optional() }),
+  get_run: z.strictObject({
+    target: z.literal("schedule").optional(), archive_page: archivePageSelectionSchema.optional(),
+  }).refine(args => args.target === undefined || args.archive_page === undefined,
+    "schedule observation and paid archive read are exclusive"),
   cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
   compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
@@ -209,6 +217,62 @@ const observedRunResultSchema = z.object({
     "completed_owner_validation_observed"]),
 });
 
+// Validate only the transport identity and page boundaries at this edge.
+// The native authenticated client verifies the typed content and exact
+// immutable SQL/History receipts, not the Cloudflare transport.
+const archiveIdentitySchema = z.object({
+  admission_id: nativeRequestIdSchema,
+  dispatch_execution_key: z.string().regex(/^[0-9a-f]{64}$/),
+  raw_bytes: z.number().int().positive(),
+  normalized_bytes: z.number().int().positive(),
+  normalized_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+const archiveScopeSchema = z.object({ run_id: nativeRequestIdSchema });
+const archiveCursor = {
+  offset: z.number().int().nonnegative(),
+  next_offset: z.number().int().nonnegative().nullable(),
+};
+const archivePageResultSchema = z.strictObject({
+  status: z.literal("verified_paid_archive_page"),
+  request_id: nativeRequestIdSchema,
+  parent_workflow_run_id: nativeRequestIdSchema,
+  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  archive_page: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("competitors"), page: z.object({
+      ...archiveCursor,
+      result: z.object({ request: z.object({ scope: archiveScopeSchema }),
+        returned_count: z.number().int().min(0).max(1000), archive: archiveIdentitySchema }),
+      domains: z.array(z.object({ domain: z.string().min(1) })).max(100),
+    }) }),
+    z.strictObject({ kind: z.literal("demand"), page: z.object({
+      kind: z.enum(["ideas", "metrics"]),
+      page: z.object({ ...archiveCursor, archive: archiveIdentitySchema,
+        evidence: z.object({ target: z.object({ scope: archiveScopeSchema }),
+          provider_result_count: z.number().int().nonnegative().max(4_294_967_295) }),
+        rows: z.array(z.json()).max(250),
+      }),
+    }) }),
+  ]),
+});
+
+function matchesArchivePage(result: unknown, requestId: string, selection: unknown): boolean {
+  const requested = archivePageSelectionSchema.safeParse(selection);
+  const parsed = archivePageResultSchema.safeParse(result);
+  if (!requested.success || !parsed.success || parsed.data.request_id !== requestId
+    || parsed.data.step !== requested.data.step) return false;
+  const archive = parsed.data.archive_page;
+  const { offset, limit } = requested.data;
+  const { page, total, rowCount, runId } = archive.kind === "competitors"
+    ? { page: archive.page, total: archive.page.result.returned_count,
+      rowCount: archive.page.domains.length, runId: archive.page.result.request.scope.run_id }
+    : { page: archive.page.page, total: archive.page.page.evidence.provider_result_count,
+      rowCount: archive.page.page.rows.length, runId: archive.page.page.evidence.target.scope.run_id };
+  const end = Math.min(offset + limit, total);
+  return runId === requestId && page.offset === offset && offset <= total
+    && (archive.kind !== "competitors" || limit <= 100)
+    && rowCount === end - offset && page.next_offset === (end < total ? end : null);
+}
+
 function startsNativeRun(action: NativeAction, payload: Record<string, unknown>): boolean {
   return action === "execute" || action === "execute_dag" || (action === "validate" && payload.mode === "owners");
 }
@@ -304,6 +368,7 @@ function nativeResultMatchesAction(
     }
     case "get_run": {
       if (payload.target === "schedule") return matchesScheduleObservation(result, requestId) !== null;
+      if (payload.archive_page !== undefined) return matchesArchivePage(result, requestId, payload.archive_page);
       const parsed = observedRunResultSchema.safeParse(result);
       if (!parsed.success || parsed.data.request_id !== requestId) return false;
       const completed = parsed.data.status === "completed_history_observed_owner_unverified";

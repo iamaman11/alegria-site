@@ -65,11 +65,11 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
       : { steps, ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. Never starts or retries.",
-    inputSchema: nativePayloadSchemas.get_run.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
+    description: "Read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. With archive_page={step,offset,limit}, read a verified page from an existing completed keyword-demand or competitor result (one_step for independent execute; exact step ID for a recipe). Limit 1–250 for demand and 1–100 for competitors; offset is relative to already returned paid rows. Checks exact History and immutable paid receipt, never starts or pays again. Never starts or retries.",
+    inputSchema: nativePayloadSchemas.get_run.safeExtend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id, target }) => invoke("get_run", request_id,
-    target === undefined ? {} : { target }));
+  }, async ({ request_id, target, archive_page }) => invoke("get_run", request_id,
+    { ...(target === undefined ? {} : { target }), ...(archive_page === undefined ? {} : { archive_page }) }));
 
   server.registerTool("site_architect_cancel_run", {
     description: "Request cooperative cancellation of the exact native Temporal run. With target=schedule, pause future firings while preserving schedule history; already started runs are not canceled. No arbitrary termination or OS command; independently inspect get_run after any uncertain result.",

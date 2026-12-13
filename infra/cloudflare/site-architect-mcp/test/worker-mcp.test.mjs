@@ -104,6 +104,22 @@ export default {
                 result = scheduleView({ kind: "once", at_utc_seconds: 1800000000 });
                 break;
               }
+              if (payload.archive_page !== undefined) {
+                const { step, offset, limit } = payload.archive_page;
+                const end = Math.min(offset + limit, 2);
+                result = { status: "verified_paid_archive_page", request_id,
+                  parent_workflow_run_id: "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d",
+                  step: mode === "false_archive_step" ? "wrong" : step,
+                  archive_page: { kind: "competitors", page: {
+                    result: { request: { scope: { run_id: request_id } },
+                      returned_count: 2, archive: { admission_id: "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d",
+                        dispatch_execution_key: fingerprint, raw_bytes: 4096,
+                        normalized_bytes: 3000, normalized_hash: fingerprint } },
+                    offset, next_offset: mode === "false_archive_cursor" ? 9 : end < 2 ? end : null,
+                    domains: Array.from({ length: end - offset }, (_, i) => ({ domain: "d" + (offset + i) + ".example" })),
+                  } } };
+                break;
+              }
               result = { request_id, parent_workflow_id: "parent-" + request_id,
                 parent_workflow_run_id: "server-run", history_event_count: 7,
                 validation_children_started: 1, execution_children_started: 0, execution_children_initiated: 0,
@@ -296,6 +312,20 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       const scheduleRead = await call("get_run", { request_id, target: "schedule" }, "native");
       assert.notEqual(scheduleRead.isError, true, JSON.stringify(scheduleRead));
       assert.equal(scheduleRead.structuredContent.result.result.paused, false);
+      const archive = { step: "one_step", offset: 0, limit: 1 };
+      const archiveRead = await call("get_run", { request_id, archive_page: archive }, "native");
+      assert.notEqual(archiveRead.isError, true, JSON.stringify(archiveRead));
+      assert.equal(archiveRead.structuredContent.result.result.archive_page.page.next_offset, 1);
+      const archiveLast = await call("get_run", { request_id, archive_page: { ...archive, offset: 1 } }, "native");
+      assert.notEqual(archiveLast.isError, true, JSON.stringify(archiveLast));
+      assert.equal(archiveLast.structuredContent.result.result.archive_page.page.next_offset, null);
+      for (const mode of ["false_archive_step", "false_archive_cursor"]) {
+        const refused = await call("get_run", { request_id, archive_page: archive }, mode);
+        assert.equal(refused.isError, true);
+        assert.equal(refused.structuredContent.result.code, "native_reply_unattested");
+      }
+      const invalidArchive = await call("get_run", { request_id, target: "schedule", archive_page: archive }, "native");
+      assert.equal(invalidArchive.isError, true);
       const schedulePaused = await call("cancel_run", { request_id, target: "schedule" }, "native");
       assert.notEqual(schedulePaused.isError, true, JSON.stringify(schedulePaused));
       assert.equal(schedulePaused.structuredContent.result.result.paused, true);

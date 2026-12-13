@@ -1655,10 +1655,21 @@ provider task/cost/hash, total matching count, returned count and archive
 identity (raw and normalized lengths and digest). Provider offset/limit
 choose the paid query; archive offset/limit read only those already paid
 rows in provider order, without another request. Backlinks summary stays
-a bounded inline result. The typed archive reconstruction and page
-verification are implemented in the contracts crate; the public signed
-MCP archive-read route still requires integration and acceptance. Do not
-claim a complete user-facing read until this route is proven.
+a bounded inline result. The existing signed `site_architect_get_run` accepts
+`archive_page: {step, offset, limit}` alongside the original request UUID.
+Use `one_step` for an independent execute or the exact recipe step ID;
+offset selects already returned rows. The command client independently
+attests the completed parent and Child History and checks the immutable
+ledger receipt before returning a verified page (competitors 1–100 rows,
+demand 1–250). Only the existing function-only native Start login receives
+EXECUTE on
+`pipeline.read_dataforseo_installed_archive_v1(uuid,text,text,bytea,text,text,bytea,text,uuid,bytea,text)`.
+No direct ledger access, provider credentials or per-operation grant is
+needed by the client. The private evidence helper is never granted.
+The default Temporal worker remains provider-neutral; archive codec and
+History reader are optional dependencies of the non-worker native-policy
+client only. The new signed archive route requires exact-source CI and
+installed acceptance; real paid-provider results are not yet claimed.
 
 ### Monitoring: DataForSEO monthly keyword demand
 
