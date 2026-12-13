@@ -28,6 +28,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("authored knowledge schema", include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
         ("installed execution policy", include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
         ("installed DataForSEO budget", include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
+        ("installed DataForSEO archive", include_str!("../../../../../db/migrations/20261213_0016_dataforseo_installed_archive_read.sql")),
         ("produced input History", include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
         ("monitoring projection owner", include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
     ] {
@@ -564,7 +565,8 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     // Actual restricted installed-policy SQL route, using synthetic History
     // bytes and provider bytes. The native Temporal proof is tested separately.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker},{foreign};"
+        "GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_dataforseo_installed_archive_v1(uuid,text,text,bytea,text,text,bytea,text,uuid,bytea,text) TO {starter},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
     let prior_reserved:i64=sqlx::query_scalar("SELECT coalesce(sum(a.max_cost_usd_micros),0)::bigint
         FROM pipeline.dataforseo_paid_owner_admissions_v2 a
@@ -674,7 +676,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             continue;
         }
         let id=admit(child.clone()).fetch_one(&worker_pg).await.unwrap();
-        assert_eq!(admit(child).fetch_one(&worker_pg).await.unwrap(),id);
+        assert_eq!(admit(child.clone()).fetch_one(&worker_pg).await.unwrap(),id);
         let stored_op:String=sqlx::query_scalar("SELECT operation_id FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE admission_id=$1")
             .bind(id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(stored_op,format!("{op_id}@{revision}"));
@@ -702,9 +704,26 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)")
             .bind(id).bind(&command).bind(&dispatch);
         assert!(read().fetch_one(&foreign_pg).await.is_err());
-        assert_eq!(read().fetch_one(&worker_pg).await.unwrap(),
-            (task,raw.clone(),10000,Some(raw),Some(b"synthetic output".to_vec()),
-                Some(b"synthetic receipt".to_vec()),Some(10000)));
+        let expected=(task,raw.clone(),10000,Some(raw),Some(b"synthetic output".to_vec()),
+                Some(b"synthetic receipt".to_vec()),Some(10000));
+        assert_eq!(read().fetch_one(&worker_pg).await.unwrap(),expected);
+        if op_id=="dataforseo.competitor_domains.discover" {
+            let archive=|principal:&str,child_id:&str,child_bytes:Vec<u8>|sqlx::query_as::<_,PaidEvidence>(
+                "SELECT * FROM pipeline.read_dataforseo_installed_archive_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+                .bind(run).bind(&context).bind(principal.to_owned()).bind(&parent)
+                .bind(&parent_run).bind(child_id.to_owned()).bind(child_bytes)
+                .bind("research").bind(id).bind(&command).bind(&dispatch);
+            assert_eq!(archive("ci-projection",&child_run,child.clone()).fetch_one(&start_pg).await.unwrap(),expected);
+            assert_eq!(archive("ci-projection",&child_run,child.clone()).fetch_one(&start_pg).await.unwrap(),expected);
+            assert!(archive("wrong-principal",&child_run,child.clone()).fetch_one(&start_pg).await.is_err());
+            assert!(archive("ci-projection","wrong-child",child.clone()).fetch_one(&start_pg).await.is_err());
+            assert!(archive("ci-projection",&child_run,b"{}".to_vec()).fetch_one(&start_pg).await.is_err());
+            assert!(archive("ci-projection",&child_run,child.clone()).fetch_one(&foreign_pg).await.is_err());
+            assert!(archive("ci-projection",&child_run,child.clone()).fetch_one(&worker_pg).await.is_err());
+            assert!(sqlx::query("SELECT * FROM pipeline.dataforseo_paid_evidence_rows_v1($1,$2,$3)")
+                .bind(id).bind(&command).bind(&dispatch).fetch_all(&start_pg).await.is_err());
+            eprintln!("CI_PG_DATAFORSEO_INSTALLED_ARCHIVE=PASS exact_start_child repeat_read foreign_tenant principal_and_tamper_denied private_helper_denied");
+        }
         let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 WHERE admission_id=$1")
             .bind(id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(attempts,1);
