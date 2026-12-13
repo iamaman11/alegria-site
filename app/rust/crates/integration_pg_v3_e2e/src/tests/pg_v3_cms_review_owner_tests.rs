@@ -1479,7 +1479,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         } else if publishing {
             "execute_publishing_owner_v1".to_string()
         } else if monitoring { "execute_monitoring_owner_v1".to_string() }
-        else if paid { "materialize_installed_paid_v1".to_string() }
+        else if paid { "DataForSeoActivities::materialize_installed_paid_v1".to_string() }
         else { "execute_cms_review_owner_v1".to_string() }]);
         if matches!(case,22|23|27) {
             let history_text=std::str::from_utf8(&history).unwrap();

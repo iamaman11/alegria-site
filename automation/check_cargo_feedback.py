@@ -917,7 +917,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 "CI_GATE_A_OPERATION=web.site.crawl@1 evidence=live_accepted",
             ], successful=True)
 
-    def test_gate_a_seo_design_quality_monitoring_requires_twenty_one_paired_observations(self) -> None:
+    def test_gate_a_seo_design_quality_monitoring_requires_exact_matrix_observations(self) -> None:
         operations = [
             "cms.review.decision.check@1",
             "design.site_spec.validate@2",
@@ -928,6 +928,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "editorial.page_admissibility.check@1",
             "editorial.pii.redact@1",
             "monitoring.series.compare@1",
+            "monitoring.series.compare_pages@1",
             "planning.ia.build@1",
             "planning.links.recommend@1",
             "planning.site_plan.author@1",
@@ -947,16 +948,22 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         ]
         observed = gate_a_fixture_observations("seo_steps_native_v2", lines, successful=True)
         self.assertEqual(observed["status"], "passed_fixture_suite")
-        self.assertEqual(len(observed["operations"]), 21)
-        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]), 20)
+        self.assertEqual({row["operation"] for row in observed["operations"]}, set(operations))
+        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]),
+                         len(operations) - 1)
         for operation in (
             "design.site_spec.validate@2", "quality.browser.audit@1",
             "quality.technical.audit@1", "monitoring.series.compare@1",
-            "planning.site_plan.author@1",
+            "planning.site_plan.author@1", "monitoring.series.compare_pages@1",
         ):
             incomplete = [line for line in lines if operation not in line]
             with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
                 gate_a_fixture_observations("seo_steps_native_v2", incomplete, successful=True)
+
+        wrong = [line.replace("monitoring.series.compare_pages@1", "cms.review.request@1")
+                 for line in lines]
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("seo_steps_native_v2", wrong, successful=True)
 
     def test_gate_a_precompiled_fixture_does_not_promote_sql_or_stub_to_live_acceptance(self) -> None:
         command = list(SUITE_OWNERS["dataforseo_paid_owner_pg_v2"]["command"])
