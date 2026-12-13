@@ -289,10 +289,7 @@ pub async fn import_authored_source(
     run: KnowledgeSchemaRun<'_>,
     dispatch_key: &str,
 ) -> Result<AuthoredSourceReceiptV1, Failure> {
-    request.validate(run.tenant_id)?;
-    if request.origin_reference.starts_with("media-pdf:") {
-        return Err(Failure::AdmissionDenied);
-    }
+    request.validate_authored_input(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let summary = request.summary();
     let stored: Json<AuthoredSourceSummaryV1> =

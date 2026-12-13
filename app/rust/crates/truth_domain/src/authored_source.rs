@@ -92,6 +92,16 @@ impl AuthoredSourceImportV1 {
         Ok(())
     }
 
+    /// Caller-authored material cannot claim a receipt-backed PDF identity.
+    /// The PDF owner uses the common material validator after extraction.
+    pub fn validate_authored_input(&self, tenant: &str) -> Result<(), Failure> {
+        self.validate(tenant)?;
+        if self.origin_reference.starts_with("media-pdf:") {
+            return Err(Failure::AdmissionDenied);
+        }
+        Ok(())
+    }
+
     pub fn source_key(&self) -> String {
         self.origin.source_key(&self.origin_reference)
     }
@@ -317,6 +327,18 @@ mod tests {
             observed_at_utc_seconds: 123,
             text: format!("  Вопрос клиента\r\n{}  ", "ą🙂".repeat(3000)),
         }
+    }
+
+    #[test]
+    fn reserved_pdf_identity_is_only_valid_for_prepared_material() {
+        let mut material = material();
+        assert_eq!(material.validate_authored_input("tenant"), Ok(()));
+        material.origin_reference = "media-pdf:forged".into();
+        assert_eq!(material.validate("tenant"), Ok(()));
+        assert_eq!(
+            material.validate_authored_input("tenant"),
+            Err(Failure::AdmissionDenied)
+        );
     }
 
     #[test]

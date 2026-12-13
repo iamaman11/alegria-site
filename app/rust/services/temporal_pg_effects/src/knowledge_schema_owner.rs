@@ -413,9 +413,7 @@ fn decode(
     // The authored-text route must not claim a receipt-backed PDF identity.
     // Reject this at ValidateOnly as well as at the PostgreSQL boundary.
     if let Request::ImportSource(input) = &request {
-        if input.origin_reference.starts_with("media-pdf:") {
-            return Err(Failure::AdmissionDenied.into());
-        }
+        input.validate_authored_input(tenant)?;
     }
     Ok(request)
 }
@@ -1085,25 +1083,32 @@ mod tests {
 
     #[test]
     fn authored_source_preflight_refuses_reserved_pdf_identity() {
-        let operation = ImportAuthoredSource::contract().reference;
-        let mut input = serde_json::json!({
-            "scope": {
-                "tenant_id": "tenant",
-                "site_key": "catalog",
-                "topic_key": "furniture"
+        use truth_domain::{
+            authored_source::{
+                AuthoredSourceImportV1, AuthoredSourceOriginV1, DeclaredMaterialPermissionV1,
             },
-            "origin": "supplied_document",
-            "origin_reference": "customer document",
-            "permission": "internal_research",
-            "observed_at_utc_seconds": 123,
-            "text": "Customer supplied text"
-        });
+            knowledge_model::KnowledgeScopeV1,
+        };
+
+        let operation = ImportAuthoredSource::contract().reference;
+        let mut input = AuthoredSourceImportV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            origin: AuthoredSourceOriginV1::SuppliedDocument,
+            origin_reference: "customer document".into(),
+            permission: DeclaredMaterialPermissionV1::InternalResearch,
+            observed_at_utc_seconds: 123,
+            text: "Customer supplied text".into(),
+        };
         let bytes = serde_json::to_vec(&input).unwrap();
         assert!(matches!(
             decode(&operation, &bytes, "tenant"),
             Ok(Request::ImportSource(_))
         ));
-        input["origin_reference"] = serde_json::json!("media-pdf:forged");
+        input.origin_reference = "media-pdf:forged".into();
         let bytes = serde_json::to_vec(&input).unwrap();
         assert!(matches!(
             decode(&operation, &bytes, "tenant"),
