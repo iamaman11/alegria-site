@@ -64,57 +64,7 @@ BEGIN
        OR v_output->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
        OR v_output->>'provider_task_id' IS DISTINCT FROM v_task_id
        OR v_output->>'provider_response_hash' IS DISTINCT FROM v_source->>'provider_response_hash'
-       OR coalesce(v_output->>'input_hash','') !~ '^[0-9a-f]{64}
-       OR v_output->'provider_reported_cost_usd_micros' IS DISTINCT FROM to_jsonb(v_cost)
-       OR v_receipt->>'dispatch_execution_key' IS DISTINCT FROM v_source->>'dispatch_key'
-       OR v_receipt->'receipt_bytes' IS DISTINCT FROM v_output_array
-       OR v_receipt#>'{outputs,organic_serp,payload}' IS DISTINCT FROM v_output_array
-       OR v_receipt#>'{outputs,organic_serp,schema}' IS DISTINCT FROM
-          '{"id":"dataforseo.google_organic.discovery","revision":1}'::jsonb
-       OR v_receipt#>'{outputs,organic_serp,scope}' IS DISTINCT FROM v_cmd->'scope'
-       OR jsonb_typeof(v_cmd->'depth') IS DISTINCT FROM 'number'
-       OR jsonb_typeof(v_cmd->'location_code') IS DISTINCT FROM 'number'
-       OR jsonb_typeof(v_cmd->'language_code') IS DISTINCT FROM 'string'
-       OR jsonb_typeof(v_cmd->'keyword') IS DISTINCT FROM 'string'
-       OR p_segment IS DISTINCT FROM ('dataforseo:organic:'||(v_cmd->>'location_code')||':'
-           ||(v_cmd->>'language_code')||':depth='||(v_cmd->>'depth')||':keyword='||(v_cmd->>'keyword'))
-       OR v_time<=0 OR v_time IS DISTINCT FROM (p_row#>>'{sample,observed_at_utc_seconds}')::numeric
-    THEN RAISE EXCEPTION 'DataForSEO rank receipt or series identity differs' USING ERRCODE='AV003'; END IF;
-    v_depth:=(v_cmd->>'depth')::numeric;
-    IF v_depth NOT BETWEEN 1 AND 100 OR trunc(v_depth)<>v_depth
-       OR jsonb_typeof(v_output->'organic_results') IS DISTINCT FROM 'array'
-       OR v_raw->'status_code' IS DISTINCT FROM '20000'::jsonb
-       OR jsonb_typeof(v_raw->'tasks') IS DISTINCT FROM 'array'
-    THEN RAISE EXCEPTION 'DataForSEO rank output shape differs' USING ERRCODE='AV003'; END IF;
-    IF jsonb_array_length(v_raw->'tasks')<>1
-    THEN RAISE EXCEPTION 'DataForSEO task identity differs' USING ERRCODE='AV003'; END IF;
-    v_task:=v_raw#>'{tasks,0}';
-    IF v_task->>'id' IS DISTINCT FROM v_task_id OR v_task->'status_code' IS DISTINCT FROM '20000'::jsonb
-       OR jsonb_typeof(v_task->'result') IS DISTINCT FROM 'array'
-    THEN RAISE EXCEPTION 'DataForSEO completed task unavailable' USING ERRCODE='AV003'; END IF;
-    -- Existing typed discovery can contain rank_absolute fallback. Refuse
-    -- to call it an organic group rank unless the raw provider item agrees.
-    SELECT min((h->>'rank')::numeric) INTO v_rank
-      FROM jsonb_array_elements(v_output->'organic_results') h
-      WHERE h->>'source_url'=p_subject AND jsonb_typeof(h->'rank')='number';
-    SELECT min((item->>'rank_group')::numeric) INTO v_raw_rank
-      FROM jsonb_array_elements(v_task->'result') result
-      CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(result->'items')='array' THEN result->'items' ELSE '[]'::jsonb END) item
-      WHERE item->>'type'='organic' AND item->>'url'=p_subject
-        AND jsonb_typeof(item->'rank_group')='number';
-    IF v_rank IS NULL OR v_rank NOT BETWEEN 1 AND v_depth OR trunc(v_rank)<>v_rank
-       OR v_rank IS DISTINCT FROM v_raw_rank
-       OR v_rank IS DISTINCT FROM (p_row#>>'{sample,value}')::numeric
-    THEN RAISE EXCEPTION 'DataForSEO organic rank unavailable or differs' USING ERRCODE='AV003'; END IF;
-    RETURN 'confirmed_data_for_seo_serp';
-EXCEPTION WHEN invalid_text_representation OR invalid_parameter_value
-    THEN RAISE EXCEPTION 'DataForSEO rank receipt encoding invalid' USING ERRCODE='AV003';
-END;
-$body$;
-REVOKE ALL ON FUNCTION pipeline.monitoring_dataforseo_serp_basis_v1(TEXT,TEXT,TEXT,TEXT,TEXT,JSONB) FROM PUBLIC;
-COMMIT;
-
+       OR coalesce(v_output->>'input_hash','') !~ '^[0-9a-f]{64}$'
        OR v_output->'provider_reported_cost_usd_micros' IS DISTINCT FROM to_jsonb(v_cost)
        OR v_receipt->>'dispatch_execution_key' IS DISTINCT FROM v_source->>'dispatch_key'
        OR v_receipt->'receipt_bytes' IS DISTINCT FROM v_output_array
