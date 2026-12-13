@@ -66,6 +66,29 @@ impl VerifiedArchivedPageV1 {
     }
 }
 
+/// A verified PDF archive read is not an HTML document or source admission.
+#[derive(Debug)]
+pub struct VerifiedArchivedPdfV1 {
+    pdf: Vec<u8>,
+    evidence: ReadSourceEvidenceV1,
+}
+
+impl VerifiedArchivedPdfV1 {
+    pub fn pdf(&self) -> &[u8] {
+        &self.pdf
+    }
+
+    pub fn evidence(&self) -> &ReadSourceEvidenceV1 {
+        &self.evidence
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DocumentKind {
+    Html,
+    Pdf,
+}
+
 struct SnapshotRef<'a> {
     tenant: &'a str,
     source_url: &'a str,
@@ -88,7 +111,11 @@ fn canonical_digest(value: &str) -> bool {
 /// Recheck content-addressed paths, raw bytes and the complete source
 /// evidence. No caller path, symlink or network read can substitute for
 /// the originally persisted page. Used before first receipt and readback.
-fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedArchivedPageV1> {
+fn read_document(
+    root: &Path,
+    snapshot: SnapshotRef<'_>,
+    kind: DocumentKind,
+) -> io::Result<(Vec<u8>, ReadSourceEvidenceV1)> {
     check_archive_root(root)?;
     if !canonical_digest(snapshot.content_hash)
         || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
@@ -99,7 +126,11 @@ fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedA
         .to_hex()
         .to_string();
     let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
-    let expected_key = format!("{prefix}{}.html", snapshot.content_hash);
+    let extension = match kind {
+        DocumentKind::Html => "html",
+        DocumentKind::Pdf => "pdf",
+    };
+    let expected_key = format!("{prefix}{}.{extension}", snapshot.content_hash);
     if snapshot.snapshot_key != expected_key {
         return Err(invalid_data("snapshot key differs from tenant and digest"));
     }
@@ -148,10 +179,18 @@ fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedA
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    let valid_document = match kind {
+        DocumentKind::Html => {
+            (200..=299).contains(&evidence.status_code)
+                && (mime == "text/html" || mime == "application/xhtml+xml")
+        }
+        DocumentKind::Pdf => {
+            evidence.status_code == 200 && mime == "application/pdf" && html.starts_with(b"%PDF-")
+        }
+    };
     if canonical != bytes
         || evidence.revision != 1
-        || !(200..=299).contains(&evidence.status_code)
-        || (mime != "text/html" && mime != "application/xhtml+xml")
+        || !valid_document
         || evidence.visited_urls.first().map(String::as_str) != Some(snapshot.source_url)
         || evidence.visited_urls.last().map(String::as_str) != Some(snapshot.final_url)
         || evidence.robots_by_url.len() != evidence.visited_urls.len()
@@ -164,7 +203,36 @@ fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedA
     {
         return Err(invalid_data("archive source evidence mismatch"));
     }
+    Ok((html, evidence))
+}
+
+fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedArchivedPageV1> {
+    let (html, evidence) = read_document(root, snapshot, DocumentKind::Html)?;
     Ok(VerifiedArchivedPageV1 { html, evidence })
+}
+
+/// Read only the exact tenant-scoped PDF and its immutable source evidence.
+/// The caller still needs independent receipt/History authorization.
+pub fn read_archived_pdf_v1(
+    root: &Path,
+    pdf: &web_fetch_contracts::WebPdfSnapshotV1,
+) -> io::Result<VerifiedArchivedPdfV1> {
+    let (pdf, evidence) = read_document(
+        root,
+        SnapshotRef {
+            tenant: &pdf.tenant_id,
+            source_url: &pdf.source_url,
+            final_url: &pdf.final_url,
+            snapshot_key: &pdf.snapshot_key,
+            evidence_key: &pdf.evidence_key,
+            content_hash: &pdf.content_hash,
+            body_bytes: pdf.body_bytes,
+            robots_hash: &pdf.robots_evidence_hash,
+            redirect_hash: &pdf.redirect_chain_hash,
+        },
+        DocumentKind::Pdf,
+    )?;
+    Ok(VerifiedArchivedPdfV1 { pdf, evidence })
 }
 
 fn verify_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<()> {

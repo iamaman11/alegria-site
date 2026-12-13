@@ -12,7 +12,8 @@ use crate::crawl::NativeSiteCaptureV1;
 use web_fetch_contracts::site_crawl::{
     ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
 };
-use web_https_transport::NativePageCaptureV1;
+use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
+use web_https_transport::{NativePageCaptureV1, NativePdfCaptureV1, RobotsResponseEvidenceV1};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +53,45 @@ pub fn persist_captured_html_v1(
     tenant_id: &str,
     capture: &NativePageCaptureV1,
 ) -> io::Result<StoredPageBytesV1> {
+    persist_document(
+        trusted_archive_root,
+        tenant_id,
+        &capture.checked_transport,
+        &capture.html_bytes,
+        &capture.robots_by_url,
+        DocumentKind::Html,
+    )
+}
+
+/// Preserve the original PDF bytes with the same writer and evidence format.
+pub fn persist_captured_pdf_v1(
+    trusted_archive_root: &Path,
+    tenant_id: &str,
+    capture: &NativePdfCaptureV1,
+) -> io::Result<StoredPageBytesV1> {
+    persist_document(
+        trusted_archive_root,
+        tenant_id,
+        &capture.checked_transport,
+        &capture.pdf_bytes,
+        &capture.robots_by_url,
+        DocumentKind::Pdf,
+    )
+}
+
+enum DocumentKind {
+    Html,
+    Pdf,
+}
+
+fn persist_document(
+    trusted_archive_root: &Path,
+    tenant_id: &str,
+    result: &WebFetchTransportResultV1,
+    bytes: &[u8],
+    robots_by_url: &std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
+    kind: DocumentKind,
+) -> io::Result<StoredPageBytesV1> {
     if !trusted_archive_root.is_absolute()
         || tenant_id.is_empty()
         || tenant_id.len() > 128
@@ -60,18 +100,33 @@ pub fn persist_captured_html_v1(
     {
         return Err(invalid_data("operator archive root/tenant must be bounded"));
     }
-    let result = &capture.checked_transport;
-    let digest = blake3::hash(&capture.html_bytes).to_hex().to_string();
-    if digest != result.content_hash || capture.html_bytes.len() as u64 != result.decoded_body_bytes
-    {
+    let mime = result
+        .content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let extension = match kind {
+        DocumentKind::Html => "html",
+        DocumentKind::Pdf => {
+            if result.status_code != 200
+                || !mime.eq_ignore_ascii_case("application/pdf")
+                || !bytes.starts_with(b"%PDF-")
+            {
+                return Err(invalid_data("capture is not a complete PDF"));
+            }
+            "pdf"
+        }
+    };
+    let digest = blake3::hash(bytes).to_hex().to_string();
+    if digest != result.content_hash || bytes.len() as u64 != result.decoded_body_bytes {
         return Err(invalid_data(
             "captured bytes do not match checked transport result",
         ));
     }
-    if result.robots_hashes_by_url.len() != capture.robots_by_url.len()
+    if result.robots_hashes_by_url.len() != robots_by_url.len()
         || result.robots_hashes_by_url.iter().any(|(url, hash)| {
-            capture
-                .robots_by_url
+            robots_by_url
                 .get(url)
                 .is_none_or(|observation| observation.digest() != *hash)
         })
@@ -80,7 +135,7 @@ pub fn persist_captured_html_v1(
             "robots observation hashes do not match checked policy",
         ));
     }
-    let robots_bytes = serde_json::to_vec(&capture.robots_by_url)
+    let robots_bytes = serde_json::to_vec(robots_by_url)
         .map_err(|_| invalid_data("robots evidence serialization failed"))?;
     let robots_evidence_hash = blake3::hash(&robots_bytes).to_hex().to_string();
     let redirect_bytes = serde_json::to_vec(&result.visited_urls)
@@ -91,12 +146,12 @@ pub fn persist_captured_html_v1(
         status_code: result.status_code,
         content_type: &result.content_type,
         visited_urls: &result.visited_urls,
-        robots_by_url: &capture.robots_by_url,
+        robots_by_url,
     };
     let evidence_bytes = serde_json::to_vec(&evidence)
         .map_err(|_| invalid_data("source evidence serialization failed"))?;
     let evidence_hash = blake3::hash(&evidence_bytes).to_hex().to_string();
-    let body_bytes = u32::try_from(capture.html_bytes.len())
+    let body_bytes = u32::try_from(bytes.len())
         .map_err(|_| invalid_data("snapshot byte length exceeds u32"))?;
     let tenant_hash = blake3::hash(tenant_id.as_bytes()).to_hex().to_string();
     let rel_dir = PathBuf::from(ARCHIVE_DIRECTORY).join(&tenant_hash);
@@ -110,8 +165,8 @@ pub fn persist_captured_html_v1(
     create_private_directory(&trusted_archive_root.join(ARCHIVE_DIRECTORY))?;
     create_private_directory(&directory)?;
 
-    let filename = format!("{digest}.html");
-    persist_immutable_bytes(&directory, &filename, &digest, &capture.html_bytes)?;
+    let filename = format!("{digest}.{extension}");
+    persist_immutable_bytes(&directory, &filename, &digest, bytes)?;
     let evidence_filename = format!("{evidence_hash}.evidence.json");
     persist_immutable_bytes(
         &directory,
@@ -404,6 +459,62 @@ mod tests {
         snapshot.tenant_id = "tenant-a".into();
         fs::write(root.join(&snapshot.snapshot_key), b"changed").unwrap();
         assert!(read(&snapshot).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pdf_archive_reuses_writer_and_rejects_tampering_and_cross_tenant_reads() {
+        use web_capture_archive::read_archived_pdf_v1;
+        use web_fetch_contracts::WebPdfSnapshotV1;
+
+        let root = std::env::temp_dir().join(format!("pdf-archive-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let mut page = capture(b"%PDF-1.7\n");
+        let url = page.checked_transport.final_url.clone();
+        let robots = RobotsResponseEvidenceV1 {
+            status_code: 404,
+            body: Vec::new(),
+        };
+        page.checked_transport.content_type = "application/pdf".into();
+        page.checked_transport
+            .robots_hashes_by_url
+            .insert(url.clone(), robots.digest());
+        page.robots_by_url.insert(url.clone(), robots);
+        let pdf = NativePdfCaptureV1 {
+            checked_transport: page.checked_transport,
+            pdf_bytes: page.html_bytes,
+            robots_by_url: page.robots_by_url,
+        };
+        let stored = persist_captured_pdf_v1(&root, "tenant-a", &pdf).unwrap();
+        assert_eq!(
+            stored,
+            persist_captured_pdf_v1(&root, "tenant-a", &pdf).unwrap()
+        );
+        let mut snapshot = WebPdfSnapshotV1 {
+            tenant_id: "tenant-a".into(),
+            snapshot_key: stored.relative_snapshot_key,
+            evidence_key: stored.relative_evidence_key,
+            source_url: url.clone(),
+            final_url: url,
+            content_hash: stored.content_hash,
+            captured_at_utc: "2026-12-13T00:00:00Z".into(),
+            body_bytes: stored.body_bytes,
+            robots_evidence_hash: stored.robots_evidence_hash,
+            redirect_chain_hash: stored.redirect_chain_hash,
+        };
+        let verified = read_archived_pdf_v1(&root, &snapshot).unwrap();
+        assert_eq!(verified.pdf(), pdf.pdf_bytes);
+        assert_eq!(verified.evidence().content_type, "application/pdf");
+        snapshot.tenant_id = "foreign".into();
+        assert!(read_archived_pdf_v1(&root, &snapshot).is_err());
+        snapshot.tenant_id = "tenant-a".into();
+        let original_key = snapshot.snapshot_key.clone();
+        snapshot.snapshot_key = original_key.replace(".pdf", ".html");
+        assert!(read_archived_pdf_v1(&root, &snapshot).is_err());
+        snapshot.snapshot_key = original_key;
+        fs::write(root.join(&snapshot.snapshot_key), b"changed").unwrap();
+        assert!(read_archived_pdf_v1(&root, &snapshot).is_err());
+        assert!(persist_captured_pdf_v1(&root, "tenant-a", &pdf).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

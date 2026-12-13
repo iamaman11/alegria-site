@@ -79,6 +79,22 @@ pub struct WebPageSnapshotV1 {
     pub redirect_chain_hash: String,
 }
 
+/// PDF bytes stay in the same immutable Web archive, not in History.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WebPdfSnapshotV1 {
+    pub tenant_id: String,
+    pub snapshot_key: String,
+    pub evidence_key: String,
+    pub source_url: String,
+    pub final_url: String,
+    pub content_hash: String,
+    pub captured_at_utc: String,
+    pub body_bytes: u32,
+    pub robots_evidence_hash: String,
+    pub redirect_chain_hash: String,
+}
+
 pub struct WebPublicPageFetchV1;
 
 #[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Clone)]
