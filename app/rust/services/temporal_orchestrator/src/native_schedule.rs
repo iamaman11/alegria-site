@@ -14,7 +14,8 @@ use operation_protocol::{
     scheduled_recipe::{
         InstalledScheduleV1, ScheduleTimingV1, ScheduledRecipeV1, SignedScheduleV1,
     },
-    InlinePureRecipe, OperationDagReceiptV1, OperationDagRunV6, DAG_MAX_INPUT_BYTES,
+    InlinePureRecipe, InlinePureSource, OperationDagReceiptV1, OperationDagRunV6,
+    OperationInstanceId, OperationRef, PortId, DAG_MAX_INPUT_BYTES,
     OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
@@ -211,12 +212,66 @@ pub(super) struct ScheduleObservation {
     schedule_id: String,
     timing: ScheduleTimingV1,
     step_count: usize,
+    steps: Vec<ScheduledStepView>,
+    recipe_content_hash: String,
+    overlap_policy_verified: bool,
     paused: bool,
     action_count: i64,
     overlap_skipped: i64,
     missed_catchup_window: i64,
     future_action_times_utc_seconds: Vec<i64>,
     recent_occurrences: Vec<Occurrence>,
+}
+
+/// Read-only projection of the signed recipe; never expose literal payloads.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ScheduledStepView {
+    id: OperationInstanceId,
+    operation: OperationRef,
+    after: Vec<OperationInstanceId>,
+    inputs: Vec<ScheduledInputView>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ScheduledInputView {
+    port: PortId,
+    source: ScheduledSourceView,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ScheduledSourceView {
+    Literal,
+    Produced {
+        step: OperationInstanceId,
+        port: PortId,
+    },
+}
+
+fn recipe_steps(recipe: &InlinePureRecipe) -> Vec<ScheduledStepView> {
+    recipe
+        .steps
+        .iter()
+        .map(|step| ScheduledStepView {
+            id: step.id.clone(),
+            operation: step.operation.clone(),
+            after: step.after.iter().cloned().collect(),
+            inputs: step
+                .inputs
+                .iter()
+                .map(|(port, source)| ScheduledInputView {
+                    port: port.clone(),
+                    source: match source {
+                        InlinePureSource::Literal { .. } => ScheduledSourceView::Literal,
+                        InlinePureSource::Produced { step, port } => ScheduledSourceView::Produced {
+                            step: step.clone(),
+                            port: port.clone(),
+                        },
+                    },
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -257,12 +312,20 @@ fn view(
             .validate_nominal_time(nominal)?;
     }
     let definition = signed.definition;
+    let recipe = &definition.recipe.recipe;
+    let steps = recipe_steps(recipe);
+    let recipe_content_hash = owner_content_hash(&serde_json::to_vec(recipe)?);
     Ok(ScheduleObservation {
         kind: "schedule",
         request_id: definition.request_id,
         schedule_id: id,
         timing: definition.recipe.timing,
-        step_count: definition.recipe.recipe.steps.len(),
+        step_count: steps.len(),
+        steps,
+        recipe_content_hash,
+        // Read and pause remain available even for a drifted server policy.
+        // Create, resume, retime and firing already reject that drift.
+        overlap_policy_verified: verify_overlap_policy(description).is_ok(),
         paused: description.paused(),
         action_count: description.action_count(),
         overlap_skipped: description.overlap_skipped(),
@@ -869,6 +932,59 @@ mod tests {
         assert!(require_expected_signature(&expected, Some(&expected.signature_hex)).is_ok());
         assert!(require_expected_signature(&other, Some(&expected.signature_hex)).is_err());
         assert!(require_expected_signature(&other, None).is_ok());
+    }
+
+    #[test]
+    fn schedule_readback_exposes_exact_steps_and_links_without_literal_payloads() {
+        use operation_protocol::InlinePureRecipeStep;
+
+        let operation = OperationRef {
+            id: "fixture.operation".into(),
+            revision: 1,
+        };
+        let recipe = InlinePureRecipe {
+            steps: vec![
+                InlinePureRecipeStep {
+                    id: "first".into(),
+                    operation: operation.clone(),
+                    inputs: [(
+                        "input".into(),
+                        InlinePureSource::Literal {
+                            payload: b"private input".to_vec(),
+                        },
+                    )]
+                    .into(),
+                    after: Default::default(),
+                },
+                InlinePureRecipeStep {
+                    id: "second".into(),
+                    operation,
+                    inputs: [(
+                        "input".into(),
+                        InlinePureSource::Produced {
+                            step: "first".into(),
+                            port: "output".into(),
+                        },
+                    )]
+                    .into(),
+                    after: ["first".into()].into(),
+                },
+            ],
+        };
+        let steps = recipe_steps(&recipe);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].inputs[0].source, ScheduledSourceView::Literal);
+        assert_eq!(
+            steps[1].inputs[0].source,
+            ScheduledSourceView::Produced {
+                step: "first".into(),
+                port: "output".into(),
+            }
+        );
+        assert_eq!(steps[1].after, vec![OperationInstanceId::from("first")]);
+        let encoded = serde_json::to_string(&steps).unwrap();
+        assert!(!encoded.contains("private input"));
+        assert!(!encoded.contains("payload"));
     }
 
     #[test]
