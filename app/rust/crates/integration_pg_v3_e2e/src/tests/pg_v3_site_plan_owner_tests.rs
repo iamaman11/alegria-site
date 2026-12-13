@@ -808,10 +808,28 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0007_astro_site_admission.sql",include_str!("../../../../../db/migrations/20261211_0007_astro_site_admission.sql")),
         ("20261211_0008_astro_site_finalization.sql",include_str!("../../../../../db/migrations/20261211_0008_astro_site_finalization.sql")),
         ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
+        ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
+    let retired_writers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+         WHERE n.nspname='pipeline' AND p.proname IN (
+           'record_publishing_admission_v1','finalize_publishing_release_v1',
+           'require_publishing_rollback_v1','reserve_publishing_rollback_v1',
+           'record_publishing_rollback_v1','lock_publishing_cms_state_v1')")
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(retired_writers,0);
+    let site_writers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+         WHERE n.nspname='pipeline' AND p.proname IN (
+           'record_astro_publishing_admission_v1','reserve_publishing_delivery_v1',
+           'record_publishing_delivery_v1','record_publishing_verification_v1',
+           'finalize_astro_publishing_release_v1')")
+        .fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(site_writers,5);
+    eprintln!("CI_ASTRO_ONLY_PUBLICATION_WRITERS=PASS exact_migration");
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};

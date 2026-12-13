@@ -129,11 +129,4 @@ Never publish disposable CI data. Do not reset a live database or release
 root, redeploy a previous version automatically, or claim success when
 provider acknowledgement or independent proof is absent.
 
-**Physical publication acceptance remains open (stage 11 of #150).** CI #2091 accepts the first publication and two updates with real PostgreSQL and local HTTP, not an external deployment. The obsolete global finalizer, automatic recovery and implicit provider rollback are removed in the next source slice; exact CI for that deletion is required. The old page-specific renderer and its remaining low-level fixtures still require retirement. The six old
-page-publication effects have been removed from the native owner catalog,
-typed decoder, execution adapter and planning matrix; SQL start rejects
-them. The empty former admission worker is removed; the same publication
-runtime owns all eleven current effects while PostgreSQL retains the
-transactional admission invariants. The remaining old renderer, legacy CLI/workflow paths and shared
-file contracts must still be audited and removed or narrowed to their
-actual Astro use under issue #150. Do not maintain a second user workflow. See [runtime setup](../../site_architect/README.md).
+**Physical publication acceptance remains open (stage 11 of #150).** CI #2093 accepts the first publication and two updates with real PostgreSQL and local HTTP, not an external deployment. The following source cutover removes both obsolete Rust renderer modules and six retired SQL writers, retaining historical tables and fail-closed journal guards. Exact-head acceptance of this removal is still required: CI #2094 stopped before Rust compilation because of a stale optional-dependency lock graph. The corrected graph keeps the transitive Protobuf Markdown parser without its unneeded rendering features. Both the small PostgreSQL migration regression and the full signed Astro scenario now apply the actual retirement migration. No second renderer, rollback or alternate user workflow is supported. See [runtime setup](../../site_architect/README.md).

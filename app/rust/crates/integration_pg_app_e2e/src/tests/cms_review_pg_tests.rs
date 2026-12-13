@@ -157,8 +157,6 @@ async fn cms_revision_native_private_transactions_pin_exact_revision_and_latest_
     let pool = &pg.pool;
     sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql"))
         .execute(pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql"))
-        .execute(pool).await.unwrap();
     sqlx::raw_sql(r###"
         INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
             VALUES ('native-cms-context','ZZ','tourist','BY');
