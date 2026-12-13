@@ -100,7 +100,7 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn export_catalog(build: &str) -> Result<String> {
+fn catalog_document(build: &str) -> Result<Catalog> {
     let schemas = web_owner_schemas()?;
     let entries = contracts()
         .into_iter()
@@ -118,10 +118,14 @@ fn export_catalog(build: &str) -> Result<String> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Catalog {
+    Ok(Catalog {
         schema_revision: 3,
         entries,
-    })?)
+    })
+}
+
+fn export_catalog(build: &str) -> Result<String> {
+    Ok(serde_json::to_string(&catalog_document(build)?)?)
 }
 
 // Temporal's application failure message carries the stable code and the
@@ -698,10 +702,12 @@ mod tests {
         assert_eq!(route(&page, &build).unwrap().task_queue, QUEUE);
         assert_eq!(route(&crawl, &build).unwrap().task_queue, QUEUE);
         assert!(route(&page, "dev").is_err());
-        let document: serde_json::Value =
-            serde_json::from_str(&export_catalog(&build).unwrap()).unwrap();
-        for entry in document["entries"].as_array().unwrap() {
-            assert_eq!(entry["native_effect_admission"], "local_policy_v1");
+        let document = catalog_document(&build).unwrap();
+        for entry in document.entries {
+            assert_eq!(
+                entry.native_effect_admission,
+                trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1
+            );
         }
     }
 }

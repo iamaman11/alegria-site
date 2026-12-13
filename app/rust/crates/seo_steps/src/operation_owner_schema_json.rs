@@ -696,8 +696,16 @@ pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
         monitoring_page_schema()?,
-        projection_schema::<ProjectHttpProbe, HttpProbeProjectionSelectionV1, AvailabilityObservationV1>()?,
-        projection_schema::<ProjectPageSpeed, PageSpeedProjectionSelectionV1, PageSpeedObservationV1>()?,
+        projection_schema::<
+            ProjectHttpProbe,
+            HttpProbeProjectionSelectionV1,
+            AvailabilityObservationV1,
+        >()?,
+        projection_schema::<
+            ProjectPageSpeed,
+            PageSpeedProjectionSelectionV1,
+            PageSpeedObservationV1,
+        >()?,
         projection_schema::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>()?,
         owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
             &ArtifactSchema {

@@ -20,7 +20,7 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::monitoring_projection::{
-    execute_projection, projection_producer, validate_projection_selection, HttpProbeSourceIdentityV1,
+    execute_projection, projection_producer, validate_projection_selection, MonitoringProjectionSourceIdentityV1,
     ProjectCrux, ProjectHttpProbe, ProjectPageSpeed,
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
@@ -131,13 +131,17 @@ fn verify_owner_validation_with_produced(
                     .produced_input_ports
                     .contains(&PortId::from("observation"))
                 && request.external_inputs.len() == 1,
-            "HTTP probe projection requires a Produced observation and external selection"
+            "Monitoring projection requires a Produced observation and external selection"
         );
         let selection = request
             .external_inputs
             .get(&PortId::from("selection"))
-            .context("HTTP probe projection selection missing")?;
-        validate_projection_selection(&request.operation, &selection.payload, &request.scope.tenant_id)?;
+            .context("Monitoring projection selection missing")?;
+        validate_projection_selection(
+            &request.operation,
+            &selection.payload,
+            &request.scope.tenant_id,
+        )?;
         return Ok(());
     }
     if exact_multi_port_owner(&request.operation) {
@@ -221,18 +225,22 @@ fn checked_invocation(
         let selection = invocation
             .bound_inputs
             .get(&PortId::from("selection"))
-            .context("HTTP probe selection missing")?;
+            .context("Monitoring selection missing")?;
         let observation = invocation
             .bound_inputs
             .get(&PortId::from("observation"))
-            .context("HTTP probe observation missing")?;
+            .context("Monitoring observation missing")?;
         ensure!(
             matches!(&selection.source, ArtifactBinding::External { .. })
                 && matches!(&observation.source, ArtifactBinding::Produced { .. })
                 && observation.produced_evidence.is_some(),
-            "HTTP probe projection requires exact Produced observation"
+            "Monitoring projection requires exact Produced observation"
         );
-        validate_projection_selection(&checked.operation, &selection.artifact.payload, &checked.scope.tenant_id)?;
+        validate_projection_selection(
+            &checked.operation,
+            &selection.artifact.payload,
+            &checked.scope.tenant_id,
+        )?;
     }
     if checked.operation == CompareMonitoringPages::contract().reference {
         let produced_count = invocation
@@ -269,8 +277,8 @@ fn execute_checked(
         let evidence = observation
             .produced_evidence
             .as_ref()
-            .context("HTTP probe evidence missing")?;
-        let source = HttpProbeSourceIdentityV1 {
+            .context("Monitoring producer evidence missing")?;
+        let source = MonitoringProjectionSourceIdentityV1 {
             run_id: observation.artifact.scope.run_id.clone(),
             dispatch_key: evidence.dispatch_execution_key.clone(),
         };

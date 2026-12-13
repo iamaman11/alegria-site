@@ -458,8 +458,10 @@ mod tests {
         };
         let page = |window: MonitoringSeriesWindowV1| MonitoringObservationPageV1 {
             request: MonitoringQueryRequestV1 {
-                scope: serde_json::from_str(r#"{"tenant_id":"tenant","context_key":"site"}"#)
-                    .unwrap(),
+                scope: planning_contracts::monitoring::ObservationScopeV1 {
+                    tenant_id: "tenant".into(),
+                    context_key: "site".into(),
+                },
                 identity: window.identity,
                 start_utc_seconds: window.start_utc_seconds,
                 end_utc_seconds: window.end_utc_seconds,
