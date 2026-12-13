@@ -23,6 +23,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("paid evidence readback", include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
         ("shared demand ledger", include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
         ("monitoring rank receipt", include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
+        ("monitoring paid receipt and demand projection", include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -618,11 +619,12 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{name} migration failed: {error:?}"));
     }
-    for (operation, field, live) in [
-        ("dataforseo.keyword_ideas.discover","seed_keywords",false),
-        ("dataforseo.keyword_metrics.query","keywords",false),
-        ("dataforseo.keyword_ideas.discover","seed_keywords",true),
-        ("dataforseo.keyword_metrics.query","keywords",true),
+    for (operation, field, live, large) in [
+        ("dataforseo.keyword_ideas.discover","seed_keywords",false,false),
+        ("dataforseo.keyword_metrics.query","keywords",false,false),
+        ("dataforseo.keyword_ideas.discover","seed_keywords",true,false),
+        ("dataforseo.keyword_metrics.query","keywords",true,false),
+        ("dataforseo.keyword_metrics.query","keywords",true,true),
     ] {
         let run_id=Uuid::new_v4();
         let request_id=Uuid::new_v4();
@@ -640,7 +642,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             "target":{
                 "scope":{"tenant_id":tenant,"run_id":run_id.to_string()},
                 "location_code":2840,"language_code":"en","search_partners":false,
-                "period":{"from":{"year":2025,"month":1},"through":{"year":2025,"month":2}},
+                "period":{"from":{"year":2025,"month":1},"through":{"year":2025,"month":3}},
                 "max_cost_usd_micros":100000
             }
         });
@@ -715,7 +717,22 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"started");
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"uncertain");
         let task_id=Uuid::new_v4().to_string();
-        let result_raw=vec![b'd';4*1024*1024+1];
+        // Controlled SQL fixture in the provider/compact owner wire shapes.
+        // Keep a separate large-byte storage case; neither is a live receipt.
+        let result_raw=if large {vec![b'd';4*1024*1024+1]} else {
+            serde_json::to_vec(&serde_json::json!({"status_code":20000,"tasks":[{
+                "id":task_id,"status_code":20000,"cost":if live {0.09} else {0.0},
+                "result_count":1,"data":{"api":"keywords_data","se":"google_ads",
+                    "function":if field=="keywords" {"search_volume"} else {"keywords_for_keywords"},
+                    "keywords":["sql fixture"],"location_code":2840,"language_code":"en",
+                    "search_partners":false,"date_from":"2025-01-01","date_to":"2025-03-31","tag":command_hash},
+                "result":[{"keyword":"sql fixture","location_code":2840,"language_code":"en",
+                    "search_partners":false,"search_volume":999,"monthly_searches":[
+                        {"year":2025,"month":1,"search_volume":0},
+                        {"year":2025,"month":2,"search_volume":120},
+                        {"year":2025,"month":3,"search_volume":null}]}]
+            }]})).unwrap()
+        };
         let post_raw=if live { result_raw.clone() } else { b"disposable Demand POST fixture".to_vec() };
         assert!(sqlx::query_scalar::<_,bool>(
             "SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)"
@@ -724,8 +741,23 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         assert_eq!(begin().fetch_one(&worker_pg).await.unwrap(),"posted");
         // Exercise the new storage bound beyond the old SERP 4 MiB limit.
         // Typed provider bytes and page reconstruction are covered separately.
-        let output=b"disposable compact Demand output".to_vec();
-        let receipt=b"disposable Demand receipt".to_vec();
+        let provider_hash=operation_protocol::owner_content_hash(&result_raw);
+        let normalized_hash=operation_protocol::owner_content_hash(b"controlled normalized evidence fixture");
+        let output=if large {b"disposable compact Demand output".to_vec()} else {
+            serde_json::to_vec(&serde_json::json!({
+                "evidence":{"schema_revision":1,"target":dto["target"],"provider_task_id":task_id,
+                    "input_hash":command_hash,"provider_response_hash":provider_hash,
+                    "provider_reported_cost_usd_micros":cost,"provider_result_count":1},
+                "archive":{"admission_id":admission_id,"dispatch_execution_key":dispatch_key,
+                    "raw_bytes":result_raw.len(),"normalized_bytes":100,"normalized_hash":normalized_hash}
+            })).unwrap()
+        };
+        let receipt=if large {b"disposable Demand receipt".to_vec()} else {
+            serde_json::to_vec(&serde_json::json!({"dispatch_execution_key":dispatch_key,
+                "outputs":{"output":{"schema":{"id":if field=="keywords" {"dataforseo.keyword_metrics.evidence"} else {"dataforseo.keyword_ideas.evidence"},"revision":1},
+                    "scope":dto["target"]["scope"],"provenance":format!("dataforseo:paid-demand:{dispatch_key}"),"payload":output}},
+                "receipt_bytes":output})).unwrap()
+        };
         let confirm=|cost:i64|sqlx::query_scalar::<_,bool>(
             "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)"
         ).bind(admission_id).bind(&command).bind(&dispatch_key).bind(&task_id)
@@ -742,6 +774,48 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         assert!(read().fetch_one(&foreign_pg).await.is_err());
         assert_eq!(read().fetch_one(&worker_pg).await.unwrap(),
             (task_id,post_raw,cost,Some(result_raw),Some(output),Some(receipt),Some(cost)));
-        eprintln!("CI_PG_DEMAND_EXACT_RECEIPT_READBACK=PASS operation={operation_id} live={live}");
+        if !large {
+            let time:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM committed_at))::bigint
+                FROM pipeline.dataforseo_paid_owner_receipts_v2 WHERE admission_id=$1")
+                .bind(admission_id).fetch_one(&pg.pool).await.unwrap();
+            let sql="SELECT pipeline.monitoring_dataforseo_demand_basis_v1($1,$2,$3,$4,$5,$6)";
+            let row=|month:u8,value:u64| serde_json::json!({
+                "sample":{"observed_at_utc_seconds":time,"value":value},
+                "declared_source_reference":null,"provider_source":{"kind":"data_for_seo_demand",
+                    "run_id":run_id,"dispatch_key":dispatch_key,"provider_response_hash":provider_hash,
+                    "normalized_hash":normalized_hash,"year":2025,"month":month}
+            });
+            let projection=|checked_tenant:&str,checked_context:&str,keyword:&str,segment:&str,row:serde_json::Value| {
+                sqlx::query_scalar::<_,String>(sql).bind(checked_tenant.to_owned()).bind(checked_context.to_owned())
+                    .bind(keyword.to_owned()).bind(segment.to_owned()).bind("data_for_seo_monthly_searches").bind(row)
+            };
+            for (month,value) in [(1,0),(2,120)] {
+                let segment=format!("dataforseo:demand:2840:en:partners=false:2025-{month:02}");
+                assert_eq!(projection(&tenant,&context,"sql fixture",&segment,row(month,value))
+                    .fetch_one(&pg.pool).await.unwrap(),"confirmed_data_for_seo_demand");
+                assert!(projection(&tenant,&context,"sql fixture",&segment,row(month,999))
+                    .fetch_one(&pg.pool).await.is_err(),"aggregate search_volume is not a monthly count");
+            }
+            for month in [3,4] {
+                let segment=format!("dataforseo:demand:2840:en:partners=false:2025-{month:02}");
+                assert!(projection(&tenant,&context,"sql fixture",&segment,row(month,0))
+                    .fetch_one(&pg.pool).await.is_err(),"missing month is not zero");
+            }
+            let segment="dataforseo:demand:2840:en:partners=false:2025-01";
+            for (t,c,k,seg) in [
+                ("other-tenant",context.as_str(),"sql fixture",segment),
+                (tenant.as_str(),"other-context","sql fixture",segment),
+                (tenant.as_str(),context.as_str(),"absent",segment),
+                (tenant.as_str(),context.as_str(),"sql fixture","dataforseo:demand:2840:en:partners=true:2025-01"),
+            ] {
+                assert!(projection(t,c,k,seg,row(1,0)).fetch_one(&pg.pool).await.is_err());
+            }
+            let mut bad=row(1,0);
+            bad["provider_source"]["normalized_hash"]=serde_json::json!("f".repeat(64));
+            assert!(projection(&tenant,&context,"sql fixture",segment,bad).fetch_one(&pg.pool).await.is_err());
+            assert!(projection(&tenant,&context,"sql fixture",segment,row(1,0)).fetch_one(&worker_pg).await.is_err());
+            eprintln!("CI_PG_DATAFORSEO_MONITORING_MONTHLY_DEMAND=PASS operation={operation_id} live={live} sql_fixture month zero null scope");
+        }
+        eprintln!("CI_PG_DEMAND_EXACT_RECEIPT_READBACK=PASS operation={operation_id} live={live} large={large}");
     }
 }

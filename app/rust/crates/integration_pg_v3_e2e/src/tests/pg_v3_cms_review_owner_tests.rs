@@ -204,6 +204,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0005_monitoring_dataforseo_receipt.sql",include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
         ("20261213_0006_monitoring_dataforseo_rank.sql",include_str!("../../../../../db/migrations/20261213_0006_monitoring_dataforseo_rank.sql")),
         ("20261213_0007_dataforseo_installed_budget.sql",include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
+        ("20261213_0008_monitoring_dataforseo_demand_receipt.sql",include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
+        ("20261213_0009_monitoring_dataforseo_demand_series.sql",include_str!("../../../../../db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -961,7 +963,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..75) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..78) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -981,9 +983,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(policy.rows_affected(),1);
         }
         let granted = !matches!(case,7|21|39|41|42|70);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=77).contains(&case);
         let paid=(70..=74).contains(&case);
         let installed=google || monitoring || paid;
         let run_id=Uuid::new_v4();
@@ -1015,6 +1017,32 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 };
                 let port=contract.inputs.keys().next().unwrap().clone();
                 (contract,BTreeMap::from([(port,serde_json::to_vec(&command).unwrap())]))
+            },
+            75|76=>{
+                let mut row=serde_json::json!({"sample":{"observed_at_utc_seconds":speed_time+5,"value":0},
+                    "declared_source_reference":null});
+                if case==76 {
+                    row["provider_source"]=serde_json::json!({"kind":"data_for_seo_demand",
+                        "run_id":probe_run,"dispatch_key":probe_dispatch,"provider_response_hash":"a".repeat(64),
+                        "normalized_hash":"b".repeat(64),"year":2026,"month":10});
+                }
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"fixture kitchen","segment":"dataforseo:demand:2840:en:partners=false:2026-10",
+                        "metric":"data_for_seo_monthly_searches"},
+                    "measurements":[row]
+                });
+                (PersistMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
+            77=>{
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"fixture kitchen","segment":"dataforseo:demand:2840:en:partners=false:2026-10",
+                        "metric":"data_for_seo_monthly_searches"},
+                    "start_utc_seconds":speed_time,"end_utc_seconds":speed_time+6,
+                    "page":{"limit":10,"after_utc_seconds":null}
+                });
+                (QueryMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
             },
             67|68=>{
                 // A manually supplied rank is never promoted to paid evidence.
@@ -1437,7 +1465,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
         }
-        if matches!(case,46|47|51|52|53|57|58|59|63|64|68) {
+        if matches!(case,46|47|51|52|53|57|58|59|63|64|68|76) {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.evidence_invalid"));
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
@@ -1457,6 +1485,20 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                75=>{
+                    let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.newly_inserted,1);
+                    assert_eq!(value.observations.len(),1);
+                    assert_eq!(value.observations[0].evidence_basis,MonitoringEvidenceBasisV1::CallerSupplied);
+                    assert_eq!(value.observations[0].measurement.sample.value,0.0);
+                },
+                77=>{
+                    let value:MonitoringObservationPageV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.observations.len(),1);
+                    assert_eq!(value.observations[0].evidence_basis,MonitoringEvidenceBasisV1::CallerSupplied);
+                    assert_eq!(value.observations[0].measurement.sample.value,0.0);
+                    assert!(value.observations[0].measurement.provider_source.is_none());
+                },
                 67=>{
                     let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.newly_inserted,1);
@@ -1751,7 +1793,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
             (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(monitoring_counts,(11,11));
+    assert_eq!(monitoring_counts,(12,12));
+    eprintln!("CI_TEMPORAL_MONITORING_MONTHLY_DEMAND=PASS caller_supplied readback false_provider_locator_denied");
     eprintln!("CI_TEMPORAL_MONITORING_SERP_RANK=PASS caller_supplied readback false_provider_locator_denied");
     eprintln!("CI_TEMPORAL_MONITORING_GOOGLE_REPORT_PROJECTION=PASS sql_fixture all_six_metrics period zero no_data coverage grouped_refusal readback");
     eprintln!("CI_TEMPORAL_MONITORING_CRUX_RECEIPT_PROJECTION=PASS sql_fixture p75 period target device missing metric readback");
@@ -1871,7 +1914,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(13,2,0,0));
+        assert_eq!(counts,(14,2,0,0));
         let observed=native_command().arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();

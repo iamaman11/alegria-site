@@ -620,6 +620,7 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/dataforseo_paid_owner_v2_tests.rs",
             "app/db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql",
+            "app/db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
         },
         "prefixes": (
@@ -1303,8 +1304,10 @@ SUITE_OWNERS = {
             "app/db/migrations/20261213_0003_monitoring_google_evidence.sql",
             "app/db/migrations/20261213_0004_monitoring_google_reports.sql",
             "app/db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql",
+            "app/db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql",
             "app/db/migrations/20261213_0006_monitoring_dataforseo_rank.sql",
             "app/db/migrations/20261213_0007_dataforseo_installed_budget.sql",
+            "app/db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql",
             "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
             "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
             "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",

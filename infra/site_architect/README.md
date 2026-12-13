@@ -1585,7 +1585,7 @@ Search Console average position. No new provider charge is made by
 the projection; manually supplied measurements remain caller_supplied.
 
 The production paid owner uses installed execution policy and its
-existing budget fence. Demand/keyword-series projection remains unfinished.
+existing budget fence. Monthly keyword demand projection is described below.
 SQL-only paid ledger fixtures and native monitoring refusal/readback tests
 do not establish live paid acceptance or an automatically composed
 provider-to-monitoring DAG.
@@ -1640,3 +1640,29 @@ a release fallback. The new native negative tests exercise all three
 operations without credentials, exhausted budget, absent Start and valid
 admission with no provider configuration, including both History replays.
 No live paid POST or billing is claimed.
+
+### Monitoring: DataForSEO monthly keyword demand
+
+Use the existing persist/query operations with metric
+`data_for_seo_monthly_searches`, exact provider-returned keyword as
+subject, and segment
+`dataforseo:demand:<location_code>:<language_code>:partners=<true|false>:<year>-<MM>`.
+The `data_for_seo_demand` locator contains source run ID, dispatch key,
+provider response hash, normalized archive hash, year and month. The
+private common paid-receipt lookup is shared with SERP. The projection
+checks the compact owner result, exact raw archive scope and month cell.
+It accepts a measured zero, not null, missing keywords/months, ambiguous
+rows or report-wide search_volume. Counts are provider estimates, not
+site traffic; only exact nonnegative safe integers are accepted.
+Observation time is receipt commit UTC seconds; the calendar month is
+part of the segment, so revisions of an estimate for the same month
+can be read together without conflating different months.
+
+Both existing Demand operations and Standard/Live modes share this
+projection. The SQL-only controlled upstream tests do not represent
+actual provider responses. The raw archive is parsed on demand (bounded
+by the existing 128 MiB receipt limit); throughput for large archives
+still needs measurement. Cross-month comparison, automatic typed
+projection, positive native provider composition, and external paid
+acceptance remain unproven. CPC and competition remain available in the
+original typed archive, not in this monthly-count series.

@@ -30,6 +30,7 @@ pub enum MonitoringMetricV1 {
     CruxInpMs,
     CruxCls,
     DataForSeoOrganicRank,
+    DataForSeoMonthlySearches,
 }
 
 impl MonitoringMetricV1 {
@@ -45,6 +46,9 @@ impl MonitoringMetricV1 {
             | Self::LighthouseSeoRatio => value <= 1.0,
             Self::SearchConsolePosition => value >= 1.0,
             Self::DataForSeoOrganicRank => (1.0..=100.0).contains(&value) && value.fract() == 0.0,
+            Self::DataForSeoMonthlySearches => {
+                value <= 9_007_199_254_740_991.0 && value.fract() == 0.0
+            }
             Self::SearchConsoleClicks
             | Self::SearchConsoleImpressions
             | Self::AnalyticsSessions
@@ -174,6 +178,15 @@ pub enum MonitoringProviderSourceV1 {
         dispatch_key: String,
         provider_response_hash: String,
     },
+    /// A specific provider calendar month, not the report-wide search volume.
+    DataForSeoDemand {
+        run_id: String,
+        dispatch_key: String,
+        provider_response_hash: String,
+        normalized_hash: String,
+        year: u16,
+        month: u8,
+    },
 }
 
 fn valid_calendar_date(value: &str) -> bool {
@@ -302,6 +315,24 @@ impl MonitoringProviderSourceV1 {
                     && identity.segment.starts_with("dataforseo:organic:")
                     && identity.metric == MonitoringMetricV1::DataForSeoOrganicRank
             }
+            Self::DataForSeoDemand {
+                run_id,
+                dispatch_key,
+                provider_response_hash,
+                normalized_hash,
+                year,
+                month,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(provider_response_hash)
+                    && hash(normalized_hash)
+                    && *year >= 2000
+                    && (1..=12).contains(month)
+                    && identity.segment.starts_with("dataforseo:demand:")
+                    && identity.metric == MonitoringMetricV1::DataForSeoMonthlySearches
+            }
         }
     }
 
@@ -315,6 +346,7 @@ impl MonitoringProviderSourceV1 {
             }
             Self::GoogleAnalytics { .. } => MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics,
             Self::DataForSeoSerp { .. } => MonitoringEvidenceBasisV1::ConfirmedDataForSeoSerp,
+            Self::DataForSeoDemand { .. } => MonitoringEvidenceBasisV1::ConfirmedDataForSeoDemand,
         }
     }
 }
@@ -367,6 +399,8 @@ pub enum MonitoringEvidenceBasisV1 {
     ConfirmedGoogleAnalytics,
     /// Exact paid SERP rank_group, not Google Search Console average position.
     ConfirmedDataForSeoSerp,
+    /// Provider-estimated monthly keyword searches, not observed site traffic.
+    ConfirmedDataForSeoDemand,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -832,6 +866,33 @@ mod tests {
             MonitoringEvidenceBasisV1::ConfirmedDataForSeoSerp
         );
         input.identity.metric = MonitoringMetricV1::SearchConsolePosition;
+        assert!(input.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn demand_month_preserves_zero_and_rejects_fractional_counts() {
+        let mut input = request();
+        input.identity.subject = "kitchen".into();
+        input.identity.segment = "dataforseo:demand:2840:en:partners=false:2026-10".into();
+        input.identity.metric = MonitoringMetricV1::DataForSeoMonthlySearches;
+        let row = &mut input.measurements[0];
+        row.provider_source = Some(MonitoringProviderSourceV1::DataForSeoDemand {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            provider_response_hash: "b".repeat(64),
+            normalized_hash: "c".repeat(64),
+            year: 2026,
+            month: 10,
+        });
+        row.sample.value = 0.0;
+        assert!(input.validate("tenant").is_ok());
+        assert_eq!(
+            input.measurements[0].expected_evidence_basis(),
+            MonitoringEvidenceBasisV1::ConfirmedDataForSeoDemand
+        );
+        input.measurements[0].sample.value = 1.5;
+        assert!(input.validate("tenant").is_err());
+        input.measurements[0].sample.value = 9_007_199_254_740_992.0;
         assert!(input.validate("tenant").is_err());
     }
 
