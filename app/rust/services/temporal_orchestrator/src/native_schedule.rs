@@ -439,7 +439,10 @@ pub(super) async fn resume(
         Some(&signed.signature_hex),
     )
     .await?;
-    ensure!(!observed.paused, "schedule resume not independently observed");
+    ensure!(
+        !observed.paused,
+        "schedule resume not independently observed"
+    );
     Ok(observed)
 }
 
