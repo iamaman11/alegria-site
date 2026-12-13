@@ -1145,6 +1145,7 @@ mod serp_target_wire_tests {
 pub mod research_wire {
     use super::*;
     use crate::research::*;
+    use operation_protocol::OwnerResultV1;
 
     pub const COMPETITORS_PATH: &str = "v3/dataforseo_labs/google/competitors_domain/live";
     pub const BACKLINKS_PATH: &str = "v3/backlinks/summary/live";

@@ -922,6 +922,76 @@ mod tests {
     }
 
     #[test]
+    fn research_live_replay_checks_exact_post_and_confirmed_receipt() {
+        use dataforseo_contracts::research::{
+            BacklinkRankScaleV1, BacklinkStatusV1, BacklinkTargetV1, BacklinksSummaryRequestV1,
+        };
+
+        let request = ResearchTaskRequest::Backlinks(BacklinksSummaryRequestV1 {
+            schema_revision: SCHEMA_REVISION,
+            scope: input().scope,
+            target: BacklinkTargetV1::Domain("example.com".into()),
+            include_subdomains: true,
+            include_indirect_links: true,
+            exclude_internal_backlinks: true,
+            status: BacklinkStatusV1::Live,
+            rank_scale: BacklinkRankScaleV1::OneHundred,
+            max_cost_usd_micros: 100_000,
+        });
+        let body = request.prepare(request.scope(), 100_000).unwrap();
+        let data = std::str::from_utf8(&body)
+            .unwrap()
+            .strip_prefix('[')
+            .unwrap()
+            .strip_suffix(']')
+            .unwrap();
+        let raw = format!(
+            r#"{{"status_code":20000,"tasks":[{{"id":"123e4567-e89b-42d3-a456-426614174001","status_code":20000,"cost":0.02,"result_count":1,"path":["v3","backlinks","summary","live"],"data":{data},"result":[{{"target":"example.com","rank":70,"backlinks":5}}]}}]}}"#
+        )
+        .into_bytes();
+        let query = PaidQuery::Research(&request);
+        let admission = Uuid::nil();
+        let dispatch = "a".repeat(64);
+        let post = query.parse_post(&raw).unwrap();
+        let mut stored = StoredEvidence {
+            task_id: post.task_id.clone(),
+            post_raw: raw.clone(),
+            post_cost: 20_000,
+            result_raw: None,
+            output_bytes: None,
+            receipt_bytes: None,
+            actual_cost: None,
+        };
+        let VerifiedEvidence::Posted(saved) =
+            verify_paid_evidence(&query, admission, &dispatch, stored.clone()).unwrap()
+        else {
+            panic!("expected immutable research POST");
+        };
+        let (result, cost) = query
+            .complete(admission, &dispatch, &saved, &saved.raw_bytes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cost, 20_000);
+        stored.result_raw = Some(raw.clone());
+        stored.output_bytes = Some(result.receipt_bytes.clone());
+        stored.receipt_bytes = Some(serde_json::to_vec(&result).unwrap());
+        stored.actual_cost = Some(cost);
+        let VerifiedEvidence::Confirmed(replayed) =
+            verify_paid_evidence(&query, admission, &dispatch, stored.clone()).unwrap()
+        else {
+            panic!("expected confirmed research");
+        };
+        assert_eq!(replayed.receipt_bytes, result.receipt_bytes);
+        let mut tampered = stored.clone();
+        let mut altered = raw;
+        altered.push(b' ');
+        tampered.result_raw = Some(altered);
+        assert!(verify_paid_evidence(&query, admission, &dispatch, tampered).is_err());
+        stored.actual_cost = Some(cost + 1);
+        assert!(verify_paid_evidence(&query, admission, &dispatch, stored).is_err());
+    }
+
+    #[test]
     fn exact_claim_states_cannot_promote_unknown() {
         assert_eq!(Claim::decode("started").unwrap(), Claim::Started);
         assert_eq!(Claim::decode("uncertain").unwrap(), Claim::Unknown);
