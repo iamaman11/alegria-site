@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::{
     demand::{
-        DiscoverKeywordIdeasV1, KeywordIdeasResultV1, KeywordMetricsResultV1,
-        QueryKeywordMetricsV1,
+        DiscoverKeywordIdeasV1, KeywordIdeasResultV1, KeywordMetricsResultV1, QueryKeywordMetricsV1,
     },
     DataForSeoGoogleOrganicSearchOutputV1, DataForSeoGoogleOrganicSearchV1,
 };
@@ -31,11 +30,7 @@ pub struct FreshSelectionV1 {
     pub selection: DataForSeoProjectionSelectionV1,
 }
 
-fn contract(
-    id: &str,
-    producer: OperationContract,
-    producer_port: &str,
-) -> OperationContract {
+fn contract(id: &str, producer: OperationContract, producer_port: &str) -> OperationContract {
     let mut contract = ProjectDataForSeoReceiptV1::contract();
     contract.reference.id = id.into();
     let mut selection = contract.inputs.remove(&PortId::from("input")).unwrap();
@@ -127,10 +122,23 @@ pub(super) fn contracts() -> [OperationContract; 3] {
     ]
 }
 
-fn kind(operation: &OperationRef) -> Option<usize> {
-    contracts()
-        .iter()
-        .position(|contract| &contract.reference == operation)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectionKind {
+    Rank,
+    Ideas,
+    Metrics,
+}
+
+fn kind(operation: &OperationRef) -> Option<ProjectionKind> {
+    if operation == &ProjectFreshRankV1::contract().reference {
+        Some(ProjectionKind::Rank)
+    } else if operation == &ProjectFreshIdeasV1::contract().reference {
+        Some(ProjectionKind::Ideas)
+    } else if operation == &ProjectFreshMetricsV1::contract().reference {
+        Some(ProjectionKind::Metrics)
+    } else {
+        None
+    }
 }
 
 pub(super) fn supports(operation: &OperationRef) -> bool {
@@ -185,9 +193,11 @@ pub(super) fn schema(
     failure: OwnerDtoDescriptorV3,
 ) -> Result<PinnedOwnerOperationSchemaV3> {
     Ok(match kind(operation) {
-        Some(0) => schema_for::<ProjectFreshRankV1, DataForSeoGoogleOrganicSearchOutputV1>(failure)?,
-        Some(1) => schema_for::<ProjectFreshIdeasV1, KeywordIdeasResultV1>(failure)?,
-        Some(2) => schema_for::<ProjectFreshMetricsV1, KeywordMetricsResultV1>(failure)?,
+        Some(ProjectionKind::Rank) => {
+            schema_for::<ProjectFreshRankV1, DataForSeoGoogleOrganicSearchOutputV1>(failure)?
+        }
+        Some(ProjectionKind::Ideas) => schema_for::<ProjectFreshIdeasV1, KeywordIdeasResultV1>(failure)?,
+        Some(ProjectionKind::Metrics) => schema_for::<ProjectFreshMetricsV1, KeywordMetricsResultV1>(failure)?,
         _ => anyhow::bail!("Unknown fresh paid projection"),
     })
 }
@@ -215,7 +225,7 @@ fn selection(
     );
     if !selection.selection.valid()
         || kind(operation).is_none()
-        || rank != (kind(operation) == Some(0))
+        || rank != (kind(operation) == Some(ProjectionKind::Rank))
     {
         return Err(Failure::InvalidInput);
     }
@@ -280,13 +290,13 @@ pub(super) fn prepare<'a>(
     let bytes = selected.artifact.payload.as_slice();
     let selected = selection(&checked.operation, bytes, &checked.scope.tenant_id)?;
     match kind(&checked.operation) {
-        Some(0) => {
+        Some(ProjectionKind::Rank) => {
             let _: DataForSeoGoogleOrganicSearchOutputV1 = decode(&observation.artifact.payload)?;
         }
-        Some(1) => {
+        Some(ProjectionKind::Ideas) => {
             let _: KeywordIdeasResultV1 = decode(&observation.artifact.payload)?;
         }
-        Some(2) => {
+        Some(ProjectionKind::Metrics) => {
             let _: KeywordMetricsResultV1 = decode(&observation.artifact.payload)?;
         }
         _ => return Err(Failure::InvalidInput),
@@ -299,4 +309,132 @@ pub(super) fn prepare<'a>(
     };
     request.validate(&checked.scope.tenant_id)?;
     Ok((bytes, request))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operation_protocol::{
+        operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, PlanHash, RunScope,
+        TemporalExecutionIdentityV4, OWNER_VALIDATION_SCHEMA_REVISION_V1,
+    };
+
+    #[test]
+    fn exact_provider_ports_and_preflight_refuse_external_observation() {
+        let cases = [
+            (
+                ProjectFreshRankV1::contract(),
+                DataForSeoGoogleOrganicSearchV1::contract(),
+                "organic_serp",
+                DataForSeoProjectionSelectionV1::OrganicRank {
+                    url: "https://example.org/".into(),
+                },
+            ),
+            (
+                ProjectFreshIdeasV1::contract(),
+                DiscoverKeywordIdeasV1::contract(),
+                "output",
+                DataForSeoProjectionSelectionV1::MonthlyDemand {
+                    keyword: "kitchen".into(),
+                    year: 2026,
+                    month: 10,
+                },
+            ),
+            (
+                ProjectFreshMetricsV1::contract(),
+                QueryKeywordMetricsV1::contract(),
+                "output",
+                DataForSeoProjectionSelectionV1::MonthlyDemand {
+                    keyword: "kitchen".into(),
+                    year: 2026,
+                    month: 10,
+                },
+            ),
+        ];
+        for (contract, producer, producer_port, metric) in cases {
+            let select = PortId::from("selection");
+            let observation = PortId::from("observation");
+            assert_eq!(
+                contract.inputs[&observation],
+                producer.outputs[&PortId::from(producer_port)]
+            );
+            assert_eq!(
+                contract.outputs[&PortId::from("output")],
+                ProjectDataForSeoReceiptV1::contract().outputs[&PortId::from("output")]
+            );
+            let scope = RunScope {
+                tenant_id: "tenant".into(),
+                run_id: "00000000-0000-0000-0000-000000000001".into(),
+            };
+            let selection = FreshSelectionV1 {
+                scope: ObservationScopeV1 {
+                    tenant_id: scope.tenant_id.clone(),
+                    context_key: "site".into(),
+                },
+                selection: metric.clone(),
+            };
+            let mut request = OwnerValidationRequestV1 {
+                schema_revision: OWNER_VALIDATION_SCHEMA_REVISION_V1,
+                parent: TemporalExecutionIdentityV4 {
+                    workflow_id: operation_dag_parent_workflow_id_v2(&scope.run_id),
+                    run_id: "fixture-parent".into(),
+                },
+                plan_hash: PlanHash("fixture-plan".into()),
+                scope: scope.clone(),
+                instance: "projection".into(),
+                operation: contract.reference.clone(),
+                owner: contract.owner.clone(),
+                contract_hash: contract.fingerprint().unwrap(),
+                command_bytes: b"{}".to_vec(),
+                input_schemas: contract.inputs.clone(),
+                external_inputs: BTreeMap::from([(
+                    select.clone(),
+                    AdmittedArtifactV1 {
+                        schema: contract.inputs[&select].clone(),
+                        scope: scope.clone(),
+                        provenance: "fixture-selection".into(),
+                        payload: serde_json::to_vec(&selection).unwrap(),
+                    },
+                )]),
+                produced_input_ports: [observation.clone()].into_iter().collect(),
+            };
+            assert!(preflight(&request, &contract).is_ok());
+            let mut wrong = selection.clone();
+            wrong.scope.tenant_id = "foreign".into();
+            request.external_inputs.get_mut(&select).unwrap().payload =
+                serde_json::to_vec(&wrong).unwrap();
+            assert!(preflight(&request, &contract).is_err());
+            wrong = selection.clone();
+            wrong.selection = match metric {
+                DataForSeoProjectionSelectionV1::OrganicRank { .. } => {
+                    DataForSeoProjectionSelectionV1::MonthlyDemand {
+                        keyword: "kitchen".into(),
+                        year: 2026,
+                        month: 10,
+                    }
+                }
+                DataForSeoProjectionSelectionV1::MonthlyDemand { .. } => {
+                    DataForSeoProjectionSelectionV1::OrganicRank {
+                        url: "https://example.org/".into(),
+                    }
+                }
+            };
+            request.external_inputs.get_mut(&select).unwrap().payload =
+                serde_json::to_vec(&wrong).unwrap();
+            assert!(preflight(&request, &contract).is_err());
+            request.external_inputs.get_mut(&select).unwrap().payload =
+                serde_json::to_vec(&selection).unwrap();
+            request.produced_input_ports.clear();
+            request.external_inputs.insert(
+                observation.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.inputs[&observation].clone(),
+                    scope,
+                    provenance: "external-spoof".into(),
+                    payload: b"{}".to_vec(),
+                },
+            );
+            assert!(preflight(&request, &contract).is_err());
+        }
+    }
 }

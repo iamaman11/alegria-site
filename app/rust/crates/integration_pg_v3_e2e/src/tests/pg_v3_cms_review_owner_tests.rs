@@ -137,6 +137,22 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let monitoring_document:serde_json::Value=serde_json::from_slice(&monitoring_export.stdout).unwrap();
     let monitoring_entries=monitoring_document["entries"].as_array().unwrap();
     assert_eq!(monitoring_entries.len(),6);
+    for contract in [PersistMonitoringObservationsV1::contract(),QueryMonitoringObservationsV1::contract(),
+        planning_contracts::monitoring::ProjectDataForSeoReceiptV1::contract()] {
+        let entry=monitoring_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
+        assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
+    }
+    for (projection,provider,port) in [
+        ("monitoring.projection.dataforseo_rank",dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract(),"organic_serp"),
+        ("monitoring.projection.dataforseo_ideas",dataforseo_contracts::demand::DiscoverKeywordIdeasV1::contract(),"output"),
+        ("monitoring.projection.dataforseo_metrics",dataforseo_contracts::demand::QueryKeywordMetricsV1::contract(),"output")
+    ] {
+        let entry=monitoring_entries.iter().find(|e|e["contract"]["reference"]["id"]==projection).unwrap();
+        let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        assert_eq!(contract.inputs[&"observation".into()],provider.outputs[&port.into()]);
+        assert_eq!(contract.outputs[&"output".into()],PersistMonitoringObservationsV1::contract().inputs[&"input".into()]);
+        assert_eq!(entry["native_effect_admission"],"local_policy_v1");
+    }
     for entry in monitoring_entries {
         let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
