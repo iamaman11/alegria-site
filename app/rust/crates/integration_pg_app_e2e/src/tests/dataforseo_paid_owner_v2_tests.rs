@@ -25,6 +25,9 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("monitoring rank receipt", include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
         ("monitoring paid receipt and demand projection", include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
         ("monitoring receipt-derived request", include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
+        ("installed execution policy", include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
+        ("produced input History", include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
+        ("monitoring projection owner", include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -41,12 +44,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let paid_issuer = format!("paid_effect_issuer_{suffix}");
     let worker = format!("paid_effect_worker_{suffix}");
     let snapshot_writer = format!("serp_writer_{suffix}");
+    let reader = format!("paid_projection_reader_{suffix}");
     let foreign = format!("paid_foreign_{suffix}");
     const PASSWORD: &str = "disposable_paid_owner_test_password";
 
     let roles = [
         &approver, &grant_issuer, &starter, &business,
-        &governance, &paid_issuer, &worker, &snapshot_writer, &foreign,
+        &governance, &paid_issuer, &worker, &snapshot_writer, &reader, &foreign,
     ];
     let create_roles = roles.iter().map(|r| format!(
         "CREATE ROLE {r} LOGIN NOINHERIT PASSWORD '{PASSWORD}';"
@@ -57,7 +61,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         roles.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(","),
     )))
     .execute(&pg.pool).await.expect("independent paid-effect actors");
-    for role in &roles[..8] {
+    for role in &roles[..9] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role.as_str()).bind(&tenant).execute(&pg.pool).await.unwrap();
     }
@@ -78,6 +82,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let worker_pg=pool_for(&worker);
     let snapshot_pg=pool_for(&snapshot_writer);
     let foreign_pg=pool_for(&foreign);
+    let reader_pg=pool_for(&reader);
 
     let run_id=Uuid::new_v4();
     let request_id=Uuid::new_v4();
@@ -500,6 +505,55 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     assert!(project_rank(&tenant,&context,"https://absent.example/").fetch_one(&pg.pool).await.is_err());
     assert!(project_rank(&tenant,"foreign-context","https://example.org/").fetch_one(&pg.pool).await.is_err());
     assert!(project_rank(&tenant,&context,"https://example.org/").fetch_one(&worker_pg).await.is_err());
+    // Exercise the new public owner function through the actual installed
+    // policy gate, not through the private administrative projection helper.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {starter};
+         GRANT EXECUTE ON FUNCTION pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text) TO {reader};"
+    ))).execute(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+        (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+        VALUES($1::name,$2,$3,'ci-projection',1,ARRAY['postgres.monitoring.project_dataforseo'],524288,1,600)")
+        .bind(&starter).bind(&context).bind(&tenant).execute(&pg.pool).await.unwrap();
+    let projection_request=serde_json::json!({"scope":{"tenant_id":tenant,"context_key":context},
+        "source_run_id":run_id,"source_dispatch_key":dispatch_key,
+        "selection":{"kind":"organic_rank","url":"https://example.org/"}});
+    let input=serde_json::to_vec(&projection_request).unwrap();
+    let project_run=Uuid::new_v4();
+    let parent_run=Uuid::new_v4().to_string();
+    let scope=serde_json::json!({"tenant_id":tenant,"run_id":project_run});
+    let operation=serde_json::json!({"id":"monitoring.projection.dataforseo_receipt","revision":1});
+    let effect="postgres.monitoring.project_dataforseo";
+    let parent=serde_json::to_vec(&serde_json::json!({
+        "schema_revision":6,"plan":{"scope":scope,"hash":operation_protocol::owner_content_hash(project_run.as_bytes()),
+            "allowed_effects":[effect],"nodes":[{"instance":"project","operation":operation,
+                "inputs":{"input":{"source":"external","artifact":"selection"}},"permitted_effects":[effect]}]},
+        "admitted":{"selection":{"schema":{"id":"monitoring.projection.dataforseo_request","revision":1},
+            "scope":scope,"payload":input}},
+        "owner_commands":{"project":{"owner":"postgres_store","operation":operation,"command_bytes":[123,125]}}
+    })).unwrap();
+    let invoke=|bytes:Vec<u8>|sqlx::query_scalar::<_,serde_json::Value>(
+        "SELECT pipeline.project_monitoring_dataforseo_v1($1,$2,$3,$4,$5)")
+        .bind(project_run).bind(&parent_run).bind(&parent).bind(bytes).bind("project");
+    assert!(invoke(input.clone()).fetch_one(&reader_pg).await.is_err(),"missing installed Start");
+    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+        .bind(project_run).bind(&context).bind("ci-projection").bind(&parent)
+        .fetch_one(&start_pg).await.unwrap());
+    assert_eq!(invoke(input.clone()).fetch_one(&reader_pg).await.unwrap(),derived);
+    assert_eq!(invoke(input.clone()).fetch_one(&reader_pg).await.unwrap(),derived);
+    assert!(invoke(input.clone()).fetch_one(&worker_pg).await.is_err());
+    assert!(invoke(input.clone()).fetch_one(&foreign_pg).await.is_err());
+    let mut changed=projection_request;
+    changed["selection"]["url"]=serde_json::json!("https://absent.example/");
+    assert!(invoke(serde_json::to_vec(&changed).unwrap()).fetch_one(&reader_pg).await.is_err());
+    assert!(sqlx::query("SELECT * FROM pipeline.dataforseo_paid_owner_receipts_v2")
+        .fetch_all(&reader_pg).await.is_err());
+    assert!(project_rank(&tenant,&context,"https://example.org/").fetch_one(&reader_pg).await.is_err());
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 a
+        JOIN pipeline.dataforseo_paid_owner_admissions_v2 b USING(admission_id) WHERE b.run_id=$1")
+        .bind(project_run).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(count,0);
+    eprintln!("CI_PG_MONITORING_PAID_PROJECTION_INSTALLED=PASS exact_start repeated_read zero_new_paid_attempts");
     eprintln!("CI_PG_DATAFORSEO_MONITORING_ORGANIC_RANK=PASS sql_fixture rank_group scope query depth timestamp hash no_absent_rank");
 
     // Independent second run with exactly one external discovery. No paid
