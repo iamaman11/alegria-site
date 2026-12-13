@@ -1967,6 +1967,9 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1")
                 .bind(id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0,"budget denial precedes admission and provider");
+            let op=&run.plan.nodes[0].operation;
+            eprintln!("CI_GATE_A_OPERATION={}@{} evidence=paid_budget_denial_native_history_both_replays_no_provider_call",
+                op.id.as_str(),op.revision);
             eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_RESEARCH=PASS competitors={competitors} typed_budget_denial both_replays zero_admissions");
         }
         starter.close().await;

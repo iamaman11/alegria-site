@@ -296,6 +296,7 @@ jobs:
           python3 automation/check_dev_rust_feedback.py
           python3 automation/check_owner_rebuild.py
           python3 automation/test_native_dag_owner_isolation.py
+          python3 automation/test_operation_tools.py
           python3 automation/check_physical_build_options.py
           python3 automation/test_measure_generic_temporal_rebuild.py
           python3 automation/check_temporal_activity_owner_inventory.py

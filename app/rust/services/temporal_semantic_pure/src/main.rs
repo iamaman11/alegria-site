@@ -388,7 +388,13 @@ impl AlegriaOwnerValidateV1Workflow {
             &request,
             spans_produced_enabled,
         )
-        .map_err(fail)?;
+        .map_err(|_| {
+            let diagnostic =
+                operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::validation_rejected();
+            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                std::io::Error::other(diagnostic.temporal_message()),
+            ))
+        })?;
         OwnerValidationResultV1::accepted(&request).map_err(fail)
     }
 }

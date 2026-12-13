@@ -400,7 +400,7 @@ async fn acquisition_native_v2_both_independent_one_step_operations_and_replay()
             &event.attributes,
             Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
         )));
-        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation);
+        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation, &denied_history);
     }
 }
 

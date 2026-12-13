@@ -1,7 +1,7 @@
 // Read-only views of already authenticated native responses. No second catalog,
 // routing decisions, input defaults or synthetic authorization.
 import { z } from "zod";
-import { readiness, artifact, declarationSchema, nativeRequestIdSchema, observedRunResultSchema,
+import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnosticRun,
   operationRefSchema, type NativeResponse } from "./native.ts";
 
 export const discovery = z.strictObject({
@@ -63,18 +63,13 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
   if (reply.status !== "available" && reply.status !== "observed") return reply;
   const base = { view: "diagnostics", read_elapsed_ms: Math.max(0, elapsed) };
   if (reply.action === "get_run") {
-    const run = observedRunResultSchema.parse(reply.result);
-    const {receipt, owner_validation_report, ...progress} = run;
-    const steps = Object.entries(owner_validation_report?.steps ?? {}).map(([instance, step]) =>
-      ({instance, operation: step.operation, owner: step.owner, contract_hash: step.contract_hash,
-        deferred_input_ports: step.deferred_input_ports}));
+    const run = diagnosticRun.parse(reply.result);
     const next_action = run.status === "temporal_running" ? "observe_original_request"
       : run.status === "completed_owner_validation_observed" ? "review_deferred_ports_before_execution"
       : run.status === "completed_history_observed_owner_unverified" ? "inspect_receipt_and_verify_effect"
       : run.failure_observations.length && run.execution_children_initiated === 0
         ? "inspect_failed_operation_and_input" : "reconcile_original_run_and_effects_before_retry";
-    return {...reply, result: {...base, ...progress, validation_steps: steps,
-      receipt_present: receipt !== null, next_action }};
+    return {...reply, result: {...run, ...base, next_action }};
   }
   if (reply.action === "get_operation") {
     const row = declarationSchema.parse(reply.result.operation);

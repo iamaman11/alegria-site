@@ -2125,6 +2125,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.unwrap().unwrap();
         let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        Box::pin(observe_native_receipt(&client,&receipt)).await;
         let association:planning_contracts::monitoring::MonitoringRevisionObservationV1=
             serde_json::from_slice(&receipt.artifacts[&"produced:revision:output".into()].payload).unwrap();
         let request:planning_contracts::monitoring::MonitoringRevisionRequestV1=serde_json::from_value(revision_request).unwrap();

@@ -1,0 +1,101 @@
+"""Fail-closed tests for the source editor and per-operation CI report."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_site_architect_action_matrix import MATRIX
+from manage_operation import propose, save, validated_details
+from report_operation_acceptance import coverage, inspect_run, read_feedback, REPO
+from run_scoped_cargo_feedback import GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE
+
+
+class OperationTools(unittest.TestCase):
+    def setUp(self):
+        self.data = json.loads(MATRIX.read_text(encoding="utf-8"))
+        self.op = "site.project.commit@1"
+        self.path = self.data["declared_rust_contracts"][self.op]
+
+    def test_preview_binding_and_shared_revision_are_not_mutations(self):
+        original = copy.deepcopy(self.data)
+        self.assertEqual(self.data, propose(self.data, self.op, self.path))
+        old = "knowledge.vector_candidates.search@1"
+        new = old.replace("@1", "@2")
+        changed = propose(self.data, new, self.data["declared_rust_contracts"][old], previous=old)
+        self.assertEqual(len(changed["shared_operation_ids"][new]), 2)
+        self.assertNotIn(old, changed["declared_rust_contracts"])
+        self.assertNotIn(old, str(changed["candidates"]))
+        with self.assertRaises(ValueError):
+            validated_details(changed)  # a new revision still needs real Rust code
+        self.assertEqual(self.data, original)
+
+    def test_unrelated_source_and_invalid_edits_fail(self):
+        proposed = propose(self.data, "site.project.unknown@1", self.path, candidate="STATE-900")
+        with self.assertRaises(ValueError):
+            validated_details(proposed)
+        for key, path, options in [
+            ("site.bad@1", "../x.rs", {"candidate": "STATE-900"}),
+            ("site.bad@1", self.path, {"candidate": "STATE-02"}),
+            ("site.bad@2", self.path, {"previous": self.op}),
+            (self.op, self.path, {"previous": self.op}),
+        ]:
+            with self.assertRaises(ValueError):
+                propose(self.data, key, path, **options)
+
+    def test_stale_write_does_not_replace_a_new_edit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "matrix.json"
+            path.write_bytes(b"edited")
+            with self.assertRaises(ValueError):
+                save(path, b"old", "new")
+            self.assertEqual(path.read_bytes(), b"edited")
+            save(path, b"edited", "new")
+            self.assertEqual(path.read_bytes(), b"new")
+
+    def test_signals_are_separate_and_revision_specific(self):
+        markers = [GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE]
+        observed = {self.op: {"job": markers}}
+        overview = coverage(self.data, observed)
+        self.assertEqual(overview["with_observations"], 1)
+        self.assertEqual(overview["all_signals"], 0)
+        markers.append("typed_owner_diagnostic_readback")
+        self.assertEqual(coverage(self.data, observed)["all_signals"], 1)
+        with self.assertRaises(ValueError):
+            coverage(self.data, {"site.project.commit@99": {"job": markers}})
+        composed = {self.op: {"job": ["composed_child_history_result_readback"]}}
+        self.assertEqual(coverage(self.data, composed)["signals"]["independent_result"], 0)
+
+    def test_refuse_failed_process_or_claim_of_live_execution(self):
+        entry = {"operation": self.op, "in_canonical_matrix": True, "live_acceptance": False,
+                 "evidence": [GATE_A_NEGATIVE_PURE]}
+        row = {"runner": "precompiled-e2e-test-process", "exit_code": 0, "matched_tests": 1,
+               "required_exact_tests": 1, "gate_a_fixture_observations": {
+                   "status": "passed_fixture_suite", "operations": [entry]}}
+
+        def read():
+            return read_feedback("time CARGO_FEEDBACK_JSON=" + json.dumps(row), {self.op})
+
+        self.assertEqual(read(), {self.op: {GATE_A_NEGATIVE_PURE}})
+        entry["live_acceptance"] = True
+        with self.assertRaises(ValueError):
+            read()
+        entry["live_acceptance"] = False
+        row["exit_code"] = 1
+        with self.assertRaises(ValueError):
+            read()
+
+    def test_timing_uses_full_pr_and_refuses_reruns_or_other_sha(self):
+        run = {"id": 9, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+               "event": "pull_request", "path": ".github/workflows/ci.yml", "head_sha": "a",
+               "run_attempt": 1, "status": "completed", "conclusion": "success",
+               "created_at": "2026-01-01T10:00:00Z", "updated_at": "2026-01-01T10:03:01Z"}
+        jobs = [{"name": "CI", "run_id": 9, "run_attempt": 1, "head_sha": "a", "conclusion": "success"}]
+        self.assertEqual(inspect_run(run, jobs, "a"), 181)
+        for changed in ({"head_sha": "b"}, {"event": "push"}, {"run_attempt": 2}):
+            with self.assertRaises(ValueError):
+                inspect_run(dict(run, **changed), jobs, "a")
+
+
+if __name__ == "__main__":
+    unittest.main()

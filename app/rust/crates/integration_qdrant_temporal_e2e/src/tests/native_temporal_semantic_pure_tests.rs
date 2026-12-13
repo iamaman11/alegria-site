@@ -1277,7 +1277,7 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(a))
                     if a.initiated_event_id == validation[0].0
             )));
-            gate_a_invalid_input_refused(&operation);
+            gate_a_invalid_input_refused(&operation, &events);
         }
     }
 }

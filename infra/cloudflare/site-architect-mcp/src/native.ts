@@ -82,8 +82,9 @@ export const nativePayloadSchemas = {
     : args.steps !== undefined, "provide a recipe or exclusive schedule control"),
   get_run: z.strictObject({
     target: z.literal("schedule").optional(), archive_page: archivePageSelectionSchema.optional(),
-  }).refine(args => args.target === undefined || args.archive_page === undefined,
-    "schedule observation and paid archive read are exclusive"),
+    view: z.literal("diagnostics").optional(),
+  }).refine(args => [args.target, args.archive_page, args.view].filter(x => x !== undefined).length <= 1,
+    "schedule observation, diagnostics and paid archive read are exclusive"),
   cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
   compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
@@ -221,6 +222,35 @@ export const observedRunResultSchema = z.object({
   status: z.enum(["temporal_running", "temporal_failed", "temporal_canceled",
     "temporal_terminated", "temporal_timed_out", "completed_history_observed_owner_unverified",
     "completed_owner_validation_observed"]),
+});
+
+// A diagnostic read never transports the receipt, arbitrary provider fields
+// or raw command inputs. Bind each observed failure to the exact plan step.
+export const diagnosticRun = observedRunResultSchema.omit({
+  receipt: true, owner_validation_report: true, parent_workflow_id: true,
+}).extend({
+  view: z.literal("diagnostics"), receipt_present: z.boolean(),
+  trace: z.strictObject({
+    plan_hash: fingerprint, history_span_ms: z.number().int().nonnegative().nullable(),
+    steps: z.array(z.strictObject({
+      instance: z.string().min(1), operation: operationRefSchema,
+      owner: z.string().min(1), contract_hash: fingerprint,
+      inputs: z.record(z.string(), z.string()), outputs: z.record(z.string(), z.string()),
+    })).min(1).max(64),
+  }),
+}).strict().refine(run => {
+  const steps = new Map(run.trace.steps.map(step => [step.instance, step.operation]));
+  const completed = run.status === "completed_history_observed_owner_unverified";
+  return steps.size === run.trace.steps.length
+    && run.receipt_present === completed && run.history_receipt_plan_consistency_verified === completed
+    && (run.run_kind === "execution" ? run.status !== "completed_owner_validation_observed"
+      : !completed && !run.execution_children_started && !run.execution_children_initiated)
+    && run.execution_children_started <= run.execution_children_initiated
+    && (run.status === "temporal_failed" || run.failure_observations.length === 0)
+    && run.failure_observations.every(f => {
+      const expected = steps.get(f.instance);
+      return expected !== undefined && sameOperation(expected, f.operation);
+    });
 });
 
 // Validate only the transport identity and page boundaries at this edge.
@@ -373,6 +403,10 @@ function nativeResultMatchesAction(
           : Array.isArray(payload.steps) ? payload.steps.length : -1);
     }
     case "get_run": {
+      if (payload.view === "diagnostics") {
+        const trace = diagnosticRun.safeParse(result);
+        return trace.success && trace.data.request_id === requestId;
+      }
       if (payload.target === "schedule") return matchesScheduleObservation(result, requestId) !== null;
       if (payload.archive_page !== undefined) return matchesArchivePage(result, requestId, payload.archive_page);
       const parsed = observedRunResultSchema.safeParse(result);

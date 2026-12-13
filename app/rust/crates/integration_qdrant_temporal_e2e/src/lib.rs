@@ -107,7 +107,37 @@ mod tests {
         );
     }
 
-    fn gate_a_invalid_input_refused(operation: &operation_protocol::OperationRef) {
+    fn gate_a_invalid_input_refused(
+        operation: &operation_protocol::OperationRef,
+        events: &[temporalio_common::protos::temporal::api::history::v1::HistoryEvent],
+    ) {
+        use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+        let mut failures = events.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(failed)) => Some(failed),
+            _ => None,
+        });
+        let failed = failures.next().expect("failed validation Child");
+        assert!(failures.next().is_none());
+        let validation = events
+            .iter()
+            .find(|event| event.event_id == failed.initiated_event_id)
+            .unwrap();
+        assert!(matches!(&validation.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(init))
+                if init.workflow_id.starts_with("alegria-owner-validate-v1-")
+        ));
+        let diagnostic = std::iter::successors(failed.failure.as_ref(), |f| f.cause.as_deref())
+            .take(16)
+            .find_map(|f| OwnerFailureDiagnosticV1::from_temporal_message(&f.message));
+        assert_eq!(
+            diagnostic,
+            Some(OwnerFailureDiagnosticV1::validation_rejected())
+        );
+        eprintln!(
+            "CI_GATE_A_OPERATION={}@{} evidence=typed_owner_diagnostic_readback",
+            operation.id.as_str(),
+            operation.revision
+        );
         eprintln!(
             "CI_GATE_A_OPERATION={}@{} evidence=invalid_input_validate_only_no_execution",
             operation.id.as_str(),

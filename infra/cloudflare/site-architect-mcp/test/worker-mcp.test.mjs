@@ -130,6 +130,17 @@ export default {
                   diagnostic: { code: "semantic.invalid_input", item_index: 0 } }],
                 status: "temporal_failed", receipt: null,
                 history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
+              if (payload.view === "diagnostics") {
+                delete result.receipt;
+                delete result.owner_validation_report;
+                delete result.parent_workflow_id;
+                Object.assign(result, {view:"diagnostics", receipt_present:false, trace:{
+                  plan_hash:fingerprint, history_span_ms:47,
+                  steps:[{instance:"one_step", operation:mode === "wrong_step_revision" ? {...op,revision:2} : op,
+                    owner:"semantic_extraction", contract_hash:fingerprint, inputs:{input:"material"}, outputs:{output:"result"}}]
+                }});
+                if (mode === "unexpected_data") result.receipt = {secret:"must not forward"};
+              }
               break;
             case "cancel_run":
               status = "cancel_requested";
@@ -281,6 +292,13 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(runCheck.result.failure_observations[0].diagnostic.item_index, 0);
       assert.equal(runCheck.result.next_action, "inspect_failed_operation_and_input");
       assert.equal(runCheck.result.receipt, undefined);
+      assert.equal(runCheck.result.trace.history_span_ms, 47);
+      assert.equal(runCheck.result.trace.steps[0].owner, "semantic_extraction");
+      for (const bad of ["wrong_step_revision", "unexpected_data"]) {
+        const rejected = await call("diagnostics", {request_id}, bad);
+        assert.equal(rejected.isError, true);
+        assert.ok(!JSON.stringify(rejected).includes("must not forward"));
+      }
       assert.equal((await call("diagnostics", {request_id}, "wrong_request")).isError, true);
       const cases = [
         ["list_operations", {}, "available"],
