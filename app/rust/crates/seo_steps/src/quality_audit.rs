@@ -61,6 +61,13 @@ fn contains_token(value: &str, token: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(token))
 }
 
+// HTML link relation types are ASCII-space-separated, not comma-separated.
+fn has_canonical_rel(value: &str) -> bool {
+    value
+        .split_ascii_whitespace()
+        .any(|token| token.eq_ignore_ascii_case("canonical"))
+}
+
 // A crawler-qualified X-Robots-Tag directive may omit whitespace after the
 // colon. Report the presence of the directive, not universal crawler policy.
 fn has_noindex_directive(value: &str) -> bool {
@@ -254,7 +261,7 @@ impl OwnerPureOperation for AuditTechnicalQuality {
             .filter(|item| {
                 item.value()
                     .attr("rel")
-                    .is_some_and(|value| contains_token(value, "canonical"))
+                    .is_some_and(has_canonical_rel)
             })
             .collect::<Vec<_>>();
         let canonical_url = if canonicals.is_empty() {
@@ -656,6 +663,33 @@ mod tests {
         assert!(!report
             .issues
             .contains(&TechnicalIssueV1::RobotsHeadersUnverified));
+    }
+
+    #[test]
+    fn canonical_rel_uses_html_space_separated_tokens_not_robots_commas() {
+        let html = r#"<html><head><link rel="alternate,canonical" href="/wrong"><link rel="alternate CANONICAL" href="/guide"></head></html>"#;
+        let mut input = TechnicalAuditInputV1 {
+            url: "https://example.test/guide".into(),
+            html: html.into(),
+            content_hash: owner_content_hash(html.as_bytes()),
+            http_status: Some(200),
+            x_robots_tag: Some(vec![]),
+        };
+        let report = AuditTechnicalQuality::evaluate(&input).unwrap();
+        assert_eq!(
+            report.canonical_url.as_deref(),
+            Some("https://example.test/guide")
+        );
+        assert!(!report
+            .issues
+            .contains(&TechnicalIssueV1::MultipleCanonicals));
+
+        input.html =
+            r#"<html><head><link rel="alternate,canonical" href="/wrong"></head></html>"#.into();
+        input.content_hash = owner_content_hash(input.html.as_bytes());
+        let report = AuditTechnicalQuality::evaluate(&input).unwrap();
+        assert_eq!(report.canonical_url, None);
+        assert!(report.issues.contains(&TechnicalIssueV1::MissingCanonical));
     }
 
     #[test]
