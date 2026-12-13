@@ -422,7 +422,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             let request:AvailabilityRequestV1=serde_json::from_slice(source).unwrap();
             let observation=AvailabilityObservationV1 {
                 final_url:request.probe.source_url.clone(),request,
-                observed_at_utc_millis:1000,http_status:503,status:AvailabilityStatusV1::HttpNonSuccess,
+                observed_at_utc_millis:1000,http_status:Some(503),status:AvailabilityStatusV1::HttpNonSuccess,
                 elapsed_ms:100,redirects:vec![],robots_proof_hashes:BTreeMap::from([
                     ("https://example.org/".into(),"a".repeat(64)),
                 ]),
@@ -1021,7 +1021,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             let observation:AvailabilityObservationV1=serde_json::from_slice(payload).unwrap();
             observation.validate(&input).unwrap();
             assert_eq!(observation.status,AvailabilityStatusV1::HttpSuccess);
-            assert!((200..=299).contains(&observation.http_status));
+            assert!(observation.http_status.is_some_and(|status|(200..=299).contains(&status)));
             assert_eq!(observation.final_url,"https://example.org/");
             assert_eq!(fs::read_dir(&files.archive).unwrap().count(),archive_before,
                 "availability probe must not materialize an HTML archive");

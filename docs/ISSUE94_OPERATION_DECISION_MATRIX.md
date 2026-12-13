@@ -1083,3 +1083,21 @@ The existing native PG/Temporal test now installs the exact migration and scoped
 EXECUTE grant, materializes two real Office fixtures, imports both, reads their
 source text and rejects format substitution and changed original bytes. These
 are committed test scenarios, not a claim of passing CI or installed Gate A.
+
+
+### Stage 9 — availability outcome revision 2
+
+`monitoring.availability.observe@2` and `monitoring.projection.http_probe@2`
+retain the existing Web owner ledger, independent egress policy and exact
+receipt projection. The same guarded HTTPS loop records HTTP responses or
+the timeout of an actual authorized GET after successful DNS/robots
+admission. A timeout carries the attempted target, admitted redirect trace,
+robots proofs and observed elapsed time, with no HTTP status. It contributes
+zero to the sampled availability series; it cannot contribute a response
+latency sample. For recurring availability use the availability projection
+without making it depend on the latency projection. DNS/robots failures,
+unsafe destinations, generic budget or transport errors and unknown effects
+remain explicit execution failures; no zero sample is fabricated for them.
+The existing SQL helper independently checks the exact scoped receipt,
+time, status, measurement identity and value. Tests use deterministic guarded
+transport and independently admitted SQL fixtures; no live outage is claimed.

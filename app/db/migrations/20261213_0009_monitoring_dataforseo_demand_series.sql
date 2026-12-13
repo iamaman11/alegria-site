@@ -172,22 +172,31 @@ BEGIN
     IF v_observation#>>'{request,probe,tenant_id}' IS DISTINCT FROM p_tenant
        OR v_observation#>>'{request,probe,source_url}' IS DISTINCT FROM p_subject
        OR jsonb_typeof(v_observation->'observed_at_utc_millis') IS DISTINCT FROM 'number'
-       OR jsonb_typeof(v_observation->'http_status') IS DISTINCT FROM 'number'
        OR jsonb_typeof(v_observation->'elapsed_ms') IS DISTINCT FROM 'number'
     THEN RAISE EXCEPTION 'Monitoring observation identity differs' USING ERRCODE='AV003'; END IF;
     v_millis:=(v_observation->>'observed_at_utc_millis')::numeric;
-    v_status:=(v_observation->>'http_status')::numeric;
     v_latency:=(v_observation->>'elapsed_ms')::numeric;
     IF v_millis<=0 OR v_millis<>trunc(v_millis)
-       OR v_status NOT BETWEEN 200 AND 599 OR v_status<>trunc(v_status)
-       OR v_status IN (301,302,303,307,308)
        OR v_latency<0 OR v_latency<>trunc(v_latency)
-       OR v_observation->>'status' IS DISTINCT FROM
-          (CASE WHEN v_status BETWEEN 200 AND 299 THEN 'http_success' ELSE 'http_non_success' END)
        OR floor(v_millis/1000) IS DISTINCT FROM (p_row#>>'{sample,observed_at_utc_seconds}')::numeric
-    THEN RAISE EXCEPTION 'Monitoring observation time or status differs' USING ERRCODE='AV003'; END IF;
-    v_value:=CASE WHEN p_metric='http_probe_latency_ms' THEN v_latency
-        WHEN v_status BETWEEN 200 AND 299 THEN 1 ELSE 0 END;
+    THEN RAISE EXCEPTION 'Monitoring observation time differs' USING ERRCODE='AV003'; END IF;
+    IF v_observation->>'status'='request_timed_out' THEN
+        IF jsonb_typeof(v_observation->'http_status') IS DISTINCT FROM 'null'
+           OR v_latency<=0 OR p_metric IS DISTINCT FROM 'http_probe_availability'
+        THEN RAISE EXCEPTION 'Timeout cannot supply HTTP status or latency' USING ERRCODE='AV003'; END IF;
+        v_value:=0;
+    ELSE
+        IF jsonb_typeof(v_observation->'http_status') IS DISTINCT FROM 'number'
+        THEN RAISE EXCEPTION 'HTTP status missing' USING ERRCODE='AV003'; END IF;
+        v_status:=(v_observation->>'http_status')::numeric;
+        IF v_status NOT BETWEEN 200 AND 599 OR v_status<>trunc(v_status)
+           OR v_status IN (301,302,303,307,308)
+           OR v_observation->>'status' IS DISTINCT FROM
+              (CASE WHEN v_status BETWEEN 200 AND 299 THEN 'http_success' ELSE 'http_non_success' END)
+        THEN RAISE EXCEPTION 'Monitoring observation status differs' USING ERRCODE='AV003'; END IF;
+        v_value:=CASE WHEN p_metric='http_probe_latency_ms' THEN v_latency
+            WHEN v_status BETWEEN 200 AND 299 THEN 1 ELSE 0 END;
+    END IF;
     IF v_value IS DISTINCT FROM (p_row#>>'{sample,value}')::numeric
     THEN RAISE EXCEPTION 'Monitoring observation value differs' USING ERRCODE='AV003'; END IF;
     RETURN 'confirmed_http_probe';

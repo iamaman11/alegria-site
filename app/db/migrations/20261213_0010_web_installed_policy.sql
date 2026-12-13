@@ -100,7 +100,8 @@ BEGIN
         WHERE n->>'instance'=p_instance;
     v_artifact:=v_node->'inputs'->v_port->>'artifact';
     IF v_artifact IS NULL
-       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',1)
+       OR v_node->'operation' IS DISTINCT FROM jsonb_build_object('id',p_operation,'revision',
+            CASE WHEN p_operation='monitoring.availability.observe' THEN 2 ELSE 1 END)
        OR v_node->'permitted_effects' IS DISTINCT FROM jsonb_build_array(v_effect)
        OR v_node->'inputs' IS DISTINCT FROM
           jsonb_build_object(v_port,jsonb_build_object('source','external','artifact',v_artifact))

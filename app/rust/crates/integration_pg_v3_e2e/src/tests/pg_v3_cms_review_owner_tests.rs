@@ -764,77 +764,84 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let probe_contract=web_fetch_contracts::availability::ObserveAvailabilityV1::contract();
     let mut probe_catalog=ContractCatalog::default();
     probe_catalog.register_contract(probe_contract.clone()).unwrap();
-    let probe_run=Uuid::new_v4();
-    let probe_scope=RunScope{tenant_id:tenant.into(),run_id:probe_run.to_string()};
-     let probe_parent_run=Uuid::new_v4().to_string();
-    let probe_child_run=Uuid::new_v4().to_string();
-    let probe_dispatch=owner_content_hash(probe_child_run.as_bytes());
-    let probe_request=serde_json::json!({"probe":{
-        "tenant_id":tenant,"source_url":"https://example.org/",
-        "allowed_hosts":["example.org"],"max_response_bytes":4096,
-        "max_redirects":1,"timeout_seconds":5
-    }});
-    let probe_bytes=serde_json::to_vec(&probe_request).unwrap();
-    let probe_input_schema=probe_contract.inputs[&PortId::from("input")].clone();
-    let probe_plan=ExecutionPlan{
-        schema_revision:PLAN_SCHEMA_REVISION,scope:probe_scope.clone(),
-        allowed_effects:probe_contract.effects.clone(),
-        external_artifacts:BTreeMap::from([("probe".into(),ExternalArtifact{
-            schema:probe_input_schema.clone(),scope:probe_scope.clone(),provenance:"sql-fixture".into()
-        })]),pinned_contracts:Vec::new(),
-        nodes:vec![OperationNode{
-            instance:"probe".into(),operation:probe_contract.reference.clone(),
-            inputs:BTreeMap::from([("input".into(),ArtifactBinding::External{artifact:"probe".into()})]),
-            outputs:BTreeMap::from([("output".into(),"observation".into())]),
-            after:BTreeSet::new(),permitted_effects:probe_contract.effects.clone()
-        }],hash:PlanHash(String::new()),
-    }.seal(&probe_catalog).unwrap();
-    let probe_start=OperationDagRunV6{
-        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
-        admitted:BTreeMap::from([("probe".into(),AdmittedArtifactV1{
-            schema:probe_input_schema,scope:probe_scope,provenance:"sql-fixture".into(),payload:probe_bytes.clone()
-        })]),
-        owner_commands:BTreeMap::from([("probe".into(),OwnerCommandWireV1{
-            operation:probe_contract.reference.clone(),owner:probe_contract.owner.clone(),
-            contract_hash:probe_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec()
-        })]),pinned_routes:Vec::new(),plan:probe_plan,
+    let web_fixture=async |http_status:Option<u16>,status:&str,elapsed:u64,observed:i64| {
+        let probe_run=Uuid::new_v4();
+        let probe_scope=RunScope{tenant_id:tenant.into(),run_id:probe_run.to_string()};
+         let probe_parent_run=Uuid::new_v4().to_string();
+        let probe_child_run=Uuid::new_v4().to_string();
+        let probe_dispatch=owner_content_hash(probe_child_run.as_bytes());
+        let probe_request=serde_json::json!({"probe":{
+            "tenant_id":tenant,"source_url":"https://example.org/",
+            "allowed_hosts":["example.org"],"max_response_bytes":4096,
+            "max_redirects":1,"timeout_seconds":5
+        }});
+        let probe_bytes=serde_json::to_vec(&probe_request).unwrap();
+        let probe_input_schema=probe_contract.inputs[&PortId::from("input")].clone();
+        let probe_plan=ExecutionPlan{
+            schema_revision:PLAN_SCHEMA_REVISION,scope:probe_scope.clone(),
+            allowed_effects:probe_contract.effects.clone(),
+            external_artifacts:BTreeMap::from([("probe".into(),ExternalArtifact{
+                schema:probe_input_schema.clone(),scope:probe_scope.clone(),provenance:"sql-fixture".into()
+            })]),pinned_contracts:Vec::new(),
+            nodes:vec![OperationNode{
+                instance:"probe".into(),operation:probe_contract.reference.clone(),
+                inputs:BTreeMap::from([("input".into(),ArtifactBinding::External{artifact:"probe".into()})]),
+                outputs:BTreeMap::from([("output".into(),"observation".into())]),
+                after:BTreeSet::new(),permitted_effects:probe_contract.effects.clone()
+            }],hash:PlanHash(String::new()),
+        }.seal(&probe_catalog).unwrap();
+        let probe_start=OperationDagRunV6{
+            schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+            admitted:BTreeMap::from([("probe".into(),AdmittedArtifactV1{
+                schema:probe_input_schema,scope:probe_scope,provenance:"sql-fixture".into(),payload:probe_bytes.clone()
+            })]),
+            owner_commands:BTreeMap::from([("probe".into(),OwnerCommandWireV1{
+                operation:probe_contract.reference.clone(),owner:probe_contract.owner.clone(),
+                contract_hash:probe_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec()
+            })]),pinned_routes:Vec::new(),plan:probe_plan,
+        };
+        let probe_start_bytes=serde_json::to_vec(&probe_start).unwrap();
+        let probe_pool=pool_for(probe_writer);
+        let begin_probe=||sqlx::query_as::<_,(String,Option<Uuid>,Option<String>)>(
+            "SELECT state,send_permit,result_hash FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(probe_run).bind("probe").bind(tenant).bind(probe_contract.reference.id.as_str())
+            .bind(&probe_parent_run).bind(&probe_child_run).bind(&probe_dispatch).bind(&probe_start_bytes).bind(&probe_bytes);
+        assert!(begin_probe().fetch_one(&probe_pool).await.is_err(),"unadmitted probe");
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(probe_run).bind(context).bind("ci-cms-editor").bind(&probe_start_bytes)
+            .fetch_one(&policy_start_pg).await.unwrap());
+        if http_status.is_some() {
+            assert!(begin_probe().fetch_one(&probe_pool).await.is_err(),"missing site egress policy");
+            assert!(sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+                (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
+                 max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+                VALUES($1::name,$2,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
+                 clock_timestamp()+interval '10 minutes')")
+                .bind(probe_writer).bind(tenant).execute(&pg.pool).await.is_err(),"unscoped policy denied");
+            sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+                (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
+                 max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+                VALUES($1::name,$2,$3,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
+                 clock_timestamp()+interval '10 minutes')")
+                .bind(probe_writer).bind(tenant).bind(context).execute(&pg.pool).await.unwrap();
+        }
+        let (state,permit,_)=begin_probe().fetch_one(&probe_pool).await.unwrap();
+        assert_eq!(state,"started");
+        let probe_permit=permit.unwrap();
+        assert_eq!(begin_probe().fetch_one(&probe_pool).await.unwrap(),("uncertain".into(),None,None));
+        let probe_observation=serde_json::json!({"request":probe_request,"observed_at_utc_millis":observed,
+            "final_url":"https://example.org/","http_status":http_status,"status":status,
+            "elapsed_ms":elapsed,"redirects":[],"robots_proof_hashes":{"https://example.org/":"a".repeat(64)}});
+        let typed_probe:web_fetch_contracts::availability::AvailabilityObservationV1=serde_json::from_value(probe_observation).unwrap();
+        typed_probe.validate(&typed_probe.request).unwrap();
+        let probe_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+            .bind(&probe_dispatch).bind(probe_permit).bind(serde_json::to_vec(&typed_probe).unwrap())
+            .fetch_one(&probe_pool).await.unwrap();
+        assert_eq!(begin_probe().fetch_one(&probe_pool).await.unwrap(),("confirmed".into(),None,Some(probe_sha.clone())));
+        (probe_run,probe_dispatch,probe_sha)
     };
-    let probe_start_bytes=serde_json::to_vec(&probe_start).unwrap();
-    let probe_pool=pool_for(probe_writer);
-    let begin_probe=||sqlx::query_as::<_,(String,Option<Uuid>,Option<String>)>(
-        "SELECT state,send_permit,result_hash FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-        .bind(probe_run).bind("probe").bind(tenant).bind(probe_contract.reference.id.as_str())
-        .bind(&probe_parent_run).bind(&probe_child_run).bind(&probe_dispatch).bind(&probe_start_bytes).bind(&probe_bytes);
-    assert!(begin_probe().fetch_one(&probe_pool).await.is_err(),"unadmitted probe");
-    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-        .bind(probe_run).bind(context).bind("ci-cms-editor").bind(&probe_start_bytes)
-        .fetch_one(&policy_start_pg).await.unwrap());
-    assert!(begin_probe().fetch_one(&probe_pool).await.is_err(),"missing site egress policy");
-    assert!(sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
-        (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
-         max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
-        VALUES($1::name,$2,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
-         clock_timestamp()+interval '10 minutes')")
-        .bind(probe_writer).bind(tenant).execute(&pg.pool).await.is_err(),"unscoped policy denied");
-    sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
-        (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
-         max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
-        VALUES($1::name,$2,$3,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
-         clock_timestamp()+interval '10 minutes')")
-        .bind(probe_writer).bind(tenant).bind(context).execute(&pg.pool).await.unwrap();
-    let (state,permit,_)=begin_probe().fetch_one(&probe_pool).await.unwrap();
-    assert_eq!(state,"started");
-    let probe_permit=permit.unwrap();
-    assert_eq!(begin_probe().fetch_one(&probe_pool).await.unwrap(),("uncertain".into(),None,None));
-    let probe_observation=serde_json::json!({"request":probe_request,"observed_at_utc_millis":100000,
-        "final_url":"https://example.org/","http_status":503,"status":"http_non_success",
-        "elapsed_ms":125,"redirects":[],"robots_proof_hashes":{"https://example.org/":"a".repeat(64)}});
-    let typed_probe:web_fetch_contracts::availability::AvailabilityObservationV1=serde_json::from_value(probe_observation).unwrap();
-    typed_probe.validate(&typed_probe.request).unwrap();
-    let probe_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
-        .bind(&probe_dispatch).bind(probe_permit).bind(serde_json::to_vec(&typed_probe).unwrap())
-        .fetch_one(&probe_pool).await.unwrap();
-    assert_eq!(begin_probe().fetch_one(&probe_pool).await.unwrap(),("confirmed".into(),None,Some(probe_sha.clone())));
+    let (probe_run,probe_dispatch,probe_sha)=web_fixture(Some(503),"http_non_success",125,100000).await;
+    let (timeout_run,timeout_dispatch,timeout_sha)=web_fixture(None,"request_timed_out",5001,101000).await;
     eprintln!("CI_WEB_INSTALLED_POLICY_PROBE=PASS exact_start context_policy unscoped_denied at_most_once receipt_readback sql_fixture");
     let probe_locator=serde_json::json!({"kind":"http_probe","run_id":probe_run,
         "dispatch_key":probe_dispatch,"receipt_sha256":probe_sha});
@@ -858,6 +865,23 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .bind(checked_tenant).bind(checked_context).bind(checked_url).bind("https_probe")
             .bind("http_probe_availability").bind(wrong).fetch_one(&pg.pool).await.is_err());
     }
+
+    let timeout_row=serde_json::json!({"sample":{"observed_at_utc_seconds":101,"value":0},
+        "declared_source_reference":null,"provider_source":{"kind":"http_probe","run_id":timeout_run,
+            "dispatch_key":timeout_dispatch,"receipt_sha256":timeout_sha}});
+    assert_eq!(sqlx::query_scalar::<_,String>(basis_sql)
+        .bind(tenant).bind(context).bind("https://example.org/").bind("https_probe")
+        .bind("http_probe_availability").bind(&timeout_row).fetch_one(&pg.pool).await.unwrap(),
+        "confirmed_http_probe");
+    assert!(sqlx::query_scalar::<_,String>(basis_sql)
+        .bind(tenant).bind(context).bind("https://example.org/").bind("https_probe")
+        .bind("http_probe_latency_ms").bind(&timeout_row).fetch_one(&pg.pool).await.is_err());
+    let mut false_success=timeout_row;
+    false_success["sample"]["value"]=serde_json::json!(1);
+    assert!(sqlx::query_scalar::<_,String>(basis_sql)
+        .bind(tenant).bind(context).bind("https://example.org/").bind("https_probe")
+        .bind("http_probe_availability").bind(false_success).fetch_one(&pg.pool).await.is_err());
+    eprintln!("CI_MONITORING_TIMEOUT_RECEIPT=PASS exact_permit confirmed_availability no_latency false_success_denied sql_fixture");
 
     // SQL-only upstream fixtures exercise the production ledger boundary,
     // not successful Google network calls or Temporal provider History.

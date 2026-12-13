@@ -65,11 +65,16 @@ impl Operation for ProjectHttpProbe {
     type Failure = Failure;
 
     fn contract() -> OperationContract {
-        projection_contract(
+        let mut contract = projection_contract(
             "monitoring.projection.http_probe",
             "monitoring.projection.http_probe_selection",
             ObserveAvailabilityV1::contract(),
-        )
+        );
+        contract.reference = OperationRef {
+            id: "monitoring.projection.http_probe".into(),
+            revision: 2,
+        };
+        contract
     }
 }
 
@@ -518,13 +523,20 @@ pub fn project_http_probe(
             MonitoringMetricV1::HttpProbeAvailability,
             match observation.status {
                 AvailabilityStatusV1::HttpSuccess => 1.0,
-                AvailabilityStatusV1::HttpNonSuccess => 0.0,
+                AvailabilityStatusV1::HttpNonSuccess | AvailabilityStatusV1::RequestTimedOut => {
+                    0.0
+                }
             },
         ),
-        HttpProbeMetricV1::LatencyMs => (
-            MonitoringMetricV1::HttpProbeLatencyMs,
-            observation.elapsed_ms as f64,
-        ),
+        HttpProbeMetricV1::LatencyMs => {
+            if observation.http_status.is_none() {
+                return Err(Failure::EvidenceInvalid);
+            }
+            (
+                MonitoringMetricV1::HttpProbeLatencyMs,
+                observation.elapsed_ms as f64,
+            )
+        }
     };
     let request = MonitoringPersistRequestV1 {
         scope: selection.scope.clone(),
@@ -588,7 +600,7 @@ mod tests {
                 },
                 observed_at_utc_millis: 123_456,
                 final_url: url.clone(),
-                http_status: 503,
+                http_status: Some(503),
                 status: AvailabilityStatusV1::HttpNonSuccess,
                 elapsed_ms: 37,
                 redirects: Vec::new(),
@@ -794,11 +806,27 @@ mod tests {
         assert_eq!(latency.measurements[0].sample.value, 37.0);
 
         selection.metric = HttpProbeMetricV1::Availability;
-        observation.http_status = 204;
+        observation.http_status = Some(204);
         observation.status = AvailabilityStatusV1::HttpSuccess;
         let bytes = serde_json::to_vec(&observation).unwrap();
         let success = project_http_probe(&selection, &source, &bytes).unwrap();
         assert_eq!(success.measurements[0].sample.value, 1.0);
+    }
+
+    #[test]
+    fn timeout_is_measured_as_availability_not_http_latency() {
+        let (mut selection, source, mut observation) = fixture();
+        observation.http_status = None;
+        observation.status = AvailabilityStatusV1::RequestTimedOut;
+        observation.elapsed_ms = 5_001;
+        let bytes = serde_json::to_vec(&observation).unwrap();
+        let request = project_http_probe(&selection, &source, &bytes).unwrap();
+        assert_eq!(request.measurements[0].sample.value, 0.0);
+        selection.metric = HttpProbeMetricV1::LatencyMs;
+        assert_eq!(
+            project_http_probe(&selection, &source, &bytes),
+            Err(Failure::EvidenceInvalid)
+        );
     }
 
     #[test]

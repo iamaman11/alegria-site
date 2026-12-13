@@ -132,6 +132,10 @@ pub enum RuntimeWebFetchError {
     RedirectLoop,
     #[error("trusted owner transport failed")]
     TransportFailed,
+    /// Only the actual authorized availability GET timed out, not DNS,
+    /// robots retrieval, an admission check, or a generic budget refusal.
+    #[error("authorized availability request timed out")]
+    ProbeRequestTimedOut,
     #[error("transport did not supply a complete SHA-256/BLAKE3-sized content digest")]
     InvalidContentHash,
 }
@@ -196,6 +200,28 @@ pub struct WebFetchRedirectHopV1 {
     pub source_url: String,
     pub status_code: u16,
     pub destination_url: String,
+}
+
+/// The same guarded loop produces either verified headers or an observed
+/// timeout of the admitted GET. A timeout does not assert a verified final
+/// HTTP peer, response status, or response content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AvailabilityTransportOutcomeV2 {
+    Response(WebFetchTransportResultV1),
+    RequestTimedOut {
+        final_url: String,
+        redirect_hops: Vec<WebFetchRedirectHopV1>,
+        robots_hashes_by_url: BTreeMap<String, String>,
+    },
+}
+
+impl AvailabilityTransportOutcomeV2 {
+    fn into_http_response(self) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+        match self {
+            Self::Response(response) => Ok(response),
+            Self::RequestTimedOut { .. } => Err(RuntimeWebFetchError::ProbeRequestTimedOut),
+        }
+    }
 }
 
 /// A *transport-validated claim*, not a durable snapshot, source ownership
@@ -451,7 +477,8 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
         operator,
         transport,
         WebResponseKindV1::HtmlDocument,
-    )
+    )?
+    .into_http_response()
 }
 
 /// Browser resource GET uses the same policy and exact redirect loop. No
@@ -466,7 +493,8 @@ pub fn drive_owner_browser_resource_v1<T: WebFetchOwnerTransportV1>(
         operator,
         transport,
         WebResponseKindV1::BrowserResource,
-    )
+    )?
+    .into_http_response()
 }
 
 /// Use exactly the guarded DNS/TLS/robots/redirect loop, but measure HTTP
@@ -475,7 +503,7 @@ pub fn drive_owner_availability_probe_v1<T: WebFetchOwnerTransportV1>(
     request: &WebFetchRequestV1,
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
-) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+) -> Result<AvailabilityTransportOutcomeV2, RuntimeWebFetchError> {
     drive_owner_response(
         request,
         operator,
@@ -489,7 +517,7 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
     kind: WebResponseKindV1,
-) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+) -> Result<AvailabilityTransportOutcomeV2, RuntimeWebFetchError> {
     operator.authorize(request)?;
     let operator_hosts = check_operator_admission(request, operator)?;
     let mut target = request.source_url.clone();
@@ -549,8 +577,23 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
         )?;
         authorize_runtime_web_fetch_http_v1(&hop, &robots)?;
         robots_hashes_by_url.insert(target.clone(), robots.robots_policy_hash);
-        let response =
-            transport.fetch_response_with_limits(&hop, kind, remaining_bytes, remaining_ms)?;
+        let response = match transport.fetch_response_with_limits(
+            &hop,
+            kind,
+            remaining_bytes,
+            remaining_ms,
+        ) {
+            Err(RuntimeWebFetchError::ProbeRequestTimedOut)
+                if kind == WebResponseKindV1::AvailabilityProbe =>
+            {
+                return Ok(AvailabilityTransportOutcomeV2::RequestTimedOut {
+                    final_url: target,
+                    redirect_hops,
+                    robots_hashes_by_url,
+                });
+            }
+            result => result?,
+        };
         if !response.tls_hostname_verified || response.connected_peer_address != selected {
             return Err(RuntimeWebFetchError::TransportNotVerified);
         }
@@ -613,17 +656,19 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                         hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
                     })
                     .ok_or(RuntimeWebFetchError::InvalidContentHash)?;
-                return Ok(WebFetchTransportResultV1 {
-                    final_url: target,
-                    status_code: response.status_code,
-                    content_type: response.content_type,
-                    content_hash,
-                    validated_redirects: redirect_number,
-                    decoded_body_bytes: response.decoded_body_bytes,
-                    visited_urls: visited_in_order,
-                    redirect_hops,
-                    robots_hashes_by_url,
-                });
+                return Ok(AvailabilityTransportOutcomeV2::Response(
+                    WebFetchTransportResultV1 {
+                        final_url: target,
+                        status_code: response.status_code,
+                        content_type: response.content_type,
+                        content_hash,
+                        validated_redirects: redirect_number,
+                        decoded_body_bytes: response.decoded_body_bytes,
+                        visited_urls: visited_in_order,
+                        redirect_hops,
+                        robots_hashes_by_url,
+                    },
+                ));
             }
             _ => {
                 return Err(match kind {
@@ -958,6 +1003,7 @@ mod tests {
         dns: BTreeMap<String, Vec<IpAddr>>,
         answers: VecDeque<WebFetchTransportResponseV1>,
         robots_denied_host: Option<String>,
+        timeout_after: Option<usize>,
         resolved: Vec<String>,
         robots: Vec<String>,
         fetched: Vec<String>,
@@ -973,6 +1019,7 @@ mod tests {
                 ]),
                 answers: answers.into(),
                 robots_denied_host: None,
+                timeout_after: None,
                 resolved: Vec::new(),
                 robots: Vec::new(),
                 fetched: Vec::new(),
@@ -1017,6 +1064,9 @@ mod tests {
             self.limits
                 .push((remaining_byte_limit, remaining_deadline_ms));
             self.fetched.push(hop.url.clone());
+            if self.timeout_after == Some(self.fetched.len()) {
+                return Err(RuntimeWebFetchError::ProbeRequestTimedOut);
+            }
             self.answers
                 .pop_front()
                 .ok_or(RuntimeWebFetchError::TransportFailed)
@@ -1061,8 +1111,10 @@ mod tests {
         response.received_bytes = 0;
         response.decoded_body_bytes = 0;
         let mut transport = MockOwnerTransport::new(vec![redirect, response]);
-        let result =
-            drive_owner_availability_probe_v1(&request(), &operator(), &mut transport).unwrap();
+        let result = drive_owner_availability_probe_v1(&request(), &operator(), &mut transport)
+            .unwrap()
+            .into_http_response()
+            .unwrap();
         assert_eq!(result.status_code, 503);
         assert_eq!(result.validated_redirects, 1);
         assert_eq!(transport.robots.len(), 2);
@@ -1074,6 +1126,42 @@ mod tests {
             Err(RuntimeWebFetchError::RobotsNotAllowed),
         );
         assert!(denied.fetched.is_empty());
+    }
+
+    #[test]
+    fn availability_timeout_retains_only_the_authorized_redirect_trace() {
+        let mut redirect = redirect_response();
+        redirect.received_bytes = 0;
+        let mut transport = MockOwnerTransport::new(vec![redirect]);
+        transport.timeout_after = Some(2);
+        let observed =
+            drive_owner_availability_probe_v1(&request(), &operator(), &mut transport).unwrap();
+        let AvailabilityTransportOutcomeV2::RequestTimedOut {
+            final_url,
+            redirect_hops,
+            robots_hashes_by_url,
+        } = observed
+        else {
+            panic!("expected an observed timeout");
+        };
+        assert_eq!(final_url, "https://pages.example.net/feedback");
+        assert_eq!(redirect_hops.len(), 1);
+        assert_eq!(robots_hashes_by_url.len(), 2);
+
+        let mut denied = MockOwnerTransport::new(vec![]);
+        denied.robots_denied_host = Some("www.example.com".into());
+        denied.timeout_after = Some(1);
+        assert_eq!(
+            drive_owner_availability_probe_v1(&request(), &operator(), &mut denied),
+            Err(RuntimeWebFetchError::RobotsNotAllowed)
+        );
+        assert!(denied.fetched.is_empty());
+
+        let mut failed = MockOwnerTransport::new(vec![]);
+        assert_eq!(
+            drive_owner_availability_probe_v1(&request(), &operator(), &mut failed),
+            Err(RuntimeWebFetchError::TransportFailed)
+        );
     }
 
     #[test]
