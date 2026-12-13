@@ -276,6 +276,22 @@ ENFORCED_DEP_KEYS = [
     "temporalio-macros",
 ]
 
+# Native Temporal's public low-level UpdateSchedule API requires a
+# transport request envelope to send its server conflict token. This is not
+# a gRPC connection or a provider client. Permit just this typed SDK call
+# in the existing Schedule transport adapter; leave every other use banned.
+NATIVE_SCHEDULE_SOURCE = TEMPORAL_ORCHESTRATOR_SRC / "native_schedule.rs"
+NATIVE_SCHEDULE_UPDATE_CALL = (
+    "WorkflowService::update_schedule(&mut client, tonic::Request::new(update))"
+)
+
+
+def direct_sdk_scan_source(path: Path, source: str) -> str:
+    if path.resolve() == NATIVE_SCHEDULE_SOURCE.resolve():
+        return source.replace(NATIVE_SCHEDULE_UPDATE_CALL, "", 1)
+    return source
+
+
 FORBIDDEN_DIRECT_IN_USE_CASES = [
     re.compile(r"\buse\s+neo4rs::"),
     re.compile(r"\buse\s+qdrant_client::"),
@@ -688,7 +704,7 @@ def main() -> int:
             continue
         if any(directory in file_path.parents for directory in DEDICATED_ADAPTER_DIRS):
             continue
-        text = file_path.read_text(encoding="utf-8")
+        text = direct_sdk_scan_source(file_path, file_path.read_text(encoding="utf-8"))
         for pat in FORBIDDEN_DIRECT_IN_USE_CASES:
             if file_path == PG_APP_HTTP_FAULT_FILE and "reqwest" in pat.pattern:
                 continue
