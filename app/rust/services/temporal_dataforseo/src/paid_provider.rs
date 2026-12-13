@@ -787,8 +787,7 @@ mod tests {
             let mut response = original.clone();
             response["tasks"][0]["result"] = valid;
             let bytes = serde_json::to_vec(&response).unwrap();
-            let TaskRead::Completed(result) =
-                parse_get_response(&bytes, task_id, &input).unwrap()
+            let TaskRead::Completed(result) = parse_get_response(&bytes, task_id, &input).unwrap()
             else {
                 panic!("expected complete");
             };
