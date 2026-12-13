@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 
 use crate::{
     direct_pure,
-    native_policy::NativePolicy, native_schedule,
+    native_policy::NativePolicy,
+    native_schedule,
     pure_application::{self, PureApplicationError, PureExecution, RequestId},
 };
 
@@ -192,9 +193,7 @@ async fn dispatch(
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
     };
-    if matches!(command.action, GetRun | CancelRun)
-        && payload == json!({"target": "schedule"})
-    {
+    if matches!(command.action, GetRun | CancelRun) && payload == json!({"target": "schedule"}) {
         let (Some(policy), Some(key)) = (policy, key) else {
             return not_ready();
         };
@@ -216,7 +215,11 @@ async fn dispatch(
         return match result {
             Ok(observed) => Reply::result(
                 command,
-                if command.action == GetRun { Status::Observed } else { Status::CancelRequested },
+                if command.action == GetRun {
+                    Status::Observed
+                } else {
+                    Status::CancelRequested
+                },
                 observed,
             ),
             Err(error) => {
@@ -340,13 +343,27 @@ async fn dispatch(
                             return invalid();
                         };
                         return match native_schedule::create(
-                            &client, &tenant, &request_id, policy, key,
-                            timing, recipe, prepared.step_count(),
-                        ).await {
-                            Ok(observation) => Reply::result(command, Status::Accepted, observation),
+                            &client,
+                            &tenant,
+                            &request_id,
+                            policy,
+                            key,
+                            timing,
+                            recipe,
+                            prepared.step_count(),
+                        )
+                        .await
+                        {
+                            Ok(observation) => {
+                                Reply::result(command, Status::Accepted, observation)
+                            }
                             Err(error) => {
                                 tracing::warn!(error = %error, "native schedule creation outcome unconfirmed");
-                                Reply::error(command, Status::StartOutcomeUnknown, "native_application_error")
+                                Reply::error(
+                                    command,
+                                    Status::StartOutcomeUnknown,
+                                    "native_application_error",
+                                )
                             }
                         };
                     }
@@ -593,7 +610,12 @@ mod tests {
     #[tokio::test]
     async fn malformed_and_authority_fields_refused_before_any_dependency() {
         for payload in [r#"{"tenant":"foreign"}"#, r#"{"x":1,"x":2}"#, "[]"] {
-            let result = dispatch(&command(NativeMcpAction::ListOperations, payload), None, None).await;
+            let result = dispatch(
+                &command(NativeMcpAction::ListOperations, payload),
+                None,
+                None,
+            )
+            .await;
             assert_eq!(result.status, Status::Invalid);
             let wire = serde_json::to_value(result).unwrap();
             assert!(wire.get("result").is_none());

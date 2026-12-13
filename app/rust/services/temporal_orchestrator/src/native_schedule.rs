@@ -81,9 +81,7 @@ fn spec(timing: &ScheduleTimingV1) -> Result<ScheduleSpec> {
             last_at_utc_seconds,
         } => {
             let every = Duration::from_secs(u64::try_from(*every_seconds)?);
-            let phase = Duration::from_secs(u64::try_from(
-                *first_at_utc_seconds % *every_seconds,
-            )?);
+            let phase = Duration::from_secs(u64::try_from(*first_at_utc_seconds % *every_seconds)?);
             ScheduleSpec::builder()
                 .intervals(vec![ScheduleIntervalSpec::new(every, Some(phase))])
                 .start_time(at(*first_at_utc_seconds)?)
@@ -210,7 +208,11 @@ fn view(
     for action in description.recent_actions() {
         let request = RequestId::parse(&action.run_id)?;
         let nominal = seconds(action.schedule_time.context("nominal firing missing")?)?;
-        signed.definition.recipe.timing.validate_nominal_time(nominal)?;
+        signed
+            .definition
+            .recipe
+            .timing
+            .validate_nominal_time(nominal)?;
         recent_occurrences.push(Occurrence {
             request_id: request.as_str().to_owned(),
             launcher_workflow_id: action.workflow_id,
@@ -248,7 +250,9 @@ pub(super) async fn observe(
     let id = schedule_id(tenant, request, policy)?;
     let description = timeout(
         Duration::from_secs(15),
-        client.get_schedule_handle(id.clone()).describe(Default::default()),
+        client
+            .get_schedule_handle(id.clone())
+            .describe(Default::default()),
     )
     .await??;
     let signed = read_definition(&description, &id, tenant, request, policy, key)?;
@@ -295,9 +299,16 @@ pub(super) async fn create(
         .spec(spec)
         .trigger_immediately(false)
         .build();
-    timeout(Duration::from_secs(15), client.create_schedule(id.clone(), options)).await??;
+    timeout(
+        Duration::from_secs(15),
+        client.create_schedule(id.clone(), options),
+    )
+    .await??;
     let observed = observe(client, tenant, request, policy, key).await?;
-    ensure!(observed.step_count == step_count, "schedule readback differs");
+    ensure!(
+        observed.step_count == step_count,
+        "schedule readback differs"
+    );
     Ok(observed)
 }
 
@@ -314,7 +325,10 @@ pub(super) async fn pause(
             Duration::from_secs(15),
             client
                 .get_schedule_handle(observed.schedule_id.clone())
-                .pause(Some("Canceled by authenticated site architect"), Default::default()),
+                .pause(
+                    Some("Canceled by authenticated site architect"),
+                    Default::default(),
+                ),
         )
         .await??;
     }
@@ -342,23 +356,43 @@ async fn attest_firing(
     tenant: &TenantId,
 ) -> Result<(RequestId, i64)> {
     let request = RequestId::parse(&signed.definition.request_id)?;
-    verify_definition(signed, tenant, &request, &activities.policy, &activities.key)?;
+    verify_definition(
+        signed,
+        tenant,
+        &request,
+        &activities.policy,
+        &activities.key,
+    )?;
     let info = ctx.info();
     ensure!(
         info.workflow_type.as_deref() == Some(WORKFLOW) && info.task_queue == QUEUE,
         "scheduled activity route differs"
     );
-    let workflow_id = info.workflow_id.as_ref().context("launcher workflow ID missing")?;
-    let run_id = info.workflow_run_id.as_ref().context("launcher server Run ID missing")?;
+    let workflow_id = info
+        .workflow_id
+        .as_ref()
+        .context("launcher workflow ID missing")?;
+    let run_id = info
+        .workflow_run_id
+        .as_ref()
+        .context("launcher server Run ID missing")?;
     let occurrence = RequestId::parse(run_id)?;
     let id = schedule_id(tenant, &request, &activities.policy)?;
     let description = timeout(
         Duration::from_secs(15),
-        activities.client.get_schedule_handle(id.clone()).describe(Default::default()),
+        activities
+            .client
+            .get_schedule_handle(id.clone())
+            .describe(Default::default()),
     )
     .await??;
     let installed = read_definition(
-        &description, &id, tenant, &request, &activities.policy, &activities.key,
+        &description,
+        &id,
+        tenant,
+        &request,
+        &activities.policy,
+        &activities.key,
     )?;
     ensure!(
         installed.signature_hex == signed.signature_hex,
@@ -373,7 +407,11 @@ async fn attest_firing(
         anyhow::bail!("exact Temporal Schedule occurrence not observed");
     };
     let nominal = seconds(action.schedule_time.context("nominal time missing")?)?;
-    signed.definition.recipe.timing.validate_nominal_time(nominal)?;
+    signed
+        .definition
+        .recipe
+        .timing
+        .validate_nominal_time(nominal)?;
 
     let handle = WorkflowExecutionInfo::builder()
         .namespace(info.namespace.clone())
@@ -392,8 +430,14 @@ async fn attest_firing(
     };
     ensure!(
         started.event_id == 1
-            && start.workflow_type.as_ref().is_some_and(|kind| kind.name == WORKFLOW)
-            && start.task_queue.as_ref().is_some_and(|queue| queue.name == QUEUE),
+            && start
+                .workflow_type
+                .as_ref()
+                .is_some_and(|kind| kind.name == WORKFLOW)
+            && start
+                .task_queue
+                .as_ref()
+                .is_some_and(|queue| queue.name == QUEUE),
         "launcher History route differs"
     );
     let inputs = start.input.context("launcher Start input missing")?;
@@ -401,8 +445,17 @@ async fn attest_firing(
         anyhow::bail!("launcher Start requires one payload");
     };
     let observed = decode_definition(&input.data)?;
-    verify_definition(&observed, tenant, &request, &activities.policy, &activities.key)?;
-    ensure!(observed.signature_hex == signed.signature_hex, "launcher Start input differs");
+    verify_definition(
+        &observed,
+        tenant,
+        &request,
+        &activities.policy,
+        &activities.key,
+    )?;
+    ensure!(
+        observed.signature_hex == signed.signature_hex,
+        "launcher Start input differs"
+    );
     Ok((occurrence, nominal))
 }
 
@@ -426,16 +479,19 @@ impl ScheduleActivities {
         // A missing recent action may be transient while the server is
         // recording it. Retry only this read-only phase; after admission
         // any ambiguous Start is terminal and must be inspected by ID.
-        let (occurrence, nominal) = attest_firing(&self, &ctx, &signed, &tenant)
-            .await
-            .map_err(|error| {
-                ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                    format!("schedule_history_unverified: {error}"),
-                )))
-            })?;
+        let (occurrence, nominal) =
+            attest_firing(&self, &ctx, &signed, &tenant)
+                .await
+                .map_err(|error| {
+                    ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+                        format!("schedule_history_unverified: {error}"),
+                    )))
+                })?;
         let application = direct_pure::installed_application().map_err(terminal)?;
         let request = PureRequest::Recipe(signed.definition.recipe.recipe);
-        let prepared = application.prepare_execution(&occurrence, &request).map_err(terminal)?;
+        let prepared = application
+            .prepare_execution(&occurrence, &request)
+            .map_err(terminal)?;
         let result = pure_application::execute(&self.client, &prepared, true, Some(&self.policy))
             .await
             .map_err(terminal)?;
@@ -472,7 +528,13 @@ impl AlegriaScheduledRecipeV1Workflow {
                 .maximum_attempts(3)
                 .build(),
         );
-        Ok(ctx.execute_activity(ScheduleActivities::execute_scheduled_recipe_v1, signed, options).await?)
+        Ok(ctx
+            .execute_activity(
+                ScheduleActivities::execute_scheduled_recipe_v1,
+                signed,
+                options,
+            )
+            .await?)
     }
 }
 
