@@ -662,8 +662,27 @@ pub struct DataForSeoProjectionRequestV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DataForSeoProjectionSelectionV1 {
-    OrganicRank { url: String },
-    MonthlyDemand { keyword: String, year: u16, month: u8 },
+    OrganicRank {
+        url: String,
+    },
+    MonthlyDemand {
+        keyword: String,
+        year: u16,
+        month: u8,
+    },
+}
+
+impl DataForSeoProjectionSelectionV1 {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::OrganicRank { url } => valid_label(url) && url.starts_with("https://"),
+            Self::MonthlyDemand {
+                keyword,
+                year,
+                month,
+            } => valid_label(keyword) && *year >= 2000 && (1..=12).contains(month),
+        }
+    }
 }
 
 impl DataForSeoProjectionRequestV1 {
@@ -685,17 +704,7 @@ impl DataForSeoProjectionRequestV1 {
         {
             return Err(MonitoringFailureV1::InvalidInput);
         }
-        let valid = match &self.selection {
-            DataForSeoProjectionSelectionV1::OrganicRank { url } => {
-                valid_label(url) && url.starts_with("https://")
-            }
-            DataForSeoProjectionSelectionV1::MonthlyDemand {
-                keyword,
-                year,
-                month,
-            } => valid_label(keyword) && *year >= 2000 && (1..=12).contains(month),
-        };
-        if !valid {
+        if !self.selection.valid() {
             return Err(MonitoringFailureV1::InvalidInput);
         }
         Ok(())

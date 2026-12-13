@@ -556,6 +556,27 @@
       ]
     },
     {
+      "id": "MON-12",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_rank@1"
+      ]
+    },
+    {
+      "id": "MON-13",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_ideas@1"
+      ]
+    },
+    {
+      "id": "MON-14",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_metrics@1"
+      ]
+    },
+    {
       "id": "STATE-01",
       "decision": "KEEP",
       "operations": [
@@ -1183,6 +1204,9 @@
     "monitoring.projection.search_console@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
     "monitoring.projection.analytics@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
     "monitoring.projection.dataforseo_receipt@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
+    "monitoring.projection.dataforseo_rank@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
+    "monitoring.projection.dataforseo_ideas@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
+    "monitoring.projection.dataforseo_metrics@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
     "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs",
     "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs",

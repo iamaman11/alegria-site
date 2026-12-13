@@ -1,4 +1,6 @@
 //! Independent monitoring persistence and history on the existing PG owner queues.
+mod paid_projection;
+
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
@@ -15,7 +17,9 @@ use planning_contracts::monitoring::{
     QueryMonitoringObservationsV1,
 };
 use postgres_store::{
-    monitoring_observations::{persist, project_dataforseo, query, MonitoringRun},
+    monitoring_observations::{
+        persist, project_dataforseo, project_dataforseo_fresh, query, MonitoringRun,
+    },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
@@ -32,10 +36,14 @@ const QUERY_ID: &str = "monitoring.observations.query";
 const PROJECT_ID: &str = "monitoring.projection.dataforseo_receipt";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
-    operation.revision == 1 && matches!(operation.id.as_str(), PERSIST_ID | QUERY_ID | PROJECT_ID)
+    (operation.revision == 1 && matches!(operation.id.as_str(), PERSIST_ID | QUERY_ID | PROJECT_ID))
+        || paid_projection::supports(operation)
 }
 
 fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> {
+    if let Some(contract) = paid_projection::contract_for(operation) {
+        return Ok(contract);
+    }
     if !supports(operation) {
         return Err(Failure::InvalidInput);
     }
@@ -74,6 +82,9 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
         },
         WireRole::SerializeFailure,
     )?;
+    if paid_projection::supports(operation) {
+        return paid_projection::schema(operation, failure);
+    }
     Ok(if operation.id.as_str() == PERSIST_ID {
         owner_schema::<PersistMonitoringObservationsV1>(failure)?
     } else if operation.id.as_str() == PROJECT_ID {
@@ -106,12 +117,15 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn contracts() -> [OperationContract; 3] {
+fn contracts() -> Vec<OperationContract> {
     [
         PersistMonitoringObservationsV1::contract(),
         QueryMonitoringObservationsV1::contract(),
         ProjectDataForSeoReceiptV1::contract(),
     ]
+    .into_iter()
+    .chain(paid_projection::contracts())
+    .collect()
 }
 
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
@@ -141,6 +155,7 @@ pub(crate) enum Request {
     Persist(MonitoringPersistRequestV1),
     Query(MonitoringQueryRequestV1),
     Project(DataForSeoProjectionRequestV1),
+    FreshProject(DataForSeoProjectionRequestV1),
 }
 
 fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
@@ -170,7 +185,9 @@ pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
     let contract = contract_for(&request.operation)?;
-    if let Some(bytes) = request.single_input_payload(&contract, b"{}")? {
+    if paid_projection::supports(&request.operation) {
+        paid_projection::preflight(request, &contract)?;
+    } else if let Some(bytes) = request.single_input_payload(&contract, b"{}")? {
         decode(&request.operation, bytes, &request.scope.tenant_id)?;
     }
     Ok(OwnerValidationResultV1::accepted(request)?)
@@ -181,6 +198,10 @@ pub(crate) fn prepare_invocation(
 ) -> Result<(&[u8], Request), Failure> {
     let checked = &invocation.checked_dispatch;
     let contract = contract_for(&checked.operation)?;
+    if paid_projection::supports(&checked.operation) {
+        let (bytes, request) = paid_projection::prepare(invocation, &contract)?;
+        return Ok((bytes, Request::FreshProject(request)));
+    }
     let bound = invocation
         .single_bound_input(&contract, b"{}")
         .map_err(|_| Failure::AdmissionDenied)?;
@@ -218,6 +239,7 @@ impl MonitoringOwner {
             &[
                 "pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)",
                 "pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text)",
+                "pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text)",
             ],
         )
         .await?;
@@ -283,7 +305,7 @@ impl MonitoringOwner {
         };
         let pool = match &request {
             Request::Persist(_) => &self.writer,
-            Request::Query(_) | Request::Project(_) => &self.reader,
+            Request::Query(_) | Request::Project(_) | Request::FreshProject(_) => &self.reader,
         }
         .as_ref()
         .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
@@ -311,6 +333,21 @@ impl MonitoringOwner {
                 let output = project_dataforseo(pool, &input, run)
                     .await
                     .map_err(activity_failure)?;
+                serde_json::to_vec(&output)
+            }
+            Request::FreshProject(input) => {
+                let observation = invocation
+                    .bound_inputs
+                    .get(&operation_protocol::PortId::from("observation"))
+                    .ok_or_else(|| terminal(Failure::AdmissionDenied))?;
+                let output = project_dataforseo_fresh(
+                    pool,
+                    &input,
+                    run,
+                    &observation.artifact.payload,
+                )
+                .await
+                .map_err(activity_failure)?;
                 serde_json::to_vec(&output)
             }
         };
@@ -372,6 +409,11 @@ mod tests {
                 external_inputs: std::collections::BTreeMap::new(),
                 produced_input_ports: contract.inputs.keys().cloned().collect(),
             };
+            if paid_projection::supports(&contract.reference) {
+                // Both ports Produced is invalid: selection must be external.
+                assert!(validate_preflight(&request).is_err());
+                continue;
+            }
             assert!(validate_preflight(&request).is_ok());
             request.produced_input_ports.clear();
             assert!(validate_preflight(&request).is_err());

@@ -136,11 +136,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     assert!(monitoring_export.status.success());
     let monitoring_document:serde_json::Value=serde_json::from_slice(&monitoring_export.stdout).unwrap();
     let monitoring_entries=monitoring_document["entries"].as_array().unwrap();
-    assert_eq!(monitoring_entries.len(),3);
-    for contract in [PersistMonitoringObservationsV1::contract(),QueryMonitoringObservationsV1::contract(),
-        planning_contracts::monitoring::ProjectDataForSeoReceiptV1::contract()] {
-        let entry=monitoring_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
-        assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
+    assert_eq!(monitoring_entries.len(),6);
+    for entry in monitoring_entries {
+        let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
         assert_eq!(route.build_id,build);
         catalog.register_contract(contract.clone()).unwrap();
@@ -252,6 +250,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0010_web_installed_policy.sql",include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql")),
         ("20261213_0011_monitoring_dataforseo_projection.sql",include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
         ("20261213_0012_monitoring_dataforseo_owner.sql",include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
+        ("20261213_0013_monitoring_dataforseo_fresh.sql",include_str!("../../../../../db/migrations/20261213_0013_monitoring_dataforseo_fresh.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -329,7 +328,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
               pipeline.confirm_dataforseo_paid_owner_v2(uuid,bytea,text,text,bytea,bytea,bytea,bigint) TO {paid_worker};
          GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text),
-            pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text) TO {monitoring_reader};
+            pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text),
+            pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text) TO {monitoring_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();

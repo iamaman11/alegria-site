@@ -1705,3 +1705,14 @@ monitoring-reader LOGIN requires EXECUTE on both
 private projection functions. A fresh paid result still needs its own exact
 Produced binding into the projection; the historical locator path does not
 assert that automatic composition is complete.
+
+Fresh paid results use `monitoring.projection.dataforseo_rank@1`,
+`monitoring.projection.dataforseo_ideas@1`, or
+`monitoring.projection.dataforseo_metrics@1`. Each requires an external
+`monitoring.projection.dataforseo_selection@1` and the specific Produced
+provider output. No run/dispatch IDs are accepted in the selection. PostgreSQL
+checks the exact parent, selection bytes, separate History writer, producer
+operation/output port and original paid receipt bytes before using the same
+measurement derivation as historical reads. The monitoring reader additionally
+requires EXECUTE on
+`pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text)`.
