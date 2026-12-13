@@ -44,7 +44,8 @@ pub(crate) async fn replay_history_for_queue(path: &Path, queue: &str) -> Result
             || queue == EFFECT_DAG_ORCHESTRATOR_V5_QUEUE
             || qdrant_v1
             || queue == OPERATION_DAG_PARENT_QUEUE
-            || queue == OPERATION_DAG_PARENT_QUEUE_V2,
+            || queue == OPERATION_DAG_PARENT_QUEUE_V2
+            || queue == super::native_schedule::QUEUE,
         "unknown replay Task Queue"
     );
     let bytes = std::fs::read(path)
@@ -73,6 +74,8 @@ pub(crate) async fn replay_history_for_queue(path: &Path, queue: &str) -> Result
         super::workflow::register_for_replay_pure_v4(&mut options)?;
         #[cfg(not(feature = "legacy-workflows"))]
         anyhow::bail!("strict pure V4 replay requires legacy-workflows binary feature");
+    } else if queue == super::native_schedule::QUEUE {
+        super::native_schedule::register_for_replay(&mut options)?;
     } else if queue == OPERATION_DAG_PARENT_QUEUE_V2 {
         super::workflow::register_for_replay_operation_dag_v2(&mut options)?;
     } else if queue == OPERATION_DAG_PARENT_QUEUE {
@@ -171,6 +174,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(absent_v2
+            .to_string()
+            .contains("read actual Temporal history"));
+
+        let absent_schedule =
+            replay_history_for_queue(&missing, super::super::native_schedule::QUEUE)
+                .await
+                .unwrap_err();
+        assert!(absent_schedule
             .to_string()
             .contains("read actual Temporal history"));
     }

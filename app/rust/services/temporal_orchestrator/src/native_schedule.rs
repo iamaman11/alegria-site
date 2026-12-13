@@ -52,7 +52,7 @@ use crate::{
     pure_application::{self, PureRequest, RequestId, TenantId},
 };
 
-const QUEUE: &str = "alegria-native-schedule-v1";
+pub(super) const QUEUE: &str = "alegria-native-schedule-v1";
 const WORKFLOW: &str = "AlegriaScheduledRecipeV1Workflow";
 
 fn at(seconds: i64) -> Result<SystemTime> {
@@ -794,6 +794,13 @@ impl AlegriaScheduledRecipeV1Workflow {
             parent_workflow_run_id,
         })
     }
+}
+
+pub(super) fn register_for_replay(
+    options: &mut temporalio_sdk::workflow_replayer::WorkflowReplayerOptions,
+) -> Result<()> {
+    options.register_workflow::<AlegriaScheduledRecipeV1Workflow>()?;
+    Ok(())
 }
 
 /// Poll the dedicated internal queue inside the already installed native
