@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+chrono = { workspace = true }
 contracts = { path = "../contracts" }
 operation_protocol = { path = "../operation_protocol" }
 planning_domain = { path = "../planning_domain" }

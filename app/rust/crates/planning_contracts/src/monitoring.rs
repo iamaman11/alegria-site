@@ -108,6 +108,19 @@ pub enum MonitoringProviderSourceV1 {
         dispatch_key: String,
         output_hash: String,
     },
+    /// Provider calendar dates, not a UTC sampling interval.
+    GoogleCrux {
+        run_id: String,
+        dispatch_key: String,
+        output_hash: String,
+        collection_start_date: String,
+        collection_end_date: String,
+    },
+}
+
+fn valid_calendar_date(value: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == value && value.len() == 10)
 }
 
 impl MonitoringProviderSourceV1 {
@@ -146,6 +159,38 @@ impl MonitoringProviderSourceV1 {
                             | MonitoringMetricV1::LighthouseSeoRatio
                     )
             }
+            Self::GoogleCrux {
+                run_id,
+                dispatch_key,
+                output_hash,
+                collection_start_date,
+                collection_end_date,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(output_hash)
+                    && valid_calendar_date(collection_start_date)
+                    && valid_calendar_date(collection_end_date)
+                    && collection_start_date <= collection_end_date
+                    && matches!(
+                        identity.segment.as_str(),
+                        "crux:p75:url:all"
+                            | "crux:p75:url:phone"
+                            | "crux:p75:url:desktop"
+                            | "crux:p75:url:tablet"
+                            | "crux:p75:origin:all"
+                            | "crux:p75:origin:phone"
+                            | "crux:p75:origin:desktop"
+                            | "crux:p75:origin:tablet"
+                    )
+                    && matches!(
+                        identity.metric,
+                        MonitoringMetricV1::CruxLcpMs
+                            | MonitoringMetricV1::CruxInpMs
+                            | MonitoringMetricV1::CruxCls
+                    )
+            }
         }
     }
 
@@ -153,6 +198,7 @@ impl MonitoringProviderSourceV1 {
         match self {
             Self::HttpProbe { .. } => MonitoringEvidenceBasisV1::ConfirmedHttpProbe,
             Self::GooglePageSpeed { .. } => MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed,
+            Self::GoogleCrux { .. } => MonitoringEvidenceBasisV1::ConfirmedGoogleCrux,
         }
     }
 }
@@ -197,6 +243,8 @@ pub enum MonitoringEvidenceBasisV1 {
     ConfirmedHttpProbe,
     /// Exact immutable PageSpeed owner receipt; a lab score, not CrUX field data.
     ConfirmedGooglePageSpeed,
+    /// Field p75 with the provider collection dates preserved in the locator.
+    ConfirmedGoogleCrux,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -563,6 +611,39 @@ mod tests {
         assert!(input.validate("tenant").is_err());
         input.identity.metric = MonitoringMetricV1::LighthousePerformanceRatio;
         input.identity.segment = "https_probe".into();
+        assert!(input.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn crux_source_requires_valid_calendar_period_and_field_metric() {
+        let mut input = request();
+        input.identity.metric = MonitoringMetricV1::CruxCls;
+        input.identity.segment = "crux:p75:origin:phone".into();
+        input.measurements[0].sample.value = 0.042;
+        let source = |start: &str, end: &str| MonitoringProviderSourceV1::GoogleCrux {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            output_hash: "b".repeat(64),
+            collection_start_date: start.into(),
+            collection_end_date: end.into(),
+        };
+        input.measurements[0].provider_source = Some(source("2028-02-29", "2028-03-27"));
+        assert!(input.validate("tenant").is_ok());
+        assert_eq!(
+            input.measurements[0].expected_evidence_basis(),
+            MonitoringEvidenceBasisV1::ConfirmedGoogleCrux
+        );
+        for (start, end) in [
+            ("2026-02-29", "2026-03-27"),
+            ("2026-11-31", "2026-12-27"),
+            ("2026-12-01", "2026-11-30"),
+            ("2026-1-01", "2026-01-28"),
+        ] {
+            input.measurements[0].provider_source = Some(source(start, end));
+            assert!(input.validate("tenant").is_err());
+        }
+        input.measurements[0].provider_source = Some(source("2026-10-01", "2026-10-28"));
+        input.identity.segment = "lighthouse:mobile:13.0.0:locale=".into();
         assert!(input.validate("tenant").is_err());
     }
 

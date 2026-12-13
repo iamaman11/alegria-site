@@ -1510,3 +1510,24 @@ report remains intact in the existing Google ledger. This is lab data,
 not CrUX field measurements or evidence of a particular site revision.
 The native monitoring integration test uses a controlled SQL-only
 upstream receipt; real external Google acceptance remains separate.
+
+### Monitoring: CrUX field percentiles
+
+Use the existing persist/query operations with a `google_crux` source
+locator: run ID, dispatch key, Google output hash, and exact
+`collection_start_date` / `collection_end_date` from the receipt. The
+subject is the exact requested and observed URL or origin. Segment is
+`crux:p75:<url|origin>:<all|phone|desktop|tablet>`. The supported
+metrics are `crux_lcp_ms`, `crux_inp_ms` and `crux_cls`. LCP and INP
+are milliseconds; CLS is dimensionless. Missing percentiles are refused,
+not converted to zero. The observation timestamp is the actual UTC
+retrieval instant (whole seconds); the collection calendar dates remain
+in the typed locator and are not represented as a fictitious UTC sample.
+Repeated retrievals can cover overlapping collection periods; simple
+sample means do not establish independent windows or causal effects.
+
+PageSpeed and CrUX share one private Google receipt resolver. Only
+provider-specific metric and resource/period checks differ. The exact
+original report is retained in the Google ledger. Normalized/redirected
+targets are not silently combined. The controlled SQL upstream fixtures
+are not live provider acceptance.
