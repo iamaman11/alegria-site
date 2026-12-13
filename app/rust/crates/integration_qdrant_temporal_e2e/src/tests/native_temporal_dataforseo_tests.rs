@@ -1849,4 +1849,126 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             eprintln!("CI_DATAFORSEO_NATIVE_AMBIGUOUS_POST_FAIL_CLOSED=PASS");
         }
     }
+
+    // Exercise the real installed owner, not the legacy grant lane.
+    // Zero configured budget guarantees denial before credentials or HTTP.
+    if live.is_none() {
+        let mut previous = worker.0.take().unwrap();
+        previous.kill().unwrap();
+        previous.wait().unwrap();
+        for migration in [
+            include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
+            include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
+            include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+        }
+        let worker_dsn = fs::read_to_string(&paid_roles.worker_secret).unwrap();
+        let worker_pool = sqlx::PgPool::connect(&worker_dsn).await.unwrap();
+        let worker_role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&worker_pool).await.unwrap();
+        worker_pool.close().await;
+        assert!(worker_role.starts_with("dfs_worker_") && worker_role.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_'));
+        let starter_role=format!("dfs_start_{}",Uuid::new_v4().simple());
+        const PASSWORD:&str="disposable_installed_dataforseo_start";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {starter_role} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+             GRANT CONNECT ON DATABASE alegria TO {starter_role};
+             GRANT USAGE ON SCHEMA pipeline TO {starter_role};
+             GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {starter_role};
+             REVOKE EXECUTE ON FUNCTION pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint) FROM {worker_role};
+             GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker_role};"
+        ))).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES($1::name,$2)")
+            .bind(&starter_role).bind(tenant).execute(&pg.pool).await.unwrap();
+        let starter_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
+            &format!("postgres://{starter_role}:{PASSWORD}@"),1);
+        let starter=sqlx::PgPool::connect(&starter_dsn).await.unwrap();
+        let context=format!("ci-research-installed-{}",Uuid::new_v4());
+        sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES($1,'US','tourist','BY')")
+            .bind(&context).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+            .bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+            (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+            VALUES($1::name,$2,$3,'ci-research',1,ARRAY['dataforseo.competitor_domains.paid_task_post','dataforseo.backlinks_summary.paid_task_post'],524288,1,600)")
+            .bind(&starter_role).bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+        worker.0=Some(Command::new(&dataforseo_bin)
+            .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
+            .env_remove("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE")
+            .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2","true")
+            .env("DATAFORSEO_OWNER_DATABASE_URL_FILE",&paid_roles.worker_secret)
+            .env("DATAFORSEO_OWNER_TENANT_ID",tenant)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&catalog.0)
+            .env("WORKER_BUILD_ID",&build_id)
+            .env("TEMPORAL_URL",&temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE",&temporal.namespace)
+            .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
+            .env_remove("DATABASE_URL").spawn().unwrap());
+        use dataforseo_contracts::research::{
+            BacklinkRankScaleV1,BacklinkStatusV1,BacklinkTargetV1,BacklinksSummaryRequestV1,
+            CompetitorDomainsRequestV1,CompetitorItemTypeV1,
+        };
+        use temporalio_client::WorkflowExecutionInfo;
+        for competitors in [true,false] {
+            let id=Uuid::new_v4();
+            let scope=operation_protocol::RunScope{tenant_id:tenant.into(),run_id:id.to_string()};
+            let (run,_routes)=if competitors {
+                let input=CompetitorDomainsRequestV1{schema_revision:1,scope:scope.clone(),
+                    domain:"example.com".into(),location_code:2840,language_code:"en".into(),
+                    item_types:vec![CompetitorItemTypeV1::Organic],limit:10,offset:0,max_rank_group:100,
+                    exclude_top_domains:false,max_cost_usd_micros:20000};
+                dataforseo_single_node_fixture::<DiscoverCompetitorDomainsV1>(
+                    scope,serde_json::to_vec(&input).unwrap(),&build_id,"input","output")
+            } else {
+                let input=BacklinksSummaryRequestV1{schema_revision:1,scope:scope.clone(),
+                    target:BacklinkTargetV1::Domain("example.com".into()),include_subdomains:true,
+                    include_indirect_links:true,exclude_internal_backlinks:true,status:BacklinkStatusV1::Live,
+                    rank_scale:BacklinkRankScaleV1::OneHundred,max_cost_usd_micros:20000};
+                dataforseo_single_node_fixture::<ReadBacklinksSummaryV1>(
+                    scope,serde_json::to_vec(&input).unwrap(),&build_id,"input","output")
+            };
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(id).bind(&context).bind("ci-research").bind(serde_json::to_vec(&run).unwrap())
+                .fetch_one(&starter).await.unwrap());
+            let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                    operation_dag_parent_workflow_id_v2(&id.to_string())).build()).await.unwrap();
+            assert!(timeout(Duration::from_secs(75),parent.get_result(WorkflowGetResultOptions::default()))
+                .await.expect("installed budget denial terminates").is_err());
+            let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .into_events().await.unwrap();
+            let children=events.iter().filter_map(|event|match &event.attributes{
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref(),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),2,"one ValidateOnly and one effect Child");
+            let mut denied=false;
+            for child in children {
+                let handle=WorkflowExecutionInfo::builder().namespace(temporal.namespace.clone())
+                    .workflow_id(child.workflow_id.clone()).run_id(child.run_id.clone()).build()
+                    .bind_untyped(client.clone());
+                let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build());
+                let events=history.into_events().await.unwrap();
+                if child.workflow_id.starts_with("alegria-owner-operation-v2-") {
+                    denied=events.iter().any(|event|matches!(&event.attributes,
+                        Some(Attributes::ActivityTaskFailedEventAttributes(a)) if a.failure.as_ref()
+                            .is_some_and(|f|f.message.contains("dataforseo.paid.budget_denied"))));
+                }
+                let bytes=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                let file=secret("dataforseo-installed-research-history",std::str::from_utf8(&bytes).unwrap());
+                let replay=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE").env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
+                    .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+                fs::remove_file(file).unwrap();
+                assert!(replay.status.success(),"installed research replay: {}",String::from_utf8_lossy(&replay.stderr));
+            }
+            assert!(denied,"typed SQL budget denial in real Child History");
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1")
+                .bind(id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(count,0,"budget denial precedes admission and provider");
+            eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_RESEARCH=PASS competitors={competitors} typed_budget_denial both_replays zero_admissions");
+        }
+        starter.close().await;
+    }
 }
