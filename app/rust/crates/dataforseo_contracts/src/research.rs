@@ -2,7 +2,8 @@
 //! These are provider estimates, not verified claims or permission to spend.
 
 use crate::{
-    valid_language_code, valid_request_scope, RunScope, MAX_REQUEST_COST_USD_MICROS,
+    valid_language_code, valid_request_scope, Operation, OperationContract, RunScope,
+    MAX_REQUEST_COST_USD_MICROS,
     SCHEMA_REVISION,
 };
 use serde::{Deserialize, Serialize};
@@ -316,12 +317,12 @@ fn research_contract(
     }
 }
 
-impl crate::Operation for DiscoverCompetitorDomainsV1 {
+impl Operation for DiscoverCompetitorDomainsV1 {
     type Input = CompetitorDomainsRequestV1;
     type Output = CompetitorDomainsEvidenceV1;
     type Failure = ResearchFailureV1;
 
-    fn contract() -> crate::OperationContract {
+    fn contract() -> OperationContract {
         research_contract(
             "dataforseo.competitor_domains.discover",
             "dataforseo.competitor_domains.request",
@@ -331,12 +332,12 @@ impl crate::Operation for DiscoverCompetitorDomainsV1 {
     }
 }
 
-impl crate::Operation for ReadBacklinksSummaryV1 {
+impl Operation for ReadBacklinksSummaryV1 {
     type Input = BacklinksSummaryRequestV1;
     type Output = BacklinksSummaryEvidenceV1;
     type Failure = ResearchFailureV1;
 
-    fn contract() -> crate::OperationContract {
+    fn contract() -> OperationContract {
         research_contract(
             "dataforseo.backlinks_summary.read",
             "dataforseo.backlinks_summary.request",

@@ -1039,3 +1039,19 @@ A browser launch failure cannot spend an admitted network request. Native Web
 failures retain distinct safe categories (DNS, destination, peer, robots,
 budget, redirect, response, integrity). A failed resource session preserves its
 first typed failure instead of retrying or replacing it with a generic error.
+
+## DEM-03 / DEM-04 — competitor domains and backlink summary
+
+Two independent provider-owned typed operations in the existing DataForSEO owner:
+`dataforseo.competitor_domains.discover@1` and
+`dataforseo.backlinks_summary.read@1`. Both use the same installed Temporal
+owner, exact History admission, context budget, one paid Live POST and immutable
+PostgreSQL receipt. No new service, table or MCP tool. Missing fields are not
+zero; whole-domain and intersecting-keyword metrics remain distinct. Backlink
+scope is explicitly domain or page. Operator-configured endpoint tariff ceilings
+are mandatory for a first send. Stored POST bytes are sufficient for replay; no
+GET or repeated POST is permitted for these Live operations. These are source
+declarations and installed routing code, not accepted live provider evidence.
+The external inventory gaps remain open until the final review and exact-head
+runtime acceptance. Provider docs: https://docs.dataforseo.com/v3/dataforseo_labs/google/competitors_domain/live/
+and https://docs.dataforseo.com/v3/backlinks/summary/live/.

@@ -382,6 +382,20 @@
       ]
     },
     {
+      "id": "DEM-03",
+      "decision": "KEEP",
+      "operations": [
+        "dataforseo.competitor_domains.discover@1"
+      ]
+    },
+    {
+      "id": "DEM-04",
+      "decision": "KEEP",
+      "operations": [
+        "dataforseo.backlinks_summary.read@1"
+      ]
+    },
+    {
       "id": "DES-01",
       "decision": "KEEP",
       "operations": [
@@ -1292,7 +1306,9 @@
     "publishing.release.check_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.release.deliver_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.release.verify_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
-    "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
+    "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
+    "dataforseo.competitor_domains.discover@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
+    "dataforseo.backlinks_summary.read@1": "app/rust/crates/dataforseo_contracts/src/research.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
