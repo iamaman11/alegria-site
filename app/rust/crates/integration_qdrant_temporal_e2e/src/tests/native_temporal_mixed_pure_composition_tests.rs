@@ -746,6 +746,18 @@ async fn verify_native_mcp_http(
     assert_eq!(created["result"]["timing"],initial_timing);
     assert_eq!(created["result"]["action_count"],0);
     assert_eq!(created["result"]["paused"],false);
+    assert_eq!(created["result"]["overlap_policy_verified"],true);
+    assert_eq!(created["result"]["step_count"],steps.len());
+    let saved_steps=created["result"]["steps"].as_array().unwrap();
+    assert_eq!(saved_steps.len(),steps.len());
+    for (saved,original) in saved_steps.iter().zip(&steps) {
+        assert_eq!(saved["id"],original["id"]);
+        assert_eq!(saved["operation"],original["operation"]);
+        assert_eq!(saved["inputs"],json!([{"port":"input","source":{"kind":"literal"}}]));
+        assert_eq!(saved["after"],json!([]));
+    }
+    let recipe_hash=created["result"]["recipe_content_hash"].as_str().unwrap();
+    assert_eq!(recipe_hash.len(),64);
     let installed_id = created["result"]["schedule_id"].as_str().unwrap();
     let server = client.get_schedule_handle(installed_id.to_owned());
     let described = server.describe(Default::default()).await.unwrap();
@@ -770,6 +782,9 @@ async fn verify_native_mcp_http(
     assert_eq!(updated["result"]["schedule_id"],installed_id);
     assert_eq!(updated["result"]["timing"],timing);
     assert_eq!(updated["result"]["paused"],true);
+    assert_eq!(updated["result"]["steps"],created["result"]["steps"]);
+    assert_eq!(updated["result"]["recipe_content_hash"],recipe_hash);
+    assert_eq!(updated["result"]["overlap_policy_verified"],true);
     let resumed = call(address,ExecuteDag,&schedule_id,
         json!({"target":"schedule","control":"resume"})).await;
     assert_eq!(resumed["status"],"accepted","{resumed}");
@@ -836,6 +851,9 @@ async fn verify_native_mcp_http(
     assert_eq!(schedule_readback["result"]["action_count"],1);
     assert_eq!(schedule_readback["result"]["overlap_skipped"],2);
     assert_eq!(schedule_readback["result"]["paused"],false);
+    assert_eq!(schedule_readback["result"]["steps"],created["result"]["steps"]);
+    assert_eq!(schedule_readback["result"]["recipe_content_hash"],recipe_hash);
+    assert_eq!(schedule_readback["result"]["overlap_policy_verified"],true);
     let launcher = WorkflowExecutionInfo::builder()
         .namespace(temporal.namespace.clone())
         .workflow_id(occurrence.workflow_id.clone())
@@ -889,6 +907,9 @@ async fn verify_native_mcp_http(
     assert_eq!(changed["result"]["recent_occurrences"][0]["nominal_utc_seconds"],first_at);
     assert_eq!(changed["result"]["overlap_skipped"],2);
     assert_eq!(changed["result"]["paused"],true);
+    assert_eq!(changed["result"]["recipe_content_hash"],recipe_hash);
+    assert_eq!(changed["result"]["steps"],created["result"]["steps"]);
+    eprintln!("CI_NATIVE_SCHEDULE_RECIPE_READBACK=PASS exact_steps literal_redaction unchanged_recipe_retime_restart");
     eprintln!("CI_NATIVE_SCHEDULE_TEMPORAL=PASS pure_fixture signed_create pause active_update_refusal retime resume exact_occurrence child_completion offline_replay historical_readback");
     eprintln!("CI_NATIVE_SCHEDULE_RESTART_OVERLAP=PASS temporal_persistence worker_restart one_started_two_skipped exact_policy_readback pending_launcher_resumed");
 }

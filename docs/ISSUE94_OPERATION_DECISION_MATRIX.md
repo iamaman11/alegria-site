@@ -1101,3 +1101,17 @@ remain explicit execution failures; no zero sample is fabricated for them.
 The existing SQL helper independently checks the exact scoped receipt,
 time, status, measurement identity and value. Tests use deterministic guarded
 transport and independently admitted SQL fixtures; no live outage is claimed.
+
+
+### Stage 9 — multilingual technical quality and schedule readback
+
+`quality.technical.audit@2` adds exact declarations from the supplied HTML
+head and local hreflang diagnostics (lexical language syntax, alternate relation,
+duplicate language, invalid or relative target, and missing self-reference).
+It resolves references with the same HTML base as the existing canonical audit.
+No alternate URL is fetched, no registry of supported language codes is claimed,
+and cross-page reciprocity/indexability is not inferred. The existing native
+SEO owner test exercises the new result through Temporal. The existing signed
+schedule integration test checks the exact operation references, redacted
+literal input links, recipe hash and overlap policy before and after retiming
+and worker restart. No new MCP command, owner, or runtime timer is added.

@@ -244,8 +244,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         "components":components,"templates":{"default":{"body_typography":"body","header":true,
             "navigation":true,"footer":true,"components":{}}},"default_template":"default"
     });
-    use seo_steps::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, BrowserAssessmentV1, BrowserIssueV1, TechnicalAssessmentV1, TechnicalAuditInputV1, TechnicalIssueV1};
-    let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
+    use seo_steps::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, BrowserAssessmentV1, BrowserIssueV1, TechnicalAssessmentV2, TechnicalAuditInputV1, TechnicalIssueV1};
+    let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"><link rel="alternate" hreflang="en" href="https://example.test/guide"><link rel="alternate" hreflang="pl" href="/pl/"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
     let technical = TechnicalAuditInputV1 { url: "https://example.test/guide".into(), html: html.into(), content_hash: owner_content_hash(html.as_bytes()), http_status: None, x_robots_tag: None };
     use seo_steps::monitoring_series::{CompareMonitoringPages, CompareMonitoringSeries, MonitoringPageAssessmentV1, MonitoringSeriesAssessmentV1};
     let monitoring_page=|start:i64,end:i64,time:i64,value:f64| serde_json::to_vec(&serde_json::json!({
@@ -558,10 +558,15 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output, DesignSpecAssessmentV2::Consistent);
             },
             17 => {
-                let output: TechnicalAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                let output: TechnicalAssessmentV2 = serde_json::from_slice(payload).unwrap();
                 assert_eq!(output.images_missing_alt, 1);
                 assert!(output.issues.contains(&TechnicalIssueV1::HttpStatusUnverified));
                 assert_eq!(output.canonical_url.as_deref(), Some("https://example.test/guide"));
+                assert_eq!(output.hreflang_declarations.len(),2);
+                assert_eq!(output.hreflang_declarations[1].resolved_url.as_deref(),Some("https://example.test/pl/"));
+                assert!(output.issues.contains(&TechnicalIssueV1::RelativeHreflangTarget));
+                assert!(!output.issues.contains(&TechnicalIssueV1::MissingHreflangSelfReference));
+                eprintln!("CI_TEMPORAL_QUALITY_MULTILINGUAL_DECLARATIONS=PASS exact_html local_diagnostics no_remote_claim");
             },
             18 => {
                 let output: BrowserAssessmentV1 = serde_json::from_slice(payload).unwrap();
