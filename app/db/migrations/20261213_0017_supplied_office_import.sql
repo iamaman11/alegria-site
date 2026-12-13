@@ -74,7 +74,7 @@ BEGIN
        OR NOT EXISTS(SELECT 1 FROM pipeline.tenant_context_ownership
             WHERE context_key=v_site AND tenant_id=v_tenant)
        OR jsonb_typeof(v_input) IS DISTINCT FROM 'object'
-       OR (SELECT count(*) FROM jsonb_object_keys(v_input))<>CASE WHEN p_office THEN 5 ELSE 4 END
+       OR (SELECT count(*) FROM jsonb_object_keys(v_input))<>(CASE WHEN p_office THEN 5 ELSE 4 END)
        OR coalesce(v_input->>'permission','') NOT IN ('internal_research','reproduction_permitted')
        OR jsonb_typeof(v_input->'observed_at_utc_seconds') IS DISTINCT FROM 'number'
        OR coalesce(v_input->>'observed_at_utc_seconds','') !~ '^[0-9]+$'
