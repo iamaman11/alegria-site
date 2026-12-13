@@ -1619,7 +1619,7 @@ UTC instant. Multi-context account-wide spend limits are not provided.
 
 The production worker automatically attests the exact Temporal parent
 and Child histories and the complete ValidateOnly wave before admission.
-All three native catalog entries advertise installed policy. The release
+All five native catalog entries advertise installed policy. The release
 profile never registers the old signal-driven workflow. It requires the
 root-owned exact-source catalog and an independent function-only tenant
 login. Grant only the following paid capabilities (no direct table access
@@ -1636,10 +1636,29 @@ configuration produces `dataforseo.paid.provider_unavailable` without
 reserving a first attempt. Installed histories replay with `--replay-history`.
 The historical local-only acceptance fixture still explicitly selects its
 old independent grant path and uses `--replay-fixture-history`; this is not
-a release fallback. The new native negative tests exercise all three
-operations without credentials, exhausted budget, absent Start and valid
-admission with no provider configuration, including both History replays.
-No live paid POST or billing is claimed.
+a release fallback. The native negative tests cover SERP and both Demand operations without
+credentials, exhausted budget, absent Start and valid admission with no
+provider configuration; the two Research operations have independent
+native zero-budget refusal and History replay tests. No live paid POST
+or billing is claimed.
+
+The existing operator-owned `dataforseo.env` may specify positive ceilings
+in integer USD micros for `DATAFORSEO_COMPETITORS_TASK_CEILING_USD_MICROS`
+and `DATAFORSEO_BACKLINKS_TASK_CEILING_USD_MICROS`. Set each only from a
+verified conservative full-task tariff for the corresponding Live method.
+Missing ceilings cannot authorize a new POST; no fixture tariff or
+provider credentials are installed by default.
+
+Competitor discovery retains the full paid Live response in the existing
+immutable paid ledger. Its compact output records the exact query,
+provider task/cost/hash, total matching count, returned count and archive
+identity (raw and normalized lengths and digest). Provider offset/limit
+choose the paid query; archive offset/limit read only those already paid
+rows in provider order, without another request. Backlinks summary stays
+a bounded inline result. The typed archive reconstruction and page
+verification are implemented in the contracts crate; the public signed
+MCP archive-read route still requires integration and acceptance. Do not
+claim a complete user-facing read until this route is proven.
 
 ### Monitoring: DataForSEO monthly keyword demand
 
