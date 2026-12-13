@@ -28,6 +28,12 @@ pub enum ResearchFailureV1 {
     Evidence,
     #[error("dataforseo.research.encoding")]
     Encoding,
+    #[error("dataforseo.research.invalid_owner_invocation")]
+    InvalidOwnerInvocation,
+    #[error("dataforseo.research.invalid_owner_validation")]
+    InvalidOwnerValidation,
+    #[error(transparent)]
+    Paid(#[from] crate::DataForSeoPaidFailureV1),
 }
 
 pub(crate) fn valid_domain(domain: &str) -> bool {
@@ -272,4 +278,85 @@ pub struct BacklinksSummaryEvidenceV1 {
     pub broken_backlinks: Option<u64>,
     pub broken_pages: Option<u64>,
     pub backlinks_spam_score: Option<u8>,
+}
+
+pub struct DiscoverCompetitorDomainsV1;
+pub struct ReadBacklinksSummaryV1;
+
+fn research_contract(id: &str, input: &str, output: &str, effect: &str) -> crate::OperationContract {
+    use crate::*;
+    OperationContract {
+        reference: OperationRef {
+            id: OperationId::from(id),
+            revision: 1,
+        },
+        owner: OperationOwnerId::from(OWNER_ID),
+        inputs: BTreeMap::from([(
+            PortId::from("input"),
+            ArtifactSchema {
+                id: ArtifactTypeId::from(input),
+                revision: 1,
+            },
+        )]),
+        outputs: BTreeMap::from([(
+            PortId::from("output"),
+            ArtifactSchema {
+                id: ArtifactTypeId::from(output),
+                revision: 1,
+            },
+        )]),
+        invalidates: BTreeSet::new(),
+        effects: BTreeSet::from([EffectId::from(effect)]),
+        idempotency: IdempotencyPolicy::AtMostOnce,
+    }
+}
+
+impl crate::Operation for DiscoverCompetitorDomainsV1 {
+    type Input = CompetitorDomainsRequestV1;
+    type Output = CompetitorDomainsEvidenceV1;
+    type Failure = ResearchFailureV1;
+
+    fn contract() -> crate::OperationContract {
+        research_contract(
+            "dataforseo.competitor_domains.discover",
+            "dataforseo.competitor_domains.request",
+            "dataforseo.competitor_domains.evidence",
+            "dataforseo.competitor_domains.paid_task_post",
+        )
+    }
+}
+
+impl crate::Operation for ReadBacklinksSummaryV1 {
+    type Input = BacklinksSummaryRequestV1;
+    type Output = BacklinksSummaryEvidenceV1;
+    type Failure = ResearchFailureV1;
+
+    fn contract() -> crate::OperationContract {
+        research_contract(
+            "dataforseo.backlinks_summary.read",
+            "dataforseo.backlinks_summary.request",
+            "dataforseo.backlinks_summary.evidence",
+            "dataforseo.backlinks_summary.paid_task_post",
+        )
+    }
+}
+
+pub fn competitor_domains_schema_v3(
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+{
+    crate::owner_schema_v3::<DiscoverCompetitorDomainsV1>(
+        "input",
+        "output",
+        "dataforseo.competitor_domains.failure",
+    )
+}
+
+pub fn backlinks_summary_schema_v3(
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+{
+    crate::owner_schema_v3::<ReadBacklinksSummaryV1>(
+        "input",
+        "output",
+        "dataforseo.backlinks_summary.failure",
+    )
 }

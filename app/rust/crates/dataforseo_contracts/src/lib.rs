@@ -1172,7 +1172,83 @@ pub mod research_wire {
         }
     }
 
+    pub fn validate_research_owner_request(
+        request: &OwnerValidationRequestV1,
+    ) -> Result<OwnerValidationResultV1, ResearchFailureV1> {
+        let invalid = ResearchFailureV1::InvalidOwnerValidation;
+        if request.operation == DiscoverCompetitorDomainsV1::contract().reference {
+            let input = decode_owner_validation::<DiscoverCompetitorDomainsV1>(request, "input")
+                .map_err(|_| invalid)?;
+            input.validate(&request.scope)?;
+        } else if request.operation == ReadBacklinksSummaryV1::contract().reference {
+            let input = decode_owner_validation::<ReadBacklinksSummaryV1>(request, "input")
+                .map_err(|_| invalid)?;
+            input.validate(&request.scope)?;
+        } else {
+            return Err(invalid);
+        }
+        OwnerValidationResultV1::accepted(request).map_err(|_| invalid)
+    }
+
     impl ResearchTaskRequest {
+        pub fn from_invocation(
+            invocation: &OwnerInvocationV1,
+        ) -> Result<Self, ResearchFailureV1> {
+            let dispatch = &invocation.checked_dispatch;
+            let invalid = ResearchFailureV1::InvalidOwnerInvocation;
+            if dispatch.operation == DiscoverCompetitorDomainsV1::contract().reference {
+                let input = decode_owner_invocation::<DiscoverCompetitorDomainsV1>(
+                    invocation, "input",
+                )
+                .map_err(|_| invalid)?;
+                input.validate(&dispatch.scope)?;
+                Ok(Self::Competitors(input))
+            } else if dispatch.operation == ReadBacklinksSummaryV1::contract().reference {
+                let input = decode_owner_invocation::<ReadBacklinksSummaryV1>(
+                    invocation, "input",
+                )
+                .map_err(|_| invalid)?;
+                input.validate(&dispatch.scope)?;
+                Ok(Self::Backlinks(input))
+            } else {
+                Err(invalid)
+            }
+        }
+
+        /// Reconstruct the exact receipt solely from the immutable Live POST.
+        pub fn owner_result(
+            &self,
+            dispatch: &str,
+            raw: &[u8],
+        ) -> Result<OwnerResultV1, ResearchFailureV1> {
+            let output = self.decode(raw, self.scope())?;
+            let (contract, payload) = match output {
+                ResearchOutput::Competitors(output) => (
+                    DiscoverCompetitorDomainsV1::contract(),
+                    serde_json::to_vec(&output),
+                ),
+                ResearchOutput::Backlinks(output) => (
+                    ReadBacklinksSummaryV1::contract(),
+                    serde_json::to_vec(&output),
+                ),
+            };
+            let payload = payload.map_err(|_| ResearchFailureV1::Encoding)?;
+            let port = PortId::from("output");
+            Ok(OwnerResultV1 {
+                dispatch_execution_key: dispatch.to_owned(),
+                outputs: BTreeMap::from([(
+                    port.clone(),
+                    AdmittedArtifactV1 {
+                        schema: contract.outputs[&port].clone(),
+                        scope: self.scope().clone(),
+                        provenance: format!("dataforseo:paid-research:{dispatch}"),
+                        payload: payload.clone(),
+                    },
+                )]),
+                receipt_bytes: payload,
+            })
+        }
+
         pub fn scope(&self) -> &RunScope {
             match self {
                 Self::Competitors(input) => &input.scope,
@@ -1590,6 +1666,12 @@ pub mod research_wire {
             assert!(request.prepare(&scope(), 100_001).is_err());
             let post = request.prepare(&scope(), 100_000).unwrap();
             assert_eq!(request.post_path(), COMPETITORS_PATH);
+            assert_eq!(
+                DiscoverCompetitorDomainsV1::contract().idempotency,
+                IdempotencyPolicy::AtMostOnce
+            );
+            competitor_domains_schema_v3().unwrap();
+            backlinks_summary_schema_v3().unwrap();
             let mut raw = response(
                 COMPETITORS_PATH,
                 &post,
@@ -1618,6 +1700,15 @@ pub mod research_wire {
             );
             let bytes = serde_json::to_vec(&raw).unwrap();
             let decoded = decode_competitors(&bytes, &input, &scope()).unwrap();
+            let receipt = request.owner_result("fixture-dispatch", &bytes).unwrap();
+            let repeated = request.owner_result("fixture-dispatch", &bytes).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&receipt).unwrap(),
+                serde_json::to_vec(&repeated).unwrap()
+            );
+            let payload = &receipt.outputs[&PortId::from("output")];
+            assert_eq!(payload.scope, scope());
+            assert_eq!(payload.payload, receipt.receipt_bytes);
             assert_eq!(decoded.total_count, 2);
             assert_eq!(decoded.domains[0].intersecting_keywords, 12);
             assert_eq!(decoded.domains[0].average_intersection_position, Some(4.5));
