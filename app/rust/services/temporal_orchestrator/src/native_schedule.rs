@@ -19,6 +19,7 @@ use operation_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
+    grpc::WorkflowService,
     schedules::{
         CreateScheduleOptions, ScheduleAction, ScheduleDescription, ScheduleDescriptionAction,
         ScheduleIntervalSpec, ScheduleOverlapPolicy, ScheduleSpec,
@@ -30,6 +31,8 @@ use temporalio_common::{
     protos::temporal::api::{
         enums::v1::ScheduleOverlapPolicy as ProtoScheduleOverlapPolicy,
         history::v1::history_event::Attributes,
+        schedule::v1::schedule_action::Action,
+        workflowservice::v1::UpdateScheduleRequest,
     },
     WorkflowDefinition,
 };
@@ -232,12 +235,10 @@ fn view(
     let mut recent_occurrences = Vec::new();
     for action in description.recent_actions() {
         let request = RequestId::parse(&action.run_id)?;
+        // Historical occurrences belong to the definition in their own
+        // immutable Start History, not necessarily today's timing.
         let nominal = seconds(action.schedule_time.context("nominal firing missing")?)?;
-        signed
-            .definition
-            .recipe
-            .timing
-            .validate_nominal_time(nominal)?;
+        ensure!(nominal > 0, "invalid historical nominal time");
         recent_occurrences.push(Occurrence {
             request_id: request.as_str().to_owned(),
             launcher_workflow_id: action.workflow_id,
@@ -442,6 +443,101 @@ pub(super) async fn resume(
     ensure!(
         !observed.paused,
         "schedule resume not independently observed"
+    );
+    Ok(observed)
+}
+
+/// Retiming is an explicit, paused and idle control operation. Preserve the
+/// original action/history and use Temporal's conflict token: a blind SDK
+/// replacement must never overwrite a concurrent resume or another edit.
+pub(super) async fn update_timing(
+    client: &Client,
+    namespace: &str,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+    timing: ScheduleTimingV1,
+) -> Result<ScheduleObservation> {
+    let next_spec = spec(&timing)?;
+    let id = schedule_id(tenant, request, policy)?;
+    let handle = client.get_schedule_handle(id.clone());
+    let description =
+        timeout(Duration::from_secs(15), handle.describe(Default::default())).await??;
+    let signed = read_definition(&description, &id, tenant, request, policy, key)?;
+    verify_overlap_policy(&description)?;
+    ensure!(
+        description.paused()
+            && description.raw().info.is_some()
+            && description.running_actions().is_empty(),
+        "schedule must be paused and idle before retiming"
+    );
+    let conflict_token = description.raw().conflict_token.clone();
+    ensure!(!conflict_token.is_empty(), "schedule conflict token missing");
+    let previous_action_count = description.action_count();
+    let mut definition = signed.definition;
+    definition.recipe.timing = timing;
+    direct_pure::installed_application()?.prepare_execution(
+        request,
+        &PureRequest::Recipe(definition.recipe.recipe.clone()),
+    )?;
+    let replacement = definition.seal(key).map_err(anyhow::Error::msg)?;
+    let bytes = serde_json::to_vec(&replacement)?;
+    ensure!(
+        bytes.len() <= DAG_MAX_INPUT_BYTES,
+        "signed schedule exceeds input budget"
+    );
+    // Reuse the SDK spec encoder; retain all other server fields, including
+    // action route, pause state, policies, and existing payload metadata.
+    let mut update = description.into_update();
+    update.set_spec(next_spec);
+    let mut schedule = update.into_raw();
+    let Some(Action::StartWorkflow(action)) = schedule
+        .action
+        .as_mut()
+        .and_then(|action| action.action.as_mut())
+    else {
+        anyhow::bail!("schedule action missing");
+    };
+    let inputs = action
+        .input
+        .as_mut()
+        .context("schedule action input missing")?;
+    let [input] = inputs.payloads.as_mut_slice() else {
+        anyhow::bail!("schedule action requires exactly one input");
+    };
+    ensure!(
+        input.metadata.get("encoding").map(Vec::as_slice) == Some(b"json/plain".as_slice()),
+        "unsupported schedule payload encoding"
+    );
+    input.data = bytes;
+    let update = UpdateScheduleRequest {
+        namespace: namespace.to_owned(),
+        schedule_id: id,
+        schedule: Some(schedule),
+        conflict_token,
+        identity: "alegria-native-schedule".into(),
+        request_id: RequestId::new().as_str().to_owned(),
+        ..Default::default()
+    };
+    let mut client = client.clone();
+    timeout(
+        Duration::from_secs(15),
+        WorkflowService::update_schedule(&mut client, tonic::Request::new(update)),
+    )
+    .await??;
+    let observed = observe_expected(
+        &client,
+        tenant,
+        request,
+        policy,
+        key,
+        Some(&replacement.signature_hex),
+    )
+    .await?;
+    ensure!(
+        observed.paused && observed.action_count == previous_action_count,
+        "schedule retiming readback differs"
     );
     Ok(observed)
 }

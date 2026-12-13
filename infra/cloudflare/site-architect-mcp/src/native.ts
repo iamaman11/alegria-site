@@ -68,10 +68,12 @@ export const nativePayloadSchemas = {
   execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
   execute_dag: z.strictObject({
     steps: pureRecipeSchema.shape.steps.optional(), schedule: scheduleTimingSchema.optional(),
-    target: z.literal("schedule").optional(), control: z.literal("resume").optional(),
+    target: z.literal("schedule").optional(), control: z.enum(["resume", "update"]).optional(),
   }).refine(args => args.target === "schedule" || args.control !== undefined
-    ? args.target === "schedule" && args.control === "resume" && args.steps === undefined && args.schedule === undefined
-    : args.steps !== undefined, "provide a recipe or exclusive schedule resume control"),
+    ? args.target === "schedule" && args.steps === undefined
+      && (args.control === "resume" && args.schedule === undefined
+        || args.control === "update" && args.schedule !== undefined)
+    : args.steps !== undefined, "provide a recipe or exclusive schedule control"),
   get_run: z.strictObject({ target: z.literal("schedule").optional() }),
   cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
@@ -163,7 +165,6 @@ function matchesScheduleObservation(result: unknown, requestId: string) {
       && (t.not_after_utc_seconds == null || time <= t.not_after_utc_seconds);
   };
   if (!parsed.data.future_action_times_utc_seconds.every(nominal)
-    || !parsed.data.recent_occurrences.every(o => nominal(o.nominal_utc_seconds))
     || new Set(parsed.data.recent_occurrences.map(o => o.request_id)).size !== parsed.data.recent_occurrences.length) return null;
   return parsed.data;
 }
@@ -278,6 +279,13 @@ function nativeResultMatchesAction(
     case "execute_dag": {
       if (action === "execute_dag" && payload.target === "schedule" && payload.control === "resume") {
         return matchesScheduleObservation(result, requestId)?.paused === false;
+      }
+      if (action === "execute_dag" && payload.target === "schedule" && payload.control === "update") {
+        const observed = matchesScheduleObservation(result, requestId);
+        const timing = scheduleTimingSchema.safeParse(payload.schedule);
+        return observed !== null && observed.paused && timing.success
+          && canonicalBoundedJson(canonicalTiming(observed.timing), 4096)
+            === canonicalBoundedJson(canonicalTiming(timing.data), 4096);
       }
       if (action === "execute_dag" && payload.schedule !== undefined) {
         const observed = matchesScheduleObservation(result, requestId);

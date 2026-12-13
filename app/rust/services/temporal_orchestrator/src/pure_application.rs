@@ -616,6 +616,10 @@ impl TemporalConfig {
         })
     }
 
+    pub(super) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     pub(super) async fn connect(&self) -> Result<Client, PureApplicationError> {
         let connection = timeout(
             Duration::from_secs(15),

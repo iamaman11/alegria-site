@@ -5782,6 +5782,7 @@ dependencies = [
  "temporalio-workflow",
  "thiserror 2.0.21",
  "tokio",
+ "tonic",
  "tracing",
  "tracing-subscriber",
  "trusted_owner_catalog",

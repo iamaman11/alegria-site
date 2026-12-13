@@ -173,9 +173,15 @@ async fn dispatch(
     };
     let resume_schedule = command.action == ExecuteDag
         && payload == json!({"target": "schedule", "control": "resume"});
+    let update_schedule = command.action == ExecuteDag
+        && payload.get("target") == Some(&json!("schedule"))
+        && payload.get("control") == Some(&json!("update"))
+        && payload.get("schedule").is_some()
+        && payload.as_object().is_some_and(|object| object.len() == 3);
     if command.action == ExecuteDag
         && (payload.get("target").is_some() || payload.get("control").is_some())
         && !resume_schedule
+        && !update_schedule
     {
         return invalid();
     }
@@ -202,6 +208,7 @@ async fn dispatch(
         Err(error) => return Reply::application(command, error),
     };
     if resume_schedule
+        || update_schedule
         || (matches!(command.action, GetRun | CancelRun)
             && payload == json!({"target": "schedule"}))
     {
@@ -221,6 +228,21 @@ async fn dispatch(
         let result = match command.action {
             GetRun => native_schedule::observe(&client, &tenant, &request_id, policy, key).await,
             CancelRun => native_schedule::pause(&client, &tenant, &request_id, policy, key).await,
+            ExecuteDag if update_schedule => {
+                let Some(timing) = timing else {
+                    return invalid();
+                };
+                native_schedule::update_timing(
+                    &client,
+                    config.namespace(),
+                    &tenant,
+                    &request_id,
+                    policy,
+                    key,
+                    timing,
+                )
+                .await
+            }
             ExecuteDag => native_schedule::resume(&client, &tenant, &request_id, policy, key).await,
             _ => unreachable!("checked schedule control"),
         };
@@ -668,6 +690,8 @@ mod tests {
             r#"{"target":"schedule","control":"resume","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
             r#"{"target":"schedule","control":"unknown"}"#,
             r#"{"control":"resume"}"#,
+            r#"{"target":"schedule","control":"update"}"#,
+            r#"{"target":"schedule","control":"update","schedule":{"kind":"once","at_utc_seconds":1800000000},"steps":[]}"#,
         ] {
             let result = dispatch(&command(NativeMcpAction::ExecuteDag, payload), None, None).await;
             assert_eq!(result.status, Status::Invalid);
@@ -676,6 +700,16 @@ mod tests {
             &command(
                 NativeMcpAction::ExecuteDag,
                 r#"{"target":"schedule","control":"resume"}"#,
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::NotReady);
+        let result = dispatch(
+            &command(
+                NativeMcpAction::ExecuteDag,
+                r#"{"target":"schedule","control":"update","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
             ),
             None,
             None,
