@@ -1100,3 +1100,41 @@ mod tests {
         assert!(validate_discovery_shape_only(&forged, &input).is_err());
     }
 }
+
+#[cfg(test)]
+mod serp_target_wire_tests {
+    use crate::serp_target::{DesktopOs, MobileOs, SerpTarget};
+    use serde_json::json;
+
+    #[test]
+    fn supported_targets_round_trip_exact_provider_values() {
+        for target in [
+            SerpTarget::Desktop(DesktopOs::Windows),
+            SerpTarget::Desktop(DesktopOs::Macos),
+            SerpTarget::Mobile(MobileOs::Android),
+            SerpTarget::Mobile(MobileOs::Ios),
+        ] {
+            let wire = json!({"device": target.device(), "os": target.os()});
+            assert_eq!(serde_json::to_value(target).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<SerpTarget>(wire).unwrap(), target);
+            assert!(target.matches_echo(Some(target.device()), Some(target.os())));
+            assert!(!target.matches_echo(None, Some(target.os())));
+            assert!(!target.matches_echo(Some(target.device()), None));
+        }
+    }
+
+    #[test]
+    fn target_has_no_implicit_default_or_invalid_pair() {
+        for wire in [
+            json!({}),
+            json!({"device":"desktop"}),
+            json!({"device":"mobile","os":"windows"}),
+            json!({"device":"desktop","os":"ios"}),
+            json!({"device":"tablet","os":"android"}),
+            json!({"device":"mobile","os":"Android"}),
+            json!({"device":"mobile","os":"android","extra":true}),
+        ] {
+            assert!(serde_json::from_value::<SerpTarget>(wire).is_err());
+        }
+    }
+}
