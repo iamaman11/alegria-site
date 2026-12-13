@@ -354,28 +354,22 @@ impl DemandOutput {
             Self::Metrics(output) => (&output.evidence, serde_json::to_vec(output)),
         };
         let normalized = normalized.map_err(|_| DemandFailureV1::Encoding)?;
-        if admission_id.is_nil()
-            || dispatch_key.len() != 64
-            || !dispatch_key
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            || raw.is_empty()
-            || raw.len() > MAX_DEMAND_RAW_BYTES
-            || match self {
-                Self::Ideas(output) => output.suggestions.len(),
-                Self::Metrics(output) => output.observations.len(),
-            } != evidence.provider_result_count as usize
-            || evidence.provider_response_hash != blake3::hash(raw).to_hex().to_string()
+        if match self {
+            Self::Ideas(output) => output.suggestions.len(),
+            Self::Metrics(output) => output.observations.len(),
+        } != evidence.provider_result_count as usize
         {
             return Err(DemandFailureV1::Evidence);
         }
-        Ok(DemandArchiveRefV1 {
+        crate::paid_archive_reference(
             admission_id,
-            dispatch_execution_key: dispatch_key.to_owned(),
-            raw_bytes: raw.len() as u64,
-            normalized_bytes: normalized.len() as u64,
-            normalized_hash: blake3::hash(&normalized).to_hex().to_string(),
-        })
+            dispatch_key,
+            raw,
+            &normalized,
+            &evidence.provider_response_hash,
+            MAX_DEMAND_RAW_BYTES,
+        )
+        .ok_or(DemandFailureV1::Evidence)
     }
 
     /// Build the compact result only from fully checked provider evidence.

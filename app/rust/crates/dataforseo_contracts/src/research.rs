@@ -28,6 +28,8 @@ pub enum ResearchFailureV1 {
     Evidence,
     #[error("dataforseo.research.encoding")]
     Encoding,
+    #[error("dataforseo.research.invalid_page")]
+    Page,
     #[error("dataforseo.research.invalid_owner_invocation")]
     InvalidOwnerInvocation,
     #[error("dataforseo.research.invalid_owner_validation")]
@@ -264,6 +266,29 @@ pub struct CompetitorDomainsEvidenceV1 {
     pub domains: Vec<CompetitorDomainV1>,
 }
 
+/// Compact paid result. The complete checked rows are reconstructed from
+/// the original immutable provider bytes, never copied into History.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompetitorDomainsResultV1 {
+    pub request: CompetitorDomainsRequestV1,
+    pub evidence: ResearchEvidenceV1,
+    pub total_count: u64,
+    pub returned_count: u32,
+    pub archive: crate::demand::DemandArchiveRefV1,
+}
+
+pub const MAX_COMPETITOR_READ_PAGE_ROWS: u32 = 100;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompetitorDomainsPageV1 {
+    pub result: CompetitorDomainsResultV1,
+    pub offset: u32,
+    pub next_offset: Option<u32>,
+    pub domains: Vec<CompetitorDomainV1>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BacklinksSummaryEvidenceV1 {
@@ -318,7 +343,7 @@ fn research_contract(
 
 impl Operation for DiscoverCompetitorDomainsV1 {
     type Input = CompetitorDomainsRequestV1;
-    type Output = CompetitorDomainsEvidenceV1;
+    type Output = CompetitorDomainsResultV1;
     type Failure = ResearchFailureV1;
 
     fn contract() -> OperationContract {

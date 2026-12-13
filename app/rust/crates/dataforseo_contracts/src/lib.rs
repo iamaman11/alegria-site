@@ -1143,6 +1143,36 @@ mod serp_target_wire_tests {
 
 /// The two Live research codecs share the existing owner JSON boundary.
 /// No provider HTTP, grant, archive, or runtime registration lives here.
+/// Shared immutable paid archive identity for Demand and Research.
+fn paid_archive_reference(
+    admission_id: uuid::Uuid,
+    dispatch_key: &str,
+    raw: &[u8],
+    normalized: &[u8],
+    provider_response_hash: &str,
+    max_raw_bytes: usize,
+) -> Option<demand::DemandArchiveRefV1> {
+    if admission_id.is_nil()
+        || dispatch_key.len() != 64
+        || !dispatch_key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || raw.is_empty()
+        || raw.len() > max_raw_bytes
+        || normalized.is_empty()
+        || provider_response_hash != blake3::hash(raw).to_hex().as_str()
+    {
+        return None;
+    }
+    Some(demand::DemandArchiveRefV1 {
+        admission_id,
+        dispatch_execution_key: dispatch_key.to_owned(),
+        raw_bytes: raw.len() as u64,
+        normalized_bytes: normalized.len() as u64,
+        normalized_hash: blake3::hash(normalized).to_hex().to_string(),
+    })
+}
+
 pub mod research_wire {
     use super::*;
     use crate::research::*;
@@ -1215,6 +1245,7 @@ pub mod research_wire {
         /// Reconstruct the exact receipt solely from the immutable Live POST.
         pub fn owner_result(
             &self,
+            admission_id: uuid::Uuid,
             dispatch: &str,
             raw: &[u8],
         ) -> Result<OwnerResultV1, ResearchFailureV1> {
@@ -1222,7 +1253,9 @@ pub mod research_wire {
             let (contract, payload) = match output {
                 ResearchOutput::Competitors(output) => (
                     DiscoverCompetitorDomainsV1::contract(),
-                    serde_json::to_vec(&output),
+                    serde_json::to_vec(&competitor_archive_result(
+                        &output, admission_id, dispatch, raw,
+                    )?),
                 ),
                 ResearchOutput::Backlinks(output) => (
                     ReadBacklinksSummaryV1::contract(),
@@ -1243,6 +1276,70 @@ pub mod research_wire {
                     },
                 )]),
                 receipt_bytes: payload,
+            })
+        }
+
+        /// A page is derived only after reconstructing the exact immutable
+        /// SQL and server Child result. This path has no provider transport.
+        pub fn verify_competitor_page(
+            &self,
+            child_result: &OwnerResultV1,
+            page: crate::demand::DemandPageRequestV1,
+            stored: crate::demand_wire::DemandStoredEvidence<'_>,
+        ) -> Result<CompetitorDomainsPageV1, ResearchFailureV1> {
+            let Self::Competitors(input) = self else {
+                return Err(ResearchFailureV1::Target);
+            };
+            if !(1..=MAX_COMPETITOR_READ_PAGE_ROWS).contains(&page.limit) {
+                return Err(ResearchFailureV1::Page);
+            }
+            let candidate: CompetitorDomainsResultV1 =
+                serde_json::from_slice(&child_result.receipt_bytes)
+                    .map_err(|_| ResearchFailureV1::Encoding)?;
+            let (Some(raw), Some(output), Some(receipt), Some(cost)) = (
+                stored.result_raw,
+                stored.output_bytes,
+                stored.receipt_bytes,
+                stored.actual_cost,
+            ) else {
+                return Err(ResearchFailureV1::Evidence);
+            };
+            let decoded = decode_competitors(raw, input, self.scope())?;
+            let result = competitor_archive_result(
+                &decoded,
+                candidate.archive.admission_id,
+                &child_result.dispatch_execution_key,
+                raw,
+            )?;
+            let expected = self.owner_result(
+                result.archive.admission_id,
+                &result.archive.dispatch_execution_key,
+                raw,
+            )?;
+            let expected_receipt =
+                serde_json::to_vec(&expected).map_err(|_| ResearchFailureV1::Encoding)?;
+            if stored.post_raw != raw
+                || stored.task_id != decoded.evidence.provider_task_id.to_string()
+                || i64::try_from(decoded.evidence.provider_reported_cost_usd_micros).ok()
+                    != Some(cost)
+                || stored.post_cost != cost
+                || candidate != result
+                || output != expected.receipt_bytes.as_slice()
+                || receipt != expected_receipt.as_slice()
+                || serde_json::to_vec(child_result).map_err(|_| ResearchFailureV1::Encoding)?
+                    != expected_receipt
+            {
+                return Err(ResearchFailureV1::Evidence);
+            }
+            if page.offset > result.returned_count {
+                return Err(ResearchFailureV1::Page);
+            }
+            let end = page.offset.saturating_add(page.limit).min(result.returned_count);
+            Ok(CompetitorDomainsPageV1 {
+                offset: page.offset,
+                next_offset: (end < result.returned_count).then_some(end),
+                domains: decoded.domains[page.offset as usize..end as usize].to_vec(),
+                result,
             })
         }
 
@@ -1495,6 +1592,31 @@ pub mod research_wire {
             .transpose()
     }
 
+    fn competitor_archive_result(
+        output: &CompetitorDomainsEvidenceV1,
+        admission_id: uuid::Uuid,
+        dispatch: &str,
+        raw: &[u8],
+    ) -> Result<CompetitorDomainsResultV1, ResearchFailureV1> {
+        let normalized = serde_json::to_vec(output).map_err(|_| ResearchFailureV1::Encoding)?;
+        let archive = paid_archive_reference(
+            admission_id,
+            dispatch,
+            raw,
+            &normalized,
+            &output.evidence.provider_response_hash,
+            MAX_RESPONSE_BYTES,
+        )
+        .ok_or(ResearchFailureV1::Evidence)?;
+        Ok(CompetitorDomainsResultV1 {
+            request: output.request.clone(),
+            evidence: output.evidence.clone(),
+            total_count: output.total_count,
+            returned_count: output.domains.len() as u32,
+            archive,
+        })
+    }
+
     pub fn decode_competitors(
         bytes: &[u8],
         input: &CompetitorDomainsRequestV1,
@@ -1697,8 +1819,10 @@ pub mod research_wire {
             );
             let bytes = serde_json::to_vec(&raw).unwrap();
             let decoded = decode_competitors(&bytes, &input, &scope()).unwrap();
-            let receipt = request.owner_result("fixture-dispatch", &bytes).unwrap();
-            let repeated = request.owner_result("fixture-dispatch", &bytes).unwrap();
+            let admission = uuid::Uuid::from_u128(1);
+            let dispatch = "a".repeat(64);
+            let receipt = request.owner_result(admission, &dispatch, &bytes).unwrap();
+            let repeated = request.owner_result(admission, &dispatch, &bytes).unwrap();
             assert_eq!(
                 serde_json::to_vec(&receipt).unwrap(),
                 serde_json::to_vec(&repeated).unwrap()

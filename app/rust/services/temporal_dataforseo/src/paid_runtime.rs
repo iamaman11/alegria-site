@@ -261,7 +261,7 @@ impl<'a> PaidQuery<'a> {
                     return Err(PaidFailure::EvidenceInvalid);
                 }
                 let result = request
-                    .owner_result(dispatch, raw)
+                    .owner_result(admission, dispatch, raw)
                     .map_err(|_| PaidFailure::EvidenceInvalid)?;
                 Ok(Some((
                     result,
