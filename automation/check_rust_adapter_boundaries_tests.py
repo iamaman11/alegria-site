@@ -90,6 +90,17 @@ class GenericParentDefaultIsolationTests(unittest.TestCase):
         self.assertTrue(any("cannot link historical" in error for error in errors))
         self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
 
+    def test_native_archive_codec_and_history_are_client_only(self) -> None:
+        for name in ("dataforseo_contracts", "temporal_owner_history"):
+            modified = copy.deepcopy(self.manifest)
+            modified["dependencies"][name]["optional"] = False
+            self.assertTrue(any("command-client" in error
+                                for error in generic_parent_default_local_edges_failures(modified)))
+            self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
+            modified = copy.deepcopy(self.manifest)
+            modified["features"]["legacy-workflows"].append("dep:" + name)
+            self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
+
     def test_new_default_feature_or_missing_core_fails_closed(self) -> None:
         modified = copy.deepcopy(self.manifest)
         modified["features"]["default"] = ["legacy-qdrant-v1"]

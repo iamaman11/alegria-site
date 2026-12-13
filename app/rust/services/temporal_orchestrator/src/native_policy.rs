@@ -161,3 +161,8 @@ impl NativePolicy {
         }
     }
 }
+
+#[cfg(feature = "native-policy")]
+mod paid_archive;
+#[cfg(feature = "native-policy")]
+pub(super) use paid_archive::{ArchiveReadRequest, VerifiedArchivePage};

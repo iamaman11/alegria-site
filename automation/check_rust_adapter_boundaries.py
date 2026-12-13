@@ -118,6 +118,12 @@ GENERIC_PARENT_LEGACY_LOCAL_EDGES = {
     "qdrant_contracts": RUST_ROOT / "crates" / "qdrant_contracts" / "Cargo.toml",
     "seo_application": RUST_ROOT / "crates" / "seo_application" / "Cargo.toml",
 }
+# Only the separately selected, non-worker native command client may link
+# the typed archive codec and the provider-neutral completed History reader.
+GENERIC_PARENT_NATIVE_CLIENT_LOCAL_EDGES = {
+    "dataforseo_contracts": RUST_ROOT / "crates" / "dataforseo_contracts" / "Cargo.toml",
+    "temporal_owner_history": RUST_ROOT / "crates" / "temporal_owner_history" / "Cargo.toml",
+}
 DAG_GENERIC_NEUTRAL_SOURCE = (
     RUST_ROOT / "crates" / "trusted_owner_catalog" / "src" / "lib.rs",
 )
@@ -491,9 +497,13 @@ def default_generic_parent_feature_failures(manifest: dict) -> list[str]:
             and features.get("legacy-workflows") == ["dep:seo_application"]
             and features.get("default", []) == []
             and manifest.get("dependencies", {}).get("sqlx") == {"workspace": True, "optional": True}
-            and features.get("native-policy") == ["dep:sqlx"]
-            and all("sqlx" not in values and "dep:sqlx" not in values
-                    and "native-policy" not in values
+            and features.get("native-policy") == [
+                "dep:sqlx", "dep:dataforseo_contracts", "dep:temporal_owner_history"]
+            and all(manifest.get("dependencies", {}).get(name, {}).get("optional") is True
+                    for name in GENERIC_PARENT_NATIVE_CLIENT_LOCAL_EDGES)
+            and all(not (set(values) & {"sqlx", "dep:sqlx", "native-policy",
+                         "dataforseo_contracts", "dep:dataforseo_contracts",
+                         "temporal_owner_history", "dep:temporal_owner_history"})
                     for feature, values in features.items() if feature != "native-policy")):
         return []
     return [
@@ -538,7 +548,8 @@ def generic_parent_default_local_edges_failures(
                 failures.append(
                     f"default generic Temporal parent adds unreviewed {label} local dependency `{alias}`"
                 )
-    expected = GENERIC_PARENT_DEFAULT_LOCAL_EDGES | GENERIC_PARENT_LEGACY_LOCAL_EDGES
+    expected = (GENERIC_PARENT_DEFAULT_LOCAL_EDGES | GENERIC_PARENT_LEGACY_LOCAL_EDGES
+                | GENERIC_PARENT_NATIVE_CLIENT_LOCAL_EDGES)
     found: set[str] = set()
     for alias, spec in declared.items():
         if not isinstance(spec, dict) or "path" not in spec:
@@ -557,6 +568,8 @@ def generic_parent_default_local_edges_failures(
             failures.append(f"default generic Temporal parent cannot make required `{alias}` optional")
         if alias in GENERIC_PARENT_LEGACY_LOCAL_EDGES and spec.get("optional") is not True:
             failures.append(f"default generic Temporal parent cannot link historical `{alias}` by default")
+        if alias in GENERIC_PARENT_NATIVE_CLIENT_LOCAL_EDGES and spec.get("optional") is not True:
+            failures.append(f"default generic Temporal parent cannot link command-client `{alias}` by default")
     for missing in sorted(set(expected) - found):
         failures.append(f"default generic Temporal parent is missing reviewed local dependency `{missing}`")
     return failures

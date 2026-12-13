@@ -207,6 +207,46 @@ async fn dispatch(
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
     };
+    if command.action == GetRun && payload.get("archive_page").is_some() {
+        #[cfg(not(feature = "native-policy"))]
+        {
+            return not_ready();
+        }
+        #[cfg(feature = "native-policy")]
+        {
+            let Ok(request) = serde_json::from_value::<crate::native_policy::ArchiveReadRequest>(payload) else {
+                return invalid();
+            };
+            if !request.valid() {
+                return invalid();
+            }
+            let Some(policy) = policy else {
+                return not_ready();
+            };
+            let Ok(tenant) = direct_pure::installed_tenant() else {
+                return not_ready();
+            };
+            let Ok(application) = direct_pure::installed_application() else {
+                return not_ready();
+            };
+            let Ok(config) = direct_pure::installed_temporal_config() else {
+                return not_ready();
+            };
+            let client = match config.connect().await {
+                Ok(client) => client,
+                Err(error) => return Reply::application(command, error),
+            };
+            return match pure_application::read_paid_archive(
+                client, &config, &request_id, &tenant, policy, &application, request,
+            ).await {
+                Ok(result) => Reply::result(command, Status::Observed, result),
+                Err(error) => {
+                    tracing::warn!(error = %error, "native paid archive read refused");
+                    Reply::error(command, Status::Unavailable, "paid_archive_unavailable_or_untrusted")
+                }
+            };
+        }
+    }
     if resume_schedule
         || update_schedule
         || (matches!(command.action, GetRun | CancelRun)

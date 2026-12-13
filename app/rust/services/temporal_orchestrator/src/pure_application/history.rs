@@ -560,6 +560,53 @@ fn observe_child_failures(
     Ok(failures)
 }
 
+/// The existing History reader locates the selected completed owner. The
+/// shared owner History verifier then independently proves both exact runs,
+/// the validation barrier and the original immutable invocation/result.
+#[cfg(feature = "native-policy")]
+pub(super) async fn attest_archive_owner(
+    client: Client,
+    config: &TemporalConfig,
+    request_id: &str,
+    tenant: &str,
+    policy: &NativePolicy,
+    routes: &operation_protocol::TrustedRouteCatalog,
+    step: &OperationInstanceId,
+) -> Result<(temporal_owner_history::ObservedCompletedOwnerV1, String)> {
+    let observation = observe(client.clone(), config, request_id, tenant, Some(policy)).await?;
+    let receipt = observation.receipt.context("archive requires a completed execution")?;
+    let result = receipt.owner_results.get(step).context("archive step not observed")?;
+    let parent = TemporalExecutionIdentityV4 {
+        workflow_id: observation.parent_workflow_id,
+        run_id: observation.parent_workflow_run_id,
+    };
+    let workflow_id = owner_child_workflow_id_v2(&result.dispatch_execution_key);
+    let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
+    let description = timeout(
+        Duration::from_secs(5),
+        handle.describe(WorkflowDescribeOptions::builder().build()),
+    )
+    .await
+    .context("archive Child Describe timed out")??;
+    let child = TemporalExecutionIdentityV4 {
+        workflow_id,
+        run_id: description.run_id().to_owned(),
+    };
+    ensure!(!child.run_id.is_empty(), "archive Child Run ID missing");
+    let proof = temporal_owner_history::attest_completed_owner_v1(
+        &client, config.namespace(), &parent, &child, routes,
+    )
+    .await?;
+    ensure!(
+        &proof.invocation().checked_dispatch.instance == step
+            && proof.invocation().checked_dispatch.scope.run_id == request_id
+            && proof.invocation().checked_dispatch.scope.tenant_id == tenant
+            && serde_json::to_vec(proof.result())? == serde_json::to_vec(result)?,
+        "archive result differs from the exact selected parent receipt"
+    );
+    Ok((proof, child.run_id))
+}
+
 pub(crate) async fn observe(
     client: Client,
     config: &TemporalConfig,

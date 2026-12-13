@@ -5783,6 +5783,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "dataforseo_contracts",
  "futures",
  "futures-util",
  "hex",
@@ -5793,6 +5794,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "temporal_owner_history",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
