@@ -9,15 +9,15 @@ ALTER TABLE pipeline.google_owner_attempts_v1
     ADD COLUMN instance TEXT NOT NULL DEFAULT 'legacy'
         CHECK(octet_length(instance) BETWEEN 1 AND 128),
     DROP CONSTRAINT google_owner_attempts_v1_pkey,
-    ADD PRIMARY KEY(run_id,instance),
-    ALTER COLUMN instance DROP DEFAULT;
+    ADD PRIMARY KEY(run_id,instance);
+ALTER TABLE pipeline.google_owner_attempts_v1 ALTER COLUMN instance DROP DEFAULT;
 ALTER TABLE pipeline.google_owner_results_v1
     ADD COLUMN instance TEXT NOT NULL DEFAULT 'legacy'
         CHECK(octet_length(instance) BETWEEN 1 AND 128),
     DROP CONSTRAINT google_owner_results_v1_pkey,
     ADD PRIMARY KEY(run_id,instance),
-    ADD FOREIGN KEY(run_id,instance) REFERENCES pipeline.google_owner_attempts_v1(run_id,instance),
-    ALTER COLUMN instance DROP DEFAULT;
+    ADD FOREIGN KEY(run_id,instance) REFERENCES pipeline.google_owner_attempts_v1(run_id,instance);
+ALTER TABLE pipeline.google_owner_results_v1 ALTER COLUMN instance DROP DEFAULT;
 
 -- Existing unscoped provider policy rows are retained but are not authority for
 -- a new installed-policy site. An administrator must explicitly bind context.
