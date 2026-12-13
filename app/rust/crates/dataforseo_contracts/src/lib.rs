@@ -1196,11 +1196,7 @@ pub mod research_wire {
 
         /// The ceiling comes from operator-owned verified endpoint pricing,
         /// not the caller's spend cap or any previous receipt.
-        pub fn prepare(
-            &self,
-            scope: &RunScope,
-            quote: u64,
-        ) -> Result<Vec<u8>, ResearchFailureV1> {
+        pub fn prepare(&self, scope: &RunScope, quote: u64) -> Result<Vec<u8>, ResearchFailureV1> {
             if quote == 0 || quote > self.max_cost_usd_micros() {
                 return Err(ResearchFailureV1::Budget);
             }
@@ -1413,9 +1409,7 @@ pub mod research_wire {
             .transpose()
     }
 
-    fn metrics(
-        value: Option<Exposure>,
-    ) -> Result<Option<CompetitorMetricsV1>, ResearchFailureV1> {
+    fn metrics(value: Option<Exposure>) -> Result<Option<CompetitorMetricsV1>, ResearchFailureV1> {
         value
             .map(|value| {
                 Ok(CompetitorMetricsV1 {
