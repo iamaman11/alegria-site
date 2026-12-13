@@ -810,7 +810,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0008_astro_site_finalization.sql",include_str!("../../../../../db/migrations/20261211_0008_astro_site_finalization.sql")),
         ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
-        ("20261213_0012_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0012_supplied_pdf_import.sql")),
+        ("20261213_0015_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0015_supplied_pdf_import.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
