@@ -3,12 +3,12 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
+use dataforseo_contracts::serp_target::SerpTarget;
 use dataforseo_contracts::{
     decode_serp_original_request, decode_serp_persist_input, validate_serp_snapshot_discovery,
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2, PersistSerpSnapshotV2,
     SerpPersistFailureV2 as Failure, SerpSnapshotV2, INPUT_PORT, OUTPUT_PORT,
 };
-use dataforseo_contracts::serp_target::SerpTarget;
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, ArtifactSchema,

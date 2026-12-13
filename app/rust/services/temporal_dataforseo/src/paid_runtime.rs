@@ -570,7 +570,8 @@ impl PaidRuntime {
 mod tests {
     use super::*;
     use dataforseo_contracts::{
-        SERP_SCHEMA_REVISION, serp_target::{DesktopOs, SerpTarget},
+        serp_target::{DesktopOs, SerpTarget},
+        SCHEMA_REVISION, SERP_SCHEMA_REVISION,
     };
     use operation_protocol::RunScope;
 
@@ -629,7 +630,7 @@ mod tests {
         if ideas {
             DemandTaskRequest::ideas(
                 KeywordIdeasRequestV1 {
-                    schema_revision: SERP_SCHEMA_REVISION,
+                    schema_revision: SCHEMA_REVISION,
                     target,
                     seed_keywords: vec!["seed".into()],
                 },
@@ -639,7 +640,7 @@ mod tests {
         } else {
             DemandTaskRequest::metrics(
                 KeywordMetricsRequestV1 {
-                    schema_revision: SERP_SCHEMA_REVISION,
+                    schema_revision: SCHEMA_REVISION,
                     target,
                     keywords: vec!["one".into(), "two".into(), "missing".into()],
                 },

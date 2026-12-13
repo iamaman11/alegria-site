@@ -10,7 +10,6 @@ use std::{path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
-use dataforseo_contracts::serp_target::{DesktopOs, SerpTarget};
 use dataforseo_contracts::{
     validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV2,
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
@@ -27,8 +26,6 @@ const POST_PATH: &str = "v3/serp/google/organic/task_post";
 const GET_PATH: &str = "v3/serp/google/organic/task_get/advanced/";
 const MAX_POST_BYTES: usize = 64 * 1024;
 const MAX_GET_BYTES: usize = 2 * 1024 * 1024;
-// The v1 query has no device dimension. Make the documented provider default
-// explicit at the existing boundary, pending the atomic v2 contract change.
 
 /// Never derive or override this URL from a user-defined URL, proxy, recipe,
 /// environment endpoint or HTTP redirection.
@@ -176,26 +173,17 @@ fn provider_task(bytes: &[u8], cap: usize) -> Result<Value> {
 fn task_data_matches_query(
     data: &Value,
     input: &DataForSeoGoogleOrganicSearchInputV2,
-    target: SerpTarget,
 ) -> bool {
     data["keyword"].as_str() == Some(input.keyword.as_str())
         && data["language_code"].as_str() == Some(input.language_code.as_str())
         && data["location_code"].as_i64() == Some(input.location_code)
         && data["depth"].as_u64() == Some(u64::from(input.depth))
-        && target.matches_echo(data["device"].as_str(), data["os"].as_str())
+        && input.target.matches_echo(data["device"].as_str(), data["os"].as_str())
 }
 
 pub(super) fn parse_post_receipt(
     bytes: &[u8],
     input: &DataForSeoGoogleOrganicSearchInputV2,
-) -> Result<PostedTask> {
-    parse_post_receipt_for_target(bytes, input, input.target)
-}
-
-fn parse_post_receipt_for_target(
-    bytes: &[u8],
-    input: &DataForSeoGoogleOrganicSearchInputV2,
-    target: SerpTarget,
 ) -> Result<PostedTask> {
     let task = provider_task(bytes, MAX_POST_BYTES)?;
     ensure!(
@@ -205,7 +193,7 @@ fn parse_post_receipt_for_target(
     let task_id = task["id"].as_str().context("missing provider task ID")?;
     ensure!(valid_task_id(task_id), "unexpected provider task ID");
     ensure!(
-        task_data_matches_query(&task["data"], input, target),
+        task_data_matches_query(&task["data"], input),
         "DataForSEO provider task identity differs from requested query"
     );
     let cost = usd_micros(&task["cost"])?;
@@ -291,15 +279,6 @@ pub(super) fn parse_get_response(
     task_id: &str,
     input: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<TaskRead> {
-    parse_get_response_for_target(bytes, task_id, input, input.target)
-}
-
-fn parse_get_response_for_target(
-    bytes: &[u8],
-    task_id: &str,
-    input: &DataForSeoGoogleOrganicSearchInputV2,
-    target: SerpTarget,
-) -> Result<TaskRead> {
     ensure!(valid_task_id(task_id), "invalid paid task id for task_get");
     let task = provider_task(bytes, MAX_GET_BYTES)?;
     ensure!(
@@ -312,7 +291,7 @@ fn parse_get_response_for_target(
     // to accept a contradictory provider body as the requested SERP result.
     if !task["data"].is_null() {
         ensure!(
-            task_data_matches_query(&task["data"], input, target),
+            task_data_matches_query(&task["data"], input),
             "DataForSEO GET task parameters differ from approved query"
         );
     }
@@ -358,7 +337,7 @@ pub(super) fn validated_output(
     );
     let result = DataForSeoGoogleOrganicSearchOutputV2 {
         schema_revision: SERP_SCHEMA_REVISION,
-        target,
+        target: input.target,
         source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
         provider_task_id: post.task_id.clone(),
         provider_response_hash: blake3::hash(&get.raw_bytes).to_hex().to_string(),
@@ -395,7 +374,6 @@ struct StandardPostRequest<'a> {
 pub(super) struct PreparedStandardPost<'a> {
     input: &'a DataForSeoGoogleOrganicSearchInputV2,
     wire: StandardPostRequest<'a>,
-    target: SerpTarget,
     pub maximum_quoted_cost_usd_micros: u64,
 }
 
@@ -403,14 +381,6 @@ impl<'a> PreparedStandardPost<'a> {
     pub(super) fn prepare(
         input: &'a DataForSeoGoogleOrganicSearchInputV2,
         tariff: StandardTariff,
-    ) -> Result<Self> {
-        Self::prepare_for_target(input, tariff, input.target)
-    }
-
-    fn prepare_for_target(
-        input: &'a DataForSeoGoogleOrganicSearchInputV2,
-        tariff: StandardTariff,
-        target: SerpTarget,
     ) -> Result<Self> {
         dataforseo_contracts::validate_parameters_only(input, &input.scope)?;
         // Provider pricing (checked 2026-12-04):
@@ -472,12 +442,11 @@ impl<'a> PreparedStandardPost<'a> {
                 language_code: &input.language_code,
                 location_code: input.location_code,
                 depth: input.depth,
-                device: target.device(),
-                os: target.os(),
+                device: input.target.device(),
+                os: input.target.os(),
                 max_crawl_pages: pages,
                 priority: 1,
             },
-            target,
             maximum_quoted_cost_usd_micros,
         })
     }
@@ -516,7 +485,7 @@ impl LiveDataForSeoHttp {
         let bytes = self
             .post_bytes(POST_PATH, body, MAX_POST_BYTES, Duration::from_secs(18))
             .await?;
-        let posted = parse_post_receipt_for_target(&bytes, prepared.input, prepared.target)?;
+        let posted = parse_post_receipt(&bytes, prepared.input)?;
         ensure!(
             posted.reported_cost_usd_micros <= prepared.maximum_quoted_cost_usd_micros,
             "DataForSEO provider charge exceeds verified tariff quote"
@@ -629,6 +598,7 @@ async fn read_bounded(mut response: reqwest::Response, cap: usize) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dataforseo_contracts::serp_target::{DesktopOs, MobileOs, SerpTarget};
     use operation_protocol::RunScope;
 
     fn query() -> DataForSeoGoogleOrganicSearchInputV2 {
@@ -721,9 +691,7 @@ mod tests {
 
     #[test]
     fn exact_target_is_shared_by_provider_wire_and_both_receipts() {
-        use dataforseo_contracts::serp_target::MobileOs;
-
-        let input = query();
+        let mut input = query();
         let tariff = StandardTariff {
             normal_page_ceiling_usd_micros: 600,
         };
@@ -734,11 +702,11 @@ mod tests {
             SerpTarget::Mobile(MobileOs::Ios),
         ];
         for target in targets {
-            let prepared = PreparedStandardPost::prepare_for_target(&input, tariff, target).unwrap();
+            input.target = target;
+            let prepared = PreparedStandardPost::prepare(&input, tariff).unwrap();
             let wire = serde_json::to_value(&prepared.wire).unwrap();
             assert_eq!(wire["device"], target.device());
             assert_eq!(wire["os"], target.os());
-            assert_eq!(prepared.target, target);
 
             let mut posted: Value = serde_json::from_slice(&post()).unwrap();
             posted["tasks"][0]["data"]["device"] = json!(target.device());
@@ -749,12 +717,13 @@ mod tests {
             let get_bytes = serde_json::to_vec(&completed).unwrap();
             let task_id = posted["tasks"][0]["id"].as_str().unwrap();
             for expected in targets {
+                input.target = expected;
                 assert_eq!(
-                    parse_post_receipt_for_target(&post_bytes, &input, expected).is_ok(),
+                    parse_post_receipt(&post_bytes, &input).is_ok(),
                     target == expected
                 );
                 assert_eq!(
-                    parse_get_response_for_target(&get_bytes, task_id, &input, expected).is_ok(),
+                    parse_get_response(&get_bytes, task_id, &input).is_ok(),
                     target == expected
                 );
             }

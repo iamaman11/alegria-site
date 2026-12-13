@@ -1038,7 +1038,7 @@ mod tests {
             .parameter_hash;
         let valid = DataForSeoGoogleOrganicSearchOutputV2 {
             schema_revision: SERP_SCHEMA_REVISION,
-            target: request.target,
+            target: input.target,
             source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
             provider_task_id: "provider-task-1".into(),
             provider_response_hash: "a".repeat(64),
