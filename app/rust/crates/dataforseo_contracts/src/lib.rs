@@ -21,6 +21,7 @@ use url::Url;
 pub mod demand;
 pub mod demand_wire;
 pub mod money;
+pub mod serp_target;
 
 pub const OPERATION_ID: &str = "dataforseo.google_organic.search";
 pub const OPERATION_REVISION: u32 = 1;
@@ -70,6 +71,7 @@ pub enum DataForSeoSourceStatusV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataForSeoOrganicHitV1 {
+    /// Rank among organic results, never absolute SERP position.
     pub rank: u32,
     pub title: String,
     pub source_url: String,

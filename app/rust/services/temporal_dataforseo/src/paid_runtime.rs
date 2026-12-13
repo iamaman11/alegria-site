@@ -590,7 +590,7 @@ mod tests {
     fn posted() -> StoredEvidence {
         StoredEvidence {
             task_id: "fixture-paid-task".into(),
-            post_raw: br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"fixture-paid-task","cost":0.0006,"data":{"keyword":"visa requirements","language_code":"en","location_code":2840,"depth":10}}]}"#.to_vec(),
+            post_raw: br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"fixture-paid-task","cost":0.0006,"data":{"keyword":"visa requirements","language_code":"en","location_code":2840,"depth":10,"device":"desktop","os":"windows"}}]}"#.to_vec(),
             post_cost: 600,
             result_raw: None,
             output_bytes: None,

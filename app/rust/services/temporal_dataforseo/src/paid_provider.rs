@@ -10,6 +10,7 @@ use std::{path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
+use dataforseo_contracts::serp_target::{DesktopOs, SerpTarget};
 use dataforseo_contracts::{
     validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV1,
     DataForSeoGoogleOrganicSearchOutputV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
@@ -26,6 +27,9 @@ const POST_PATH: &str = "v3/serp/google/organic/task_post";
 const GET_PATH: &str = "v3/serp/google/organic/task_get/advanced/";
 const MAX_POST_BYTES: usize = 64 * 1024;
 const MAX_GET_BYTES: usize = 2 * 1024 * 1024;
+// The v1 query has no device dimension. Make the documented provider default
+// explicit at the existing boundary, pending the atomic v2 contract change.
+const V1_TARGET: SerpTarget = SerpTarget::Desktop(DesktopOs::Windows);
 
 /// Never derive or override this URL from a user-defined URL, proxy, recipe,
 /// environment endpoint or HTTP redirection.
@@ -175,6 +179,7 @@ fn task_data_matches_query(data: &Value, input: &DataForSeoGoogleOrganicSearchIn
         && data["language_code"].as_str() == Some(input.language_code.as_str())
         && data["location_code"].as_i64() == Some(input.location_code)
         && data["depth"].as_u64() == Some(u64::from(input.depth))
+        && V1_TARGET.matches_echo(data["device"].as_str(), data["os"].as_str())
 }
 
 pub(super) fn parse_post_receipt(
@@ -218,9 +223,8 @@ fn parse_organic_hits(value: &Value, depth: u32) -> Result<Vec<DataForSeoOrganic
                 }
                 let rank = item["rank_group"]
                     .as_u64()
-                    .or_else(|| item["rank_absolute"].as_u64())
                     .and_then(|rank| u32::try_from(rank).ok())
-                    .context("organic rank missing")?;
+                    .context("organic rank_group missing or invalid")?;
                 ensure!(
                     rank > 0 && rank <= depth && ranks.insert(rank),
                     "invalid organic rank"
@@ -352,6 +356,8 @@ struct StandardPostRequest<'a> {
     language_code: &'a str,
     location_code: i64,
     depth: u32,
+    device: &'static str,
+    os: &'static str,
     max_crawl_pages: u32,
     priority: u8,
 }
@@ -427,6 +433,8 @@ impl<'a> PreparedStandardPost<'a> {
                 language_code: &input.language_code,
                 location_code: input.location_code,
                 depth: input.depth,
+                device: V1_TARGET.device(),
+                os: V1_TARGET.os(),
                 max_crawl_pages: pages,
                 priority: 1,
             },
@@ -599,7 +607,7 @@ mod tests {
     }
 
     fn post() -> Vec<u8> {
-        br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"11151548-1307-0066-0000-aecf8c56ea58","cost":0.0006,"data":{"keyword":"custom kitchens","language_code":"en","location_code":2840,"depth":10}}]}"#
+        br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"11151548-1307-0066-0000-aecf8c56ea58","cost":0.0006,"data":{"keyword":"custom kitchens","language_code":"en","location_code":2840,"depth":10,"device":"desktop","os":"windows"}}]}"#
             .to_vec()
     }
 
@@ -624,7 +632,9 @@ mod tests {
         assert_eq!(wire["max_crawl_pages"], 2);
         assert_eq!(wire["depth"], 11);
         assert_eq!(wire["priority"], 1);
-        assert_eq!(wire.as_object().unwrap().len(), 6);
+        assert_eq!(wire["device"], "desktop");
+        assert_eq!(wire["os"], "windows");
+        assert_eq!(wire.as_object().unwrap().len(), 8);
 
         input.keyword = "[SITE:example.org] (allintitle:kitchens)".into();
         input.max_cost_usd_micros = 29999;
@@ -676,6 +686,8 @@ mod tests {
             ("2840", "2203"),
             ("20100", "40501"),
             ("0.0006", "0.6"),
+            ("desktop", "mobile"),
+            ("windows", "macos"),
         ] {
             let modified = String::from_utf8(post()).unwrap().replace(old, bad);
             assert!(parse_post_receipt(modified.as_bytes(), &input).is_err());
@@ -702,6 +714,8 @@ mod tests {
             "language_code": input.language_code.clone(),
             "location_code": input.location_code,
             "depth": input.depth,
+            "device": V1_TARGET.device(),
+            "os": V1_TARGET.os(),
         });
         assert!(matches!(
             parse_get_response(&serde_json::to_vec(&echoed).unwrap(), task_id, &input),
@@ -712,6 +726,8 @@ mod tests {
             ("language_code", json!("de")),
             ("location_code", json!(2203)),
             ("depth", json!(100)),
+            ("device", json!("mobile")),
+            ("os", json!("macos")),
         ] {
             let mut tampered = echoed.clone();
             tampered["tasks"][0]["data"][field] = altered;
@@ -721,6 +737,19 @@ mod tests {
                 "{field}: GET cannot relabel an approved query"
             );
         }
+    }
+
+    #[test]
+    fn absolute_position_cannot_substitute_organic_group_rank() {
+        let input = query();
+        let task_id = "11151548-1307-0066-0000-aecf8c56ea58";
+        let mut response: Value = serde_json::from_slice(&get()).unwrap();
+        let item = &mut response["tasks"][0]["result"][0]["items"][0];
+        item.as_object_mut().unwrap().remove("rank_group");
+        assert!(
+            parse_get_response(&serde_json::to_vec(&response).unwrap(), task_id, &input)
+                .is_err()
+        );
     }
 
     #[test]
