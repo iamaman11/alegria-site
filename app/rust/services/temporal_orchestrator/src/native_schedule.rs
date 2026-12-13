@@ -30,8 +30,7 @@ use temporalio_common::{
     data_converters::{PayloadConverter, RawValue},
     protos::temporal::api::{
         enums::v1::ScheduleOverlapPolicy as ProtoScheduleOverlapPolicy,
-        history::v1::history_event::Attributes,
-        schedule::v1::schedule_action::Action,
+        history::v1::history_event::Attributes, schedule::v1::schedule_action::Action,
         workflowservice::v1::UpdateScheduleRequest,
     },
     WorkflowDefinition,
@@ -473,7 +472,10 @@ pub(super) async fn update_timing(
         "schedule must be paused and idle before retiming"
     );
     let conflict_token = description.raw().conflict_token.clone();
-    ensure!(!conflict_token.is_empty(), "schedule conflict token missing");
+    ensure!(
+        !conflict_token.is_empty(),
+        "schedule conflict token missing"
+    );
     let previous_action_count = description.action_count();
     let mut definition = signed.definition;
     definition.recipe.timing = timing;
