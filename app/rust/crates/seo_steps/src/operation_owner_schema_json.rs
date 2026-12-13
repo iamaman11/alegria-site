@@ -27,7 +27,6 @@ use crate::monitoring_series::{
     validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
     MonitoringPageAssessmentV1, MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
 };
-use planning_contracts::monitoring::{MonitoringEvidenceBasisV1, MonitoringObservationPageV1};
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
@@ -39,6 +38,7 @@ use crate::owner_pure_operations::{
     RedactEditorialPii, SerpNormalizeFailureV1,
 };
 use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, QualityFailureV1};
+use planning_contracts::monitoring::{MonitoringEvidenceBasisV1, MonitoringObservationPageV1};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeoStepsPureWireError {
@@ -471,7 +471,9 @@ fn monitoring_page_failure(failure: MonitoringSeriesFailureV1) -> SeoStepsPureWi
     })
 }
 
-fn decode_monitoring_page(bytes: &[u8]) -> Result<MonitoringObservationPageV1, SeoStepsPureWireError> {
+fn decode_monitoring_page(
+    bytes: &[u8],
+) -> Result<MonitoringObservationPageV1, SeoStepsPureWireError> {
     let value = operation_protocol::decode_unique_schema_json(bytes)
         .map_err(|_| SeoStepsPureWireError::InvalidInput)?;
     serde_json::from_value(value).map_err(|_| SeoStepsPureWireError::InvalidInput)
