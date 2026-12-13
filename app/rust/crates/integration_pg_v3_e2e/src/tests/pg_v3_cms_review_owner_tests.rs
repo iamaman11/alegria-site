@@ -136,9 +136,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     assert!(monitoring_export.status.success());
     let monitoring_document:serde_json::Value=serde_json::from_slice(&monitoring_export.stdout).unwrap();
     let monitoring_entries=monitoring_document["entries"].as_array().unwrap();
-    assert_eq!(monitoring_entries.len(),6);
+    assert_eq!(monitoring_entries.len(),7);
     for contract in [PersistMonitoringObservationsV1::contract(),QueryMonitoringObservationsV1::contract(),
-        planning_contracts::monitoring::ProjectDataForSeoReceiptV1::contract()] {
+        planning_contracts::monitoring::ProjectDataForSeoReceiptV1::contract(),
+        planning_contracts::monitoring::ResolveMonitoringRevisionV1::contract()] {
         let entry=monitoring_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
         assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
     }
@@ -267,6 +268,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0011_monitoring_dataforseo_projection.sql",include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
         ("20261213_0012_monitoring_dataforseo_owner.sql",include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
         ("20261213_0013_monitoring_dataforseo_fresh.sql",include_str!("../../../../../db/migrations/20261213_0013_monitoring_dataforseo_fresh.sql")),
+        ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -345,7 +347,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
          GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text),
             pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text),
-            pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text) TO {monitoring_reader};
+            pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text),
+            pipeline.resolve_monitoring_revision_v1(uuid,text,bytea,bytea,text) TO {monitoring_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
          GRANT EXECUTE ON FUNCTION pipeline.verify_site_architect_local_start_v1(uuid,text,text,bytea) TO {policy_start};"
     ))).execute(&pg.pool).await.unwrap();
@@ -2058,6 +2061,25 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
         assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
         eprintln!("CI_NATIVE_MONITORING_PAGE_COMPOSITION=PASS postgres_query_two_produced_ports_history_verified");
+
+        let revision_op=planning_contracts::monitoring::ResolveMonitoringRevisionV1::contract().reference;
+        let revision_request=json!({"scope":scope,"identity":first_request.identity,"observed_at_utc_seconds":130});
+        let revision_recipe=json!({"steps":[{"id":"revision","operation":revision_op,
+            "inputs":{"input":{"kind":"literal","value":revision_request}},"after":[]}]});
+        let revision_run=Uuid::new_v4();
+        let started=start(revision_run,&revision_recipe);
+        assert!(started.status.success(),"revision association Start failed: {}",String::from_utf8_lossy(&started.stderr));
+        let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&revision_run.to_string()));
+        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        let association:planning_contracts::monitoring::MonitoringRevisionObservationV1=
+            serde_json::from_slice(&receipt.artifacts[&"produced:revision:output".into()].payload).unwrap();
+        let request:planning_contracts::monitoring::MonitoringRevisionRequestV1=serde_json::from_value(revision_request).unwrap();
+        association.validate_for(&request).unwrap();
+        assert_eq!(association.observation,write1.observations[0]);
+        assert_eq!(association.association,planning_contracts::monitoring::MonitoringRevisionAssociationV1::UnconfirmedObservation);
+        eprintln!("CI_NATIVE_MONITORING_REVISION_UNCONFIRMED=PASS no_false_publication_link");
 
         // One real HTTPS observation supplies both monitoring metrics.
         // Mandatory CI never assumes public egress or fabricates a positive

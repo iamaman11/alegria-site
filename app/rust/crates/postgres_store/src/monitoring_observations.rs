@@ -2,6 +2,7 @@
 use planning_contracts::monitoring::{
     DataForSeoProjectionRequestV1, MonitoringFailureV1 as Failure, MonitoringObservationPageV1,
     MonitoringPersistReceiptV1, MonitoringPersistRequestV1, MonitoringQueryRequestV1,
+    MonitoringRevisionObservationV1, MonitoringRevisionRequestV1,
 };
 use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
@@ -78,6 +79,26 @@ pub async fn project_dataforseo_fresh(
     .await
     .map_err(db_error)?;
     request.validate_output(&result.0)?;
+    Ok(result.0)
+}
+
+pub async fn resolve_revision(
+    pool: &PgPool,
+    request: &MonitoringRevisionRequestV1,
+    run: MonitoringRun<'_>,
+) -> Result<MonitoringRevisionObservationV1, Failure> {
+    request.validate(&request.scope.tenant_id)?;
+    let result: Json<MonitoringRevisionObservationV1> =
+        sqlx::query_scalar("SELECT pipeline.resolve_monitoring_revision_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    result.0.validate_for(request)?;
     Ok(result.0)
 }
 

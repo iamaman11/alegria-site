@@ -780,6 +780,135 @@ impl Operation for ProjectDataForSeoReceiptV1 {
     }
 }
 
+/// Resolve one stored sample against the immutable verified publication
+/// history, not the current editable CMS revision. A match is a temporal
+/// association, never proof that the revision caused a metric change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringRevisionRequestV1 {
+    pub scope: ObservationScopeV1,
+    pub identity: MonitoringSeriesIdentityV1,
+    pub observed_at_utc_seconds: i64,
+}
+
+impl MonitoringRevisionRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), MonitoringFailureV1> {
+        if !self.scope.valid_for(tenant)
+            || !self.identity.valid()
+            || self.observed_at_utc_seconds <= 0
+        {
+            return Err(MonitoringFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MonitoringRevisionAssociationV1 {
+    UnconfirmedObservation,
+    NotPageInstant,
+    PageNotInRelease,
+    NoConfirmedRelease,
+    UncertainTransition,
+    Associated {
+        origin: String,
+        canonical_url_path: String,
+        page_node_key: String,
+        revision_id: String,
+        delivery_key: String,
+        verification_key: String,
+        candidate_hash: String,
+        html_sha256: String,
+        confirmed_from_utc_seconds: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringRevisionObservationV1 {
+    pub request: MonitoringRevisionRequestV1,
+    pub observation: MonitoringStoredObservationV1,
+    pub association: MonitoringRevisionAssociationV1,
+}
+
+impl MonitoringRevisionObservationV1 {
+    pub fn validate_for(
+        &self,
+        request: &MonitoringRevisionRequestV1,
+    ) -> Result<(), MonitoringFailureV1> {
+        request.validate(&request.scope.tenant_id)?;
+        if &self.request != request
+            || !self.observation.valid_for(&request.identity)
+            || self.observation.measurement.sample.observed_at_utc_seconds
+                != request.observed_at_utc_seconds
+        {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        let direct_page = matches!(
+            self.observation.evidence_basis,
+            MonitoringEvidenceBasisV1::ConfirmedHttpProbe
+                | MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed
+        );
+        let valid = match &self.association {
+            MonitoringRevisionAssociationV1::UnconfirmedObservation => {
+                self.observation.evidence_basis == MonitoringEvidenceBasisV1::CallerSupplied
+            }
+            MonitoringRevisionAssociationV1::NotPageInstant => {
+                !direct_page
+                    && self.observation.evidence_basis != MonitoringEvidenceBasisV1::CallerSupplied
+            }
+            MonitoringRevisionAssociationV1::Associated {
+                origin,
+                canonical_url_path,
+                page_node_key,
+                revision_id,
+                delivery_key,
+                verification_key,
+                candidate_hash,
+                html_sha256,
+                confirmed_from_utc_seconds,
+            } => {
+                direct_page
+                    && origin.starts_with("https://")
+                    && !origin.ends_with('/')
+                    && canonical_url_path.starts_with('/')
+                    && !canonical_url_path.starts_with("//")
+                    && format!("{origin}{canonical_url_path}") == request.identity.subject
+                    && valid_label(page_node_key)
+                    && valid_label(revision_id)
+                    && [delivery_key, verification_key, candidate_hash, html_sha256]
+                        .iter()
+                        .all(|value| hash(value))
+                    && *confirmed_from_utc_seconds > 0
+                    && *confirmed_from_utc_seconds <= request.observed_at_utc_seconds
+            }
+            _ => direct_page,
+        };
+        if !valid {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct ResolveMonitoringRevisionV1;
+
+impl Operation for ResolveMonitoringRevisionV1 {
+    type Input = MonitoringRevisionRequestV1;
+    type Output = MonitoringRevisionObservationV1;
+    type Failure = MonitoringFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "monitoring.revision.resolve",
+            "monitoring.revision.request",
+            "monitoring.revision.observation",
+            "postgres.monitoring.query",
+        )
+    }
+}
+
 pub struct PersistMonitoringObservationsV1;
 
 impl Operation for PersistMonitoringObservationsV1 {

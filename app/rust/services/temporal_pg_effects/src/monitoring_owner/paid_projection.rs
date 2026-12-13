@@ -196,8 +196,12 @@ pub(super) fn schema(
         Some(ProjectionKind::Rank) => {
             schema_for::<ProjectFreshRankV1, DataForSeoGoogleOrganicSearchOutputV1>(failure)?
         }
-        Some(ProjectionKind::Ideas) => schema_for::<ProjectFreshIdeasV1, KeywordIdeasResultV1>(failure)?,
-        Some(ProjectionKind::Metrics) => schema_for::<ProjectFreshMetricsV1, KeywordMetricsResultV1>(failure)?,
+        Some(ProjectionKind::Ideas) => {
+            schema_for::<ProjectFreshIdeasV1, KeywordIdeasResultV1>(failure)?
+        }
+        Some(ProjectionKind::Metrics) => {
+            schema_for::<ProjectFreshMetricsV1, KeywordMetricsResultV1>(failure)?
+        }
         _ => anyhow::bail!("Unknown fresh paid projection"),
     })
 }
@@ -239,7 +243,9 @@ pub(super) fn preflight(
     request.verify_contract(contract, b"{}")?;
     ensure!(
         request.produced_input_ports.len() == 1
-            && request.produced_input_ports.contains(&PortId::from("observation"))
+            && request
+                .produced_input_ports
+                .contains(&PortId::from("observation"))
             && request.external_inputs.len() == 1,
         "Paid projection requires external selection and Produced observation"
     );

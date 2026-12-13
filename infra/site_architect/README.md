@@ -1716,3 +1716,18 @@ operation/output port and original paid receipt bytes before using the same
 measurement derivation as historical reads. The monitoring reader additionally
 requires EXECUTE on
 `pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text)`.
+
+### Monitoring: resolve publication revision
+
+`monitoring.revision.resolve@1` reads an existing immutable sample by site
+scope, series identity and observation second. It uses the existing
+`postgres.monitoring.query` authority and the same monitoring-reader LOGIN
+(EXECUTE on `pipeline.resolve_monitoring_revision_v1(uuid,text,bytea,bytea,text)`).
+Only confirmed HTTPS and PageSpeed page observations can be associated with
+a verified Astro release at the exact canonical URL. The entire observation
+second must follow canonical finalization and precede any next delivery
+reservation. Unknown transitions, retired or missing pages, caller-supplied
+samples and aggregate/provider-period reports do not get an invented link.
+An association identifies the verified historical publication and HTML hash;
+it does not prove that the sampled response had that hash or that a revision
+caused a change. No second revision history or measurement mutation.
