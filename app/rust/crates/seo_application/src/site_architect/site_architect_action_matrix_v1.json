@@ -1428,7 +1428,7 @@
     }
   },
   "open_source_gaps": [
-    "Explicit public PDF download and file import actions need source inventory before claiming complete external-provider coverage.",
+    "Review public PDF download and file import acceptance: public capture, authored text, supplied PDF and DOCX/XLSX now have declared source routes; native exact-build and installed external-provider evidence still required.",
     "Expand provider inventory by actual useful SEO actions, not by declaring the existing 52 code candidates deployable."
   ]
 }

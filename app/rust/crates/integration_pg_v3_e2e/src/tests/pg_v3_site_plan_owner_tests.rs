@@ -6091,16 +6091,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let SourceCatalogReadResultV1::Listed {sources,next_after}=actual else {
                     panic!("expected newly imported source");
                 };
-                assert_eq!(sources.len(),2,"authored material and the newly imported PDF");
+                assert_eq!(sources.len(),4,"authored material and the imported PDF, DOCX and XLSX");
                 let authored_key=format!("authored:{}",material.source_key());
                 let authored=sources.iter().find(|source|source.reference.source_key==authored_key).unwrap();
                 assert_eq!(authored.reference.snapshot_ref,material.snapshot_key());
                 assert_eq!(authored.observation_count,1);
-                let pdf=sources.iter().find(|source|source.reference.source_key!=authored_key).unwrap();
-                assert!(matches!(&pdf.provenance,truth_domain::source_catalog::SourceProvenanceV1::Authored {
-                    origin:truth_domain::authored_source::AuthoredSourceOriginV1::SuppliedDocument,origin_reference,..}
-                    if origin_reference.starts_with("media-pdf:")));
-                assert_eq!(pdf.observation_count,1);
+                for prefix in ["media-pdf:","media-office:docx:","media-office:xlsx:"] {
+                    let source=sources.iter().find(|source|matches!(&source.provenance,
+                        truth_domain::source_catalog::SourceProvenanceV1::Authored {
+                            origin:truth_domain::authored_source::AuthoredSourceOriginV1::SuppliedDocument,origin_reference,..}
+                            if origin_reference.starts_with(prefix))).unwrap();
+                    assert_eq!(source.observation_count,1);
+                }
                 assert_eq!(next_after,None);
                 // The recorded expert/author remains the authenticated
                 // workspace principal, not the site key or the SQL login.

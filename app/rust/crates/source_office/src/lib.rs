@@ -92,6 +92,12 @@ fn document(xml: &str) -> Result<Document<'_>> {
         roxmltree::Error::NodesLimitReached => Failure::ResourceLimit,
         _ => Failure::InvalidXml,
     })
+    .and_then(|doc| {
+        if doc.descendants().any(|node| node.ancestors().take(129).count() > 128) {
+            return Err(Failure::ResourceLimit);
+        }
+        Ok(doc)
+    })
 }
 
 fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, tag: &str) -> Option<Node<'a, 'i>> {
@@ -130,6 +136,21 @@ fn validate_main(package: &mut Package<'_>, format: OfficeFormatV1) -> Result<()
     if !root.has_tag_name((CT, "Types"))
         || root.children().filter(|n| n.has_tag_name((CT, "Override")) && n.attribute("PartName") == Some(path) && n.attribute("ContentType") == Some(mime)).count() != 1
         || root.children().any(|n| n.attribute("ContentType").is_some_and(|v| v.to_ascii_lowercase().contains("macroenabled") || v.to_ascii_lowercase().contains("vbaproject")))
+    {
+        return Err(Failure::UnsupportedContent);
+    }
+    let rel_xml = package.xml("_rels/.rels")?;
+    let rel_doc = document(&rel_xml)?;
+    let rel_root = rel_doc.root_element();
+    let mut main = rel_root.children().filter(|n| {
+        n.has_tag_name((P, "Relationship"))
+            && n.attribute("Type") == Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument")
+    });
+    let rel = main.next().ok_or(Failure::InvalidPackage)?;
+    if !rel_root.has_tag_name((P, "Relationships"))
+        || main.next().is_some()
+        || rel.attribute("TargetMode").is_some_and(|mode| mode != "Internal")
+        || !rel.attribute("Target").is_some_and(|target| target == path || target == &path[1..])
     {
         return Err(Failure::UnsupportedContent);
     }
@@ -395,6 +416,16 @@ mod tests {
             writer.start_file(*name, SimpleFileOptions::default()).unwrap();
             writer.write_all(body.as_bytes()).unwrap();
         }
+        if !parts.iter().any(|(name, _)| *name == "_rels/.rels") {
+            let main = if parts.iter().any(|(name, _)| *name == "word/document.xml") {
+                "word/document.xml"
+            } else {
+                "xl/workbook.xml"
+            };
+            let rels = format!(r#"<Relationships xmlns="{P}"><Relationship Id="main" Type="{R}/officeDocument" Target="{main}"/></Relationships>"#);
+            writer.start_file("_rels/.rels", SimpleFileOptions::default()).unwrap();
+            writer.write_all(rels.as_bytes()).unwrap();
+        }
         writer.finish().unwrap().into_inner()
     }
 
@@ -425,6 +456,26 @@ mod tests {
         assert!(text.contains("A1 [stored value]: EUR 25"));
         assert!(text.contains("B1 [formula, not evaluated]: 10+15 [cached value]: 25"));
         assert!(text.contains("C1 [stored value]: Delivery"));
+    }
+
+    #[test]
+    fn exact_fixture_import_and_bounded_xml() {
+        let docx = include_bytes!("../tests/fixtures/supplied.docx");
+        let xlsx = include_bytes!("../tests/fixtures/supplied.xlsx");
+        for (format, bytes) in [
+            (OfficeFormatV1::Docx, docx.as_slice()),
+            (OfficeFormatV1::Xlsx, xlsx.as_slice()),
+        ] {
+            let result = extract_office_v1(bytes, &media_content_hash(bytes), format).unwrap();
+            assert!(result.sections.iter().any(|section| section.content_md.contains("EUR 25")));
+        }
+
+        let big = "x".repeat(MAX_XML + 1);
+        let bytes = zip_parts(&[("[Content_Types].xml", WORD_TYPES), ("word/document.xml", &big)]);
+        assert_eq!(
+            extract_office_v1(&bytes, &media_content_hash(&bytes), OfficeFormatV1::Docx).unwrap_err(),
+            Failure::ResourceLimit
+        );
     }
 
     #[test]
