@@ -754,7 +754,10 @@ async fn verify_native_mcp_http(
 
     // A caller cannot retime an active schedule or combine resume with a
     // new recipe. Pause first and retain the same canonical schedule ID.
-    let timing = json!({"kind":"once","at_utc_seconds":now()+15});
+    let first_at = now()+8;
+    let last_at = first_at+2;
+    let timing = json!({"kind":"interval","first_at_utc_seconds":first_at,
+        "every_seconds":1,"last_at_utc_seconds":last_at});
     let update = json!({"target":"schedule","control":"update","schedule":timing});
     assert_ne!(call(address,ExecuteDag,&schedule_id,update.clone()).await["status"],"accepted");
     assert_eq!(call(address,ExecuteDag,&schedule_id,
@@ -772,17 +775,67 @@ async fn verify_native_mcp_http(
     assert_eq!(resumed["status"],"accepted","{resumed}");
     assert_eq!(resumed["result"]["paused"],false);
 
-    // Observe the actual server occurrence, not a synthetic Start or an
-    // invented Run ID. Bounded polling is fixture-only readback.
-    let occurrence = timeout(Duration::from_secs(90),async {
+    // Stop the only native command/launcher worker before the caller-selected
+    // interval begins. Temporal itself must retain the schedule, start exactly
+    // one launcher, and Skip the next two overlapping instants while that
+    // launcher is still queued. No application timer or artificial workflow
+    // delay is involved.
+    {
+        let worker = _schedule_guard.0.as_mut().expect("schedule worker installed");
+        worker.kill().expect("stop native schedule worker");
+        assert!(!worker.wait().expect("wait for stopped schedule worker").success());
+    }
+    _schedule_guard.0.take();
+    let (occurrence, skipped_before_restart) = timeout(Duration::from_secs(30),async {
         loop {
             let description = server.describe(Default::default()).await.unwrap();
-            if let Some(action) = description.recent_actions().into_iter().next() {
-                break action;
+            if description.action_count()==1 && description.overlap_skipped()>=2 {
+                let action=description.recent_actions().into_iter().next()
+                    .expect("one server-started launcher occurrence");
+                break (action,description.overlap_skipped());
             }
             sleep(Duration::from_millis(200)).await;
         }
-    }).await.expect("native Schedule did not fire");
+    }).await.expect("Temporal did not skip overlapping occurrences during worker outage");
+    assert_eq!(skipped_before_restart,2);
+
+    // Restart the same exact-source process against the same Temporal
+    // namespace, installed catalog, signing key and SQL policy. The pending
+    // launcher must resume from server History, not from local memory.
+    let mut restarted = Command::new(binary("INTEGRATION_NATIVE_POLICY_BIN"))
+        .arg("--serve-native-mcp")
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP", "true")
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE", "true")
+        .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID", &sample.plan.scope.tenant_id)
+        .env("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE", &key.0)
+        .env("SITE_ARCHITECT_NATIVE_MCP_ISSUER", ISSUER)
+        .env("SITE_ARCHITECT_NATIVE_MCP_RESOURCE", RESOURCE)
+        .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT", SUBJECT)
+        .env("SITE_ARCHITECT_NATIVE_MCP_BIND", "127.0.0.1:0")
+        .env("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE", &policy_file.0)
+        .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT", "ci-schedule-pure")
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+        .env("TEMPORAL_URL", &temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+        .env_remove("DATABASE_URL")
+        .stdout(Stdio::piped())
+        .spawn().expect("restart native schedule HTTP operator");
+    let stdout = restarted.stdout.take().unwrap();
+    _schedule_guard.0=Some(restarted);
+    let line = timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    })).await.expect("restarted native listener readiness deadline").unwrap();
+    let restarted_address: std::net::SocketAddr = line.trim_end()
+        .strip_prefix("NATIVE_MCP_LISTENING=")
+        .expect("restarted native listener").parse().unwrap();
+    assert!(restarted_address.ip().is_loopback());
+    let schedule_readback=call(restarted_address,GetRun,&schedule_id,json!({"target":"schedule"})).await;
+    assert_eq!(schedule_readback["status"],"observed","{schedule_readback}");
+    assert_eq!(schedule_readback["result"]["action_count"],1);
+    assert_eq!(schedule_readback["result"]["overlap_skipped"],2);
+    assert_eq!(schedule_readback["result"]["paused"],false);
     let launcher = WorkflowExecutionInfo::builder()
         .namespace(temporal.namespace.clone())
         .workflow_id(occurrence.workflow_id.clone())
@@ -794,7 +847,7 @@ async fn verify_native_mcp_http(
     let launch_receipt: Value = result.to_value(&PayloadConverter::serde_json());
     assert_eq!(launch_receipt["schedule_request_id"],schedule_id);
     assert_eq!(launch_receipt["request_id"],occurrence.run_id);
-    assert_eq!(launch_receipt["nominal_utc_seconds"],timing["at_utc_seconds"]);
+    assert_eq!(launch_receipt["nominal_utc_seconds"],first_at);
     let observed = call(address,GetRun,&occurrence.run_id,json!({})).await;
     assert_eq!(observed["status"],"observed","{observed}");
     assert_eq!(observed["result"]["status"],"completed_history_observed_owner_unverified");
@@ -833,7 +886,9 @@ async fn verify_native_mcp_http(
     assert_eq!(changed["status"],"accepted","{changed}");
     assert_eq!(changed["result"]["action_count"],1);
     assert_eq!(changed["result"]["recent_occurrences"][0]["request_id"],occurrence.run_id);
-    assert_eq!(changed["result"]["recent_occurrences"][0]["nominal_utc_seconds"],timing["at_utc_seconds"]);
+    assert_eq!(changed["result"]["recent_occurrences"][0]["nominal_utc_seconds"],first_at);
+    assert_eq!(changed["result"]["overlap_skipped"],2);
     assert_eq!(changed["result"]["paused"],true);
     eprintln!("CI_NATIVE_SCHEDULE_TEMPORAL=PASS pure_fixture signed_create pause active_update_refusal retime resume exact_occurrence child_completion offline_replay historical_readback");
+    eprintln!("CI_NATIVE_SCHEDULE_RESTART_OVERLAP=PASS temporal_persistence worker_restart one_started_two_skipped exact_policy_readback pending_launcher_resumed");
 }
