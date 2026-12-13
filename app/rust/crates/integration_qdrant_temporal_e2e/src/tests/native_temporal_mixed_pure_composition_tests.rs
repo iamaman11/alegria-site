@@ -848,7 +848,7 @@ async fn verify_native_mcp_http(
     assert_eq!(launch_receipt["schedule_request_id"],schedule_id);
     assert_eq!(launch_receipt["request_id"],occurrence.run_id);
     assert_eq!(launch_receipt["nominal_utc_seconds"],first_at);
-    let observed = call(address,GetRun,&occurrence.run_id,json!({})).await;
+    let observed = call(restarted_address,GetRun,&occurrence.run_id,json!({})).await;
     assert_eq!(observed["status"],"observed","{observed}");
     assert_eq!(observed["result"]["status"],"completed_history_observed_owner_unverified");
     assert_eq!(observed["result"]["execution_children_started"],3);
@@ -879,9 +879,9 @@ async fn verify_native_mcp_http(
         .any(|line|line=="CI_TEMPORAL_ORCHESTRATOR_REPLAY=PASS"));
 
     // Retiming a completed once-only schedule must preserve its prior run.
-    assert_eq!(call(address,CancelRun,&schedule_id,json!({"target":"schedule"})).await["status"],
+    assert_eq!(call(restarted_address,CancelRun,&schedule_id,json!({"target":"schedule"})).await["status"],
         "cancel_requested");
-    let changed = call(address,ExecuteDag,&schedule_id,
+    let changed = call(restarted_address,ExecuteDag,&schedule_id,
         json!({"target":"schedule","control":"update","schedule":{"kind":"once","at_utc_seconds":now()+3600}})).await;
     assert_eq!(changed["status"],"accepted","{changed}");
     assert_eq!(changed["result"]["action_count"],1);
