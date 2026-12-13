@@ -401,6 +401,48 @@ pub(super) async fn pause(
     Ok(observed)
 }
 
+pub(super) async fn resume(
+    client: &Client,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+) -> Result<ScheduleObservation> {
+    let id = schedule_id(tenant, request, policy)?;
+    let handle = client.get_schedule_handle(id.clone());
+    let description =
+        timeout(Duration::from_secs(15), handle.describe(Default::default())).await??;
+    let signed = read_definition(&description, &id, tenant, request, policy, key)?;
+    verify_overlap_policy(&description)?;
+    // Revalidate the stored recipe against the installed catalog before
+    // enabling future firings; this does not authorize or start a run.
+    direct_pure::installed_application()?.prepare_execution(
+        request,
+        &PureRequest::Recipe(signed.definition.recipe.recipe.clone()),
+    )?;
+    if description.paused() {
+        timeout(
+            Duration::from_secs(15),
+            handle.unpause(
+                Some("Resumed by authenticated site architect"),
+                Default::default(),
+            ),
+        )
+        .await??;
+    }
+    let observed = observe_expected(
+        client,
+        tenant,
+        request,
+        policy,
+        key,
+        Some(&signed.signature_hex),
+    )
+    .await?;
+    ensure!(!observed.paused, "schedule resume not independently observed");
+    Ok(observed)
+}
+
 struct ScheduleActivities {
     client: Client,
     policy: NativePolicy,

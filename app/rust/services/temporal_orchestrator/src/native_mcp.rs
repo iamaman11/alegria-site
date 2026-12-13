@@ -171,6 +171,14 @@ async fn dispatch(
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
+    let resume_schedule = command.action == ExecuteDag
+        && payload == json!({"target": "schedule", "control": "resume"});
+    if command.action == ExecuteDag
+        && (payload.get("target").is_some() || payload.get("control").is_some())
+        && !resume_schedule
+    {
+        return invalid();
+    }
     let timing = match payload
         .as_object_mut()
         .expect("checked object")
@@ -193,7 +201,10 @@ async fn dispatch(
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
     };
-    if matches!(command.action, GetRun | CancelRun) && payload == json!({"target": "schedule"}) {
+    if resume_schedule
+        || (matches!(command.action, GetRun | CancelRun)
+            && payload == json!({"target": "schedule"}))
+    {
         let (Some(policy), Some(key)) = (policy, key) else {
             return not_ready();
         };
@@ -207,18 +218,20 @@ async fn dispatch(
             Ok(client) => client,
             Err(error) => return Reply::application(command, error),
         };
-        let result = if command.action == GetRun {
-            native_schedule::observe(&client, &tenant, &request_id, policy, key).await
-        } else {
-            native_schedule::pause(&client, &tenant, &request_id, policy, key).await
+        let result = match command.action {
+            GetRun => native_schedule::observe(&client, &tenant, &request_id, policy, key).await,
+            CancelRun => native_schedule::pause(&client, &tenant, &request_id, policy, key).await,
+            ExecuteDag => native_schedule::resume(&client, &tenant, &request_id, policy, key).await,
+            _ => unreachable!("checked schedule control"),
         };
         return match result {
             Ok(observed) => Reply::result(
                 command,
-                if command.action == GetRun {
-                    Status::Observed
-                } else {
-                    Status::CancelRequested
+                match command.action {
+                    GetRun => Status::Observed,
+                    CancelRun => Status::CancelRequested,
+                    ExecuteDag => Status::Accepted,
+                    _ => unreachable!("checked schedule control"),
                 },
                 observed,
             ),
@@ -646,6 +659,29 @@ mod tests {
             let result = dispatch(&command(action, payload), None, None).await;
             assert_eq!(result.status, Status::Invalid);
         }
+    }
+
+    #[tokio::test]
+    async fn resume_is_exclusive_and_requires_installed_policy() {
+        for payload in [
+            r#"{"target":"schedule","control":"resume","steps":[]}"#,
+            r#"{"target":"schedule","control":"resume","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            r#"{"target":"schedule","control":"unknown"}"#,
+            r#"{"control":"resume"}"#,
+        ] {
+            let result = dispatch(&command(NativeMcpAction::ExecuteDag, payload), None, None).await;
+            assert_eq!(result.status, Status::Invalid);
+        }
+        let result = dispatch(
+            &command(
+                NativeMcpAction::ExecuteDag,
+                r#"{"target":"schedule","control":"resume"}"#,
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::NotReady);
     }
 
     #[test]

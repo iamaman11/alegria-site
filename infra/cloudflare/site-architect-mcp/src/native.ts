@@ -66,7 +66,12 @@ export const nativePayloadSchemas = {
   validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional(),
     schedule: scheduleTimingSchema.optional() }),
   execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
-  execute_dag: pureRecipeSchema.extend({ schedule: scheduleTimingSchema.optional() }),
+  execute_dag: z.strictObject({
+    steps: pureRecipeSchema.shape.steps.optional(), schedule: scheduleTimingSchema.optional(),
+    target: z.literal("schedule").optional(), control: z.literal("resume").optional(),
+  }).refine(args => args.target === "schedule" || args.control !== undefined
+    ? args.target === "schedule" && args.control === "resume" && args.steps === undefined && args.schedule === undefined
+    : args.steps !== undefined, "provide a recipe or exclusive schedule resume control"),
   get_run: z.strictObject({ target: z.literal("schedule").optional() }),
   cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
@@ -271,6 +276,9 @@ function nativeResultMatchesAction(
     }
     case "execute":
     case "execute_dag": {
+      if (action === "execute_dag" && payload.target === "schedule" && payload.control === "resume") {
+        return matchesScheduleObservation(result, requestId)?.paused === false;
+      }
       if (action === "execute_dag" && payload.schedule !== undefined) {
         const observed = matchesScheduleObservation(result, requestId);
         const timing = scheduleTimingSchema.safeParse(payload.schedule);

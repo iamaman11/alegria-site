@@ -57,11 +57,11 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));
 
   server.registerTool("site_architect_execute_dag", {
-    description: "Compose 1-64 independent operations through Temporal. Bind outputs to compatible input ports using {kind:'produced',step,port}; provide only business inputs as literals. Do not copy intermediate artifacts into the chat or implement owner-to-owner calls. For graph analysis, prepare the required site/topic/knowledge/page inventory, materialize it, and bind its revision to the chosen analysis in one DAG when needed; reuse an exact existing revision for independent analysis. This is an example, not a mandatory recipe. Installed policy is automatic for supported effects. Optional schedule creates a native Temporal Schedule with caller-defined timing; every firing is a fresh ordinary policy-bound run. Inspect with get_run target=schedule using the same stable request UUID.",
-    inputSchema: nativePayloadSchemas.execute_dag.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
+    description: "Compose 1-64 independent operations through Temporal. Bind outputs to compatible input ports using {kind:'produced',step,port}; provide only business inputs as literals. Do not copy intermediate artifacts into the chat or implement owner-to-owner calls. For graph analysis, prepare the required site/topic/knowledge/page inventory, materialize it, and bind its revision to the chosen analysis in one DAG when needed; reuse an exact existing revision for independent analysis. This is an example, not a mandatory recipe. Installed policy is automatic for supported effects. Optional schedule creates a native Temporal Schedule with caller-defined timing; every firing is a fresh ordinary policy-bound run. Inspect with get_run target=schedule using the same stable request UUID. Resume an existing paused schedule using only request_id, target=schedule and control=resume; this does not replace timing or recipe.",
+    inputSchema: nativePayloadSchemas.execute_dag.safeExtend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
-  }, async ({ request_id, steps, schedule }) => invoke("execute_dag", request_id,
-    { steps, ...(schedule === undefined ? {} : { schedule }) }));
+  }, async ({ request_id, steps, schedule, target, control }) => invoke("execute_dag", request_id,
+    target === "schedule" ? { target, control } : { steps, ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
     description: "Read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. Never starts or retries.",
