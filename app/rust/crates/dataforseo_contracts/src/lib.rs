@@ -1869,6 +1869,99 @@ pub mod research_wire {
         }
 
         #[test]
+        fn full_competitor_archive_is_small_and_pages_are_exact() {
+            let mut input = competitors();
+            input.limit = 1000;
+            let request = ResearchTaskRequest::Competitors(input.clone());
+            let post = request.prepare(&scope(), 100_000).unwrap();
+            let rows = (0..1000)
+                .map(|index| {
+                    let metrics = json!({
+                        "organic": {"count": 42, "etv": 15.5},
+                        "paid": {"count": 18, "etv": 3.5},
+                        "featured_snippet": {"count": 3, "etv": 1.0},
+                        "local_pack": {"count": 2, "etv": 0.5}
+                    });
+                    json!({
+                        "se_type": "google",
+                        "domain": format!("d{index:04}.{}.{}.example", "a".repeat(63), "b".repeat(63)),
+                        "intersections": 12,
+                        "avg_position": 4.5,
+                        "full_domain_metrics": metrics.clone(),
+                        "metrics": metrics
+                    })
+                })
+                .collect::<Vec<_>>();
+            let raw = serde_json::to_vec(&response(
+                COMPETITORS_PATH,
+                &post,
+                json!({
+                    "se_type": "google",
+                    "target": "example.com",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "total_count": 1100,
+                    "items_count": 1000,
+                    "items": rows
+                }),
+            ))
+            .unwrap();
+            let admission = uuid::Uuid::from_u128(2);
+            let dispatch = "b".repeat(64);
+            let full = decode_competitors(&raw, &input, &scope()).unwrap();
+            assert_eq!(full.domains.len(), 1000);
+            let full_bytes = serde_json::to_vec(&full).unwrap();
+            assert!(full_bytes.len() > 524288);
+            let result = request.owner_result(admission, &dispatch, &raw).unwrap();
+            let receipt = serde_json::to_vec(&result).unwrap();
+            assert!(receipt.len() < 32768);
+            let summary: CompetitorDomainsResultV1 =
+                serde_json::from_slice(&result.receipt_bytes).unwrap();
+            assert_eq!(summary.total_count, 1100);
+            assert_eq!(summary.returned_count, 1000);
+            assert_eq!(summary.archive.admission_id, admission);
+            assert_eq!(summary.archive.normalized_bytes, full_bytes.len() as u64);
+            let stored = || crate::demand_wire::DemandStoredEvidence {
+                task_id: "123e4567-e89b-42d3-a456-426614174001",
+                post_raw: &raw,
+                post_cost: 20_000,
+                result_raw: Some(&raw),
+                output_bytes: Some(&result.receipt_bytes),
+                receipt_bytes: Some(&receipt),
+                actual_cost: Some(20_000),
+            };
+            let mut all = Vec::new();
+            for offset in (0..1000).step_by(100) {
+                let page = request
+                    .verify_competitor_page(
+                        &result,
+                        crate::demand::DemandPageRequestV1 { offset, limit: 100 },
+                        stored(),
+                    )
+                    .unwrap();
+                assert_eq!(page.result, summary);
+                assert_eq!(page.offset, offset);
+                assert_eq!(page.next_offset, (offset < 900).then_some(offset + 100));
+                all.extend(page.domains);
+            }
+            assert_eq!(all, full.domains);
+            let selection = crate::demand::DemandPageRequestV1 { offset: 0, limit: 1 };
+            let mut forged = stored();
+            forged.actual_cost = Some(20_001);
+            assert!(request.verify_competitor_page(&result, selection, forged).is_err());
+            let mut forged = stored();
+            forged.receipt_bytes = Some(b"{}");
+            assert!(request.verify_competitor_page(&result, selection, forged).is_err());
+            assert!(request
+                .verify_competitor_page(
+                    &result,
+                    crate::demand::DemandPageRequestV1 { offset: 1001, limit: 1 },
+                    stored(),
+                )
+                .is_err());
+        }
+
+        #[test]
         fn backlink_missing_data_is_not_zero_and_budget_is_fenced() {
             let input = backlinks();
             let post = backlinks_post_bytes(&input, &scope()).unwrap();
