@@ -136,6 +136,10 @@ class LegacyActivityInventoryTests(unittest.TestCase):
                                    'sqlx = { workspace = true }'),
                     source.replace('legacy-workflows = ["dep:seo_application"]',
                                    'legacy-workflows = ["native-policy"]'),
+                    source.replace('legacy-workflows = ["dep:seo_application"]',
+                                   'legacy-workflows = ["dep:dataforseo_contracts"]'),
+                    source.replace('legacy-workflows = ["dep:seo_application"]',
+                                   'legacy-workflows = ["dep:temporal_owner_history"]'),
                 ):
                     path.write_text(changed, encoding="utf-8")
                     self.assertTrue(any("forbidden provider `sqlx`" in error
