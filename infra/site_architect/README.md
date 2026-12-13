@@ -1689,3 +1689,19 @@ independent data. Same-month DataForSEO demand comparisons represent
 estimate revisions, not cross-month demand growth. The existing raw
 sample comparison remains available for explicitly caller-supplied values.
 There is no new service, storage, MCP command or orchestration runtime.
+
+### Monitoring: project a saved DataForSEO receipt
+
+`monitoring.projection.dataforseo_receipt@1` accepts the site scope, original
+canonical run ID and dispatch key, and a typed selection (organic rank URL or
+monthly keyword/year/month). It returns `monitoring.observations.persist_request@1`,
+which can be bound to the existing persistence operation. It does not send a
+provider request or accept a caller-authored value or timestamp. The original
+receipt must belong to the same tenant and context. The installed policy must
+allow `postgres.monitoring.project_dataforseo`. The existing function-only
+monitoring-reader LOGIN requires EXECUTE on both
+`pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)` and
+`pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text)`, and no
+private projection functions. A fresh paid result still needs its own exact
+Produced binding into the projection; the historical locator path does not
+assert that automatic composition is complete.

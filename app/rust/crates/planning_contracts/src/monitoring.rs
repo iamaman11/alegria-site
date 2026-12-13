@@ -648,6 +648,129 @@ fn contract(operation: &str, input: &str, output: &str, effect: &str) -> Operati
     }
 }
 
+/// Read an immutable paid receipt in the same site context. No provider
+/// parameters, credentials, measurement value or observation time are supplied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DataForSeoProjectionRequestV1 {
+    pub scope: ObservationScopeV1,
+    pub source_run_id: String,
+    pub source_dispatch_key: String,
+    pub selection: DataForSeoProjectionSelectionV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DataForSeoProjectionSelectionV1 {
+    OrganicRank { url: String },
+    MonthlyDemand { keyword: String, year: u16, month: u8 },
+}
+
+impl DataForSeoProjectionRequestV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), MonitoringFailureV1> {
+        if !self.scope.valid_for(tenant) {
+            return Err(MonitoringFailureV1::AdmissionDenied);
+        }
+        let run = &self.source_run_id;
+        if run.len() != 36
+            || run == "00000000-0000-0000-0000-000000000000"
+            || !run.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                }
+            })
+            || !hash(&self.source_dispatch_key)
+        {
+            return Err(MonitoringFailureV1::InvalidInput);
+        }
+        let valid = match &self.selection {
+            DataForSeoProjectionSelectionV1::OrganicRank { url } => {
+                valid_label(url) && url.starts_with("https://")
+            }
+            DataForSeoProjectionSelectionV1::MonthlyDemand {
+                keyword,
+                year,
+                month,
+            } => valid_label(keyword) && *year >= 2000 && (1..=12).contains(month),
+        };
+        if !valid {
+            return Err(MonitoringFailureV1::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn validate_output(
+        &self,
+        output: &MonitoringPersistRequestV1,
+    ) -> Result<(), MonitoringFailureV1> {
+        output.validate(&self.scope.tenant_id)?;
+        if output.scope != self.scope || output.measurements.len() != 1 {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        let locator = output.measurements[0].provider_source.as_ref();
+        let valid = match (&self.selection, locator) {
+            (
+                DataForSeoProjectionSelectionV1::OrganicRank { url },
+                Some(MonitoringProviderSourceV1::DataForSeoSerp {
+                    run_id,
+                    dispatch_key,
+                    ..
+                }),
+            ) => {
+                &output.identity.subject == url
+                    && output.identity.metric == MonitoringMetricV1::DataForSeoOrganicRank
+                    && run_id == &self.source_run_id
+                    && dispatch_key == &self.source_dispatch_key
+            }
+            (
+                DataForSeoProjectionSelectionV1::MonthlyDemand {
+                    keyword,
+                    year,
+                    month,
+                },
+                Some(MonitoringProviderSourceV1::DataForSeoDemand {
+                    run_id,
+                    dispatch_key,
+                    year: source_year,
+                    month: source_month,
+                    ..
+                }),
+            ) => {
+                &output.identity.subject == keyword
+                    && output.identity.metric == MonitoringMetricV1::DataForSeoMonthlySearches
+                    && run_id == &self.source_run_id
+                    && dispatch_key == &self.source_dispatch_key
+                    && source_year == year
+                    && source_month == month
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(MonitoringFailureV1::EvidenceInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct ProjectDataForSeoReceiptV1;
+
+impl Operation for ProjectDataForSeoReceiptV1 {
+    type Input = DataForSeoProjectionRequestV1;
+    type Output = MonitoringPersistRequestV1;
+    type Failure = MonitoringFailureV1;
+
+    fn contract() -> OperationContract {
+        contract(
+            "monitoring.projection.dataforseo_receipt",
+            "monitoring.projection.dataforseo_request",
+            "monitoring.observations.persist_request",
+            "postgres.monitoring.project_dataforseo",
+        )
+    }
+}
+
 pub struct PersistMonitoringObservationsV1;
 
 impl Operation for PersistMonitoringObservationsV1 {
@@ -706,6 +829,32 @@ mod tests {
                 provider_source: None,
             }],
         }
+    }
+
+    #[test]
+    fn paid_projection_requires_exact_locator_and_month() {
+        let mut input = DataForSeoProjectionRequestV1 {
+            scope: request().scope,
+            source_run_id: "00000000-0000-0000-0000-000000000001".into(),
+            source_dispatch_key: "a".repeat(64),
+            selection: DataForSeoProjectionSelectionV1::MonthlyDemand {
+                keyword: "kitchen".into(),
+                year: 2026,
+                month: 10,
+            },
+        };
+        assert!(input.validate("tenant").is_ok());
+        assert!(input.validate("foreign").is_err());
+        input.source_run_id = "x".repeat(36);
+        assert!(input.validate("tenant").is_err());
+        input.source_run_id = "00000000-0000-0000-0000-000000000001".into();
+        input.selection = DataForSeoProjectionSelectionV1::MonthlyDemand {
+            keyword: "kitchen".into(),
+            year: 2026,
+            month: 13,
+        };
+        assert!(input.validate("tenant").is_err());
+        assert!(input.validate_output(&request()).is_err());
     }
 
     #[test]

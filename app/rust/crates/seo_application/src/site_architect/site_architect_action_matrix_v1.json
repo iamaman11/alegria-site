@@ -549,6 +549,13 @@
       ]
     },
     {
+      "id": "MON-11",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_receipt@1"
+      ]
+    },
+    {
       "id": "STATE-01",
       "decision": "KEEP",
       "operations": [
@@ -1175,6 +1182,7 @@
     "monitoring.projection.crux@1": "app/rust/crates/seo_steps/src/monitoring_projection.rs",
     "monitoring.projection.search_console@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
     "monitoring.projection.analytics@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
+    "monitoring.projection.dataforseo_receipt@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs",
     "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs",

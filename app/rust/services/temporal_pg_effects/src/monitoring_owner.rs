@@ -10,11 +10,12 @@ use operation_protocol::{
     DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::monitoring::{
-    MonitoringFailureV1 as Failure, MonitoringPersistRequestV1, MonitoringQueryRequestV1,
-    PersistMonitoringObservationsV1, QueryMonitoringObservationsV1,
+    DataForSeoProjectionRequestV1, MonitoringFailureV1 as Failure, MonitoringPersistRequestV1,
+    MonitoringQueryRequestV1, PersistMonitoringObservationsV1, ProjectDataForSeoReceiptV1,
+    QueryMonitoringObservationsV1,
 };
 use postgres_store::{
-    monitoring_observations::{persist, query, MonitoringRun},
+    monitoring_observations::{persist, project_dataforseo, query, MonitoringRun},
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
 use serde::{Deserialize, Serialize};
@@ -28,9 +29,10 @@ use uuid::Uuid;
 
 const PERSIST_ID: &str = "monitoring.observations.persist";
 const QUERY_ID: &str = "monitoring.observations.query";
+const PROJECT_ID: &str = "monitoring.projection.dataforseo_receipt";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
-    operation.revision == 1 && matches!(operation.id.as_str(), PERSIST_ID | QUERY_ID)
+    operation.revision == 1 && matches!(operation.id.as_str(), PERSIST_ID | QUERY_ID | PROJECT_ID)
 }
 
 fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> {
@@ -39,6 +41,8 @@ fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> 
     }
     Ok(if operation.id.as_str() == PERSIST_ID {
         PersistMonitoringObservationsV1::contract()
+    } else if operation.id.as_str() == PROJECT_ID {
+        ProjectDataForSeoReceiptV1::contract()
     } else {
         QueryMonitoringObservationsV1::contract()
     })
@@ -72,6 +76,8 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
     )?;
     Ok(if operation.id.as_str() == PERSIST_ID {
         owner_schema::<PersistMonitoringObservationsV1>(failure)?
+    } else if operation.id.as_str() == PROJECT_ID {
+        owner_schema::<ProjectDataForSeoReceiptV1>(failure)?
     } else {
         owner_schema::<QueryMonitoringObservationsV1>(failure)?
     })
@@ -100,10 +106,11 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn contracts() -> [OperationContract; 2] {
+fn contracts() -> [OperationContract; 3] {
     [
         PersistMonitoringObservationsV1::contract(),
         QueryMonitoringObservationsV1::contract(),
+        ProjectDataForSeoReceiptV1::contract(),
     ]
 }
 
@@ -133,6 +140,7 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
 pub(crate) enum Request {
     Persist(MonitoringPersistRequestV1),
     Query(MonitoringQueryRequestV1),
+    Project(DataForSeoProjectionRequestV1),
 }
 
 fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Request, Failure> {
@@ -145,6 +153,11 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
             MonitoringPersistRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::Persist(request))
+    } else if operation.id.as_str() == PROJECT_ID {
+        let request =
+            DataForSeoProjectionRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        request.validate(tenant)?;
+        Ok(Request::Project(request))
     } else {
         let request =
             MonitoringQueryRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
@@ -199,10 +212,13 @@ impl MonitoringOwner {
             "pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)",
         )
         .await?;
-        let reader = super::function_role::connect_exact_role(
+        let reader = super::function_role::connect_role_group(
             effect_pool,
             "PG_MONITORING_READER_DATABASE_URL_FILE",
-            "pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)",
+            &[
+                "pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)",
+                "pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text)",
+            ],
         )
         .await?;
         if writer.is_none() && reader.is_none() {
@@ -267,7 +283,7 @@ impl MonitoringOwner {
         };
         let pool = match &request {
             Request::Persist(_) => &self.writer,
-            Request::Query(_) => &self.reader,
+            Request::Query(_) | Request::Project(_) => &self.reader,
         }
         .as_ref()
         .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
@@ -289,6 +305,12 @@ impl MonitoringOwner {
             }
             Request::Query(input) => {
                 let output = query(pool, &input, run).await.map_err(activity_failure)?;
+                serde_json::to_vec(&output)
+            }
+            Request::Project(input) => {
+                let output = project_dataforseo(pool, &input, run)
+                    .await
+                    .map_err(activity_failure)?;
                 serde_json::to_vec(&output)
             }
         };

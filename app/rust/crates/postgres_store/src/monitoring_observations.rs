@@ -1,6 +1,7 @@
 //! SQL adapter for immutable monitoring measurements and scoped history.
 use planning_contracts::monitoring::{
-    MonitoringFailureV1 as Failure, MonitoringObservationPageV1, MonitoringPersistReceiptV1,
+    DataForSeoProjectionRequestV1, MonitoringFailureV1 as Failure, MonitoringObservationPageV1,
+    MonitoringPersistReceiptV1,
     MonitoringPersistRequestV1, MonitoringQueryRequestV1,
 };
 use sqlx::{types::Json, PgPool};
@@ -35,6 +36,26 @@ pub async fn persist(
             .map_err(db_error)?;
     result.0.validate_for(request, run.dispatch_key)?;
     tx.commit().await.map_err(db_error)?;
+    Ok(result.0)
+}
+
+pub async fn project_dataforseo(
+    pool: &PgPool,
+    request: &DataForSeoProjectionRequestV1,
+    run: MonitoringRun<'_>,
+) -> Result<MonitoringPersistRequestV1, Failure> {
+    request.validate(&request.scope.tenant_id)?;
+    let result: Json<MonitoringPersistRequestV1> =
+        sqlx::query_scalar("SELECT pipeline.project_monitoring_dataforseo_v1($1,$2,$3,$4,$5)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(run.instance)
+            .fetch_one(pool)
+            .await
+            .map_err(db_error)?;
+    request.validate_output(&result.0)?;
     Ok(result.0)
 }
 
