@@ -61,6 +61,24 @@ fn contains_token(value: &str, token: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(token))
 }
 
+// A crawler-qualified X-Robots-Tag directive may omit whitespace after the
+// colon. Report the presence of the directive, not universal crawler policy.
+fn has_noindex_directive(value: &str) -> bool {
+    value.split(',').any(|part| {
+        contains_token(part, "noindex")
+            || contains_token(part, "none")
+            || part.split_once(':').is_some_and(|(agent, directives)| {
+                let agent = agent.trim();
+                !agent.is_empty()
+                    && agent
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                    && (contains_token(directives, "noindex")
+                        || contains_token(directives, "none"))
+            })
+    })
+}
+
 /// The assessment verifies the provided bytes/measurements, not their source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -160,10 +178,7 @@ impl OwnerPureOperation for AuditTechnicalQuality {
         }
         match &input.x_robots_tag {
             None => issues.push(Issue::RobotsHeadersUnverified),
-            Some(values)
-                if values.iter().any(|value| {
-                    contains_token(value, "noindex") || contains_token(value, "none")
-                }) =>
+            Some(values) if values.iter().any(|value| has_noindex_directive(value)) =>
             {
                 // Reports a directive present, not crawler-specific precedence.
                 issues.push(Issue::HeaderNoindexDirective);
@@ -204,7 +219,11 @@ impl OwnerPureOperation for AuditTechnicalQuality {
             if name.eq_ignore_ascii_case("viewport") && !content.trim().is_empty() {
                 viewport = true;
             }
-            if name.eq_ignore_ascii_case("robots")
+            // A Google-specific directive is evidence of a restriction for
+            // that crawler, not proof that every crawler is excluded.
+            if (name.eq_ignore_ascii_case("robots")
+                || name.eq_ignore_ascii_case("googlebot")
+                || name.eq_ignore_ascii_case("googlebot-news"))
                 && (contains_token(content, "noindex") || contains_token(content, "none"))
             {
                 noindex = true;
@@ -609,6 +628,36 @@ mod tests {
             AuditTechnicalQuality::evaluate(&forged),
             Err(QualityFailureV1::ContentMismatch)
         );
+    }
+
+    #[test]
+    fn technical_audit_reports_crawler_qualified_indexing_restrictions() {
+        let html = r#"<html><head><meta name="GoogleBot" content="NOINDEX, follow"></head></html>"#;
+        let mut input = TechnicalAuditInputV1 {
+            url: "https://example.test/".into(),
+            html: html.into(),
+            content_hash: owner_content_hash(html.as_bytes()),
+            http_status: Some(200),
+            x_robots_tag: Some(vec!["otherbot: nofollow, googlebot:NOINDEX".into()]),
+        };
+        let report = AuditTechnicalQuality::evaluate(&input).unwrap();
+        assert!(report.issues.contains(&TechnicalIssueV1::MetaNoindex));
+        assert!(report
+            .issues
+            .contains(&TechnicalIssueV1::HeaderNoindexDirective));
+        input.x_robots_tag = Some(vec!["googlebot:none".into()]);
+        let report = AuditTechnicalQuality::evaluate(&input).unwrap();
+        assert!(report
+            .issues
+            .contains(&TechnicalIssueV1::HeaderNoindexDirective));
+        input.x_robots_tag = Some(vec!["googlebot:noindexing, nofollow".into()]);
+        let report = AuditTechnicalQuality::evaluate(&input).unwrap();
+        assert!(!report
+            .issues
+            .contains(&TechnicalIssueV1::HeaderNoindexDirective));
+        assert!(!report
+            .issues
+            .contains(&TechnicalIssueV1::RobotsHeadersUnverified));
     }
 
     #[test]
