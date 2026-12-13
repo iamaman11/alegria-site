@@ -23,6 +23,7 @@ use url::Url;
 pub mod demand;
 pub mod demand_wire;
 pub mod money;
+pub mod research;
 pub mod serp_target;
 
 pub const OPERATION_ID: &str = "dataforseo.google_organic.search";
@@ -1136,5 +1137,304 @@ mod serp_target_wire_tests {
         ] {
             assert!(serde_json::from_value::<SerpTarget>(wire).is_err());
         }
+    }
+}
+
+/// The two Live research codecs share the existing owner JSON boundary.
+/// No provider HTTP, grant, archive, or runtime registration lives here.
+pub mod research_wire {
+    use super::*;
+    use crate::research::*;
+
+    pub const COMPETITORS_PATH: &str = "v3/dataforseo_labs/google/competitors_domain/live";
+    pub const BACKLINKS_PATH: &str = "v3/backlinks/summary/live";
+    const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct CompetitorQuery {
+        target: String,
+        location_code: i64,
+        language_code: String,
+        item_types: Vec<CompetitorItemTypeV1>,
+        limit: u32,
+        offset: u32,
+        max_rank_group: u32,
+        exclude_top_domains: bool,
+        include_clickstream_data: bool,
+        tag: String,
+    }
+
+    impl From<&CompetitorDomainsRequestV1> for CompetitorQuery {
+        fn from(input: &CompetitorDomainsRequestV1) -> Self {
+            Self {
+                target: input.domain.clone(),
+                location_code: input.location_code,
+                language_code: input.language_code.clone(),
+                item_types: input.item_types.clone(),
+                limit: input.limit,
+                offset: input.offset,
+                max_rank_group: input.max_rank_group,
+                exclude_top_domains: input.exclude_top_domains,
+                include_clickstream_data: false,
+                tag: input.scope.run_id.clone(),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct BacklinksQuery {
+        target: String,
+        include_subdomains: bool,
+        include_indirect_links: bool,
+        exclude_internal_backlinks: bool,
+        backlinks_status_type: BacklinkStatusV1,
+        rank_scale: BacklinkRankScaleV1,
+        tag: String,
+    }
+
+    impl From<&BacklinksSummaryRequestV1> for BacklinksQuery {
+        fn from(input: &BacklinksSummaryRequestV1) -> Self {
+            Self {
+                target: input.target.provider_value().to_owned(),
+                include_subdomains: input.include_subdomains,
+                include_indirect_links: input.include_indirect_links,
+                exclude_internal_backlinks: input.exclude_internal_backlinks,
+                backlinks_status_type: input.status,
+                rank_scale: input.rank_scale,
+                tag: input.scope.run_id.clone(),
+            }
+        }
+    }
+
+    pub fn competitors_post_bytes(
+        input: &CompetitorDomainsRequestV1,
+        scope: &RunScope,
+    ) -> Result<Vec<u8>, ResearchFailureV1> {
+        input.validate(scope)?;
+        serde_json::to_vec(&[CompetitorQuery::from(input)])
+            .map_err(|_| ResearchFailureV1::Encoding)
+    }
+
+    pub fn backlinks_post_bytes(
+        input: &BacklinksSummaryRequestV1,
+        scope: &RunScope,
+    ) -> Result<Vec<u8>, ResearchFailureV1> {
+        input.validate(scope)?;
+        serde_json::to_vec(&[BacklinksQuery::from(input)])
+            .map_err(|_| ResearchFailureV1::Encoding)
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope<Q, R> {
+        status_code: u32,
+        tasks: Vec<Task<Q, R>>,
+    }
+
+    #[derive(Deserialize)]
+    struct Task<Q, R> {
+        id: uuid::Uuid,
+        status_code: u32,
+        cost: serde_json::Number,
+        result_count: u32,
+        path: Vec<String>,
+        data: Q,
+        result: Vec<R>,
+    }
+
+    fn read_one<Q, R, I>(
+        bytes: &[u8],
+        path: &str,
+        expected: Q,
+        input: &I,
+        cap: u64,
+    ) -> Result<(ResearchEvidenceV1, R), ResearchFailureV1>
+    where
+        Q: serde::de::DeserializeOwned + PartialEq,
+        R: serde::de::DeserializeOwned,
+        I: Serialize,
+    {
+        let invalid = ResearchFailureV1::Evidence;
+        if bytes.is_empty() || bytes.len() > MAX_RESPONSE_BYTES {
+            return Err(invalid);
+        }
+        let mut envelope: Envelope<Q, R> =
+            serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        if envelope.status_code != 20000 || envelope.tasks.len() != 1 {
+            return Err(invalid);
+        }
+        let mut task = envelope.tasks.pop().ok_or(invalid)?;
+        let cost = money::usd_micros(&task.cost.to_string()).ok_or(invalid)?;
+        if task.status_code != 20000
+            || task.id.is_nil()
+            || cost > cap
+            || task.result_count != 1
+            || task.result.len() != 1
+            || !task.path.iter().map(String::as_str).eq(path.split('/'))
+            || task.data != expected
+        {
+            return Err(invalid);
+        }
+        let input_bytes =
+            serde_json::to_vec(input).map_err(|_| ResearchFailureV1::Encoding)?;
+        Ok((
+            ResearchEvidenceV1 {
+                provider_task_id: task.id,
+                input_hash: blake3::hash(&input_bytes).to_hex().to_string(),
+                provider_response_hash: blake3::hash(bytes).to_hex().to_string(),
+                provider_reported_cost_usd_micros: cost,
+            },
+            task.result.pop().ok_or(invalid)?,
+        ))
+    }
+
+    #[derive(Deserialize)]
+    struct CompetitorReport {
+        se_type: String,
+        target: String,
+        location_code: i64,
+        language_code: String,
+        total_count: u64,
+        items_count: u32,
+        items: Option<Vec<CompetitorRow>>,
+    }
+
+    #[derive(Deserialize)]
+    struct CompetitorRow {
+        se_type: String,
+        domain: String,
+        intersections: u64,
+        avg_position: Option<f64>,
+        full_domain_metrics: Option<Exposure>,
+    }
+
+    #[derive(Deserialize)]
+    struct Exposure {
+        organic: Option<ExposureMetric>,
+        paid: Option<ExposureMetric>,
+    }
+
+    #[derive(Deserialize)]
+    struct ExposureMetric {
+        count: Option<u64>,
+        etv: Option<f64>,
+    }
+
+    fn exposure(
+        metric: Option<ExposureMetric>,
+    ) -> Result<Option<SearchExposureV1>, ResearchFailureV1> {
+        metric
+            .map(|metric| {
+                if metric.etv.is_some_and(|value| !value.is_finite() || value < 0.0) {
+                    return Err(ResearchFailureV1::Evidence);
+                }
+                Ok(SearchExposureV1 {
+                    keyword_count: metric.count,
+                    estimated_traffic_volume: metric.etv,
+                })
+            })
+            .transpose()
+    }
+
+    pub fn decode_competitors(
+        bytes: &[u8],
+        input: &CompetitorDomainsRequestV1,
+        scope: &RunScope,
+    ) -> Result<CompetitorDomainsEvidenceV1, ResearchFailureV1> {
+        input.validate(scope)?;
+        let (evidence, report): (_, CompetitorReport) = read_one(
+            bytes,
+            COMPETITORS_PATH,
+            CompetitorQuery::from(input),
+            input,
+            input.max_cost_usd_micros,
+        )?;
+        let invalid = ResearchFailureV1::Evidence;
+        let rows = report.items.unwrap_or_default();
+        if report.se_type != "google"
+            || report.target != input.domain
+            || report.location_code != input.location_code
+            || report.language_code != input.language_code
+            || rows.len() != report.items_count as usize
+            || report.items_count > input.limit
+            || u64::from(report.items_count) > report.total_count.saturating_sub(u64::from(input.offset))
+        {
+            return Err(invalid);
+        }
+        let mut seen = BTreeSet::new();
+        let mut domains = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.se_type != "google"
+                || !valid_domain(&row.domain)
+                || !seen.insert(row.domain.clone())
+                || row.avg_position.is_some_and(|value| {
+                    !value.is_finite() || !(1.0..=100.0).contains(&value)
+                })
+            {
+                return Err(invalid);
+            }
+            let (organic, paid) = match row.full_domain_metrics {
+                Some(metrics) => (exposure(metrics.organic)?, exposure(metrics.paid)?),
+                None => (None, None),
+            };
+            domains.push(CompetitorDomainV1 {
+                domain: row.domain,
+                intersecting_keywords: row.intersections,
+                average_intersection_position: row.avg_position,
+                organic,
+                paid,
+            });
+        }
+        Ok(CompetitorDomainsEvidenceV1 {
+            request: input.clone(),
+            evidence,
+            total_count: report.total_count,
+            domains,
+        })
+    }
+
+    #[derive(Deserialize)]
+    struct BacklinksReport {
+        target: String,
+        rank: Option<u16>,
+        backlinks: Option<u64>,
+        referring_domains: Option<u64>,
+        referring_main_domains: Option<u64>,
+        referring_pages: Option<u64>,
+        broken_backlinks: Option<u64>,
+        broken_pages: Option<u64>,
+        backlinks_spam_score: Option<u8>,
+    }
+
+    pub fn decode_backlinks(
+        bytes: &[u8],
+        input: &BacklinksSummaryRequestV1,
+        scope: &RunScope,
+    ) -> Result<BacklinksSummaryEvidenceV1, ResearchFailureV1> {
+        input.validate(scope)?;
+        let (evidence, report): (_, BacklinksReport) = read_one(
+            bytes,
+            BACKLINKS_PATH,
+            BacklinksQuery::from(input),
+            input,
+            input.max_cost_usd_micros,
+        )?;
+        if report.target != input.target.provider_value()
+            || report.rank.is_some_and(|rank| rank > input.rank_scale.maximum())
+            || report.backlinks_spam_score.is_some_and(|score| score > 100)
+        {
+            return Err(ResearchFailureV1::Evidence);
+        }
+        Ok(BacklinksSummaryEvidenceV1 {
+            request: input.clone(),
+            evidence,
+            rank: report.rank,
+            backlinks: report.backlinks,
+            referring_domains: report.referring_domains,
+            referring_main_domains: report.referring_main_domains,
+            referring_pages: report.referring_pages,
+            broken_backlinks: report.broken_backlinks,
+            broken_pages: report.broken_pages,
+            backlinks_spam_score: report.backlinks_spam_score,
+        })
     }
 }
