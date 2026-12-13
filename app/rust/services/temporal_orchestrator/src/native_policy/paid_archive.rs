@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::{
     demand::{DemandPageRequestV1, DemandResultPageV1, MAX_DEMAND_READ_PAGE_ROWS},
     demand_wire::{DemandStoredEvidence, DemandTaskRequest},
-    research::{CompetitorDomainsPageV1, CompetitorDomainsResultV1, DiscoverCompetitorDomainsV1},
+    research::{CompetitorDomainsPageV1, DiscoverCompetitorDomainsV1},
     research_wire::ResearchTaskRequest,
 };
 use operation_protocol::{Operation, OperationInstanceId};
@@ -89,8 +89,8 @@ impl NativePolicy {
                 "competitor page exceeds bounded read limit"
             );
             let request = ResearchTaskRequest::from_invocation(invocation)?;
-            let compact: CompetitorDomainsResultV1 = serde_json::from_slice(&result.receipt_bytes)?;
-            (compact.archive, ArchivedRequest::Competitors(request))
+            let archive = request.competitor_archive_from_owner_result(result)?;
+            (archive, ArchivedRequest::Competitors(request))
         } else {
             let request = DemandTaskRequest::from_invocation(invocation)?;
             let archive = request.archive_from_owner_result(&checked.execution_key, result)?;
@@ -168,26 +168,3 @@ impl NativePolicy {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn archive_selection_is_bounded_and_has_no_raw_authority() {
-        let valid = br#"{"archive_page":{"step":"one_step","offset":0,"limit":100}}"#;
-        assert!(serde_json::from_slice::<ArchiveReadRequest>(valid)
-            .unwrap()
-            .valid());
-        for invalid in [
-            br#"{"archive_page":{"step":"one_step","offset":0,"limit":0}}"#.as_slice(),
-            br#"{"archive_page":{"step":"one_step","offset":0,"limit":251}}"#.as_slice(),
-            br#"{"archive_page":{"step":"a/b","offset":0,"limit":1}}"#.as_slice(),
-            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1,"admission_id":"forged"}}"#
-                .as_slice(),
-            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1},"target":"schedule"}"#
-                .as_slice(),
-        ] {
-            assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
-        }
-    }
-}

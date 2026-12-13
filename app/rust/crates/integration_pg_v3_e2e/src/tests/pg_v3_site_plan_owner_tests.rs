@@ -3226,6 +3226,23 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert_eq!(observed["result"]["parent_workflow_run_id"],
                 accepted["result"]["parent_workflow_run_id"]);
             assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+            // Signed native read must not reinterpret a successful non-paid
+            // operation as a paid archive, even with valid run and step IDs.
+            for selection in [
+                json!({"archive_page":{"step":"one_step","offset":0,"limit":1}}),
+                json!({"archive_page":{"step":"missing_step","offset":0,"limit":1}}),
+            ] {
+                let refused=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                    &read_id,selection).await;
+                assert_eq!(refused["status"],"unavailable","{refused}");
+                assert_eq!(refused["code"],"paid_archive_unavailable_or_untrusted");
+                assert!(refused.get("result").is_none());
+            }
+            let malformed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&read_id,
+                json!({"archive_page":{"step":"one_step","offset":0,"limit":251}})).await;
+            assert_eq!(malformed["status"],"invalid");
+            assert!(malformed.get("result").is_none());
+            eprintln!("CI_NATIVE_PAID_ARCHIVE_DENIAL=PASS exact_nonpaid_history wrong_step invalid_page");
             let counts:(i64,i64)=sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                         (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")

@@ -696,6 +696,28 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "native-policy")]
+    #[test]
+    fn archive_selection_is_bounded_and_has_no_raw_authority() {
+        use crate::native_policy::ArchiveReadRequest;
+
+        let valid = br#"{"archive_page":{"step":"one_step","offset":0,"limit":100}}"#;
+        assert!(serde_json::from_slice::<ArchiveReadRequest>(valid)
+            .unwrap()
+            .valid());
+        for invalid in [
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":0}}"#.as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":251}}"#.as_slice(),
+            br#"{"archive_page":{"step":"a/b","offset":0,"limit":1}}"#.as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1,"admission_id":"forged"}}"#
+                .as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1},"target":"schedule"}"#
+                .as_slice(),
+        ] {
+            assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
+        }
+    }
+
     #[tokio::test]
     async fn malformed_and_authority_fields_refused_before_any_dependency() {
         for payload in [r#"{"tenant":"foreign"}"#, r#"{"x":1,"x":2}"#, "[]"] {

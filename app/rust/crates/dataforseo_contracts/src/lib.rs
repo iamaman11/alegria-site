@@ -1282,6 +1282,27 @@ pub mod research_wire {
             })
         }
 
+        /// Recover only a candidate archive from the typed observed owner
+        /// result. Verification against immutable ledger bytes is mandatory.
+        pub fn competitor_archive_from_owner_result(
+            &self,
+            child_result: &OwnerResultV1,
+        ) -> Result<crate::demand::DemandArchiveRefV1, ResearchFailureV1> {
+            let Self::Competitors(input) = self else {
+                return Err(ResearchFailureV1::Target);
+            };
+            let candidate: CompetitorDomainsResultV1 =
+                serde_json::from_slice(&child_result.receipt_bytes)
+                    .map_err(|_| ResearchFailureV1::Encoding)?;
+            if &candidate.request != input
+                || candidate.archive.admission_id.is_nil()
+                || candidate.archive.dispatch_execution_key != child_result.dispatch_execution_key
+            {
+                return Err(ResearchFailureV1::Evidence);
+            }
+            Ok(candidate.archive)
+        }
+
         /// A page is derived only after reconstructing the exact immutable
         /// SQL and server Child result. This path has no provider transport.
         pub fn verify_competitor_page(
