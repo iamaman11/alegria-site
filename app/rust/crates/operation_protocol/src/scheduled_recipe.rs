@@ -180,9 +180,8 @@ pub struct SignedScheduleV1 {
 
 impl InstalledScheduleV1 {
     fn valid(&self) -> bool {
-        uuid::Uuid::parse_str(&self.request_id).is_ok_and(|id| {
-            id.get_version() == Some(uuid::Version::Random) && id.to_string() == self.request_id
-        }) && crate::inline_pure_recipe::valid_scope(&self.tenant_id, &self.request_id)
+        crate::signed_native_mcp_v1::valid_run_correlation(&self.request_id)
+            && crate::inline_pure_recipe::valid_scope(&self.tenant_id, &self.request_id)
             && !self.context_key.is_empty()
             && self.context_key.len() <= 512
             && self.context_key.trim() == self.context_key

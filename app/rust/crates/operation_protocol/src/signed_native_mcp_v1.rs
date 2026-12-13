@@ -66,6 +66,17 @@ pub struct SignedNativeMcpCommandV1 {
     pub signature_hex: String,
 }
 
+/// Correlation IDs include server-assigned Temporal Run IDs. UUID version
+/// is not an authorization property. Keep canonical RFC UUIDv4/v7 identity
+/// without rewriting the server ID; transport nonces remain random v4.
+pub fn valid_run_correlation(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok_and(|id| {
+        matches!(id.get_version_num(), 4 | 7)
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == value
+    })
+}
+
 fn canonical_message(command: &SignedNativeMcpCommandV1) -> String {
     format!(
         "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
@@ -116,9 +127,7 @@ pub fn verify_signed_native_mcp_command_v1(
         || !command.resource.starts_with("https://")
         || !command.resource.ends_with("/mcp")
         || command.payload_json.len() > NATIVE_MCP_MAX_PAYLOAD_BYTES
-        || Uuid::parse_str(&command.request_id)
-            .ok()
-            .is_none_or(|id| id.get_version_num() != 4 || id.to_string() != command.request_id)
+        || !valid_run_correlation(&command.request_id)
         || Uuid::parse_str(&command.nonce)
             .ok()
             .is_none_or(|id| id.get_version_num() != 4 || id.to_string() != command.nonce)
@@ -150,6 +159,24 @@ pub fn verify_signed_native_mcp_command_v1(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_correlation_accepts_canonical_random_and_time_ordered_uuid() {
+        for value in [
+            "550e8400-e29b-41d4-a716-446655440000",
+            "019b76da-8000-7abc-9123-0123456789ab",
+        ] {
+            assert!(super::valid_run_correlation(value));
+        }
+        for value in [
+            "00000000-0000-0000-0000-000000000000",
+            "550E8400-E29B-41D4-A716-446655440000",
+            "550e8400-e29b-11d4-a716-446655440000",
+            "019b76da-8000-7abc-0123-0123456789ab",
+        ] {
+            assert!(!super::valid_run_correlation(value));
+        }
+    }
+
     use super::*;
 
     fn signed_command(payload_json: String) -> SignedNativeMcpCommandV1 {

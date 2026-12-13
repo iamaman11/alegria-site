@@ -4,14 +4,15 @@
 import { z } from "zod";
 import { canonicalBoundedJson, hmacHex, validVerifiedSubject, type AdmissionService, type VerifiedSubject } from "./admission.ts";
 
-// Rust accepts canonical, lowercase version-4 IDs only. The broader generic
-// UUID shape would pass MCP validation and then fail native attestation.
+// Rust accepts canonical lowercase RFC UUIDv4 and UUIDv7 run correlations.
+// The server-assigned UUID is preserved; transport nonces remain random v4.
 // Same UTF-8 command and native reply envelope budgets as Rust's
 // signed_native_mcp_v1. Worker tests exercise both sides of the boundary.
 export const NATIVE_COMMAND_MAX_PAYLOAD_BYTES = 384 * 1024;
 const NATIVE_REPLY_MAX_BYTES = 2 * 1024 * 1024;
 
-export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const nativeNonceSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
 export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
@@ -373,7 +374,7 @@ export const signedNativeCommandSchema = z.strictObject({
   action: nativeActionSchema,
   issued_at_unix_seconds: z.number().int().safe(),
   expires_at_unix_seconds: z.number().int().safe(),
-  nonce: nativeRequestIdSchema, payload_json: z.string().min(2).max(NATIVE_COMMAND_MAX_PAYLOAD_BYTES),
+  nonce: nativeNonceSchema, payload_json: z.string().min(2).max(NATIVE_COMMAND_MAX_PAYLOAD_BYTES),
   payload_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
   signature_hex: z.string().regex(/^[0-9a-f]{64}$/),
 });
@@ -428,7 +429,7 @@ export async function sealNativeCommand(
   payload: Record<string, unknown>, signingKeyHex: string,
   nowSeconds = Math.floor(Date.now() / 1000), nonce = crypto.randomUUID(),
 ): Promise<SignedNativeCommand> {
-  if (!nativeRequestIdSchema.safeParse(requestId).success || !nativeRequestIdSchema.safeParse(nonce).success
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !nativeNonceSchema.safeParse(nonce).success
     || !validVerifiedSubject(subject) || !KEY.test(signingKeyHex)) {
     throw new Error("untrusted native command signing inputs");
   }

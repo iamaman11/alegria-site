@@ -43,8 +43,7 @@ pub(super) struct RequestId(String);
 
 impl RequestId {
     pub(super) fn parse(value: &str) -> Result<Self, PureApplicationError> {
-        let id = Uuid::parse_str(value).map_err(|_| PureApplicationError::InvalidRequestId)?;
-        if id.get_version() != Some(uuid::Version::Random) || id.to_string() != value {
+        if !operation_protocol::signed_native_mcp_v1::valid_run_correlation(value) {
             return Err(PureApplicationError::InvalidRequestId);
         }
         Ok(Self(value.to_owned()))
@@ -640,7 +639,7 @@ impl TemporalConfig {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PureApplicationError {
-    #[error("local Temporal correlation id must be canonical UUIDv4")]
+    #[error("local Temporal correlation id must be canonical UUIDv4 or UUIDv7")]
     InvalidRequestId,
     #[error("invalid independently installed tenant")]
     InvalidTenant,
@@ -699,7 +698,7 @@ pub(super) struct PureDiagnostic {
 impl PureApplicationError {
     pub(super) fn diagnostic(&self) -> PureDiagnostic {
         let (stage, code, next_action) = match self {
-            Self::InvalidRequestId => ("input", "invalid_request_id", "supply_canonical_uuid_v4"),
+            Self::InvalidRequestId => ("input", "invalid_request_id", "supply_canonical_run_uuid"),
             Self::InvalidTenant => ("configuration", "invalid_tenant", "check_installed_tenant"),
             Self::CatalogUnavailable(_) => (
                 "catalog",
@@ -982,6 +981,8 @@ mod tests {
     fn request_and_tenant_configuration_reject_invalid_values() {
         let id = RequestId::new();
         assert_eq!(RequestId::parse(id.as_str()).unwrap().as_str(), id.as_str());
+        let server_id = "019b76da-8000-7abc-9123-0123456789ab";
+        assert_eq!(RequestId::parse(server_id).unwrap().as_str(), server_id);
         for value in [
             "",
             "00000000-0000-0000-0000-000000000000",
