@@ -303,6 +303,24 @@ impl OwnerPureOperation for CompareMonitoringPages {
                 {
                     return Err(Failure::IncompatibleReportPeriod);
                 }
+                if baseline == MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics {
+                    let baseline_source =
+                        &input.baseline.observations[0].measurement.provider_source;
+                    let current_source = &input.current.observations[0].measurement.provider_source;
+                    match (baseline_source, current_source) {
+                        (
+                            Some(MonitoringProviderSourceV1::GoogleAnalytics {
+                                coverage: baseline_coverage,
+                                ..
+                            }),
+                            Some(MonitoringProviderSourceV1::GoogleAnalytics {
+                                coverage: current_coverage,
+                                ..
+                            }),
+                        ) if baseline_coverage == current_coverage => {}
+                        _ => return Err(Failure::IncompatibleEvidence),
+                    }
+                }
                 MonitoringPageComparisonKindV1::DistinctProviderPeriods
             }
             MonitoringEvidenceBasisV1::ConfirmedDataForSeoDemand => {
@@ -488,6 +506,90 @@ mod tests {
             result.comparison_kind,
             MonitoringPageComparisonKindV1::DistinctProviderPeriods
         );
+    }
+
+    #[test]
+    fn analytics_comparison_requires_matching_calendar_and_coverage() {
+        use planning_contracts::monitoring::{
+            MonitoringAnalyticsCoverageV1, MonitoringReportPeriodV1,
+        };
+
+        let mut input = pages();
+        for (page, start, end) in [
+            (&mut input.baseline, "2026-10-01", "2026-10-28"),
+            (&mut input.current, "2026-11-01", "2026-11-28"),
+        ] {
+            page.request.identity.subject = "ga4:123".into();
+            page.request.identity.segment = "ga4:total:all".into();
+            page.request.identity.metric = MonitoringMetricV1::AnalyticsSessions;
+            page.observations.truncate(1);
+            let row = &mut page.observations[0];
+            row.evidence_basis = MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics;
+            row.measurement.provider_source = Some(MonitoringProviderSourceV1::GoogleAnalytics {
+                run_id: "00000000-0000-0000-0000-000000000001".into(),
+                dispatch_key: "b".repeat(64),
+                output_hash: "c".repeat(64),
+                period: MonitoringReportPeriodV1 {
+                    start_date: start.into(),
+                    end_date: end.into(),
+                },
+                coverage: MonitoringAnalyticsCoverageV1 {
+                    time_zone: "Europe/Warsaw".into(),
+                    sampled: Some(false),
+                    subject_to_thresholding: Some(false),
+                    data_loss_from_other_row: None,
+                },
+            });
+        }
+        let result = CompareMonitoringPages::evaluate(&input).unwrap();
+        assert_eq!(
+            result.comparison_kind,
+            MonitoringPageComparisonKindV1::DistinctProviderPeriods
+        );
+        assert_eq!(result.assessment.absolute_change, 200.0);
+
+        let baseline = input.clone();
+        for coverage in [
+            MonitoringAnalyticsCoverageV1 {
+                time_zone: "UTC".into(),
+                sampled: Some(false),
+                subject_to_thresholding: Some(false),
+                data_loss_from_other_row: None,
+            },
+            MonitoringAnalyticsCoverageV1 {
+                time_zone: "Europe/Warsaw".into(),
+                sampled: Some(true),
+                subject_to_thresholding: Some(false),
+                data_loss_from_other_row: None,
+            },
+            MonitoringAnalyticsCoverageV1 {
+                time_zone: "Europe/Warsaw".into(),
+                sampled: Some(false),
+                subject_to_thresholding: Some(false),
+                data_loss_from_other_row: Some(false),
+            },
+            MonitoringAnalyticsCoverageV1 {
+                time_zone: "Europe/Warsaw".into(),
+                sampled: Some(false),
+                subject_to_thresholding: Some(true),
+                data_loss_from_other_row: None,
+            },
+        ] {
+            input = baseline.clone();
+            if let Some(MonitoringProviderSourceV1::GoogleAnalytics {
+                coverage: current_coverage,
+                ..
+            }) = &mut input.current.observations[0].measurement.provider_source
+            {
+                *current_coverage = coverage;
+            } else {
+                panic!("expected GA4 source");
+            }
+            assert_eq!(
+                CompareMonitoringPages::evaluate(&input),
+                Err(Failure::IncompatibleEvidence)
+            );
+        }
     }
 
     #[test]
