@@ -781,8 +781,9 @@ impl DataForSeoActivities {
             .as_ref()
             .ok_or_else(|| non_retryable("installed paid Activity forbidden on fixture owner"))?;
         let demand = is_demand_operation(&invocation.checked_dispatch.operation);
-        let (child_id, child_run) = checked_activity_identity(&ctx, &invocation, OwnerMode::Paid)
-            .map_err(|_| paid_activity_error(demand, PaidFailure::AdmissionDenied))?;
+        let (child_id, child_run) =
+            checked_activity_identity(&ctx, &invocation, OwnerMode::Paid)
+                .map_err(|_| paid_activity_error(demand, PaidFailure::AdmissionDenied))?;
         let admission = operator::admit_installed(
             &authority.client,
             &authority.namespace,
@@ -793,13 +794,11 @@ impl DataForSeoActivities {
             child_run,
         )
         .await
-        .map_err(|error| {
-            match error.downcast::<sqlx::Error>() {
-                Ok(sql) => paid_activity_error(demand, paid_runtime::paid_failure_from_sql(sql)),
-                Err(error) => {
-                    eprintln!("DataForSEO exact History admission denied: {error:#}");
-                    paid_activity_error(demand, PaidFailure::AdmissionDenied)
-                }
+        .map_err(|error| match error.downcast::<sqlx::Error>() {
+            Ok(sql) => paid_activity_error(demand, paid_runtime::paid_failure_from_sql(sql)),
+            Err(error) => {
+                eprintln!("DataForSEO exact History admission denied: {error:#}");
+                paid_activity_error(demand, PaidFailure::AdmissionDenied)
             }
         })?;
         // Never load provider credentials before the exact policy and spend
@@ -1243,9 +1242,8 @@ async fn run_worker() -> Result<()> {
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1").as_deref() == Ok("true"),
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2").as_deref() == Ok("true"),
     )?;
-    let legacy_fixture = std::env::var("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE")
-        .as_deref()
-        == Ok("true");
+    let legacy_fixture =
+        std::env::var("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE").as_deref() == Ok("true");
     let endpoint = std::env::var("TEMPORAL_URL")?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     ensure!(
@@ -1529,7 +1527,8 @@ mod tests {
 
     #[test]
     fn installed_catalog_declares_all_three_paid_operations() {
-        let catalog: Value = serde_json::from_str(&export_catalog(&"a".repeat(40)).unwrap()).unwrap();
+        let catalog: Value =
+            serde_json::from_str(&export_catalog(&"a".repeat(40)).unwrap()).unwrap();
         let entries = catalog["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 3);
         assert!(entries
