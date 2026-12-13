@@ -967,7 +967,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
 
     def test_gate_a_precompiled_fixture_does_not_promote_sql_or_stub_to_live_acceptance(self) -> None:
         command = list(SUITE_OWNERS["dataforseo_paid_owner_pg_v2"]["command"])
-        marker = ("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 "
+        marker = ("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 "
                   "evidence=sql_fixture_snapshot_receipt_idempotency_no_temporal\n")
         with patch("run_scoped_cargo_feedback.subprocess.Popen", return_value=FakeProcess([
             marker, marker, "test result: ok. 1 passed; 0 failed; finished\n",
@@ -979,7 +979,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertEqual(result["gate_a_fixture_observations"], {
             "status": "passed_fixture_suite",
             "operations": [{
-                "operation": "seo.serp_snapshot.persist@1",
+                "operation": "seo.serp_snapshot.persist@2",
                 "in_canonical_matrix": True,
                 "evidence": ["sql_fixture_snapshot_receipt_idempotency_no_temporal"],
                 "live_acceptance": False,
