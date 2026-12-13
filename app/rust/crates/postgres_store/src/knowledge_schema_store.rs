@@ -5,8 +5,8 @@ use editorial_core::media_library::MaterializedMediaV1;
 use serde::Deserialize;
 use sqlx::{types::Json, PgPool, Postgres, Transaction};
 use truth_domain::authored_source::{
-    AuthoredSourceImportV1, AuthoredSourceReceiptV1, AuthoredSourceSummaryV1, SuppliedOfficeImportV1,
-    SuppliedPdfImportV1,
+    AuthoredSourceImportV1, AuthoredSourceReceiptV1, AuthoredSourceSummaryV1,
+    SuppliedOfficeImportV1, SuppliedPdfImportV1,
 };
 use truth_domain::knowledge_candidate_store::{
     assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1,
@@ -232,20 +232,19 @@ async fn resolve_supplied_material_in_tx(
     dispatch_key: &str,
     statement: &'static str,
 ) -> Result<MaterializedMediaV1, Failure> {
-    let stored: Json<MaterializedMediaV1> =
-        sqlx::query_scalar(statement)
-            .bind(run.run_id)
-            .bind(run.parent_run)
-            .bind(run.parent_start)
-            .bind(run.input_bytes)
-            .bind(dispatch_key)
-            .bind(run.instance)
-            .bind(Option::<Json<AuthoredSourceImportV1>>::None)
-            .bind(Option::<String>::None)
-            .bind(Option::<i32>::None)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db_error)?;
+    let stored: Json<MaterializedMediaV1> = sqlx::query_scalar(statement)
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(Option::<Json<AuthoredSourceImportV1>>::None)
+        .bind(Option::<String>::None)
+        .bind(Option::<i32>::None)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
     if &stored.0.reference != original {
         return Err(Failure::ReceiptInvalid);
     }
@@ -262,20 +261,19 @@ async fn persist_supplied_material_in_tx(
     material.validate(run.tenant_id)?;
     let summary = material.summary();
     summary.validate(run.tenant_id)?;
-    let stored: Json<AuthoredSourceSummaryV1> =
-        sqlx::query_scalar(statement)
-            .bind(run.run_id)
-            .bind(run.parent_run)
-            .bind(run.parent_start)
-            .bind(run.input_bytes)
-            .bind(dispatch_key)
-            .bind(run.instance)
-            .bind(Json(material))
-            .bind(&summary.content_hash)
-            .bind(i32::try_from(summary.section_count).map_err(|_| Failure::InvalidInput)?)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db_error)?;
+    let stored: Json<AuthoredSourceSummaryV1> = sqlx::query_scalar(statement)
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(Json(material))
+        .bind(&summary.content_hash)
+        .bind(i32::try_from(summary.section_count).map_err(|_| Failure::InvalidInput)?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
     if stored.0 != summary {
         return Err(Failure::ReceiptInvalid);
     }

@@ -289,9 +289,7 @@ fn prepare_supplied_material(
         origin: AuthoredSourceOriginV1::SuppliedDocument,
         origin_reference: format!(
             "{prefix}{}:{}:{}",
-            original.run_id,
-            original.dispatch_key,
-            resolved.manifest.inspection.content_hash
+            original.run_id, original.dispatch_key, resolved.manifest.inspection.content_hash
         ),
         permission: permission,
         observed_at_utc_seconds: observed_at_utc_seconds,
@@ -319,7 +317,6 @@ impl Operation for ImportSuppliedPdf {
         )
     }
 }
-
 
 /// Import a confirmed, private OOXML materialization. The package type is
 /// explicit and independently checked against the exact original bytes.
