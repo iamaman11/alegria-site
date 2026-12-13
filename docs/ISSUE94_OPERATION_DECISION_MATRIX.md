@@ -1055,3 +1055,31 @@ declarations and installed routing code, not accepted live provider evidence.
 The external inventory gaps remain open until the final review and exact-head
 runtime acceptance. Provider docs: https://docs.dataforseo.com/v3/dataforseo_labs/google/competitors_domain/live/
 and https://docs.dataforseo.com/v3/backlinks/summary/live/.
+
+
+## Stage 9 — supplied Office document source inventory
+
+`evidence.supplied_office.import@1` (KN-SRC-03c) selects DOCX or XLSX explicitly.
+It consumes a previously confirmed private `media.asset.materialize@2` receipt,
+reads the exact immutable original through the same media store, checks OOXML
+content type and scoped identity, and commits authored material with the same
+PostgreSQL transaction as supplied PDF. It creates neither a second source store
+nor a new MCP command. An authored-text caller cannot claim either reserved
+materialization identity. The deployment writer receives only EXECUTE on its
+exact Office function, not the shared private helper.
+
+DOCX coverage: transitional OOXML main body paragraphs and table text, excluding
+deleted and moved-from text. XLSX coverage: transitional workbook worksheet
+relationships, sheet names, addressed cells, shared/inline strings, raw stored
+values, formula text and separately labeled cached values. No formula execution,
+style-based date/number interpretation, chart/embedded-object/OCR extraction or
+rendered document fidelity is claimed. External relationships required for a
+read are rejected; other links are not fetched. Original bytes, XML expansion,
+entry count, sheet count and extracted text are bounded; over-budget data is
+rejected, never silently truncated. The office library uses the existing locked
+ZIP library and a bounded native XML parser; no Office/LibreOffice executable.
+
+The existing native PG/Temporal test now installs the exact migration and scoped
+EXECUTE grant, materializes two real Office fixtures, imports both, reads their
+source text and rejects format substitution and changed original bytes. These
+are committed test scenarios, not a claim of passing CI or installed Gate A.

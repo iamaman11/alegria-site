@@ -30,7 +30,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::knowledge_model::{
         CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
     };
-    use truth_domain::authored_source::{ImportAuthoredSource, ImportSuppliedPdf};
+    use truth_domain::authored_source::{ImportAuthoredSource, ImportSuppliedOffice, ImportSuppliedPdf};
     use truth_domain::source_catalog::ReadSourceCatalog;
     use truth_domain::vector_rerank::PrepareSourceRerank;
     use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
@@ -211,7 +211,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     ];
     let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
+        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
     assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
     for contract in knowledge_contracts {
@@ -248,6 +248,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<ImportAuthoredSource>(failure).unwrap()
         } else if contract.reference==ImportSuppliedPdf::contract().reference {
             owner_schema::<ImportSuppliedPdf>(failure).unwrap()
+        } else if contract.reference==ImportSuppliedOffice::contract().reference {
+            owner_schema::<ImportSuppliedOffice>(failure).unwrap()
         } else if contract.reference==ReadSourceCatalog::contract().reference {
             owner_schema::<ReadSourceCatalog>(failure).unwrap()
         } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
@@ -813,6 +815,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
         ("20261213_0015_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0015_supplied_pdf_import.sql")),
+        ("20261213_0017_supplied_office_import.sql",include_str!("../../../../../db/migrations/20261213_0017_supplied_office_import.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
@@ -879,7 +882,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer),
-             pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer) TO {schema_writer};
+             pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer),
+             pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text),
              pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text),
@@ -961,6 +965,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)",true),
         ("pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)",true),
+        ("pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)",true),
         ("pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)",false),
@@ -4031,6 +4036,98 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(count,1);
                 eprintln!("CI_NATIVE_SUPPLIED_PDF_IMPORT=PASS materialization native_registration catalog_read missing_receipt wrong_format tamper_denied");
+
+                // Real Office packages through the same media and Knowledge
+                // owners. Positive materialization, import and exact readback;
+                // wrong format and changed original must not write evidence.
+                let office_cases:[(&str,&[u8],&str,&str);2]=[
+                    ("docx",include_bytes!("../../../source_office/tests/fixtures/supplied.docx"),
+                        "DOCX main body","Kitchen & furniture"),
+                    ("xlsx",include_bytes!("../../../source_office/tests/fixtures/supplied.xlsx"),
+                        "XLSX sheet Costs","B1 [formula, not evaluated]: 10+15 [cached value]: 25"),
+                ];
+                for (format,bytes,heading,expected_text) in office_cases {
+                    let hash=owner_content_hash(bytes);
+                    let material_run=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&material_run,
+                        json!({"operation":{"id":"media.asset.materialize","revision":2},"input":{
+                            "site":media_site,"source":{"content_hash":hash,"byte_length":bytes.len(),
+                                "content":{"kind":"inline","bytes":bytes}}}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&material_run));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let material_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let original:MediaManifestV1=serde_json::from_slice(
+                        &material_receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(original.inspection.format,MediaFormatV1::Unknown);
+                    assert_eq!(original.inspection.content_hash,hash);
+                    let original_path=files.media_root.join(&original.storage_key);
+                    assert_eq!(fs::read(&original_path).unwrap(),bytes);
+                    let dispatch=material_receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                    let input=json!({"scope":pdf_scope,"original":{"run_id":material_run,"dispatch_key":dispatch},
+                        "format":format,"permission":"internal_research","observed_at_utc_seconds":1797177601_u64});
+                    let operation=ImportSuppliedOffice::contract().reference;
+                    let import_run=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&import_run,
+                        json!({"operation":operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&import_run));
+                    let completion=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    if let Err(error)=&completion {
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&import_run,json!({})).await;
+                        panic!("Native supplied {format} failed: {error:?}; observation={observed}");
+                    }
+                    let imported:OperationDagReceiptV1=completion.unwrap().to_value(&PayloadConverter::serde_json());
+                    let source:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
+                        &imported.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(source.source.origin_reference,format!("media-office:{format}:{material_run}:{dispatch}:{hash}"));
+                    assert_eq!(source.source.section_count,1);
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&import_run,json!({})).await;
+                    assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                    let read_run=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_run,
+                        json!({"operation":ReadSourceCatalog::contract().reference,"input":{"scope":pdf_scope,
+                            "selection":{"kind":"exact_section","reference":{
+                                "source_key":format!("authored:{}",source.source.source_key),
+                                "snapshot_ref":source.source.snapshot_key,"section_id":"0"}}}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&read_run));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let found:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(found["kind"],"found");
+                    let text=found["section"]["text"].as_str().unwrap();
+                    assert!(text.contains(heading) && text.contains(expected_text),"{text}");
+                    assert_eq!(owner_content_hash(text.as_bytes()),source.source.content_hash);
+                    let mut wrong=input.clone();
+                    wrong["format"]=json!(if format=="docx" {"xlsx"} else {"docx"});
+                    let denied=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied,
+                        json!({"operation":operation,"input":wrong})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&denied));
+                    assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    let mut changed=bytes.to_vec();
+                    *changed.last_mut().unwrap()^=1;
+                    fs::write(&original_path,&changed).unwrap();
+                    let tampered=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&tampered,
+                        json!({"operation":operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&tampered));
+                    assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    fs::write(&original_path,bytes).unwrap();
+                    for (id,expected) in [(&import_run,1_i64),(&denied,0),(&tampered,0)] {
+                        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
+                            .bind(Uuid::parse_str(id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(count,expected);
+                    }
+                    eprintln!("CI_NATIVE_SUPPLIED_OFFICE_IMPORT=PASS format={format} materialization native_registration catalog_read wrong_format tamper_denied");
+                }
+
 
                 let rendition_id=Uuid::new_v4().to_string();
                 let rendition_request=editorial_core::media_asset::ImageRenditionRequestV1 {
