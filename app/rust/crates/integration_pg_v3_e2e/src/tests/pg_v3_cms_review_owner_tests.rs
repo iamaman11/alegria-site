@@ -264,7 +264,12 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261207_0010_knowledge_schema_start_admission.sql",include_str!("../../../../../db/migrations/20261207_0010_knowledge_schema_start_admission.sql")),
         ("20261208_0001_installed_execution_policy.sql",include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
         ("20261208_0002_monitoring_installed_policy.sql",include_str!("../../../../../db/migrations/20261208_0002_monitoring_installed_policy.sql")),
+        ("20261208_0004_authored_source_snapshots.sql",include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql")),
+        ("20261208_0005_source_policy_revisions.sql",include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql")),
         ("20261208_0013_produced_input_history.sql",include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
+        ("20261210_0002_site_projects.sql",include_str!("../../../../../db/migrations/20261210_0002_site_projects.sql")),
+        ("20261210_0003_site_topics_workspace_policy.sql",include_str!("../../../../../db/migrations/20261210_0003_site_topics_workspace_policy.sql")),
+        ("20261210_0006_workspace_raw_source_lineage.sql",include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql")),
         // Independent CMS/browser tests use the current publication ledger
         // and owner wire contract, not the historical four-column result.
         ("20261211_0002_publication_dispatch_ledger.sql",include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql")),
@@ -278,7 +283,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0007_dataforseo_installed_budget.sql",include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
         ("20261213_0008_monitoring_dataforseo_demand_receipt.sql",include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
         ("20261213_0009_monitoring_dataforseo_demand_series.sql",include_str!("../../../../../db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql")),
-        ("20261208_0004_authored_source_snapshots.sql",include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql")),
+
         ("20261213_0010_web_installed_policy.sql",include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql")),
         ("20261213_0011_monitoring_dataforseo_projection.sql",include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
         ("20261213_0012_monitoring_dataforseo_owner.sql",include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),

@@ -91,6 +91,10 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
         include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
         include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
+        include_str!("../../../../../db/migrations/20261208_0005_source_policy_revisions.sql"),
+        include_str!("../../../../../db/migrations/20261210_0002_site_projects.sql"),
+        include_str!("../../../../../db/migrations/20261210_0003_site_topics_workspace_policy.sql"),
+        include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql"),
         include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
