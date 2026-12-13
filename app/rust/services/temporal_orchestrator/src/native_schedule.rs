@@ -15,8 +15,8 @@ use operation_protocol::{
         InstalledScheduleV1, ScheduleTimingV1, ScheduledRecipeV1, SignedScheduleV1,
     },
     InlinePureRecipe, InlinePureSource, OperationDagReceiptV1, OperationDagRunV6,
-    OperationInstanceId, OperationRef, PortId, DAG_MAX_INPUT_BYTES,
-    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OperationInstanceId, OperationRef, PortId, DAG_MAX_INPUT_BYTES, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
@@ -263,10 +263,12 @@ fn recipe_steps(recipe: &InlinePureRecipe) -> Vec<ScheduledStepView> {
                     port: port.clone(),
                     source: match source {
                         InlinePureSource::Literal { .. } => ScheduledSourceView::Literal,
-                        InlinePureSource::Produced { step, port } => ScheduledSourceView::Produced {
-                            step: step.clone(),
-                            port: port.clone(),
-                        },
+                        InlinePureSource::Produced { step, port } => {
+                            ScheduledSourceView::Produced {
+                                step: step.clone(),
+                                port: port.clone(),
+                            }
+                        }
                     },
                 })
                 .collect(),
