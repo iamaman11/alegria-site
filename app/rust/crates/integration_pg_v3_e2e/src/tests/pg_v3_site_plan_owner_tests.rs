@@ -810,6 +810,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0008_astro_site_finalization.sql",include_str!("../../../../../db/migrations/20261211_0008_astro_site_finalization.sql")),
         ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
+        ("20261213_0012_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0012_supplied_pdf_import.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
@@ -875,7 +876,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer),
+             pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text),
              pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text),
@@ -956,6 +958,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
         ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)",true),
+        ("pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)",true),
         ("pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)",false),
@@ -1223,6 +1226,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
         .env("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
         .env("PG_KNOWLEDGE_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
+        .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)

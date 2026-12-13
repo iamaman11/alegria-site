@@ -227,7 +227,8 @@ impl SuppliedPdfImportV1 {
         for (order, section) in sections.sections.iter().enumerate() {
             if section.section_order != order
                 || section.content_md.trim().is_empty()
-                || section.content_hash != blake3::hash(section.content_md.as_bytes()).to_hex().as_str()
+                || section.content_hash
+                    != blake3::hash(section.content_md.as_bytes()).to_hex().as_str()
             {
                 return Err(Failure::ReceiptInvalid);
             }
@@ -259,6 +260,24 @@ impl SuppliedPdfImportV1 {
         material.validate(tenant)?;
         material.summary().validate(tenant)?;
         Ok(material)
+    }
+}
+
+pub struct ImportSuppliedPdf;
+
+impl Operation for ImportSuppliedPdf {
+    type Input = SuppliedPdfImportV1;
+    type Output = AuthoredSourceReceiptV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        crate::verified_support_contract::contract(
+            "evidence.supplied_pdf.import",
+            "postgres_store",
+            &[("input", "evidence.supplied_pdf_import")],
+            ("output", "evidence.authored_source_receipt"),
+            Some("postgres.evidence.authored_source.import"),
+        )
     }
 }
 

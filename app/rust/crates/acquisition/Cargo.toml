@@ -8,8 +8,6 @@ source_section_contracts = { path = "../source_section_contracts" }
 web_capture_archive = { path = "../web_capture_archive" }
 source_html = { path = "../source_html" }
 source_pdf = { path = "../source_pdf" }
-media_asset_contracts = { path = "../media_asset_contracts" }
-media_asset_store = { path = "../media_asset_store" }
 primitives = { path = "../primitives" }
 operation_protocol = { path = "../operation_protocol" }
 anyhow = { workspace = true }

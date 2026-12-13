@@ -4,6 +4,8 @@ use source_section_contracts::{
     raw_section_chunks, DocumentSectionTypeV1, DocumentSectionV1, DocumentSectionsV1, PdfSnapshotV1,
 };
 
+#[cfg(all(feature = "media", any(unix, windows)))]
+pub mod media;
 pub mod registration;
 
 // The immutable input must fit the existing 512 KiB JSON artifact envelope

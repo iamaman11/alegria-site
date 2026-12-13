@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use media_asset_contracts::{MediaFailureV1, MediaFormatV1, MediaManifestV1, MediaSiteV1};
-use source_pdf::{parse_original_pdf_v1, PdfParseFailureV1, MAX_ORIGINAL_PDF_BYTES_V1};
+use crate::{parse_original_pdf_v1, PdfParseFailureV1, MAX_ORIGINAL_PDF_BYTES_V1};
 use source_section_contracts::DocumentSectionsV1;
 
 #[derive(Debug)]
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn exact_materialized_pdf_is_read_once_and_extracted_without_inline_history() {
-        let bytes = include_bytes!("../tests/fixtures/two_text_pages.pdf");
+        let bytes = include_bytes!("../../acquisition/tests/fixtures/two_text_pages.pdf");
         let root = std::env::temp_dir().join(format!(
             "media-pdf-{}-{}",
             std::process::id(),

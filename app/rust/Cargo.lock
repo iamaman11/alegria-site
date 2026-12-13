@@ -9,8 +9,6 @@ dependencies = [
  "anyhow",
  "ego-tree",
  "lopdf",
- "media_asset_contracts",
- "media_asset_store",
  "operation_protocol",
  "primitives",
  "regex",
@@ -5269,6 +5267,8 @@ name = "source_pdf"
 version = "0.1.0"
 dependencies = [
  "lopdf",
+ "media_asset_contracts",
+ "media_asset_store",
  "primitives",
  "schemars 1.2.3",
  "serde",
