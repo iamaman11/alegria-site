@@ -3965,9 +3965,30 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let read_receipt:OperationDagReceiptV1=read.to_value(&PayloadConverter::serde_json());
                 let result:serde_json::Value=serde_json::from_slice(&read_receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(result["kind"],"sections");
-                let serialized=result["sections"].to_string();
+                let sections=result["sections"].as_array().unwrap();
+                assert_eq!(sections.len(),source.source.section_count);
+                assert!(result["next_offset"].is_null());
+                let mut text=String::new();
+                for section in sections {
+                    let section_read_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&section_read_id,
+                        json!({"operation":{"id":"evidence.sources.read","revision":1},"input":{"scope":pdf_scope,
+                            "selection":{"kind":"exact_section","reference":section["source"]}}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&section_read_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let found:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(found["kind"],"found");
+                    assert_eq!(found["section"]["source"],section["source"]);
+                    assert_eq!(found["section_content_hash"],section["text_hash"]);
+                    let fragment=found["section"]["text"].as_str().unwrap();
+                    assert_eq!(owner_content_hash(fragment.as_bytes()),section["text_hash"].as_str().unwrap());
+                    text.push_str(fragment);
+                }
                 for expected in ["PDF page 1","PDF page 2","EUR 25","15 days"] {
-                    assert!(serialized.contains(expected),"missing {expected}: {serialized}");
+                    assert!(text.contains(expected),"missing {expected}: {text}");
                 }
                 let mut missing=pdf_input.clone();
                 missing["original"]["dispatch_key"]=json!("f".repeat(64));

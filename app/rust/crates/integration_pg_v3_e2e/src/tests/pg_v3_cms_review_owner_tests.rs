@@ -239,6 +239,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261203_0008_editorial_evidence_observation.sql",include_str!("../../../../../db/migrations/20261203_0008_editorial_evidence_observation.sql")),
         ("20261203_0009_editorial_generation_evidence_issuance.sql",include_str!("../../../../../db/migrations/20261203_0009_editorial_generation_evidence_issuance.sql")),
         ("20261203_0011_web_owner_effect_fence.sql",include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql")),
+        ("20261204_0003_raw_source_capture_read.sql",include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql")),
         ("20261204_0007_native_serp_snapshot_persist.sql",include_str!("../../../../../db/migrations/20261204_0007_native_serp_snapshot_persist.sql")),
         ("20261204_0008_native_site_plan_commit.sql",include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql")),
         ("20261204_0010_knowledge_vector_at_most_once.sql",include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
@@ -277,6 +278,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0007_dataforseo_installed_budget.sql",include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
         ("20261213_0008_monitoring_dataforseo_demand_receipt.sql",include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
         ("20261213_0009_monitoring_dataforseo_demand_series.sql",include_str!("../../../../../db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql")),
+        ("20261208_0004_authored_source_snapshots.sql",include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql")),
         ("20261213_0010_web_installed_policy.sql",include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql")),
         ("20261213_0011_monitoring_dataforseo_projection.sql",include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
         ("20261213_0012_monitoring_dataforseo_owner.sql",include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
@@ -1477,7 +1479,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         }
         }
         let result=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
-            .await.expect("native CMS timeout");
+            .await.unwrap_or_else(|error| panic!("native CMS timeout case={case} operation={:?} run={run_id}: {error}",contract.reference));
         let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
         let children=events.iter().filter_map(|e|{
             let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes else {return None;};
