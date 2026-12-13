@@ -1254,7 +1254,10 @@ pub mod research_wire {
                 ResearchOutput::Competitors(output) => (
                     DiscoverCompetitorDomainsV1::contract(),
                     serde_json::to_vec(&competitor_archive_result(
-                        &output, admission_id, dispatch, raw,
+                        &output,
+                        admission_id,
+                        dispatch,
+                        raw,
                     )?),
                 ),
                 ResearchOutput::Backlinks(output) => (
@@ -1334,7 +1337,10 @@ pub mod research_wire {
             if page.offset > result.returned_count {
                 return Err(ResearchFailureV1::Page);
             }
-            let end = page.offset.saturating_add(page.limit).min(result.returned_count);
+            let end = page
+                .offset
+                .saturating_add(page.limit)
+                .min(result.returned_count);
             Ok(CompetitorDomainsPageV1 {
                 offset: page.offset,
                 next_offset: (end < result.returned_count).then_some(end),
@@ -1945,17 +1951,27 @@ pub mod research_wire {
                 all.extend(page.domains);
             }
             assert_eq!(all, full.domains);
-            let selection = crate::demand::DemandPageRequestV1 { offset: 0, limit: 1 };
+            let selection = crate::demand::DemandPageRequestV1 {
+                offset: 0,
+                limit: 1,
+            };
             let mut forged = stored();
             forged.actual_cost = Some(20_001);
-            assert!(request.verify_competitor_page(&result, selection, forged).is_err());
+            assert!(request
+                .verify_competitor_page(&result, selection, forged)
+                .is_err());
             let mut forged = stored();
             forged.receipt_bytes = Some(b"{}");
-            assert!(request.verify_competitor_page(&result, selection, forged).is_err());
+            assert!(request
+                .verify_competitor_page(&result, selection, forged)
+                .is_err());
             assert!(request
                 .verify_competitor_page(
                     &result,
-                    crate::demand::DemandPageRequestV1 { offset: 1001, limit: 1 },
+                    crate::demand::DemandPageRequestV1 {
+                        offset: 1001,
+                        limit: 1
+                    },
                     stored(),
                 )
                 .is_err());
