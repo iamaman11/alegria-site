@@ -13,3 +13,5 @@ truth_domain = { path = "../truth_domain" }
 schemars = { version = "1.2.3" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.11.1"
+web_fetch_contracts = { path = "../web_fetch_contracts" }

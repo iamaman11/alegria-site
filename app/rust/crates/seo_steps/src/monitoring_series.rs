@@ -512,10 +512,7 @@ mod tests {
             result.current_lineage.observations[0].first_dispatch_key,
             input.current.observations[0].first_dispatch_key
         );
-        assert_eq!(
-            result.current_lineage.observations[0].provider_source,
-            None
-        );
+        assert_eq!(result.current_lineage.observations[0].provider_source, None);
         input.current.request.scope.context_key = "foreign".into();
         assert_eq!(
             CompareMonitoringPages::evaluate(&input),

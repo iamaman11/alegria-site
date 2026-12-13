@@ -1,0 +1,231 @@
+//! Deterministic conversion of an exact Web probe result into the existing
+//! monitoring persistence contract. A locator is not provider authority:
+//! the PostgreSQL owner must still verify the immutable Web receipt.
+use operation_protocol::{decode_unique_schema_json, DAG_MAX_INPUT_BYTES};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use truth_domain::observation_contract::ObservationScopeV1;
+use web_fetch_contracts::availability::{AvailabilityObservationV1, AvailabilityStatusV1};
+
+use crate::monitoring::{
+    MonitoringFailureV1 as Failure, MonitoringMeasurementV1, MonitoringMetricV1,
+    MonitoringPersistRequestV1, MonitoringProviderSourceV1, MonitoringSampleV1,
+    MonitoringSeriesIdentityV1,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpProbeMetricV1 {
+    Availability,
+    LatencyMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HttpProbeProjectionSelectionV1 {
+    pub scope: ObservationScopeV1,
+    pub metric: HttpProbeMetricV1,
+}
+
+/// Producer identity from the admitted artifact and its independently
+/// verified execution evidence, or an explicitly declared receipt locator.
+/// This type alone does not authenticate either origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HttpProbeSourceIdentityV1 {
+    pub run_id: String,
+    pub dispatch_key: String,
+}
+
+fn lowercase_hex(byte: u8) -> bool {
+    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+}
+
+fn canonical_run_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                lowercase_hex(byte)
+            }
+        })
+        && value != "00000000-0000-0000-0000-000000000000"
+}
+
+impl HttpProbeSourceIdentityV1 {
+    pub fn valid(&self) -> bool {
+        canonical_run_id(&self.run_id)
+            && self.dispatch_key.len() == 64
+            && self.dispatch_key.bytes().all(lowercase_hex)
+    }
+}
+
+/// Preserve the original observation bytes: the Web receipt's SHA-256 is
+/// over those bytes, not a reserialized copy of the parsed DTO. The measured
+/// subject is the requested URL, including an independently verified redirect
+/// chain, and the time and value are derived rather than authored.
+pub fn project_http_probe(
+    selection: &HttpProbeProjectionSelectionV1,
+    source: &HttpProbeSourceIdentityV1,
+    observation_bytes: &[u8],
+) -> Result<MonitoringPersistRequestV1, Failure> {
+    if !source.valid() || observation_bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidInput);
+    }
+    let value = decode_unique_schema_json(observation_bytes).map_err(|_| Failure::WireInvalid)?;
+    let observation =
+        AvailabilityObservationV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+    observation
+        .validate(&observation.request)
+        .map_err(|_| Failure::EvidenceInvalid)?;
+    let probe = &observation.request.probe;
+    if !selection.scope.valid_for(&probe.tenant_id) {
+        return Err(Failure::AdmissionDenied);
+    }
+    let (metric, value) = match selection.metric {
+        HttpProbeMetricV1::Availability => (
+            MonitoringMetricV1::HttpProbeAvailability,
+            match observation.status {
+                AvailabilityStatusV1::HttpSuccess => 1.0,
+                AvailabilityStatusV1::HttpNonSuccess => 0.0,
+            },
+        ),
+        HttpProbeMetricV1::LatencyMs => (
+            MonitoringMetricV1::HttpProbeLatencyMs,
+            observation.elapsed_ms as f64,
+        ),
+    };
+    let request = MonitoringPersistRequestV1 {
+        scope: selection.scope.clone(),
+        identity: MonitoringSeriesIdentityV1 {
+            subject: probe.source_url.clone(),
+            segment: "https_probe".into(),
+            metric,
+        },
+        measurements: vec![MonitoringMeasurementV1 {
+            sample: MonitoringSampleV1 {
+                observed_at_utc_seconds: observation.observed_at_utc_millis / 1000,
+                value,
+            },
+            declared_source_reference: None,
+            provider_source: Some(MonitoringProviderSourceV1::HttpProbe {
+                run_id: source.run_id.clone(),
+                dispatch_key: source.dispatch_key.clone(),
+                receipt_sha256: format!("{:x}", Sha256::digest(observation_bytes)),
+            }),
+        }],
+    };
+    request.validate(&probe.tenant_id)?;
+    Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use web_fetch_contracts::availability::AvailabilityRequestV1;
+    use web_fetch_contracts::WebFetchRequestV1;
+
+    fn fixture() -> (
+        HttpProbeProjectionSelectionV1,
+        HttpProbeSourceIdentityV1,
+        AvailabilityObservationV1,
+    ) {
+        let url = "https://example.org/".to_owned();
+        (
+            HttpProbeProjectionSelectionV1 {
+                scope: ObservationScopeV1 {
+                    tenant_id: "tenant-a".into(),
+                    context_key: "site-a".into(),
+                },
+                metric: HttpProbeMetricV1::Availability,
+            },
+            HttpProbeSourceIdentityV1 {
+                run_id: "00000000-0000-0000-0000-000000000001".into(),
+                dispatch_key: "a".repeat(64),
+            },
+            AvailabilityObservationV1 {
+                request: AvailabilityRequestV1 {
+                    probe: WebFetchRequestV1 {
+                        tenant_id: "tenant-a".into(),
+                        source_url: url.clone(),
+                        allowed_hosts: BTreeSet::from(["example.org".into()]),
+                        max_response_bytes: 4096,
+                        max_redirects: 1,
+                        timeout_seconds: 5,
+                    },
+                },
+                observed_at_utc_millis: 123_456,
+                final_url: url.clone(),
+                http_status: 503,
+                status: AvailabilityStatusV1::HttpNonSuccess,
+                elapsed_ms: 37,
+                redirects: Vec::new(),
+                robots_proof_hashes: BTreeMap::from([(url, "b".repeat(64))]),
+            },
+        )
+    }
+
+    #[test]
+    fn derives_availability_latency_and_exact_receipt_hash() {
+        let (mut selection, source, mut observation) = fixture();
+        let bytes = serde_json::to_vec_pretty(&observation).unwrap();
+        let request = project_http_probe(&selection, &source, &bytes).unwrap();
+        assert_eq!(request.identity.subject, "https://example.org/");
+        assert_eq!(request.identity.segment, "https_probe");
+        assert_eq!(request.measurements[0].sample.observed_at_utc_seconds, 123);
+        assert_eq!(request.measurements[0].sample.value, 0.0);
+        assert_eq!(
+            request.measurements[0].provider_source,
+            Some(MonitoringProviderSourceV1::HttpProbe {
+                run_id: source.run_id.clone(),
+                dispatch_key: source.dispatch_key.clone(),
+                receipt_sha256: format!("{:x}", Sha256::digest(&bytes)),
+            })
+        );
+        selection.metric = HttpProbeMetricV1::LatencyMs;
+        let latency = project_http_probe(&selection, &source, &bytes).unwrap();
+        assert_eq!(
+            latency.identity.metric,
+            MonitoringMetricV1::HttpProbeLatencyMs
+        );
+        assert_eq!(latency.measurements[0].sample.value, 37.0);
+
+        selection.metric = HttpProbeMetricV1::Availability;
+        observation.http_status = 204;
+        observation.status = AvailabilityStatusV1::HttpSuccess;
+        let bytes = serde_json::to_vec(&observation).unwrap();
+        let success = project_http_probe(&selection, &source, &bytes).unwrap();
+        assert_eq!(success.measurements[0].sample.value, 1.0);
+    }
+
+    #[test]
+    fn denies_foreign_scope_invalid_locator_and_inconsistent_observation() {
+        let (mut selection, mut source, mut observation) = fixture();
+        let bytes = serde_json::to_vec(&observation).unwrap();
+        selection.scope.tenant_id = "foreign".into();
+        assert_eq!(
+            project_http_probe(&selection, &source, &bytes),
+            Err(Failure::AdmissionDenied)
+        );
+        selection.scope.tenant_id = "tenant-a".into();
+        source.dispatch_key = "G".repeat(64);
+        assert_eq!(
+            project_http_probe(&selection, &source, &bytes),
+            Err(Failure::InvalidInput)
+        );
+        source.dispatch_key = "a".repeat(64);
+        observation.status = AvailabilityStatusV1::HttpSuccess;
+        let bytes = serde_json::to_vec(&observation).unwrap();
+        assert_eq!(
+            project_http_probe(&selection, &source, &bytes),
+            Err(Failure::EvidenceInvalid)
+        );
+        assert_eq!(
+            project_http_probe(&selection, &source, br#"{"request":{},"request":{}}"#),
+            Err(Failure::WireInvalid)
+        );
+    }
+}
