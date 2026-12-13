@@ -2412,6 +2412,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "contracts",
+ "dataforseo_contracts",
  "editorial_core",
  "google_contracts",
  "operation_protocol",

@@ -1731,3 +1731,19 @@ samples and aggregate/provider-period reports do not get an invented link.
 An association identifies the verified historical publication and HTML hash;
 it does not prove that the sampled response had that hash or that a revision
 caused a change. No second revision history or measurement mutation.
+
+### Schedule authoring (stage 9, protocol slice)
+
+Scheduling is a caller-selected execution mode of a generic recipe, not a
+monitoring-specific timer. No default interval or scheduled monitoring is
+installed by the application. The user/ChatGPT chooses once, interval, or
+calendar timing, including its timezone and optional end. The typed
+`operation_protocol::scheduled_recipe::ScheduledRecipeV1` is an unadmitted
+recipe definition. Each trusted nominal firing compiles a fresh run against
+the installed catalog. A saved recipe is not a permanent effect grant: every
+occurrence must pass the same current installed Start policy and provider
+budgets. The caller supplies literal business inputs; a recurring schedule
+does not silently rewrite report dates. Actual Temporal Schedule lifecycle,
+server-attested firing identity and automatic Start are not exposed by this
+protocol slice. Keep the existing nine MCP tools; schedule creation, read and
+cancellation must be execution-control modes, not new per-provider tools.

@@ -478,6 +478,52 @@ mod tests {
     }
 
     #[test]
+    fn schedule_firings_compile_distinct_runs_without_granting_execution() {
+        use crate::scheduled_recipe::{ScheduledRecipeV1, ScheduleTimingV1};
+
+        let installed = installed();
+        let definition = ScheduledRecipeV1 {
+            timing: ScheduleTimingV1::Interval {
+                first_at_utc_seconds: 1_800_000_000,
+                every_seconds: 37,
+                last_at_utc_seconds: Some(1_800_000_074),
+            },
+            recipe: example_recipe(),
+        };
+        let (first, expected) = definition
+            .compile_occurrence(
+                &installed,
+                "tenant",
+                "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a",
+                1_800_000_000,
+            )
+            .unwrap();
+        let (next, _) = definition
+            .compile_occurrence(
+                &installed,
+                "tenant",
+                "a8f2703e-454d-4c12-8f36-fef1834559d1",
+                1_800_000_037,
+            )
+            .unwrap();
+        assert_ne!(first.plan.scope.run_id, next.plan.scope.run_id);
+        assert_ne!(first.plan.hash, next.plan.hash);
+        assert_eq!(first.plan.nodes, next.plan.nodes);
+        let report =
+            preflight_unadmitted_site_architect_v2_start(&first, &installed, &expected).unwrap();
+        assert_eq!(report.owner_admission, "not_issued");
+        assert_eq!(report.execution, "not_started");
+        assert!(definition
+            .compile_occurrence(
+                &installed,
+                "tenant",
+                "a8f2703e-454d-4c12-8f36-fef1834559d1",
+                1_800_000_038,
+            )
+            .is_err());
+    }
+
+    #[test]
     fn composes_two_installed_pure_owners_with_a_real_typed_produced_edge() {
         let installed = installed();
         let recipe = example_recipe();

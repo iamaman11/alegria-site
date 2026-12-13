@@ -13,6 +13,7 @@ e2e = [
   "dep:anyhow",
   "dep:blake3",
   "dep:contracts",
+  "dep:dataforseo_contracts",
   "dep:editorial_core",
   "dep:google_contracts",
   "dep:operation_protocol",
@@ -38,6 +39,7 @@ e2e = [
 anyhow = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 contracts = { path = "../contracts", optional = true }
+dataforseo_contracts = { path = "../dataforseo_contracts", optional = true }
 editorial_core = { path = "../editorial_core", optional = true }
 google_contracts = { path = "../google_contracts", optional = true }
 operation_protocol = { path = "../operation_protocol", optional = true }
