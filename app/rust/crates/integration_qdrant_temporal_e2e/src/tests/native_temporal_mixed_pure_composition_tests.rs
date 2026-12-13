@@ -688,4 +688,152 @@ async fn verify_native_mcp_http(
     assert_eq!(diagnostics["result"]["temporal_namespace_read"],"verified");
     assert_eq!(diagnostics["result"]["owner_runtime"],"not_assessed");
     eprintln!("CI_NATIVE_MCP_HTTP_TEMPORAL=PASS signed_transport structural_validation owner_validation_only owner_validation_refusal single_start duplicate_readback owner_refusal compare three_owner_dag terminal_cancel_refusal diagnostics");
+
+    // The existing no-policy listener must reject schedule creation. Switch
+    // only the native command binary, retaining the very same real Temporal
+    // server, root-owned catalog and three independently running owners.
+    let schedule_id = fresh();
+    let now = || std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let initial_timing = json!({"kind":"once","at_utc_seconds":now()+3600});
+    assert_eq!(call(address,ExecuteDag,&schedule_id,
+        json!({"steps":steps,"schedule":initial_timing})).await["status"],"not_ready");
+    drop(_guard);
+
+    // Pure DAG fixture: use a real disposable database with a restricted
+    // login that has no business Start grants. No paid/effect authorization
+    // is claimed by this test. The existing policy fixture covers SQL grants.
+    let pg = PostgresHarness::start().await.expect("disposable schedule policy database");
+    sqlx::query("CREATE ROLE ci_schedule_reader LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION PASSWORD 'ci_schedule_fixture'")
+        .execute(&pg.pool).await.unwrap();
+    let prefix = "postgres://postgres:postgres_password@";
+    assert!(pg.database_url.starts_with(prefix));
+    let dsn = pg.database_url.replacen(prefix,
+        "postgres://ci_schedule_reader:ci_schedule_fixture@",1);
+    let policy_file = KeyGuard(secret("ci-schedule-policy", &dsn));
+    let mut child = Command::new(binary("INTEGRATION_NATIVE_POLICY_BIN"))
+        .arg("--serve-native-mcp")
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP", "true")
+        .env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE", "true")
+        .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID", &sample.plan.scope.tenant_id)
+        .env("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE", &key.0)
+        .env("SITE_ARCHITECT_NATIVE_MCP_ISSUER", ISSUER)
+        .env("SITE_ARCHITECT_NATIVE_MCP_RESOURCE", RESOURCE)
+        .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT", SUBJECT)
+        .env("SITE_ARCHITECT_NATIVE_MCP_BIND", "127.0.0.1:0")
+        .env("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE", &policy_file.0)
+        .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT", "ci-schedule-pure")
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+        .env("TEMPORAL_URL", &temporal.temporal_url)
+        .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+        .env_remove("DATABASE_URL")
+        .stdout(Stdio::piped())
+        .spawn().expect("native schedule HTTP operator");
+    let stdout = child.stdout.take().unwrap();
+    let _schedule_guard = ChildGuard(Some(child));
+    let line = timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    })).await.expect("schedule listener readiness deadline").unwrap();
+    let address: std::net::SocketAddr = line.trim_end().strip_prefix("NATIVE_MCP_LISTENING=")
+        .expect("actual bound schedule listener").parse().unwrap();
+    assert!(address.ip().is_loopback());
+
+    let created = call(address,ExecuteDag,&schedule_id,
+        json!({"steps":steps,"schedule":initial_timing})).await;
+    assert_eq!(created["status"],"accepted","{created}");
+    assert_eq!(created["result"]["timing"],initial_timing);
+    assert_eq!(created["result"]["action_count"],0);
+    assert_eq!(created["result"]["paused"],false);
+    let installed_id = created["result"]["schedule_id"].as_str().unwrap();
+    let server = client.get_schedule_handle(installed_id.to_owned());
+    let described = server.describe(Default::default()).await.unwrap();
+    assert!(!described.paused());
+    assert_eq!(described.action_count(),0);
+
+    // A caller cannot retime an active schedule or combine resume with a
+    // new recipe. Pause first and retain the same canonical schedule ID.
+    let timing = json!({"kind":"once","at_utc_seconds":now()+15});
+    let update = json!({"target":"schedule","control":"update","schedule":timing});
+    assert_ne!(call(address,ExecuteDag,&schedule_id,update.clone()).await["status"],"accepted");
+    assert_eq!(call(address,ExecuteDag,&schedule_id,
+        json!({"target":"schedule","control":"resume","steps":steps})).await["status"],"invalid");
+    let paused = call(address,CancelRun,&schedule_id,json!({"target":"schedule"})).await;
+    assert_eq!(paused["status"],"cancel_requested","{paused}");
+    assert_eq!(paused["result"]["paused"],true);
+    let updated = call(address,ExecuteDag,&schedule_id,update).await;
+    assert_eq!(updated["status"],"accepted","{updated}");
+    assert_eq!(updated["result"]["schedule_id"],installed_id);
+    assert_eq!(updated["result"]["timing"],timing);
+    assert_eq!(updated["result"]["paused"],true);
+    let resumed = call(address,ExecuteDag,&schedule_id,
+        json!({"target":"schedule","control":"resume"})).await;
+    assert_eq!(resumed["status"],"accepted","{resumed}");
+    assert_eq!(resumed["result"]["paused"],false);
+
+    // Observe the actual server occurrence, not a synthetic Start or an
+    // invented Run ID. Bounded polling is fixture-only readback.
+    let occurrence = timeout(Duration::from_secs(90),async {
+        loop {
+            let description = server.describe(Default::default()).await.unwrap();
+            if let Some(action) = description.recent_actions().into_iter().next() {
+                break action;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    }).await.expect("native Schedule did not fire");
+    let launcher = WorkflowExecutionInfo::builder()
+        .namespace(temporal.namespace.clone())
+        .workflow_id(occurrence.workflow_id.clone())
+        .run_id(occurrence.run_id.clone())
+        .build().bind_untyped(client.clone());
+    let result = timeout(Duration::from_secs(90),
+        launcher.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("scheduled composition deadline").expect("scheduled composition failed");
+    let launch_receipt: Value = result.to_value(&PayloadConverter::serde_json());
+    assert_eq!(launch_receipt["schedule_request_id"],schedule_id);
+    assert_eq!(launch_receipt["request_id"],occurrence.run_id);
+    assert_eq!(launch_receipt["nominal_utc_seconds"],timing["at_utc_seconds"]);
+    let observed = call(address,GetRun,&occurrence.run_id,json!({})).await;
+    assert_eq!(observed["status"],"observed","{observed}");
+    assert_eq!(observed["result"]["status"],"completed_history_observed_owner_unverified");
+    assert_eq!(observed["result"]["execution_children_started"],3);
+    assert_eq!(observed["result"]["parent_workflow_run_id"],launch_receipt["parent_workflow_run_id"]);
+
+    let history = launcher.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let child_ids: Vec<_> = history.iter().filter_map(|event|match &event.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a)) =>
+            a.workflow_execution.as_ref(),
+        _ => None,
+    }).collect();
+    assert_eq!(child_ids.len(),1);
+    assert_eq!(child_ids[0].workflow_id,operation_dag_parent_workflow_id_v2(&occurrence.run_id));
+    assert_eq!(child_ids[0].run_id,launch_receipt["parent_workflow_run_id"].as_str().unwrap());
+    assert!(history.iter().any(|event|matches!(
+        event.attributes.as_ref(),Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(_)))));
+    let bytes = launcher.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .to_json().await.unwrap();
+    let file = KeyGuard(secret("ci-schedule-history",std::str::from_utf8(&bytes).unwrap()));
+    let replay = Command::new(binary("INTEGRATION_EFFECT_DAG_WORKER_BIN"))
+        .arg("--replay-scheduled-recipe-history").arg(&file.0)
+        .env_remove("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE")
+        .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+        .output().unwrap();
+    assert!(replay.status.success(),"{}",String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).lines()
+        .any(|line|line=="CI_TEMPORAL_ORCHESTRATOR_REPLAY=PASS"));
+
+    // Retiming a completed once-only schedule must preserve its prior run.
+    assert_eq!(call(address,CancelRun,&schedule_id,json!({"target":"schedule"})).await["status"],
+        "cancel_requested");
+    let changed = call(address,ExecuteDag,&schedule_id,
+        json!({"target":"schedule","control":"update","schedule":{"kind":"once","at_utc_seconds":now()+3600}})).await;
+    assert_eq!(changed["status"],"accepted","{changed}");
+    assert_eq!(changed["result"]["action_count"],1);
+    assert_eq!(changed["result"]["recent_occurrences"][0]["request_id"],occurrence.run_id);
+    assert_eq!(changed["result"]["recent_occurrences"][0]["nominal_utc_seconds"],timing["at_utc_seconds"]);
+    assert_eq!(changed["result"]["paused"],true);
+    eprintln!("CI_NATIVE_SCHEDULE_TEMPORAL=PASS pure_fixture signed_create pause active_update_refusal retime resume exact_occurrence child_completion offline_replay historical_readback");
 }

@@ -1202,7 +1202,10 @@ SUITE_OWNERS = {
                         "integration_qdrant_temporal_e2e"},
         "on_unknown_global_input": True,
         "prepare": ONE_STEP_GRANT_NATIVE_V1_PREPARE,
-        "runtime_binaries": ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES,
+        "runtime_binaries": {
+            **ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES,
+            "INTEGRATION_NATIVE_POLICY_BIN": "temporal_orchestrator_native_policy",
+        },
         "command": (
             "cargo", "test", "-p", "integration_qdrant_temporal_e2e", "--features", "e2e",
             "--lib", "mixed_pure_native_", "--locked", "--", "--nocapture",
