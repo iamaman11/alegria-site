@@ -129,10 +129,7 @@ BEGIN
     v_hash:=encode(public.digest(p_discovery,'sha256'),'hex');
     IF v_discovery->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
        OR v_discovery->>'schema_revision' IS DISTINCT FROM '2'
-       OR jsonb_typeof(v_discovery->'target') IS DISTINCT FROM 'object'
-       OR (SELECT count(*) FROM jsonb_object_keys(v_discovery->'target'))<>2
-       OR NOT ((v_discovery#>>'{target,device}'='desktop' AND v_discovery#>>'{target,os}' IN ('windows','macos'))
-            OR (v_discovery#>>'{target,device}'='mobile' AND v_discovery#>>'{target,os}' IN ('android','ios')))
+       OR NOT pipeline.dataforseo_serp_target_valid_v2(v_discovery->'target')
        OR jsonb_typeof(v_discovery->'organic_results') IS DISTINCT FROM 'array'
     THEN RAISE EXCEPTION 'SERP discovery fixture or malformed result denied' USING ERRCODE='AV001'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
@@ -194,10 +191,7 @@ BEGIN
        OR v_command #>> '{scope,run_id}' IS DISTINCT FROM c.run_id::text
        OR v_command->>'schema_revision' IS DISTINCT FROM '2'
        OR coalesce(btrim(v_command->>'keyword'),'')=''
-       OR jsonb_typeof(v_command->'target') IS DISTINCT FROM 'object'
-       OR (SELECT count(*) FROM jsonb_object_keys(v_command->'target'))<>2
-       OR v_command#>>'{target,device}' IS DISTINCT FROM v_discovery#>>'{target,device}'
-       OR v_command#>>'{target,os}' IS DISTINCT FROM v_discovery#>>'{target,os}'
+       OR v_command->'target' IS DISTINCT FROM v_discovery->'target'
        OR v_discovery->>'provider_task_id' IS DISTINCT FROM c.provider_task_id
        OR v_discovery->>'provider_reported_cost_usd_micros' IS DISTINCT FROM c.actual_cost_usd_micros::text
     THEN RAISE EXCEPTION 'SERP confirmed source command mismatch' USING ERRCODE='AV001'; END IF;

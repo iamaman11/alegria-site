@@ -27,6 +27,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("monitoring receipt-derived request", include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
         ("authored knowledge schema", include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
         ("installed execution policy", include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql")),
+        ("installed DataForSEO budget", include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
         ("produced input History", include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
         ("monitoring projection owner", include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
     ] {
@@ -462,7 +463,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         "provider_source":{"kind":"data_for_seo_serp","run_id":run_id,"dispatch_key":dispatch_key,
             "provider_response_hash":operation_protocol::owner_content_hash(&result_raw)}
     });
-    let segment="dataforseo:organic:2840:en:depth=10:keyword=visa requirements";
+    let segment="dataforseo:organic:desktop:windows:2840:en:depth=10:keyword=visa requirements";
     let rank_sql="SELECT pipeline.monitoring_dataforseo_serp_basis_v1($1,$2,$3,$4,$5,$6)";
     let rank=|tenant:&str,context:&str,subject:&str,segment:&str,row:serde_json::Value| {
         sqlx::query_scalar::<_,String>(rank_sql).bind(tenant.to_owned()).bind(context.to_owned())
@@ -477,8 +478,11 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("other-tenant",context.as_str(),"https://example.org/",segment),
         (tenant.as_str(),"other-context","https://example.org/",segment),
         (tenant.as_str(),context.as_str(),"https://absent.example/",segment),
-        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:2840:en:depth=100:keyword=visa requirements"),
-        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:2840:en:depth=10:keyword=other"),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:desktop:windows:2840:en:depth=100:keyword=visa requirements"),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:desktop:windows:2840:en:depth=10:keyword=other"),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:mobile:android:2840:en:depth=10:keyword=visa requirements"),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:desktop:macos:2840:en:depth=10:keyword=visa requirements"),
+        (tenant.as_str(),context.as_str(),"https://example.org/","dataforseo:organic:2840:en:depth=10:keyword=visa requirements"),
     ] {
         assert!(rank(checked_tenant,checked_context,subject,checked_segment,rank_row.clone())
             .fetch_one(&pg.pool).await.is_err());
@@ -566,7 +570,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let persist_hash="9".repeat(64);
     let persist_instance="save_serp";
     let persist_scope=serde_json::json!({"tenant_id":tenant,"run_id":persist_run.to_string()});
-    let persist_operation=serde_json::json!({"id":"seo.serp_snapshot.persist","revision":1});
+    let persist_operation=serde_json::json!({"id":"seo.serp_snapshot.persist","revision":2});
     let persist_bytes=serde_json::to_vec(&serde_json::json!({
         "schema_revision":6,
         "plan":{
@@ -609,7 +613,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         "GRANT EXECUTE ON FUNCTION pipeline.persist_serp_snapshot_v1(uuid,text,text,text,bytea,bytea),
              pipeline.read_serp_snapshot_source_v1(uuid) TO {snapshot_writer},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
-    type Snapshot=(Uuid,Uuid,String,Uuid,String,String,String,i32);
+    type Snapshot=(Uuid,Uuid,String,Uuid,String,String,String,String,String,i32);
     let persist=|bytes:Vec<u8>|sqlx::query_as::<_,Snapshot>(
         "SELECT * FROM pipeline.persist_serp_snapshot_v1($1,$2,$3,$4,$5,$6)"
     ).bind(persist_run).bind(persist_instance).bind(&tenant)
@@ -631,7 +635,9 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     assert_eq!(first.3,admission_id);
     assert_eq!(first.4,"visa requirements");
     assert_eq!(first.5,"paid_task_2");
-    assert_eq!(first.7,1);
+    assert_eq!(first.6,"desktop");
+    assert_eq!(first.7,"windows");
+    assert_eq!(first.9,1);
     assert_eq!(persist(typed.clone()).fetch_one(&snapshot_pg).await.unwrap(),first);
     type SourceProof=(String,String,String,String,String,String,Vec<u8>,Vec<u8>,Vec<u8>,String,Vec<u8>);
     let source=||sqlx::query_as::<_,SourceProof>(

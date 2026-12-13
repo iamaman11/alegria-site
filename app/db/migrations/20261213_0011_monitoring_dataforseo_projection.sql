@@ -32,12 +32,8 @@ BEGIN
        OR v_cmd#>>'{scope,run_id}' IS DISTINCT FROM p_run::text
        OR v_cmd->>'schema_revision' IS DISTINCT FROM '2'
        OR v_output->>'schema_revision' IS DISTINCT FROM '2'
-       OR jsonb_typeof(v_cmd->'target') IS DISTINCT FROM 'object'
-       OR jsonb_typeof(v_output->'target') IS DISTINCT FROM 'object'
-       OR v_output#>>'{target,device}' IS DISTINCT FROM v_cmd#>>'{target,device}'
-       OR v_output#>>'{target,os}' IS DISTINCT FROM v_cmd#>>'{target,os}'
-       OR NOT ((v_cmd#>>'{target,device}'='desktop' AND v_cmd#>>'{target,os}' IN ('windows','macos'))
-            OR (v_cmd#>>'{target,device}'='mobile' AND v_cmd#>>'{target,os}' IN ('android','ios')))
+       OR NOT pipeline.dataforseo_serp_target_valid_v2(v_cmd->'target')
+       OR v_output->'target' IS DISTINCT FROM v_cmd->'target'
        OR v_output->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
        OR v_output->>'provider_task_id' IS DISTINCT FROM v_task_id
        OR coalesce(v_output->>'provider_response_hash','') !~ '^[0-9a-f]{64}$'
@@ -65,8 +61,13 @@ BEGIN
     THEN RAISE EXCEPTION 'DataForSEO task identity differs' USING ERRCODE='AV003'; END IF;
     v_task:=v_raw#>'{tasks,0}';
     IF v_task->>'id' IS DISTINCT FROM v_task_id OR v_task->'status_code' IS DISTINCT FROM '20000'::jsonb
-       OR v_task#>>'{data,device}' IS DISTINCT FROM v_cmd#>>'{target,device}'
-       OR v_task#>>'{data,os}' IS DISTINCT FROM v_cmd#>>'{target,os}'
+       OR (v_task->'data' IS NOT NULL AND v_task->'data' <> 'null'::jsonb AND (
+           v_task#>>'{data,device}' IS DISTINCT FROM v_cmd#>>'{target,device}'
+           OR v_task#>>'{data,os}' IS DISTINCT FROM v_cmd#>>'{target,os}'
+           OR v_task#>>'{data,keyword}' IS DISTINCT FROM v_cmd->>'keyword'
+           OR v_task#>>'{data,language_code}' IS DISTINCT FROM v_cmd->>'language_code'
+           OR v_task#>'{data,location_code}' IS DISTINCT FROM v_cmd->'location_code'
+           OR v_task#>'{data,depth}' IS DISTINCT FROM v_cmd->'depth'))
        OR jsonb_typeof(v_task->'result') IS DISTINCT FROM 'array'
     THEN RAISE EXCEPTION 'DataForSEO completed task unavailable' USING ERRCODE='AV003'; END IF;
     -- Existing typed discovery can contain rank_absolute fallback. Refuse

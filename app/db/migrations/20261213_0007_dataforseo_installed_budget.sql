@@ -109,11 +109,8 @@ BEGIN
     IF v_cost IS NULL OR v_cost NOT BETWEEN 1 AND 1000000000
        OR v_cmd->>'schema_revision' IS DISTINCT FROM
             CASE WHEN v_op='dataforseo.google_organic.search' THEN '2' ELSE '1' END
-       OR (v_op='dataforseo.google_organic.search' AND (
-            jsonb_typeof(v_cmd->'target') IS DISTINCT FROM 'object'
-            OR (SELECT count(*) FROM jsonb_object_keys(v_cmd->'target'))<>2
-            OR NOT ((v_cmd#>>'{target,device}'='desktop' AND v_cmd#>>'{target,os}' IN ('windows','macos'))
-                 OR (v_cmd#>>'{target,device}'='mobile' AND v_cmd#>>'{target,os}' IN ('android','ios'))))
+       OR (v_op='dataforseo.google_organic.search'
+            AND NOT pipeline.dataforseo_serp_target_valid_v2(v_cmd->'target'))
        OR (CASE WHEN v_port='query' THEN v_cmd->'scope' ELSE v_cmd#>'{target,scope}' END)
             IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR coalesce(v_key,'') !~ '^[0-9a-f]{64}$' OR coalesce(v_hash,'') !~ '^[0-9a-f]{64}$'
@@ -270,7 +267,8 @@ BEGIN
         WHERE request_id=NEW.grant_request_id AND run_id=NEW.run_id FOR SHARE;
     IF NOT FOUND OR g.tenant_id IS DISTINCT FROM NEW.tenant_id
        OR g.context_key IS DISTINCT FROM NEW.context_key
-       OR g.operation_revision IS DISTINCT FROM 1
+       OR g.operation_revision IS DISTINCT FROM
+            CASE WHEN g.operation_id='dataforseo.google_organic.search' THEN 2 ELSE 1 END
        OR NEW.operation_id IS DISTINCT FROM g.operation_id || '@' || g.operation_revision::text
        OR g.operation_id NOT IN ('dataforseo.google_organic.search',
            'dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query')

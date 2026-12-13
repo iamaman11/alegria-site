@@ -152,7 +152,7 @@ BEGIN
     IF NOT FOUND OR g.tenant_id IS DISTINCT FROM NEW.tenant_id
        OR g.context_key IS DISTINCT FROM NEW.context_key
        OR g.operation_id<>'dataforseo.google_organic.search'
-       OR g.operation_revision<>1
+       OR g.operation_revision<>2
        OR g.plan_hash IS DISTINCT FROM NEW.plan_hash
        OR g.parent_workflow_id IS DISTINCT FROM NEW.parent_workflow_id
        OR g.state<>'start_confirmed' OR g.revoked_at IS NOT NULL
@@ -532,4 +532,15 @@ CREATE POLICY dataforseo_paid_receipt_tenant_v2 ON pipeline.dataforseo_paid_owne
 -- DBA must grant exactly INSERT on admissions to a separate paid issuer and
 -- EXECUTE on the six functions above to the worker. Never GRANT SELECT/INSERT
 -- on attempts, posted tasks or receipts to any runtime role.
+-- One closed device/OS identity for SERP v2 SQL boundaries.
+CREATE FUNCTION pipeline.dataforseo_serp_target_valid_v2(p_target JSONB)
+RETURNS BOOLEAN LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $target$
+    SELECT coalesce(p_target IN (
+        '{"device":"desktop","os":"windows"}'::jsonb,
+        '{"device":"desktop","os":"macos"}'::jsonb,
+        '{"device":"mobile","os":"android"}'::jsonb,
+        '{"device":"mobile","os":"ios"}'::jsonb),FALSE)
+$target$;
+REVOKE ALL ON FUNCTION pipeline.dataforseo_serp_target_valid_v2(JSONB) FROM PUBLIC;
+
 COMMIT;

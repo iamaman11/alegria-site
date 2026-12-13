@@ -435,8 +435,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     _=>("dataforseo.keyword_metrics.query","dataforseo.keyword_metrics.paid_task_post","input","dataforseo.keyword_metrics.request"),
                 };
                 let cmd=if kind==0 {
-                    json!({"schema_revision":1,"scope":scope,"keyword":"fixture kitchen",
-                        "location_code":2840,"language_code":"en","depth":10,"max_cost_usd_micros":cap})
+                    json!({"schema_revision":2,"scope":scope,"keyword":"fixture kitchen",
+                        "location_code":2840,"language_code":"en","depth":10,"target":{"device":"mobile","os":"android"},"max_cost_usd_micros":cap})
                 } else {
                     let mut request=json!({"schema_revision":1,"target":{"scope":scope,
                         "location_code":2840,"language_code":"en","search_partners":false,
@@ -448,9 +448,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 let command=serde_json::to_vec(&cmd).unwrap();
                 let instance=format!("paid{index}");
                 let artifact=format!("query{index}");
-                let op=json!({"id":operation,"revision":1});
+                let revision=if kind==0 {2} else {1};
+                let op=json!({"id":operation,"revision":revision});
                 let binding=json!({"source":"external","artifact":artifact});
-                let source=json!({"schema":{"id":schema,"revision":1},"scope":scope,
+                let source=json!({"schema":{"id":schema,"revision":revision},"scope":scope,
                     "provenance":"sql-only-budget-fixture","payload":command});
                 let dispatch=owner_content_hash(format!("{run}/{index}").as_bytes());
                 let child=json!({"schema_revision":1,
@@ -1092,8 +1093,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     value[if case==72 {"seed_keywords"} else {"keywords"}]=serde_json::json!(["fixture kitchen"]);
                     value
                 } else {
-                    serde_json::json!({"schema_revision":1,"scope":scope,"keyword":"fixture kitchen",
-                        "location_code":2840,"language_code":"en","depth":10,"max_cost_usd_micros":if case==74 {1000} else {10000}})
+                    serde_json::json!({"schema_revision":2,"scope":scope,"keyword":"fixture kitchen",
+                        "location_code":2840,"language_code":"en","depth":10,"target":{"device":"mobile","os":"ios"},"max_cost_usd_micros":if case==74 {1000} else {10000}})
                 };
                 let port=contract.inputs.keys().next().unwrap().clone();
                 (contract,BTreeMap::from([(port,serde_json::to_vec(&command).unwrap())]))
@@ -1134,7 +1135,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 }
                 let input=serde_json::json!({
                     "scope":{"tenant_id":tenant,"context_key":context},
-                    "identity":{"subject":"https://example.org/","segment":"dataforseo:organic:2840:en:depth=10:keyword=kitchen",
+                    "identity":{"subject":"https://example.org/","segment":"dataforseo:organic:desktop:windows:2840:en:depth=10:keyword=kitchen",
                         "metric":"data_for_seo_organic_rank"},
                     "measurements":[row]
                 });
@@ -1143,7 +1144,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             69=>{
                 let input=serde_json::json!({
                     "scope":{"tenant_id":tenant,"context_key":context},
-                    "identity":{"subject":"https://example.org/","segment":"dataforseo:organic:2840:en:depth=10:keyword=kitchen",
+                    "identity":{"subject":"https://example.org/","segment":"dataforseo:organic:desktop:windows:2840:en:depth=10:keyword=kitchen",
                         "metric":"data_for_seo_organic_rank"},
                     "start_utc_seconds":speed_time,"end_utc_seconds":speed_time+5,
                     "page":{"limit":10,"after_utc_seconds":null}

@@ -491,7 +491,7 @@ class ActionMatrixTests(unittest.TestCase):
     def test_split_must_keep_independent_contracts(self) -> None:
         manifest = copy.deepcopy(self.original)
         next(row for row in manifest["candidates"] if row["id"] == "PL-01")["operations"] = [
-            "dataforseo.google_organic.search@1"
+            "dataforseo.google_organic.search@2"
         ]
         self.assertIn("SPLIT must identify", " ".join(self.check(manifest)))
 
@@ -528,12 +528,12 @@ class ActionMatrixTests(unittest.TestCase):
         )
         self.assertIn("no literal v1 contract ID", " ".join(errors))
 
-    def test_provider_constant_must_be_used_by_its_operation_implementation(self) -> None:
-        operation = "dataforseo.google_organic.search@1"
+    def test_provider_id_must_be_used_by_its_operation_implementation(self) -> None:
+        operation = "dataforseo.google_organic.search@2"
         errors = self.check_mutated_rust_declaration(
             operation,
-            "id: OperationId(OPERATION_ID.to_owned()),",
-            'id: OperationId("unrelated.provider.action".to_owned()),',
+            'id: "dataforseo.google_organic.search".into(),',
+            'id: "unrelated.provider.action".into(),',
         )
         self.assertIn("concrete Operation<Input, Output, Failure>", " ".join(errors))
 
