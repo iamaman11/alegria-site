@@ -43,8 +43,7 @@ pub(super) struct RequestId(String);
 
 impl RequestId {
     pub(super) fn parse(value: &str) -> Result<Self, PureApplicationError> {
-        let id = Uuid::parse_str(value).map_err(|_| PureApplicationError::InvalidRequestId)?;
-        if id.get_version() != Some(uuid::Version::Random) || id.to_string() != value {
+        if !operation_protocol::signed_native_mcp_v1::valid_run_correlation(value) {
             return Err(PureApplicationError::InvalidRequestId);
         }
         Ok(Self(value.to_owned()))
@@ -77,7 +76,7 @@ impl TenantId {
         Ok(Self(value.to_owned()))
     }
 
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -528,6 +527,31 @@ pub(super) async fn observe(
         })
 }
 
+#[cfg(feature = "native-policy")]
+pub(super) async fn read_paid_archive(
+    client: Client,
+    config: &TemporalConfig,
+    request_id: &RequestId,
+    tenant: &TenantId,
+    policy: &NativePolicy,
+    application: &PureApplication,
+    request: crate::native_policy::ArchiveReadRequest,
+) -> Result<crate::native_policy::VerifiedArchivePage> {
+    let (proof, child_run_id) = history::attest_archive_owner(
+        client,
+        config,
+        request_id.as_str(),
+        tenant.as_str(),
+        policy,
+        &application.catalog.routes,
+        &request.archive_page.step,
+    )
+    .await?;
+    policy
+        .read_paid_archive(request, &proof, &child_run_id)
+        .await
+}
+
 pub(super) async fn cancel(
     client: Client,
     config: &TemporalConfig,
@@ -616,6 +640,10 @@ impl TemporalConfig {
         })
     }
 
+    pub(super) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     pub(super) async fn connect(&self) -> Result<Client, PureApplicationError> {
         let connection = timeout(
             Duration::from_secs(15),
@@ -636,7 +664,7 @@ impl TemporalConfig {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PureApplicationError {
-    #[error("local Temporal correlation id must be canonical UUIDv4")]
+    #[error("local Temporal correlation id must be canonical UUIDv4 or UUIDv7")]
     InvalidRequestId,
     #[error("invalid independently installed tenant")]
     InvalidTenant,
@@ -695,7 +723,7 @@ pub(super) struct PureDiagnostic {
 impl PureApplicationError {
     pub(super) fn diagnostic(&self) -> PureDiagnostic {
         let (stage, code, next_action) = match self {
-            Self::InvalidRequestId => ("input", "invalid_request_id", "supply_canonical_uuid_v4"),
+            Self::InvalidRequestId => ("input", "invalid_request_id", "supply_canonical_run_uuid"),
             Self::InvalidTenant => ("configuration", "invalid_tenant", "check_installed_tenant"),
             Self::CatalogUnavailable(_) => (
                 "catalog",
@@ -850,13 +878,31 @@ pub(super) async fn execute(
     await_result: bool,
     policy: Option<&NativePolicy>,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
+    authorize_prepared(prepared, policy).await?;
+    start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
+}
+
+async fn authorize_prepared(
+    prepared: &PreparedRun,
+    policy: Option<&NativePolicy>,
+) -> Result<(), PureApplicationError> {
     if !prepared.0.plan.allowed_effects.is_empty() {
         policy
             .ok_or(PureApplicationError::PolicyUnavailable)?
             .authorize(&prepared.0)
             .await?;
     }
-    start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
+    Ok(())
+}
+
+/// A Schedule firing uses the same policy admission, but the canonical
+/// DAG is started as a durable Temporal child, not a blocking MCP call.
+pub(super) async fn authorize_scheduled(
+    prepared: PreparedRun,
+    policy: &NativePolicy,
+) -> Result<OperationDagRunV6, PureApplicationError> {
+    authorize_prepared(&prepared, Some(policy)).await?;
+    Ok(prepared.0)
 }
 
 pub(super) async fn start_owner_validation(
@@ -960,6 +1006,8 @@ mod tests {
     fn request_and_tenant_configuration_reject_invalid_values() {
         let id = RequestId::new();
         assert_eq!(RequestId::parse(id.as_str()).unwrap().as_str(), id.as_str());
+        let server_id = "019b76da-8000-7abc-9123-0123456789ab";
+        assert_eq!(RequestId::parse(server_id).unwrap().as_str(), server_id);
         for value in [
             "",
             "00000000-0000-0000-0000-000000000000",

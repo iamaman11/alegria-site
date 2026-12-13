@@ -768,6 +768,7 @@ class TemporalOfflineReplayAuditTests(unittest.TestCase):
 
     def test_available_replay_routes_match_native_sdk_registered_workflows(self):
         self.assertEqual(set(transition.REPLAY_ROUTES) - {
+            ("AlegriaScheduledRecipeV1Workflow", "alegria-native-schedule-v1"),
             ("SeoSiteBuildCanonicalCutoverWorkflow", "alegria-pipeline"),
             ("SeoSiteBuildComposableV2Workflow", "alegria-pipeline"),
             ("AlegriaPureOperationDagV1Workflow", "alegria-pipeline"),
@@ -789,6 +790,10 @@ class TemporalOfflineReplayAuditTests(unittest.TestCase):
             ("AlegriaOwnerValidateV1Workflow", "alegria-qdrant-owner-v1"),
         }, set(), "SDK replay queue routes require explicit test coverage")
         self.assertTrue(set(t for t, _ in transition.REPLAY_ROUTES) <= set(transition.WORKFLOW_TYPES))
+        self.assertEqual(
+            transition.REPLAY_ROUTES[("AlegriaScheduledRecipeV1Workflow", "alegria-native-schedule-v1")],
+            ("orchestrator", "--replay-scheduled-recipe-history", "CI_TEMPORAL_ORCHESTRATOR_REPLAY=PASS"),
+        )
 
     def test_two_stable_historical_censuses_can_attach_replay_candidate(self):
         evidence, _ = self.audit()

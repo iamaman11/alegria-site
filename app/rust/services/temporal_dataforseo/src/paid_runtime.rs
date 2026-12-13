@@ -10,9 +10,10 @@ use dataforseo_contracts::demand::{
     DemandResultPageV1,
 };
 use dataforseo_contracts::demand_wire::{DemandRead, DemandStoredEvidence, DemandTaskRequest};
+use dataforseo_contracts::research_wire::ResearchTaskRequest;
 use dataforseo_contracts::{
-    verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchV1, OUTPUT_PORT,
+    verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV2,
+    DataForSeoGoogleOrganicSearchV2, OUTPUT_PORT,
 };
 use operation_protocol::{AdmittedArtifactV1, Operation, OwnerInvocationV1, OwnerResultV1, PortId};
 use sqlx::PgPool;
@@ -27,10 +28,13 @@ const MAX_LEDGER_RECEIPT_BYTES: usize = 524288;
 
 pub(super) use dataforseo_contracts::DataForSeoPaidFailureV1 as PaidFailure;
 
-fn paid_failure_from_sql(error: sqlx::Error) -> PaidFailure {
+pub(super) fn paid_failure_from_sql(error: sqlx::Error) -> PaidFailure {
     match &error {
         sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001") => {
             PaidFailure::AdmissionDenied
+        }
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("AV006") => {
+            PaidFailure::BudgetDenied
         }
         sqlx::Error::Database(db) if db.code().as_deref() == Some("P0002") => PaidFailure::Pending,
         sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
@@ -89,7 +93,7 @@ enum VerifiedEvidence {
 }
 
 fn result_from_provider(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     dispatch_key: &str,
     post: &PostedTask,
     complete: &CompletedTask,
@@ -107,7 +111,7 @@ fn result_from_provider(
         outputs: BTreeMap::from([(
             port.clone(),
             AdmittedArtifactV1 {
-                schema: DataForSeoGoogleOrganicSearchV1::contract().outputs[&port].clone(),
+                schema: DataForSeoGoogleOrganicSearchV2::contract().outputs[&port].clone(),
                 scope: input.scope.clone(),
                 provenance: format!("dataforseo:paid-serp-discovery:{dispatch_key}"),
                 payload: payload.clone(),
@@ -126,14 +130,19 @@ fn result_from_provider(
 }
 
 enum PaidQuery<'a> {
-    Serp(&'a DataForSeoGoogleOrganicSearchInputV1),
+    Serp(&'a DataForSeoGoogleOrganicSearchInputV2),
     Demand(&'a DemandTaskRequest),
+    Research(&'a ResearchTaskRequest),
 }
 
 enum PreparedQuery<'a> {
     Serp(PreparedStandardPost<'a>),
     Demand {
         request: &'a DemandTaskRequest,
+        quote: u64,
+    },
+    Research {
+        request: &'a ResearchTaskRequest,
         quote: u64,
     },
 }
@@ -143,6 +152,7 @@ impl<'a> PaidQuery<'a> {
         match self {
             Self::Serp(input) => input.max_cost_usd_micros,
             Self::Demand(request) => request.max_cost_usd_micros(),
+            Self::Research(request) => request.max_cost_usd_micros(),
         }
     }
 
@@ -150,6 +160,7 @@ impl<'a> PaidQuery<'a> {
         &self,
         tariff: StandardTariff,
         demand_quote: Option<(&DemandPeriodV1, u64)>,
+        research_quote: Option<u64>,
     ) -> Result<PreparedQuery<'a>, PaidFailure> {
         match self {
             Self::Serp(input) => PreparedStandardPost::prepare(input, tariff)
@@ -161,6 +172,13 @@ impl<'a> PaidQuery<'a> {
                     .authorize_quote(available, quote)
                     .map_err(|_| PaidFailure::BudgetDenied)?;
                 Ok(PreparedQuery::Demand { request, quote })
+            }
+            Self::Research(request) => {
+                let quote = research_quote.ok_or(PaidFailure::BudgetDenied)?;
+                request
+                    .prepare(request.scope(), quote)
+                    .map_err(|_| PaidFailure::BudgetDenied)?;
+                Ok(PreparedQuery::Research { request, quote })
             }
         }
     }
@@ -178,6 +196,17 @@ impl<'a> PaidQuery<'a> {
                     task_id: receipt.task_id().to_string(),
                     raw_bytes: raw.to_vec(),
                     reported_cost_usd_micros: receipt.cost_usd_micros(),
+                })
+            }
+            Self::Research(request) => {
+                let output = request
+                    .decode(raw, request.scope())
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let evidence = output.evidence();
+                Ok(PostedTask {
+                    task_id: evidence.provider_task_id.to_string(),
+                    raw_bytes: raw.to_vec(),
+                    reported_cost_usd_micros: evidence.provider_reported_cost_usd_micros,
                 })
             }
         }
@@ -216,6 +245,28 @@ impl<'a> PaidQuery<'a> {
                 Ok(Some((
                     result,
                     i64::try_from(cost).map_err(|_| PaidFailure::EvidenceInvalid)?,
+                )))
+            }
+            Self::Research(request) => {
+                if raw != post.raw_bytes.as_slice() {
+                    return Err(PaidFailure::EvidenceInvalid);
+                }
+                let output = request
+                    .decode(raw, request.scope())
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                let evidence = output.evidence();
+                if evidence.provider_task_id.to_string() != post.task_id
+                    || evidence.provider_reported_cost_usd_micros != post.reported_cost_usd_micros
+                {
+                    return Err(PaidFailure::EvidenceInvalid);
+                }
+                let result = request
+                    .owner_result(admission, dispatch, raw)
+                    .map_err(|_| PaidFailure::EvidenceInvalid)?;
+                Ok(Some((
+                    result,
+                    i64::try_from(post.reported_cost_usd_micros)
+                        .map_err(|_| PaidFailure::EvidenceInvalid)?,
                 )))
             }
         }
@@ -259,7 +310,7 @@ fn verify_paid_evidence(
 
 #[cfg(test)]
 fn verify_evidence(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     dispatch_key: &str,
     evidence: StoredEvidence,
 ) -> Result<VerifiedEvidence, PaidFailure> {
@@ -403,7 +454,7 @@ impl PaidRuntime {
     ) -> Result<OwnerResultV1, PaidFailure> {
         let input = verify_dataforseo_owner_invocation(invocation)
             .map_err(|_| PaidFailure::AdmissionDenied)?;
-        self.execute_query(admission, invocation, PaidQuery::Serp(&input), None)
+        self.execute_query(admission, invocation, PaidQuery::Serp(&input), None, None)
             .await
     }
 
@@ -427,6 +478,27 @@ impl PaidRuntime {
                 };
                 quote.map(|quote| (&settings.available, quote))
             }),
+            None,
+        )
+        .await
+    }
+
+    // Only the installed History-admitted caller may invoke this route.
+    // The existing SQL ledger must recognize the exact research operation.
+    pub(super) async fn execute_research(
+        &self,
+        admission: Uuid,
+        invocation: &OwnerInvocationV1,
+        quote: Option<u64>,
+    ) -> Result<OwnerResultV1, PaidFailure> {
+        let request = ResearchTaskRequest::from_invocation(invocation)
+            .map_err(|_| PaidFailure::AdmissionDenied)?;
+        self.execute_query(
+            admission,
+            invocation,
+            PaidQuery::Research(&request),
+            None,
+            quote,
         )
         .await
     }
@@ -437,13 +509,14 @@ impl PaidRuntime {
         invocation: &OwnerInvocationV1,
         query: PaidQuery<'_>,
         demand_quote: Option<(&DemandPeriodV1, u64)>,
+        research_quote: Option<u64>,
     ) -> Result<OwnerResultV1, PaidFailure> {
         // Read old evidence before quoting a NEW POST. Changing a tariff
         // cannot invalidate an already confirmed result or require a resend.
         if let Some(evidence) = self.evidence(admission, invocation, &query).await? {
             return self.resume(admission, invocation, &query, evidence).await;
         }
-        let prepared = query.prepare(self.tariff, demand_quote)?;
+        let prepared = query.prepare(self.tariff, demand_quote, research_quote)?;
         match self.begin(admission, invocation, query.cap()).await? {
             Claim::Unknown => Err(PaidFailure::OutcomeUnknown),
             Claim::Posted | Claim::Confirmed => {
@@ -460,6 +533,9 @@ impl PaidRuntime {
                     PreparedQuery::Serp(prepared) => self.provider.post_once(&prepared).await,
                     PreparedQuery::Demand { request, quote } => {
                         self.provider.post_demand_once(request, quote).await
+                    }
+                    PreparedQuery::Research { request, quote } => {
+                        self.provider.post_research_once(request, quote).await
                     }
                 }
                 .map_err(|_| PaidFailure::OutcomeUnknown)?;
@@ -517,6 +593,7 @@ impl PaidRuntime {
                 Ok(post.raw_bytes.clone())
             }
             PaidQuery::Demand(request) => self.provider.get_demand_posted(request, &post).await,
+            PaidQuery::Research(_) => Ok(post.raw_bytes.clone()),
         };
         let raw = match raw {
             Ok(raw) => raw,
@@ -566,12 +643,15 @@ impl PaidRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dataforseo_contracts::SCHEMA_REVISION;
+    use dataforseo_contracts::{
+        serp_target::{DesktopOs, SerpTarget},
+        SCHEMA_REVISION, SERP_SCHEMA_REVISION,
+    };
     use operation_protocol::RunScope;
 
-    fn input() -> DataForSeoGoogleOrganicSearchInputV1 {
-        DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+    fn input() -> DataForSeoGoogleOrganicSearchInputV2 {
+        DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: RunScope {
                 tenant_id: "fixture".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -580,6 +660,7 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 10,
+            target: SerpTarget::Desktop(DesktopOs::Windows),
             max_cost_usd_micros: 600,
         }
     }
@@ -587,7 +668,7 @@ mod tests {
     fn posted() -> StoredEvidence {
         StoredEvidence {
             task_id: "fixture-paid-task".into(),
-            post_raw: br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"fixture-paid-task","cost":0.0006,"data":{"keyword":"visa requirements","language_code":"en","location_code":2840,"depth":10}}]}"#.to_vec(),
+            post_raw: br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"fixture-paid-task","cost":0.0006,"data":{"keyword":"visa requirements","language_code":"en","location_code":2840,"depth":10,"device":"desktop","os":"windows"}}]}"#.to_vec(),
             post_cost: 600,
             result_raw: None,
             output_bytes: None,
@@ -838,6 +919,76 @@ mod tests {
                     .is_err());
             }
         }
+    }
+
+    #[test]
+    fn research_live_replay_checks_exact_post_and_confirmed_receipt() {
+        use dataforseo_contracts::research::{
+            BacklinkRankScaleV1, BacklinkStatusV1, BacklinkTargetV1, BacklinksSummaryRequestV1,
+        };
+
+        let request = ResearchTaskRequest::Backlinks(BacklinksSummaryRequestV1 {
+            schema_revision: SCHEMA_REVISION,
+            scope: input().scope,
+            target: BacklinkTargetV1::Domain("example.com".into()),
+            include_subdomains: true,
+            include_indirect_links: true,
+            exclude_internal_backlinks: true,
+            status: BacklinkStatusV1::Live,
+            rank_scale: BacklinkRankScaleV1::OneHundred,
+            max_cost_usd_micros: 100_000,
+        });
+        let body = request.prepare(request.scope(), 100_000).unwrap();
+        let data = std::str::from_utf8(&body)
+            .unwrap()
+            .strip_prefix('[')
+            .unwrap()
+            .strip_suffix(']')
+            .unwrap();
+        let raw = format!(
+            r#"{{"status_code":20000,"tasks":[{{"id":"123e4567-e89b-42d3-a456-426614174001","status_code":20000,"cost":0.02,"result_count":1,"path":["v3","backlinks","summary","live"],"data":{data},"result":[{{"target":"example.com","rank":70,"backlinks":5}}]}}]}}"#
+        )
+        .into_bytes();
+        let query = PaidQuery::Research(&request);
+        let admission = Uuid::nil();
+        let dispatch = "a".repeat(64);
+        let post = query.parse_post(&raw).unwrap();
+        let mut stored = StoredEvidence {
+            task_id: post.task_id.clone(),
+            post_raw: raw.clone(),
+            post_cost: 20_000,
+            result_raw: None,
+            output_bytes: None,
+            receipt_bytes: None,
+            actual_cost: None,
+        };
+        let VerifiedEvidence::Posted(saved) =
+            verify_paid_evidence(&query, admission, &dispatch, stored.clone()).unwrap()
+        else {
+            panic!("expected immutable research POST");
+        };
+        let (result, cost) = query
+            .complete(admission, &dispatch, &saved, &saved.raw_bytes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cost, 20_000);
+        stored.result_raw = Some(raw.clone());
+        stored.output_bytes = Some(result.receipt_bytes.clone());
+        stored.receipt_bytes = Some(serde_json::to_vec(&result).unwrap());
+        stored.actual_cost = Some(cost);
+        let VerifiedEvidence::Confirmed(replayed) =
+            verify_paid_evidence(&query, admission, &dispatch, stored.clone()).unwrap()
+        else {
+            panic!("expected confirmed research");
+        };
+        assert_eq!(replayed.receipt_bytes, result.receipt_bytes);
+        let mut tampered = stored.clone();
+        let mut altered = raw;
+        altered.push(b' ');
+        tampered.result_raw = Some(altered);
+        assert!(verify_paid_evidence(&query, admission, &dispatch, tampered).is_err());
+        stored.actual_cost = Some(cost + 1);
+        assert!(verify_paid_evidence(&query, admission, &dispatch, stored).is_err());
     }
 
     #[test]

@@ -49,6 +49,11 @@ export default {
           const descriptor = { schema_id: artifact.id, revision: 1, format: "json_schema2020_12",
             json_schema: { type: "object" } };
           const base = { schema_revision: 1, action, request_id };
+          const scheduleView = (timing, paused = false) => ({
+            kind: "schedule", request_id, schedule_id: "alegria-schedule-v1-" + fingerprint + "-" + request_id,
+            timing, step_count: 1, paused, action_count: 0, overlap_skipped: 0, missed_catchup_window: 0,
+            future_action_times_utc_seconds: paused ? [] : [1800000000], recent_occurrences: [],
+          });
           let status = "available";
           let result;
           switch (action) {
@@ -74,17 +79,47 @@ export default {
                 required_effects: [], effect_policy: "not_required",
                 step_count: payload.steps.length, plan_hash: fingerprint, owner_dto_validated: false,
                 owner_validation: "not_performed", execution_started: false, domain_outcome: "not_evaluated" };
+              if (payload.schedule !== undefined) result.schedule_validation = {
+                timing: mode === "false_schedule_timing"
+                  ? { kind: "once", at_utc_seconds: 1800000001 } : payload.schedule,
+                validation_level: "timing_shape_and_window_only", temporal_calendar_validation: "not_performed",
+                schedule_created: mode === "false_schedule_created", occurrence_authorized: false,
+              };
               if (mode === "false_validation") result.owner_dto_validated = true;
               break;
             case "execute":
             case "execute_dag":
               status = "accepted";
+              if (action === "execute_dag" && payload.schedule !== undefined && mode !== "false_schedule_start") {
+                result = scheduleView(payload.schedule);
+                break;
+              }
               result = { status, request_id, step_count: action === "execute" ? 1 : payload.steps.length,
                 run_kind: "execution",
                 parent_workflow_id: "parent-" + request_id, parent_workflow_run_id: "server-run" };
               break;
             case "get_run":
               status = "observed";
+              if (payload.target === "schedule") {
+                result = scheduleView({ kind: "once", at_utc_seconds: 1800000000 });
+                break;
+              }
+              if (payload.archive_page !== undefined) {
+                const { step, offset, limit } = payload.archive_page;
+                const end = Math.min(offset + limit, 2);
+                result = { status: "verified_paid_archive_page", request_id,
+                  parent_workflow_run_id: "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d",
+                  step: mode === "false_archive_step" ? "wrong" : step,
+                  archive_page: { kind: "competitors", page: {
+                    result: { request: { scope: { run_id: request_id } },
+                      returned_count: 2, archive: { admission_id: "c62d0fe6-49a4-4b15-9ced-1dc3e0c6300d",
+                        dispatch_execution_key: fingerprint, raw_bytes: 4096,
+                        normalized_bytes: 3000, normalized_hash: fingerprint } },
+                    offset, next_offset: mode === "false_archive_cursor" ? 9 : end < 2 ? end : null,
+                    domains: Array.from({ length: end - offset }, (_, i) => ({ domain: "d" + (offset + i) + ".example" })),
+                  } } };
+                break;
+              }
               result = { request_id, parent_workflow_id: "parent-" + request_id,
                 parent_workflow_run_id: "server-run", history_event_count: 7,
                 validation_children_started: 1, execution_children_started: 0, execution_children_initiated: 0,
@@ -97,6 +132,10 @@ export default {
               break;
             case "cancel_run":
               status = "cancel_requested";
+              if (payload.target === "schedule") {
+                result = scheduleView({ kind: "once", at_utc_seconds: 1800000000 }, mode !== "false_schedule_pause");
+                break;
+              }
               result = { status, request_id, cancellation_observed: false };
               break;
             case "diagnostics":
@@ -253,6 +292,48 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         }
         if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
       }
+      const schedule = { kind: "interval", first_at_utc_seconds: 1800000000,
+        every_seconds: 37, last_at_utc_seconds: 1800000074 };
+      const checkedSchedule = await call("validate", { steps, schedule }, "native");
+      assert.notEqual(checkedSchedule.isError, true, JSON.stringify(checkedSchedule));
+      assert.deepEqual(checkedSchedule.structuredContent.result.result.schedule_validation, {
+        timing: schedule, validation_level: "timing_shape_and_window_only",
+        temporal_calendar_validation: "not_performed", schedule_created: false, occurrence_authorized: false,
+      });
+      for (const mode of ["false_schedule_timing", "false_schedule_created"]) {
+        const refused = await call("validate", { steps, schedule }, mode);
+        assert.equal(refused.isError, true);
+        assert.equal(refused.structuredContent.result.code, "native_reply_unattested");
+      }
+      const scheduled = await call("execute_dag", { request_id, steps,
+        schedule: { kind: "once", at_utc_seconds: 1800000000 } }, "native");
+      assert.notEqual(scheduled.isError, true, JSON.stringify(scheduled));
+      assert.equal(scheduled.structuredContent.result.result.kind, "schedule");
+      const scheduleRead = await call("get_run", { request_id, target: "schedule" }, "native");
+      assert.notEqual(scheduleRead.isError, true, JSON.stringify(scheduleRead));
+      assert.equal(scheduleRead.structuredContent.result.result.paused, false);
+      const archive = { step: "one_step", offset: 0, limit: 1 };
+      const archiveRead = await call("get_run", { request_id, archive_page: archive }, "native");
+      assert.notEqual(archiveRead.isError, true, JSON.stringify(archiveRead));
+      assert.equal(archiveRead.structuredContent.result.result.archive_page.page.next_offset, 1);
+      const archiveLast = await call("get_run", { request_id, archive_page: { ...archive, offset: 1 } }, "native");
+      assert.notEqual(archiveLast.isError, true, JSON.stringify(archiveLast));
+      assert.equal(archiveLast.structuredContent.result.result.archive_page.page.next_offset, null);
+      for (const mode of ["false_archive_step", "false_archive_cursor"]) {
+        const refused = await call("get_run", { request_id, archive_page: archive }, mode);
+        assert.equal(refused.isError, true);
+        assert.equal(refused.structuredContent.result.code, "native_reply_unattested");
+      }
+      const invalidArchive = await call("get_run", { request_id, target: "schedule", archive_page: archive }, "native");
+      assert.equal(invalidArchive.isError, true);
+      const schedulePaused = await call("cancel_run", { request_id, target: "schedule" }, "native");
+      assert.notEqual(schedulePaused.isError, true, JSON.stringify(schedulePaused));
+      assert.equal(schedulePaused.structuredContent.result.result.paused, true);
+      const falseStart = await call("execute_dag", { request_id, steps,
+        schedule: { kind: "once", at_utc_seconds: 1800000000 } }, "false_schedule_start");
+      assert.equal(falseStart.isError, true);
+      const falsePause = await call("cancel_run", { request_id, target: "schedule" }, "false_schedule_pause");
+      assert.equal(falsePause.isError, true);
       const large = await call("execute", {
         request_id, operation, input: { section_id: "large", raw_text: "Ж".repeat(128 * 1024) },
       }, "large_input");

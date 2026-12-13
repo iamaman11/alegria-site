@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use dataforseo_contracts::{
-    validate_discovery_shape_only, validate_parameters_only, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoSourceStatusV1,
+    validate_discovery_shape_only, validate_parameters_only, DataForSeoGoogleOrganicSearchInputV2,
+    DataForSeoGoogleOrganicSearchOutputV2, DataForSeoSourceStatusV1,
 };
 use operation_protocol::{owner_content_hash, RunScope};
 use serde::{Deserialize, Serialize};
@@ -83,8 +83,8 @@ pub enum ResearchSourceBridgeErrorV1 {
 /// A discovery hit is merely a proposed URL. Invalid/disallowed hits are
 /// reported, not converted to fetch authorization. No DNS or network call.
 pub fn preview_serp_fetch_candidates_v1(
-    request: &DataForSeoGoogleOrganicSearchInputV1,
-    discovery: &DataForSeoGoogleOrganicSearchOutputV1,
+    request: &DataForSeoGoogleOrganicSearchInputV2,
+    discovery: &DataForSeoGoogleOrganicSearchOutputV2,
     policy: &SerpFetchPolicyV1,
 ) -> Result<Vec<SerpFetchCandidateV1>, ResearchSourceBridgeErrorV1> {
     if discovery.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {

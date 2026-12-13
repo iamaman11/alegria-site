@@ -4,14 +4,15 @@
 import { z } from "zod";
 import { canonicalBoundedJson, hmacHex, validVerifiedSubject, type AdmissionService, type VerifiedSubject } from "./admission.ts";
 
-// Rust accepts canonical, lowercase version-4 IDs only. The broader generic
-// UUID shape would pass MCP validation and then fail native attestation.
+// Rust accepts canonical lowercase RFC UUIDv4 and UUIDv7 run correlations.
+// The server-assigned UUID is preserved; transport nonces remain random v4.
 // Same UTF-8 command and native reply envelope budgets as Rust's
 // signed_native_mcp_v1. Worker tests exercise both sides of the boundary.
 export const NATIVE_COMMAND_MAX_PAYLOAD_BYTES = 384 * 1024;
 const NATIVE_REPLY_MAX_BYTES = 2 * 1024 * 1024;
 
-export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const nativeNonceSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
 export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
@@ -35,6 +36,31 @@ export const nativeActionSchema = z.enum([
 ]);
 export type NativeAction = z.infer<typeof nativeActionSchema>;
 
+const utcSecond = z.number().int().min(1).max(253_402_300_799);
+export const scheduleTimingSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("once"), at_utc_seconds: utcSecond }),
+  z.strictObject({ kind: z.literal("interval"), first_at_utc_seconds: utcSecond,
+    every_seconds: utcSecond, last_at_utc_seconds: utcSecond.nullable().optional() }),
+  z.strictObject({ kind: z.literal("calendar"), cron: z.string().min(1).max(512),
+    time_zone: z.string().min(1).max(128).regex(/^[A-Za-z0-9/_+-]+$/),
+    not_before_utc_seconds: utcSecond, not_after_utc_seconds: utcSecond.nullable().optional() }),
+]).refine(timing => timing.kind === "once" || (timing.kind === "interval"
+  ? timing.last_at_utc_seconds == null || timing.last_at_utc_seconds >= timing.first_at_utc_seconds
+  : timing.cron.trim() === timing.cron && !/[\x00-\x1f\x7f]/.test(timing.cron)
+    && (timing.not_after_utc_seconds == null || timing.not_after_utc_seconds >= timing.not_before_utc_seconds)),
+  "invalid schedule window or calendar expression");
+
+function canonicalTiming(timing: z.infer<typeof scheduleTimingSchema>): Record<string, unknown> {
+  if (timing.kind === "interval") return { ...timing, last_at_utc_seconds: timing.last_at_utc_seconds ?? null };
+  if (timing.kind === "calendar") return { ...timing, not_after_utc_seconds: timing.not_after_utc_seconds ?? null };
+  return timing;
+}
+
+const archivePageSelectionSchema = z.strictObject({
+  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  offset: z.number().int().min(0).max(4_294_967_295),
+  limit: z.number().int().min(1).max(250),
+});
 const emptyPayload = z.strictObject({});
 const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json());
 
@@ -43,11 +69,22 @@ const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json(
 export const nativePayloadSchemas = {
   list_operations: emptyPayload,
   get_operation: z.strictObject({ operation: operationRefSchema }),
-  validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional() }),
+  validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional(),
+    schedule: scheduleTimingSchema.optional() }),
   execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
-  execute_dag: pureRecipeSchema,
-  get_run: emptyPayload,
-  cancel_run: emptyPayload,
+  execute_dag: z.strictObject({
+    steps: pureRecipeSchema.shape.steps.optional(), schedule: scheduleTimingSchema.optional(),
+    target: z.literal("schedule").optional(), control: z.enum(["resume", "update"]).optional(),
+  }).refine(args => args.target === "schedule" || args.control !== undefined
+    ? args.target === "schedule" && args.steps === undefined
+      && (args.control === "resume" && args.schedule === undefined
+        || args.control === "update" && args.schedule !== undefined)
+    : args.steps !== undefined, "provide a recipe or exclusive schedule control"),
+  get_run: z.strictObject({
+    target: z.literal("schedule").optional(), archive_page: archivePageSelectionSchema.optional(),
+  }).refine(args => args.target === undefined || args.archive_page === undefined,
+    "schedule observation and paid archive read are exclusive"),
+  cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
   compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
     .refine((value) => value.first_request_id !== value.second_request_id, "run identities must differ"),
@@ -110,6 +147,37 @@ const declarationSchema = z.object({
 function sameOperation(a: z.infer<typeof operationRefSchema>, b: z.infer<typeof operationRefSchema>) {
   return a.id === b.id && a.revision === b.revision;
 }
+const scheduleObservationSchema = z.strictObject({
+  kind: z.literal("schedule"), request_id: nativeRequestIdSchema,
+  schedule_id: z.string().regex(/^alegria-schedule-v1-[0-9a-f]{64}-[0-9a-f-]{36}$/),
+  timing: scheduleTimingSchema, step_count: z.number().int().min(1).max(64),
+  paused: z.boolean(), action_count: z.number().int().nonnegative(),
+  overlap_skipped: z.number().int().nonnegative(), missed_catchup_window: z.number().int().nonnegative(),
+  future_action_times_utc_seconds: z.array(utcSecond).max(100),
+  recent_occurrences: z.array(z.strictObject({
+    request_id: nativeRequestIdSchema, launcher_workflow_id: z.string().min(1).max(512),
+    nominal_utc_seconds: utcSecond,
+  })).max(10),
+});
+
+function matchesScheduleObservation(result: unknown, requestId: string) {
+  const parsed = scheduleObservationSchema.safeParse(result);
+  if (!parsed.success || parsed.data.request_id !== requestId
+    || !parsed.data.schedule_id.endsWith("-" + requestId)) return null;
+  const nominal = (time: number) => {
+    const t = parsed.data.timing;
+    if (t.kind === "once") return time === t.at_utc_seconds;
+    if (t.kind === "interval") return time >= t.first_at_utc_seconds
+      && (t.last_at_utc_seconds == null || time <= t.last_at_utc_seconds)
+      && (time - t.first_at_utc_seconds) % t.every_seconds === 0;
+    return time >= t.not_before_utc_seconds
+      && (t.not_after_utc_seconds == null || time <= t.not_after_utc_seconds);
+  };
+  if (!parsed.data.future_action_times_utc_seconds.every(nominal)
+    || new Set(parsed.data.recent_occurrences.map(o => o.request_id)).size !== parsed.data.recent_occurrences.length) return null;
+  return parsed.data;
+}
+
 const acceptedResultSchema = z.strictObject({
   status: z.literal("accepted"), request_id: nativeRequestIdSchema,
   step_count: z.number().int().min(1).max(64),
@@ -149,6 +217,62 @@ const observedRunResultSchema = z.object({
     "completed_owner_validation_observed"]),
 });
 
+// Validate only the transport identity and page boundaries at this edge.
+// The native authenticated client verifies the typed content and exact
+// immutable SQL/History receipts, not the Cloudflare transport.
+const archiveIdentitySchema = z.object({
+  admission_id: nativeRequestIdSchema,
+  dispatch_execution_key: z.string().regex(/^[0-9a-f]{64}$/),
+  raw_bytes: z.number().int().positive(),
+  normalized_bytes: z.number().int().positive(),
+  normalized_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+const archiveScopeSchema = z.object({ run_id: nativeRequestIdSchema });
+const archiveCursor = {
+  offset: z.number().int().nonnegative(),
+  next_offset: z.number().int().nonnegative().nullable(),
+};
+const archivePageResultSchema = z.strictObject({
+  status: z.literal("verified_paid_archive_page"),
+  request_id: nativeRequestIdSchema,
+  parent_workflow_run_id: nativeRequestIdSchema,
+  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  archive_page: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("competitors"), page: z.object({
+      ...archiveCursor,
+      result: z.object({ request: z.object({ scope: archiveScopeSchema }),
+        returned_count: z.number().int().min(0).max(1000), archive: archiveIdentitySchema }),
+      domains: z.array(z.object({ domain: z.string().min(1) })).max(100),
+    }) }),
+    z.strictObject({ kind: z.literal("demand"), page: z.object({
+      kind: z.enum(["ideas", "metrics"]),
+      page: z.object({ ...archiveCursor, archive: archiveIdentitySchema,
+        evidence: z.object({ target: z.object({ scope: archiveScopeSchema }),
+          provider_result_count: z.number().int().nonnegative().max(4_294_967_295) }),
+        rows: z.array(z.json()).max(250),
+      }),
+    }) }),
+  ]),
+});
+
+function matchesArchivePage(result: unknown, requestId: string, selection: unknown): boolean {
+  const requested = archivePageSelectionSchema.safeParse(selection);
+  const parsed = archivePageResultSchema.safeParse(result);
+  if (!requested.success || !parsed.success || parsed.data.request_id !== requestId
+    || parsed.data.step !== requested.data.step) return false;
+  const archive = parsed.data.archive_page;
+  const { offset, limit } = requested.data;
+  const { page, total, rowCount, runId } = archive.kind === "competitors"
+    ? { page: archive.page, total: archive.page.result.returned_count,
+      rowCount: archive.page.domains.length, runId: archive.page.result.request.scope.run_id }
+    : { page: archive.page.page, total: archive.page.page.evidence.provider_result_count,
+      rowCount: archive.page.page.rows.length, runId: archive.page.page.evidence.target.scope.run_id };
+  const end = Math.min(offset + limit, total);
+  return runId === requestId && page.offset === offset && offset <= total
+    && (archive.kind !== "competitors" || limit <= 100)
+    && rowCount === end - offset && page.next_offset === (end < total ? end : null);
+}
+
 function startsNativeRun(action: NativeAction, payload: Record<string, unknown>): boolean {
   return action === "execute" || action === "execute_dag" || (action === "validate" && payload.mode === "owners");
 }
@@ -186,6 +310,7 @@ function nativeResultMatchesAction(
     }
     case "validate": {
       if (payload.mode === "owners") {
+        if (payload.schedule !== undefined) return false;
         const accepted = acceptedResultSchema.safeParse(result);
         return accepted.success && accepted.data.request_id === requestId
           && accepted.data.run_kind === "owner_validation"
@@ -199,12 +324,42 @@ function nativeResultMatchesAction(
         owner_dto_validated: z.literal(false), owner_validation: z.literal("not_performed"),
         execution_started: z.literal(false), domain_outcome: z.literal("not_evaluated"),
       }).safeParse(result);
+      if (payload.schedule !== undefined) {
+        const requested = scheduleTimingSchema.safeParse(payload.schedule);
+        const observed = z.strictObject({
+          timing: scheduleTimingSchema,
+          validation_level: z.literal("timing_shape_and_window_only"),
+          temporal_calendar_validation: z.literal("not_performed"),
+          schedule_created: z.literal(false), occurrence_authorized: z.literal(false),
+        }).safeParse(result.schedule_validation);
+        if (!requested.success || !observed.success
+          || canonicalBoundedJson(canonicalTiming(requested.data), 4096)
+            !== canonicalBoundedJson(canonicalTiming(observed.data.timing), 4096)) return false;
+      } else if (result.schedule_validation !== undefined) return false;
       return parsed.success && Array.isArray(payload.steps) && parsed.data.step_count === payload.steps.length
         && new Set(parsed.data.required_effects).size === parsed.data.required_effects.length
         && parsed.data.effect_policy === (parsed.data.required_effects.length === 0 ? "not_required" : "not_evaluated");
     }
     case "execute":
     case "execute_dag": {
+      if (action === "execute_dag" && payload.target === "schedule" && payload.control === "resume") {
+        return matchesScheduleObservation(result, requestId)?.paused === false;
+      }
+      if (action === "execute_dag" && payload.target === "schedule" && payload.control === "update") {
+        const observed = matchesScheduleObservation(result, requestId);
+        const timing = scheduleTimingSchema.safeParse(payload.schedule);
+        return observed !== null && observed.paused && timing.success
+          && canonicalBoundedJson(canonicalTiming(observed.timing), 4096)
+            === canonicalBoundedJson(canonicalTiming(timing.data), 4096);
+      }
+      if (action === "execute_dag" && payload.schedule !== undefined) {
+        const observed = matchesScheduleObservation(result, requestId);
+        const timing = scheduleTimingSchema.safeParse(payload.schedule);
+        return observed !== null && timing.success && Array.isArray(payload.steps)
+          && observed.step_count === payload.steps.length
+          && canonicalBoundedJson(canonicalTiming(observed.timing), 4096)
+            === canonicalBoundedJson(canonicalTiming(timing.data), 4096);
+      }
       const parsed = acceptedResultSchema.safeParse(result);
       return parsed.success && parsed.data.request_id === requestId
         && parsed.data.run_kind === "execution"
@@ -212,6 +367,8 @@ function nativeResultMatchesAction(
           : Array.isArray(payload.steps) ? payload.steps.length : -1);
     }
     case "get_run": {
+      if (payload.target === "schedule") return matchesScheduleObservation(result, requestId) !== null;
+      if (payload.archive_page !== undefined) return matchesArchivePage(result, requestId, payload.archive_page);
       const parsed = observedRunResultSchema.safeParse(result);
       if (!parsed.success || parsed.data.request_id !== requestId) return false;
       const completed = parsed.data.status === "completed_history_observed_owner_unverified";
@@ -228,6 +385,7 @@ function nativeResultMatchesAction(
               === parsed.data.validation_children_started));
     }
     case "cancel_run": {
+      if (payload.target === "schedule") return matchesScheduleObservation(result, requestId)?.paused === true;
       const parsed = z.object({ request_id: nativeRequestIdSchema,
         status: z.literal("cancel_requested"), cancellation_observed: z.literal(false) }).safeParse(result);
       return parsed.success && parsed.data.request_id === requestId;
@@ -281,7 +439,7 @@ export const signedNativeCommandSchema = z.strictObject({
   action: nativeActionSchema,
   issued_at_unix_seconds: z.number().int().safe(),
   expires_at_unix_seconds: z.number().int().safe(),
-  nonce: nativeRequestIdSchema, payload_json: z.string().min(2).max(NATIVE_COMMAND_MAX_PAYLOAD_BYTES),
+  nonce: nativeNonceSchema, payload_json: z.string().min(2).max(NATIVE_COMMAND_MAX_PAYLOAD_BYTES),
   payload_sha256_hex: z.string().regex(/^[0-9a-f]{64}$/),
   signature_hex: z.string().regex(/^[0-9a-f]{64}$/),
 });
@@ -336,12 +494,14 @@ export async function sealNativeCommand(
   payload: Record<string, unknown>, signingKeyHex: string,
   nowSeconds = Math.floor(Date.now() / 1000), nonce = crypto.randomUUID(),
 ): Promise<SignedNativeCommand> {
-  if (!nativeRequestIdSchema.safeParse(requestId).success || !nativeRequestIdSchema.safeParse(nonce).success
+  if (!nativeRequestIdSchema.safeParse(requestId).success || !nativeNonceSchema.safeParse(nonce).success
     || !validVerifiedSubject(subject) || !KEY.test(signingKeyHex)) {
     throw new Error("untrusted native command signing inputs");
   }
   const parsedPayload = nativePayloadSchemas[action].safeParse(payload);
-  if (!parsedPayload.success) throw new Error("invalid native action payload");
+  if (!parsedPayload.success || (action === "validate" && payload.mode === "owners" && payload.schedule !== undefined)) {
+    throw new Error("invalid native action payload");
+  }
   const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
   const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");

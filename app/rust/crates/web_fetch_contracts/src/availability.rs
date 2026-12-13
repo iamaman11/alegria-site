@@ -22,6 +22,7 @@ pub struct AvailabilityRequestV1 {
 pub enum AvailabilityStatusV1 {
     HttpSuccess,
     HttpNonSuccess,
+    RequestTimedOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -38,7 +39,8 @@ pub struct AvailabilityObservationV1 {
     pub request: AvailabilityRequestV1,
     pub observed_at_utc_millis: i64,
     pub final_url: String,
-    pub http_status: u16,
+    /// Absent when the authorized request times out before response headers.
+    pub http_status: Option<u16>,
     pub status: AvailabilityStatusV1,
     /// Entire probe, including pinned DNS, TLS, robots and redirects.
     /// No response-body transfer timing is claimed.
@@ -68,15 +70,16 @@ impl AvailabilityObservationV1 {
         validate_static_web_fetch_request_v1(&request.probe).map_err(|_| invalid.clone())?;
         if &self.request != request
             || self.observed_at_utc_millis <= 0
-            || !(200..=599).contains(&self.http_status)
-            || matches!(self.http_status, 301 | 302 | 303 | 307 | 308)
-            || self.status
-                != if (200..=299).contains(&self.http_status) {
-                    AvailabilityStatusV1::HttpSuccess
-                } else {
-                    AvailabilityStatusV1::HttpNonSuccess
+            || !match (self.status, self.http_status) {
+                (AvailabilityStatusV1::HttpSuccess, Some(200..=299)) => true,
+                (AvailabilityStatusV1::HttpNonSuccess, Some(status)) => {
+                    (300..=599).contains(&status) && !matches!(status, 301 | 302 | 303 | 307 | 308)
                 }
-            || self.elapsed_ms > u64::from(request.probe.timeout_seconds) * 1000
+                (AvailabilityStatusV1::RequestTimedOut, None) => self.elapsed_ms > 0,
+                _ => false,
+            }
+            || (self.http_status.is_some()
+                && self.elapsed_ms > u64::from(request.probe.timeout_seconds) * 1000)
             || self.redirects.len() > usize::from(request.probe.max_redirects)
         {
             return Err(invalid);
@@ -126,7 +129,7 @@ impl Operation for ObserveAvailabilityV1 {
         OperationContract {
             reference: OperationRef {
                 id: "monitoring.availability.observe".into(),
-                revision: 1,
+                revision: 2,
             },
             owner: OWNER_ID_V1.into(),
             inputs: BTreeMap::from([(
@@ -140,7 +143,7 @@ impl Operation for ObserveAvailabilityV1 {
                 "output".into(),
                 ArtifactSchema {
                     id: "monitoring.availability.observation".into(),
-                    revision: 1,
+                    revision: 2,
                 },
             )]),
             invalidates: BTreeSet::new(),
@@ -170,7 +173,7 @@ mod tests {
             request: request.clone(),
             observed_at_utc_millis: 1000,
             final_url: request.probe.source_url.clone(),
-            http_status: 503,
+            http_status: Some(503),
             status: AvailabilityStatusV1::HttpNonSuccess,
             elapsed_ms: 200,
             redirects: vec![],
@@ -183,7 +186,11 @@ mod tests {
         observed.status = AvailabilityStatusV1::HttpSuccess;
         assert!(observed.validate(&request).is_err());
         observed.status = AvailabilityStatusV1::HttpNonSuccess;
-        observed.final_url = "https://other.example/".into();
+        observed.status = AvailabilityStatusV1::RequestTimedOut;
+        assert!(observed.validate(&request).is_err());
+        observed.http_status = None;
+        assert!(observed.validate(&request).is_ok());
+        observed.robots_proof_hashes.clear();
         assert!(observed.validate(&request).is_err());
     }
 }

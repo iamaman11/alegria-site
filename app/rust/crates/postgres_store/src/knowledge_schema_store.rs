@@ -1,10 +1,12 @@
 //! Existing PostgreSQL owner adapter. The native Temporal admission must
 //! install the private SQL functions before any product action can use them.
 
+use editorial_core::media_library::MaterializedMediaV1;
 use serde::Deserialize;
-use sqlx::{types::Json, PgPool};
+use sqlx::{types::Json, PgPool, Postgres, Transaction};
 use truth_domain::authored_source::{
     AuthoredSourceImportV1, AuthoredSourceReceiptV1, AuthoredSourceSummaryV1,
+    SuppliedOfficeImportV1, SuppliedPdfImportV1,
 };
 use truth_domain::knowledge_candidate_store::{
     assess_admissibility, assess_verified_competitors, AdmissibilityBasisV1,
@@ -221,13 +223,139 @@ pub async fn read_dictionary(
     Ok(EntityDictionaryReadResultV1::Found { dictionary, lookup })
 }
 
+/// Resolve only the prior independently confirmed media receipt for this
+/// exact import invocation. The transaction stays with the native owner.
+async fn resolve_supplied_material_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    original: &editorial_core::media_library::MaterializedMediaRefV1,
+    run: &KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+    statement: &'static str,
+) -> Result<MaterializedMediaV1, Failure> {
+    let stored: Json<MaterializedMediaV1> = sqlx::query_scalar(statement)
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(Option::<Json<AuthoredSourceImportV1>>::None)
+        .bind(Option::<String>::None)
+        .bind(Option::<i32>::None)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    if &stored.0.reference != original {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(stored.0)
+}
+
+async fn persist_supplied_material_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    material: &AuthoredSourceImportV1,
+    run: &KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+    statement: &'static str,
+) -> Result<AuthoredSourceReceiptV1, Failure> {
+    material.validate(run.tenant_id)?;
+    let summary = material.summary();
+    summary.validate(run.tenant_id)?;
+    let stored: Json<AuthoredSourceSummaryV1> = sqlx::query_scalar(statement)
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(dispatch_key)
+        .bind(run.instance)
+        .bind(Json(material))
+        .bind(&summary.content_hash)
+        .bind(i32::try_from(summary.section_count).map_err(|_| Failure::InvalidInput)?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    if stored.0 != summary {
+        return Err(Failure::ReceiptInvalid);
+    }
+    Ok(AuthoredSourceReceiptV1 {
+        source: stored.0,
+        dispatch_key: dispatch_key.into(),
+    })
+}
+
+pub async fn resolve_supplied_pdf_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &SuppliedPdfImportV1,
+    run: &KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<MaterializedMediaV1, Failure> {
+    request.validate(run.tenant_id)?;
+    resolve_supplied_material_in_tx(
+        tx,
+        &request.original,
+        run,
+        dispatch_key,
+        "SELECT pipeline.import_supplied_pdf_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .await
+}
+
+pub async fn persist_supplied_pdf_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    material: &AuthoredSourceImportV1,
+    run: &KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<AuthoredSourceReceiptV1, Failure> {
+    persist_supplied_material_in_tx(
+        tx,
+        material,
+        run,
+        dispatch_key,
+        "SELECT pipeline.import_supplied_pdf_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .await
+}
+
+pub async fn resolve_supplied_office_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &SuppliedOfficeImportV1,
+    run: &KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<MaterializedMediaV1, Failure> {
+    request.validate(run.tenant_id)?;
+    resolve_supplied_material_in_tx(
+        tx,
+        &request.original,
+        run,
+        dispatch_key,
+        "SELECT pipeline.import_supplied_office_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .await
+}
+
+pub async fn persist_supplied_office_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    material: &AuthoredSourceImportV1,
+    run: &KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+) -> Result<AuthoredSourceReceiptV1, Failure> {
+    persist_supplied_material_in_tx(
+        tx,
+        material,
+        run,
+        dispatch_key,
+        "SELECT pipeline.import_supplied_office_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .await
+}
+
 pub async fn import_authored_source(
     pool: &PgPool,
     request: &AuthoredSourceImportV1,
     run: KnowledgeSchemaRun<'_>,
     dispatch_key: &str,
 ) -> Result<AuthoredSourceReceiptV1, Failure> {
-    request.validate(run.tenant_id)?;
+    request.validate_authored_input(run.tenant_id)?;
     let mut tx = pool.begin().await.map_err(db_error)?;
     let summary = request.summary();
     let stored: Json<AuthoredSourceSummaryV1> =

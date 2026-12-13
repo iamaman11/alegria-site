@@ -22,7 +22,7 @@ use crate::site_crawl::{
 };
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1,
-    WebPublicPageFetchV1,
+    WebPublicPageFetchV1, WebPublicPdfFetchV1,
 };
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -44,6 +44,7 @@ pub enum WebPreflightError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebRequestV1 {
     Page(WebFetchRequestV1),
+    Pdf(WebFetchRequestV1),
     Crawl(SiteCrawlRequestV1),
     Availability(AvailabilityRequestV1),
 }
@@ -74,6 +75,12 @@ pub fn decode_web_request(
         validate_static_web_fetch_request_v1(&input)?;
         return Ok(WebRequestV1::Page(input));
     }
+    if operation == &WebPublicPdfFetchV1::contract().reference {
+        let input: WebFetchRequestV1 = decode(bytes)?;
+        check_scope(&input.tenant_id, scope)?;
+        validate_static_web_fetch_request_v1(&input)?;
+        return Ok(WebRequestV1::Pdf(input));
+    }
     if operation == &WebSiteCrawlV1::contract().reference {
         let input: SiteCrawlRequestV1 = decode(bytes)?;
         check_scope(&input.seed.tenant_id, scope)?;
@@ -100,6 +107,8 @@ pub fn validate_web_owner_request(
         .map_err(|_| WebPreflightError::InvalidEnvelope)?;
     let contract = if request.operation == WebPublicPageFetchV1::contract().reference {
         WebPublicPageFetchV1::contract()
+    } else if request.operation == WebPublicPdfFetchV1::contract().reference {
+        WebPublicPdfFetchV1::contract()
     } else if request.operation == WebSiteCrawlV1::contract().reference {
         WebSiteCrawlV1::contract()
     } else if request.operation == ObserveAvailabilityV1::contract().reference {
@@ -198,6 +207,7 @@ pub fn web_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
         schema::<WebPublicPageFetchV1>("web.public_fetch_failure")?,
+        schema::<WebPublicPdfFetchV1>("web.public_fetch_failure")?,
         schema::<WebSiteCrawlV1>("web.site_crawl_failure")?,
         schema::<ObserveAvailabilityV1>("monitoring.availability.failure")?,
     ];
@@ -212,6 +222,7 @@ pub fn web_owner_schemas(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebResultV1 {
     Page(crate::WebPageSnapshotV1),
+    Pdf(crate::WebPdfSnapshotV1),
     Crawl(crate::site_crawl::SiteCrawlResultV1),
     Availability(AvailabilityObservationV1),
 }
@@ -241,6 +252,20 @@ pub fn decode_web_result_bytes(
                 return Err(WebPreflightError::InvalidInput);
             }
             Ok(WebResultV1::Page(output))
+        }
+        WebRequestV1::Pdf(input) => {
+            let output: crate::WebPdfSnapshotV1 = decode(bytes)?;
+            if output.tenant_id != input.tenant_id
+                || output.source_url != input.source_url
+                || output.body_bytes == 0
+                || output.body_bytes > input.max_response_bytes
+                || !output.snapshot_key.ends_with(".pdf")
+                || output.evidence_key.is_empty()
+                || serde_json::to_vec(&output).ok().as_deref() != Some(bytes)
+            {
+                return Err(WebPreflightError::InvalidInput);
+            }
+            Ok(WebResultV1::Pdf(output))
         }
         WebRequestV1::Availability(input) => {
             let output: AvailabilityObservationV1 = decode(bytes)?;
@@ -279,6 +304,7 @@ pub fn decode_web_result_bytes(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedWebCaptureV1 {
     Page(crate::WebPageSnapshotV1),
+    Pdf(crate::WebPdfSnapshotV1),
     Crawl {
         tenant_id: String,
         page: crate::site_crawl::ArchivedCrawlPageV1,
@@ -305,6 +331,15 @@ pub fn select_web_capture_v1(
     }
     match decode_web_result_bytes(request, result_bytes)? {
         WebResultV1::Availability(_) => Err(WebPreflightError::InvalidInput),
+        WebResultV1::Pdf(pdf) => {
+            if pdf.tenant_id != tenant_id {
+                return Err(WebPreflightError::TenantMismatch);
+            }
+            if pdf.source_url != source_url || pdf.content_hash != content_hash {
+                return Err(WebPreflightError::InvalidInput);
+            }
+            Ok(SelectedWebCaptureV1::Pdf(pdf))
+        }
         WebResultV1::Page(page) => {
             if page.tenant_id != tenant_id {
                 return Err(WebPreflightError::TenantMismatch);
@@ -504,9 +539,10 @@ mod tests {
     #[test]
     fn schemas_pin_each_real_input_output_and_failure() {
         let catalog = web_owner_schemas().unwrap();
-        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog.len(), 4);
         for contract in [
             WebPublicPageFetchV1::contract(),
+            WebPublicPdfFetchV1::contract(),
             WebSiteCrawlV1::contract(),
             ObserveAvailabilityV1::contract(),
         ] {

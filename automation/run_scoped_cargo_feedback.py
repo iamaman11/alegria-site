@@ -137,12 +137,24 @@ GATE_A_EVIDENCE_KINDS = frozenset({
 # exercises one internal helper that is intentionally outside the canonical action matrix.
 GATE_A_PURE_SUITE_COUNTS = {
     "semantic_pure_native_v2": 8,
-    "seo_steps_native_v2": 21,
 }
 # These pure suites cover every public contract in their subject owner files.
 # The matrix is authoritative; adding another operation must not require
 # editing a second hard-coded total.
 GATE_A_PURE_SUITE_PATHS = {
+    "seo_steps_native_v2": {
+        "app/rust/crates/seo_steps/src/owner_pure_operations/procedural.rs",
+        "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
+        "app/rust/crates/seo_steps/src/owner_pure_operations/planning.rs",
+        "app/rust/crates/seo_steps/src/owner_pure_operations/editorial.rs",
+        "app/rust/crates/editorial_core/src/owner_pure_operations.rs",
+        "app/rust/crates/editorial_core/src/design_spec.rs",
+        "app/rust/crates/planning_contracts/src/reconcile.rs",
+        "app/rust/crates/planning_contracts/src/author.rs",
+        "app/rust/crates/seo_steps/src/publishing_operations.rs",
+        "app/rust/crates/seo_steps/src/quality_audit.rs",
+        "app/rust/crates/seo_steps/src/monitoring_series.rs",
+    },
     "acquisition_native_v2": {
         "app/rust/crates/acquisition/src/operations.rs",
         "app/rust/crates/acquisition/src/source_version_comparison.rs",
@@ -189,6 +201,15 @@ def gate_a_fixture_observations(
             op for op, path in matrix["declared_rust_contracts"].items()
             if path in required_paths
         }
+        if suite == "seo_steps_native_v2":
+            # The CMS file contains both pure and effect contracts. Only its
+            # pure decision check belongs in this suite; the other contracts
+            # are independently tested by the PostgreSQL owner.
+            review = "cms.review.decision.check@1"
+            if matrix["declared_rust_contracts"].get(review) != "app/rust/crates/editorial_core/src/cms_review_contracts.rs":
+                raise ValueError("Gate A CMS decision check contract missing")
+            expected.add(review)
+            expected.update(GATE_A_INTERNAL_OPERATIONS)
         if not expected:
             raise ValueError(f"Gate A pure suite has no canonical contracts: {suite}")
     required = len(expected) if expected is not None else GATE_A_PURE_SUITE_COUNTS.get(suite)
@@ -322,6 +343,10 @@ def suite_runtime_environment(report: dict, name: str, *, shard: str | None = No
         # operator CLI only, not a parent or provider executable.
         binaries = {"INTEGRATION_PG_EFFECT_WORKER_BIN":
                     binaries["INTEGRATION_PG_EFFECT_WORKER_BIN"]}
+    if name == "pg_effect_v3" and shard is not None and shard != "pg_effect_cms_planning":
+        # Only the CMS/monitoring shard composes the independent SEO owner.
+        binaries = {key: binary for key, binary in binaries.items()
+                    if key != "INTEGRATION_SEO_STEPS_PURE_OWNER_BIN"}
     for variable, binary in binaries.items():
         path = target / "debug" / (binary + (".exe" if os.name == "nt" else ""))
         if not path.is_file() or not os.access(path, os.X_OK):

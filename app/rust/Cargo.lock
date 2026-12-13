@@ -17,8 +17,11 @@ dependencies = [
  "serde",
  "serde_json",
  "source_html",
+ "source_pdf",
  "source_section_contracts",
  "url",
+ "web_capture_archive",
+ "web_fetch_contracts",
 ]
 
 [[package]]
@@ -2412,6 +2415,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "contracts",
+ "dataforseo_contracts",
  "editorial_core",
  "google_contracts",
  "operation_protocol",
@@ -3741,6 +3745,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "planning_contracts"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "contracts",
  "operation_protocol",
  "planning_domain",
@@ -4569,6 +4574,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "runtime_composition"
 version = "0.1.0"
 dependencies = [
@@ -4933,8 +4947,10 @@ name = "seo_steps"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "contracts",
  "editorial_core",
+ "google_contracts",
  "operation_protocol",
  "planning_contracts",
  "primitives",
@@ -4947,8 +4963,10 @@ dependencies = [
  "seo_domain",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "url",
+ "web_fetch_contracts",
 ]
 
 [[package]]
@@ -5251,6 +5269,32 @@ dependencies = [
  "serde",
  "source_section_contracts",
  "url",
+]
+
+[[package]]
+name = "source_office"
+version = "0.1.0"
+dependencies = [
+ "media_asset_contracts",
+ "media_asset_store",
+ "roxmltree",
+ "source_section_contracts",
+ "zip",
+]
+
+[[package]]
+name = "source_pdf"
+version = "0.1.0"
+dependencies = [
+ "lopdf",
+ "media_asset_contracts",
+ "media_asset_store",
+ "primitives",
+ "schemars 1.2.3",
+ "serde",
+ "source_html",
+ "source_section_contracts",
+ "web_capture_archive",
 ]
 
 [[package]]
@@ -5665,6 +5709,7 @@ dependencies = [
  "temporalio-sdk",
  "temporalio-workflow",
  "tokio",
+ "trusted_owner_catalog",
  "url",
  "uuid",
 ]
@@ -5758,6 +5803,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "dataforseo_contracts",
+ "futures",
  "futures-util",
  "hex",
  "operation_protocol",
@@ -5767,6 +5814,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "temporal_owner_history",
  "temporalio-client",
  "temporalio-common",
  "temporalio-macros",
@@ -5774,6 +5822,7 @@ dependencies = [
  "temporalio-workflow",
  "thiserror 2.0.21",
  "tokio",
+ "tonic",
  "tracing",
  "tracing-subscriber",
  "trusted_owner_catalog",
@@ -5815,6 +5864,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "source_html",
+ "source_office",
+ "source_pdf",
  "source_section_contracts",
  "sqlx",
  "temporal_owner_history",
@@ -6750,6 +6801,7 @@ name = "truth_domain"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "media_asset_contracts",
  "operation_protocol",
  "regex",
  "schemars 1.2.3",

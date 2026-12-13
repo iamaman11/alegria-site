@@ -26,6 +26,7 @@ use trusted_owner_catalog as owner_catalog;
 mod direct_pure;
 mod native_mcp;
 mod native_policy;
+mod native_schedule;
 mod pure_application;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;
@@ -156,11 +157,14 @@ async fn main() -> Result<()> {
             || argument == std::ffi::OsStr::new("--replay-qdrant-effect-history")
             || argument == std::ffi::OsStr::new("--replay-operation-dag-v1-history")
             || argument == std::ffi::OsStr::new("--replay-operation-dag-v2-history")
+            || argument == std::ffi::OsStr::new("--replay-scheduled-recipe-history")
         {
             let queue = if argument == std::ffi::OsStr::new("--replay-pure-v4-history") {
                 PURE_DAG_ORCHESTRATOR_V4_QUEUE
             } else if argument == std::ffi::OsStr::new("--replay-pure-v5-history") {
                 PURE_DAG_ORCHESTRATOR_V5_QUEUE
+            } else if argument == std::ffi::OsStr::new("--replay-scheduled-recipe-history") {
+                native_schedule::QUEUE
             } else if argument == std::ffi::OsStr::new("--replay-operation-dag-v2-history") {
                 OPERATION_DAG_PARENT_QUEUE_V2
             } else if argument == std::ffi::OsStr::new("--replay-operation-dag-v1-history") {

@@ -64,8 +64,8 @@ KGEN-02 (`knowledge.schema.commit@1`) и KGEN-03
 - `RawSourceCaptureV1` требует capture dispatch и source URL; доказать штатный
   импорт предоставленных пользователем файлов через существующий архив/регистрацию,
   включая извлечение из PDF и поддерживаемых офисных форматов. Не добавлять второй архив.
-- `DataForSeoGoogleOrganicSearchInputV1` не имеет device; расширить существующий
-  SERP контракт, сохранять сопоставимые наблюдения/coverage и не дублировать поиск.
+- `DataForSeoGoogleOrganicSearchInputV2` явно задаёт device/OS; проверить единый
+  SERP контракт, сохранение сопоставимых наблюдений/coverage и отсутствие дублирования поиска.
 - `VerifiedSupportResultV1` возвращает правила и поддержку в специализированном
   scope; проверить полноценный авторизованный поиск источников, фактов, правил,
   актуальности и lineage, а также reuse `site.state.read` / `knowledge.evidence.query`.
@@ -563,7 +563,7 @@ Paths are repository-relative and checked by the audit script.
 Произвольная композиция должна пользоваться **тем же** проверенным DAG,
 а не новым прямым RPC к PostgreSQL, Qdrant, Neo4j или поставщику данных.
 
-Минимальные независимо выбираемые внешние действия: `dataforseo.google_organic.search@1`
+Минимальные независимо выбираемые внешние действия: `dataforseo.google_organic.search@2`
 (получить SERP по ключевому запросу) и `web.public_page.fetch@1` (скачать
 публичную HTTPS-страницу). В текущем коде есть их строго типизированные
 контракты, но **нет двух принятых живых владельцев**: DataForSEO ограничен
@@ -1039,3 +1039,79 @@ A browser launch failure cannot spend an admitted network request. Native Web
 failures retain distinct safe categories (DNS, destination, peer, robots,
 budget, redirect, response, integrity). A failed resource session preserves its
 first typed failure instead of retrying or replacing it with a generic error.
+
+## DEM-03 / DEM-04 — competitor domains and backlink summary
+
+Two independent provider-owned typed operations in the existing DataForSEO owner:
+`dataforseo.competitor_domains.discover@1` and
+`dataforseo.backlinks_summary.read@1`. Both use the same installed Temporal
+owner, exact History admission, context budget, one paid Live POST and immutable
+PostgreSQL receipt. No new service, table or MCP tool. Missing fields are not
+zero; whole-domain and intersecting-keyword metrics remain distinct. Backlink
+scope is explicitly domain or page. Operator-configured endpoint tariff ceilings
+are mandatory for a first send. Stored POST bytes are sufficient for replay; no
+GET or repeated POST is permitted for these Live operations. These are source
+declarations and installed routing code, not accepted live provider evidence.
+The external inventory gaps remain open until the final review and exact-head
+runtime acceptance. Provider docs: https://docs.dataforseo.com/v3/dataforseo_labs/google/competitors_domain/live/
+and https://docs.dataforseo.com/v3/backlinks/summary/live/.
+
+
+## Stage 9 — supplied Office document source inventory
+
+`evidence.supplied_office.import@1` (KN-SRC-03c) selects DOCX or XLSX explicitly.
+It consumes a previously confirmed private `media.asset.materialize@2` receipt,
+reads the exact immutable original through the same media store, checks OOXML
+content type and scoped identity, and commits authored material with the same
+PostgreSQL transaction as supplied PDF. It creates neither a second source store
+nor a new MCP command. An authored-text caller cannot claim either reserved
+materialization identity. The deployment writer receives only EXECUTE on its
+exact Office function, not the shared private helper.
+
+DOCX coverage: transitional OOXML main body paragraphs and table text, excluding
+deleted and moved-from text. XLSX coverage: transitional workbook worksheet
+relationships, sheet names, addressed cells, shared/inline strings, raw stored
+values, formula text and separately labeled cached values. No formula execution,
+style-based date/number interpretation, chart/embedded-object/OCR extraction or
+rendered document fidelity is claimed. External relationships required for a
+read are rejected; other links are not fetched. Original bytes, XML expansion,
+entry count, sheet count and extracted text are bounded; over-budget data is
+rejected, never silently truncated. The office library uses the existing locked
+ZIP library and a bounded native XML parser; no Office/LibreOffice executable.
+
+The existing native PG/Temporal test now installs the exact migration and scoped
+EXECUTE grant, materializes two real Office fixtures, imports both, reads their
+source text and rejects format substitution and changed original bytes. These
+are committed test scenarios, not a claim of passing CI or installed Gate A.
+
+
+### Stage 9 — availability outcome revision 2
+
+`monitoring.availability.observe@2` and `monitoring.projection.http_probe@2`
+retain the existing Web owner ledger, independent egress policy and exact
+receipt projection. The same guarded HTTPS loop records HTTP responses or
+the timeout of an actual authorized GET after successful DNS/robots
+admission. A timeout carries the attempted target, admitted redirect trace,
+robots proofs and observed elapsed time, with no HTTP status. It contributes
+zero to the sampled availability series; it cannot contribute a response
+latency sample. For recurring availability use the availability projection
+without making it depend on the latency projection. DNS/robots failures,
+unsafe destinations, generic budget or transport errors and unknown effects
+remain explicit execution failures; no zero sample is fabricated for them.
+The existing SQL helper independently checks the exact scoped receipt,
+time, status, measurement identity and value. Tests use deterministic guarded
+transport and independently admitted SQL fixtures; no live outage is claimed.
+
+
+### Stage 9 — multilingual technical quality and schedule readback
+
+`quality.technical.audit@2` adds exact declarations from the supplied HTML
+head and local hreflang diagnostics (lexical language syntax, alternate relation,
+duplicate language, invalid or relative target, and missing self-reference).
+It resolves references with the same HTML base as the existing canonical audit.
+No alternate URL is fetched, no registry of supported language codes is claimed,
+and cross-page reciprocity/indexability is not inferred. The existing native
+SEO owner test exercises the new result through Temporal. The existing signed
+schedule integration test checks the exact operation references, redacted
+literal input links, recipe hash and overlap policy before and after retiming
+and worker restart. No new MCP command, owner, or runtime timer is added.

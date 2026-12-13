@@ -810,7 +810,9 @@ def check() -> None:
     # independently compiled Acquisition artifact for effect shards only.
     # Publishing uses the existing exact-source runtime executable, only
     # on the effect shards. Authenticate its bundle before any native owner test.
-    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 12
+    assert pg_runner.count("python3 automation/rust_ci_artifacts.py install") == 13
+    assert pg_runner.count('name: rust-e2e-dataforseo-effects-${{ github.sha }}') == 1
+    assert pg_runner.count('--kind dataforseo_effects --source-sha "$GITHUB_SHA"') == 1
     assert pg_runner.count('name: rust-e2e-seo-steps-pure-${{ github.sha }}') == 1
     assert pg_runner.count('--kind seo_steps_pure --source-sha "$GITHUB_SHA"') == 1
     author_step = "      - name: Authenticate exact independent planning owner\n"

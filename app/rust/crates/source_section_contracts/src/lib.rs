@@ -1,6 +1,23 @@
 //! Shared source-section artifact contract.
 pub mod raw_source_registration;
 
+/// Explicit caller-selected Office package type; not an authority or MIME claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OfficeFormatV1 {
+    Docx,
+    Xlsx,
+}
+
+impl OfficeFormatV1 {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Docx => "docx",
+            Self::Xlsx => "xlsx",
+        }
+    }
+}
+
 use operation_protocol::ArtifactSchema;
 use serde::{Deserialize, Serialize};
 

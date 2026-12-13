@@ -79,7 +79,53 @@ pub struct WebPageSnapshotV1 {
     pub redirect_chain_hash: String,
 }
 
+/// PDF bytes stay in the same immutable Web archive, not in History.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WebPdfSnapshotV1 {
+    pub tenant_id: String,
+    pub snapshot_key: String,
+    pub evidence_key: String,
+    pub source_url: String,
+    pub final_url: String,
+    pub content_hash: String,
+    pub captured_at_utc: String,
+    pub body_bytes: u32,
+    pub robots_evidence_hash: String,
+    pub redirect_chain_hash: String,
+}
+
 pub struct WebPublicPageFetchV1;
+
+/// Separate typed output, same independently authorized HTTPS capability.
+pub struct WebPublicPdfFetchV1;
+
+impl Operation for WebPublicPdfFetchV1 {
+    type Input = WebFetchRequestV1;
+    type Output = WebPdfSnapshotV1;
+    type Failure = WebPageFetchFailureV1;
+
+    fn contract() -> OperationContract {
+        OperationContract {
+            reference: OperationRef {
+                id: "web.public_pdf.fetch".into(),
+                revision: 1,
+            },
+            owner: OperationOwnerId(OWNER_ID_V1.into()),
+            inputs: BTreeMap::from([(PortId(REQUEST_PORT_V1.into()), request_schema_v1())]),
+            outputs: BTreeMap::from([(
+                PortId(SNAPSHOT_PORT_V1.into()),
+                ArtifactSchema {
+                    id: "web.pdf_snapshot".into(),
+                    revision: 1,
+                },
+            )]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::from([EffectId(EFFECT_ID_V1.into())]),
+            idempotency: IdempotencyPolicy::AtMostOnce,
+        }
+    }
+}
 
 #[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Clone)]
 #[serde(rename_all = "snake_case")]

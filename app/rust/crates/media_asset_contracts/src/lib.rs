@@ -240,6 +240,45 @@ impl MediaManifestV1 {
     }
 }
 
+fn run_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
+        && value != "00000000-0000-0000-0000-000000000000"
+}
+
+/// A reference to independently confirmed materialization, not a file path
+/// or a caller-declared MIME/size. The owner resolves the saved result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterializedMediaRefV1 {
+    pub run_id: String,
+    pub dispatch_key: String,
+}
+
+impl MaterializedMediaRefV1 {
+    pub fn valid(&self) -> bool {
+        run_id(&self.run_id)
+            && self.dispatch_key.len() == 64
+            && self
+                .dispatch_key
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterializedMediaV1 {
+    pub reference: MaterializedMediaRefV1,
+    pub manifest: MediaManifestV1,
+}
+
 /// Explicit, independently reproducible image encoding settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

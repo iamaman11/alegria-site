@@ -103,9 +103,12 @@ def pure_orchestrator_dependency_violations(
                         and table is package and key == "dependencies"
                         and dep_name == "sqlx"
                         and dep_value == {"workspace": True, "optional": True}
-                        and package.get("features", {}).get("native-policy") == ["dep:sqlx"]
+                        and package.get("features", {}).get("native-policy") == [
+                            "dep:sqlx", "dep:dataforseo_contracts", "dep:temporal_owner_history"]
                         and package.get("features", {}).get("default", []) == []
-                        and all(not {"sqlx", "dep:sqlx", "native-policy"} & set(values)
+                        and all(not {"sqlx", "dep:sqlx", "native-policy",
+                                     "dataforseo_contracts", "dep:dataforseo_contracts",
+                                     "temporal_owner_history", "dep:temporal_owner_history"} & set(values)
                                 for feature, values in package.get("features", {}).items()
                                 if feature != "native-policy")
                     )

@@ -7,7 +7,7 @@ SET LOCAL lock_timeout='5s';
 ALTER TABLE pipeline.dataforseo_paid_owner_admissions_v2
     DROP CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check,
     ADD CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check
-        CHECK (operation_id IN ('dataforseo.google_organic.search@1',
+        CHECK (operation_id IN ('dataforseo.google_organic.search@2',
              'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1'));
 
 -- Raw demand results may contain 20,000 rows and years of monthly history.
@@ -65,7 +65,7 @@ BEGIN
        OR a.command_sha256<>encode(public.digest(p_command_bytes,'sha256'),'hex')
        OR p_provider_task_id !~ '^[A-Za-z0-9_-]{1,128}$'
        OR octet_length(p_post_raw_bytes) NOT BETWEEN 1 AND 134217728
-       OR (a.operation_id='dataforseo.google_organic.search@1'
+       OR (a.operation_id='dataforseo.google_organic.search@2'
            AND octet_length(p_post_raw_bytes)>4194304)
        OR p_post_reported_cost_micros IS NULL
        OR p_post_reported_cost_micros NOT BETWEEN 0 AND 900000000000000000
@@ -138,7 +138,8 @@ BEGIN
         WHERE request_id=NEW.grant_request_id AND run_id=NEW.run_id FOR SHARE;
     IF NOT FOUND OR g.tenant_id IS DISTINCT FROM NEW.tenant_id
        OR g.context_key IS DISTINCT FROM NEW.context_key
-       OR g.operation_revision IS DISTINCT FROM 1
+       OR g.operation_revision IS DISTINCT FROM
+            (CASE WHEN g.operation_id='dataforseo.google_organic.search' THEN 2 ELSE 1 END)
        OR NEW.operation_id IS DISTINCT FROM g.operation_id || '@' || g.operation_revision::text
        OR g.operation_id NOT IN ('dataforseo.google_organic.search',
            'dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query')
@@ -320,7 +321,7 @@ BEGIN
        OR p_actual_cost_micros IS NULL
        OR p_actual_cost_micros NOT BETWEEN 0 AND a.max_cost_usd_micros
        OR octet_length(p_provider_result_raw_bytes) NOT BETWEEN 1 AND 134217728
-       OR (a.operation_id='dataforseo.google_organic.search@1'
+       OR (a.operation_id='dataforseo.google_organic.search@2'
            AND octet_length(p_provider_result_raw_bytes)>4194304)
        OR octet_length(p_output_bytes) NOT BETWEEN 1 AND 524288
        OR octet_length(p_receipt_bytes) NOT BETWEEN 1 AND 524288
@@ -389,7 +390,7 @@ BEGIN
                 ON a.admission_id=src.admission_id
             WHERE r.raw_run_id=NEW.run_id AND r.job_id=NEW.job_id
               AND r.recorded_by=session_user
-              AND a.operation_id='dataforseo.google_organic.search@1'
+              AND a.operation_id='dataforseo.google_organic.search@2'
               AND NEW.raw_result=convert_from(src.output_bytes,'UTF8')::jsonb
               AND NEW.query=convert_from(a.command_bytes,'UTF8')::jsonb->>'keyword'
               AND NEW.recorded_at=src.committed_at
@@ -406,7 +407,7 @@ CREATE OR REPLACE FUNCTION pipeline.persist_serp_snapshot_v1(
     p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,
     p_parent BYTEA,p_discovery BYTEA)
 RETURNS TABLE(snapshot_id UUID,source_run_id UUID,source_dispatch_key TEXT,
-    source_admission_id UUID,query TEXT,provider_task_id TEXT,
+    source_admission_id UUID,query TEXT,provider_task_id TEXT,device TEXT,os TEXT,
     discovery_sha256 TEXT,organic_result_count INTEGER)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
@@ -440,7 +441,8 @@ BEGIN
     v_discovery:=convert_from(p_discovery,'UTF8')::jsonb;
     v_hash:=encode(public.digest(p_discovery,'sha256'),'hex');
     IF v_discovery->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
-       OR v_discovery->>'schema_revision' IS DISTINCT FROM '1'
+       OR v_discovery->>'schema_revision' IS DISTINCT FROM '2'
+       OR NOT pipeline.dataforseo_serp_target_valid_v2(v_discovery->'target')
        OR jsonb_typeof(v_discovery->'organic_results') IS DISTINCT FROM 'array'
     THEN RAISE EXCEPTION 'SERP discovery fixture or malformed result denied' USING ERRCODE='AV001'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
@@ -467,14 +469,14 @@ BEGIN
         WHERE n->>'instance'=p_instance;
     v_artifact:=v_node #>> '{inputs,discovery,artifact}';
     IF v_artifact IS NULL
-       OR v_node->'operation' IS DISTINCT FROM '{"id":"seo.serp_snapshot.persist","revision":1}'::jsonb
+       OR v_node->'operation' IS DISTINCT FROM '{"id":"seo.serp_snapshot.persist","revision":2}'::jsonb
        OR v_node->'permitted_effects' IS DISTINCT FROM '["postgres.serp_snapshot.persist"]'::jsonb
        OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('discovery',
             jsonb_build_object('source','external','artifact',v_artifact))
        OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'postgres_store'
        OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"dataforseo.google_organic.discovery","revision":1}'::jsonb
+       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"dataforseo.google_organic.discovery","revision":2}'::jsonb
        OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent #> '{plan,scope}'
        OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM to_jsonb(ARRAY(
           SELECT get_byte(p_discovery,i) FROM generate_series(0,octet_length(p_discovery)-1) i))
@@ -490,7 +492,7 @@ BEGIN
       JOIN pipeline.dataforseo_paid_owner_admissions_v2 a USING(admission_id)
      WHERE r.tenant_id=p_tenant AND a.tenant_id=p_tenant AND a.context_key=g.context_key
        AND a.run_id<>p_run AND a.issued_by<>session_user
-       AND a.operation_id='dataforseo.google_organic.search@1'
+       AND a.operation_id='dataforseo.google_organic.search@2'
        AND r.output_sha256=v_hash AND r.output_bytes=p_discovery
        AND r.dispatch_execution_key=a.dispatch_execution_key
      LIMIT 1;
@@ -500,7 +502,9 @@ BEGIN
     v_command:=convert_from(c.command_bytes,'UTF8')::jsonb;
     IF v_command #>> '{scope,tenant_id}' IS DISTINCT FROM p_tenant
        OR v_command #>> '{scope,run_id}' IS DISTINCT FROM c.run_id::text
+       OR v_command->>'schema_revision' IS DISTINCT FROM '2'
        OR coalesce(btrim(v_command->>'keyword'),'')=''
+       OR v_command->'target' IS DISTINCT FROM v_discovery->'target'
        OR v_discovery->>'provider_task_id' IS DISTINCT FROM c.provider_task_id
        OR v_discovery->>'provider_reported_cost_usd_micros' IS DISTINCT FROM c.actual_cost_usd_micros::text
     THEN RAISE EXCEPTION 'SERP confirmed source command mismatch' USING ERRCODE='AV001'; END IF;
@@ -510,20 +514,22 @@ BEGIN
            OR prior.context_key<>g.context_key OR prior.parent_run<>p_parent_run
            OR prior.source_admission_id<>c.admission_id OR prior.discovery_sha256<>v_hash
            OR prior.job_id<>v_job
+           OR prior.device IS DISTINCT FROM v_command#>>'{target,device}'
+           OR prior.os IS DISTINCT FROM v_command#>>'{target,os}'
         THEN RAISE EXCEPTION 'SERP snapshot replay mismatch' USING ERRCODE='AV001'; END IF;
         v_id:=prior.snapshot_id;
     ELSE
         INSERT INTO pipeline.serp_snapshot_receipts_v1(
             run_id,raw_run_id,instance_id,tenant_id,context_key,parent_run,
-            source_admission_id,source_dispatch_key,discovery_sha256,job_id)
+            source_admission_id,source_dispatch_key,device,os,discovery_sha256,job_id)
         VALUES(p_run,p_run::text,p_instance,p_tenant,g.context_key,p_parent_run,
-            c.admission_id,c.dispatch_execution_key,v_hash,v_job)
+            c.admission_id,c.dispatch_execution_key,v_command#>>'{target,device}',v_command#>>'{target,os}',v_hash,v_job)
         RETURNING pipeline.serp_snapshot_receipts_v1.snapshot_id INTO v_id;
         INSERT INTO serp.raw_snapshots(run_id,job_id,query,recorded_at,raw_result)
         VALUES(p_run::text,v_job,v_command->>'keyword',c.committed_at,v_discovery);
     END IF;
     RETURN QUERY SELECT v_id,c.run_id,c.dispatch_execution_key,c.admission_id,
-        v_command->>'keyword',c.provider_task_id,v_hash,
+        v_command->>'keyword',c.provider_task_id,v_command#>>'{target,device}',v_command#>>'{target,os}',v_hash,
         jsonb_array_length(v_discovery->'organic_results');
 END;
 $$;
@@ -543,7 +549,7 @@ SET search_path=pg_catalog SET row_security=off AS $$
     WHERE s.snapshot_id=p_snapshot AND s.recorded_by=session_user
       AND s.tenant_id=pipeline.current_session_tenant_v1()
       AND a.tenant_id=s.tenant_id AND a.context_key=s.context_key
-      AND a.operation_id='dataforseo.google_organic.search@1'
+      AND a.operation_id='dataforseo.google_organic.search@2'
       AND r.tenant_id=s.tenant_id
       AND r.output_sha256=s.discovery_sha256
       AND r.dispatch_execution_key=s.source_dispatch_key

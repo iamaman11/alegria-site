@@ -19,10 +19,17 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use seo_steps::monitoring_projection::{
+    execute_projection, projection_producer, validate_projection_selection,
+    MonitoringProjectionSourceIdentityV1, ProjectAnalytics, ProjectCrux, ProjectHttpProbe,
+    ProjectPageSpeed, ProjectSearchConsole,
+};
+use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
-    execute_cms_decision_check_ports, execute_publishing_pure_ports, execute_seo_steps_pure,
-    execute_site_author_ports, execute_site_reconcile_ports, seo_steps_owner_schemas,
-    validate_seo_steps_pure_input, validate_site_author_ports,
+    execute_cms_decision_check_ports, execute_monitoring_page_ports, execute_publishing_pure_ports,
+    execute_seo_steps_pure, execute_site_author_ports, execute_site_reconcile_ports,
+    seo_steps_owner_schemas, validate_monitoring_page_ports, validate_seo_steps_pure_input,
+    validate_site_author_ports,
 };
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, CheckCmsReviewDecision, PrepareOpportunityInput,
@@ -64,6 +71,8 @@ fn supports_produced(operation: &OperationRef) -> bool {
     operation == &PrepareOpportunityInput::contract().reference
         || operation == &BuildSeoOpportunities::contract().reference
         || operation == &AuthorSitePlan::contract().reference
+        || operation == &CompareMonitoringPages::contract().reference
+        || projection_producer(operation).is_some()
 }
 
 fn publishing_pure_owner(operation: &OperationRef) -> bool {
@@ -75,6 +84,8 @@ fn exact_multi_port_owner(operation: &OperationRef) -> bool {
     operation == &ReconcileSite::contract().reference
         || operation == &AuthorSitePlan::contract().reference
         || operation == &CheckCmsReviewDecision::contract().reference
+        || operation == &CompareMonitoringPages::contract().reference
+        || projection_producer(operation).is_some()
         || publishing_pure_owner(operation)
 }
 
@@ -114,6 +125,26 @@ fn verify_owner_validation_with_produced(
             "SEO Produced validation is outside the installed owner route or parent"
         );
     }
+    if projection_producer(&request.operation).is_some() {
+        ensure!(
+            request.produced_input_ports.len() == 1
+                && request
+                    .produced_input_ports
+                    .contains(&PortId::from("observation"))
+                && request.external_inputs.len() == 1,
+            "Monitoring projection requires a Produced observation and external selection"
+        );
+        let selection = request
+            .external_inputs
+            .get(&PortId::from("selection"))
+            .context("Monitoring projection selection missing")?;
+        validate_projection_selection(
+            &request.operation,
+            &selection.payload,
+            &request.scope.tenant_id,
+        )?;
+        return Ok(());
+    }
     if exact_multi_port_owner(&request.operation) {
         ensure!(
             request.parent.workflow_id
@@ -125,6 +156,14 @@ fn verify_owner_validation_with_produced(
             .iter()
             .map(|(port, artifact)| (port.clone(), artifact.payload.clone()))
             .collect();
+        if request.operation == CompareMonitoringPages::contract().reference {
+            ensure!(
+                request.produced_input_ports.is_empty() || request.produced_input_ports.len() == 2,
+                "monitoring comparison requires two Produced or two external pages"
+            );
+            return validate_monitoring_page_ports(&inputs, &request.scope.tenant_id)
+                .map_err(|error| anyhow::anyhow!("invalid monitoring page input: {error:?}"));
+        }
         if request.operation == AuthorSitePlan::contract().reference {
             validate_site_author_ports(&inputs)
                 .map_err(|error| anyhow::anyhow!("invalid typed authoring input: {error:?}"))?;
@@ -183,6 +222,47 @@ fn checked_invocation(
             && invocation.command_bytes == b"{}",
         "SEO steps owner refuses foreign scope, owner or settings"
     );
+    if projection_producer(&checked.operation).is_some() {
+        let selection = invocation
+            .bound_inputs
+            .get(&PortId::from("selection"))
+            .context("Monitoring selection missing")?;
+        let observation = invocation
+            .bound_inputs
+            .get(&PortId::from("observation"))
+            .context("Monitoring observation missing")?;
+        ensure!(
+            matches!(&selection.source, ArtifactBinding::External { .. })
+                && matches!(&observation.source, ArtifactBinding::Produced { .. })
+                && observation.produced_evidence.is_some(),
+            "Monitoring projection requires exact Produced observation"
+        );
+        validate_projection_selection(
+            &checked.operation,
+            &selection.artifact.payload,
+            &checked.scope.tenant_id,
+        )?;
+    }
+    if checked.operation == CompareMonitoringPages::contract().reference {
+        let produced_count = invocation
+            .bound_inputs
+            .values()
+            .filter(|bound| matches!(&bound.source, ArtifactBinding::Produced { .. }))
+            .count();
+        ensure!(
+            produced_count == 0 || produced_count == 2,
+            "monitoring comparison requires two Produced or two external pages"
+        );
+        if produced_count == 0 {
+            let inputs = invocation
+                .bound_inputs
+                .iter()
+                .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
+                .collect();
+            validate_monitoring_page_ports(&inputs, &checked.scope.tenant_id)
+                .map_err(|error| anyhow::anyhow!("invalid external monitoring pages: {error:?}"))?;
+        }
+    }
     Ok((catalog, installed))
 }
 
@@ -192,13 +272,37 @@ fn execute_checked(
     installed: &OperationContract,
 ) -> Result<OwnerResultV1> {
     let checked = &invocation.checked_dispatch;
-    let (output_port, output_bytes) = if exact_multi_port_owner(&checked.operation) {
+    let (output_port, output_bytes) = if projection_producer(&checked.operation).is_some() {
+        let selection = &invocation.bound_inputs[&PortId::from("selection")];
+        let observation = &invocation.bound_inputs[&PortId::from("observation")];
+        let evidence = observation
+            .produced_evidence
+            .as_ref()
+            .context("Monitoring producer evidence missing")?;
+        let source = MonitoringProjectionSourceIdentityV1 {
+            run_id: observation.artifact.scope.run_id.clone(),
+            dispatch_key: evidence.dispatch_execution_key.clone(),
+        };
+        let output = execute_projection(
+            &checked.operation,
+            &selection.artifact.payload,
+            &checked.scope.tenant_id,
+            &source,
+            &observation.artifact.payload,
+        )?;
+        ("output", Ok(serde_json::to_vec(&output)?))
+    } else if exact_multi_port_owner(&checked.operation) {
         let inputs = invocation
             .bound_inputs
             .iter()
             .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
             .collect();
-        if checked.operation == AuthorSitePlan::contract().reference {
+        if checked.operation == CompareMonitoringPages::contract().reference {
+            (
+                "output",
+                execute_monitoring_page_ports(&inputs, &checked.scope.tenant_id),
+            )
+        } else if checked.operation == AuthorSitePlan::contract().reference {
             ("changes", execute_site_author_ports(&inputs))
         } else if checked.operation == CheckCmsReviewDecision::contract().reference {
             ("decision", execute_cms_decision_check_ports(&inputs))
@@ -223,6 +327,10 @@ fn execute_checked(
     };
     let output_bytes = output_bytes
         .map_err(|error| anyhow::anyhow!("SEO steps pure execution rejected: {error:?}"))?;
+    ensure!(
+        output_bytes.len() <= operation_protocol::DAG_MAX_RESULT_BYTES,
+        "SEO steps output exceeds result budget"
+    );
     let output_hash = owner_content_hash(&output_bytes);
     // A deterministic *pure* receipt, not a durable provider receipt or
     // attestation of the authenticity of an external source document.
@@ -394,14 +502,64 @@ impl SeoStepsHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        temporal_owner_history::attest_owner_invocation(
-            &self.client,
-            &self.namespace,
-            invocation,
-            &execution,
-            catalog,
-        )
-        .await
+        if let Some(operation) = projection_producer(&invocation.checked_dispatch.operation) {
+            let observation = PortId::from("observation");
+            let output = PortId::from("output");
+            temporal_owner_history::attest_owner_invocation_with_producers(
+                &self.client,
+                &self.namespace,
+                invocation,
+                &execution,
+                catalog,
+                &[temporal_owner_history::RequiredProducer {
+                    consumer_port: &observation,
+                    operation: &operation,
+                    output_port: &output,
+                }],
+            )
+            .await
+            .map(|_| ())
+        } else if invocation.checked_dispatch.operation
+            == CompareMonitoringPages::contract().reference
+        {
+            let query = OperationRef {
+                id: "monitoring.observations.query".into(),
+                revision: 1,
+            };
+            let baseline = PortId::from("baseline");
+            let current = PortId::from("current");
+            let output = PortId::from("output");
+            temporal_owner_history::attest_owner_invocation_with_producers(
+                &self.client,
+                &self.namespace,
+                invocation,
+                &execution,
+                catalog,
+                &[
+                    temporal_owner_history::RequiredProducer {
+                        consumer_port: &baseline,
+                        operation: &query,
+                        output_port: &output,
+                    },
+                    temporal_owner_history::RequiredProducer {
+                        consumer_port: &current,
+                        operation: &query,
+                        output_port: &output,
+                    },
+                ],
+            )
+            .await
+            .map(|_| ())
+        } else {
+            temporal_owner_history::attest_owner_invocation(
+                &self.client,
+                &self.namespace,
+                invocation,
+                &execution,
+                catalog,
+            )
+            .await
+        }
     }
 }
 
@@ -741,6 +899,56 @@ mod tests {
     }
 
     #[test]
+    fn probe_projection_requires_produced_observation_and_scoped_selection() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let installed = ProjectHttpProbe::contract();
+        let mut request = valid_owner_validation(
+            &NormalizeSerpQueries::contract().reference,
+            br#"{"run_id":"fixture","queries":[]}"#,
+        );
+        request.operation = installed.reference.clone();
+        request.owner = installed.owner.clone();
+        request.contract_hash = installed.fingerprint().unwrap();
+        request.input_schemas = installed.inputs.clone();
+        let selection = PortId::from("selection");
+        let observation = PortId::from("observation");
+        let mut artifact = request
+            .external_inputs
+            .remove(&PortId::from("input"))
+            .unwrap();
+        artifact.schema = installed.inputs[&selection].clone();
+        artifact.payload =
+            br#"{"scope":{"tenant_id":"tenant-a","context_key":"site"},"metric":"availability"}"#
+                .to_vec();
+        request.external_inputs.insert(selection.clone(), artifact);
+        request.produced_input_ports.insert(observation.clone());
+        assert!(verify_owner_validation_with_produced(&request, true).is_ok());
+        assert!(verify_owner_validation_with_produced(&request, false).is_err());
+
+        let mut foreign = request.clone();
+        foreign.external_inputs.get_mut(&selection).unwrap().payload =
+            br#"{"scope":{"tenant_id":"foreign","context_key":"site"},"metric":"availability"}"#
+                .to_vec();
+        assert!(verify_owner_validation_with_produced(&foreign, true).is_err());
+
+        let mut external = request.clone();
+        external.produced_input_ports.clear();
+        let mut fake = external.external_inputs[&selection].clone();
+        fake.schema = installed.inputs[&observation].clone();
+        fake.payload = b"{}".to_vec();
+        external.external_inputs.insert(observation.clone(), fake);
+        assert!(verify_owner_validation_with_produced(&external, true).is_err());
+
+        let mut wrong_port = request;
+        wrong_port.produced_input_ports.clear();
+        wrong_port.produced_input_ports.insert(selection.clone());
+        let mut fake = wrong_port.external_inputs.remove(&selection).unwrap();
+        fake.schema = installed.inputs[&observation].clone();
+        wrong_port.external_inputs.insert(observation, fake);
+        assert!(verify_owner_validation_with_produced(&wrong_port, true).is_err());
+    }
+
+    #[test]
     fn validate_only_denies_semantically_invalid_domain_input_before_child() {
         let op = NormalizeSerpQueries::contract().reference;
         let request = valid_owner_validation(&op, br#"{"run_id":"  ","queries":[]}"#);
@@ -902,11 +1110,17 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 5);
+        assert_eq!(entries.len(), sample_operations().len() + 11);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),
             DetectPublishingRebuildImpact::contract(),
+            CompareMonitoringPages::contract(),
+            ProjectHttpProbe::contract(),
+            ProjectPageSpeed::contract(),
+            ProjectCrux::contract(),
+            ProjectSearchConsole::contract(),
+            ProjectAnalytics::contract(),
         ] {
             assert_eq!(
                 installed.catalog().contract(&contract.reference),

@@ -41,13 +41,15 @@ use web_fetch_contracts::site_crawl::{
 };
 use web_fetch_contracts::{
     WebOwnerLifecycleFailureV1 as Lifecycle, WebPageFetchFailureV1, WebPublicPageFetchV1,
+    WebPublicPdfFetchV1,
 };
 
 const QUEUE: &str = "alegria-web-owner-v1";
 
-fn contracts() -> [OperationContract; 3] {
+fn contracts() -> [OperationContract; 4] {
     [
         WebPublicPageFetchV1::contract(),
+        WebPublicPdfFetchV1::contract(),
         WebSiteCrawlV1::contract(),
         ObserveAvailabilityV1::contract(),
     ]
@@ -91,6 +93,7 @@ struct CatalogEntry {
     route: PinnedOwnerRouteV1,
     parameter_schema: ParameterSchema,
     owner_schema: PinnedOwnerOperationSchemaV3,
+    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
 }
 
 #[derive(Serialize)]
@@ -99,7 +102,7 @@ struct Catalog {
     entries: Vec<CatalogEntry>,
 }
 
-fn export_catalog(build: &str) -> Result<String> {
+fn catalog_document(build: &str) -> Result<Catalog> {
     let schemas = web_owner_schemas()?;
     let entries = contracts()
         .into_iter()
@@ -107,6 +110,8 @@ fn export_catalog(build: &str) -> Result<String> {
             Ok(CatalogEntry {
                 route: route(&contract, build)?,
                 owner_schema: schemas[&contract.reference].clone(),
+                native_effect_admission:
+                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
                 contract,
                 parameter_schema: ParameterSchema {
                     kind: "object",
@@ -115,10 +120,14 @@ fn export_catalog(build: &str) -> Result<String> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Catalog {
+    Ok(Catalog {
         schema_revision: 3,
         entries,
-    })?)
+    })
+}
+
+fn export_catalog(build: &str) -> Result<String> {
+    Ok(serde_json::to_string(&catalog_document(build)?)?)
 }
 
 // Temporal's application failure message carries the stable code and the
@@ -249,7 +258,7 @@ impl BeginResult {
                     )?,
                 };
                 match request {
-                    WebRequestV1::Page(input) => {
+                    WebRequestV1::Page(input) | WebRequestV1::Pdf(input) => {
                         policy.fetch.authorize(input)?;
                     }
                     WebRequestV1::Crawl(input) => policy.authorize(input)?,
@@ -478,6 +487,13 @@ fn capture(
             serde_json::to_vec(&result)
                 .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))
         }
+        WebRequestV1::Pdf(input) => {
+            let result =
+                page::capture_admitted_public_pdf_and_persist_v1(input, &policy.fetch, root)
+                    .map_err(CaptureFailure::Page)?;
+            serde_json::to_vec(&result)
+                .map_err(|_| CaptureFailure::Page(WebPageFetchFailureV1::ResultTooLarge))
+        }
         WebRequestV1::Availability(input) => {
             let result =
                 web_https_transport::observe_admitted_availability_v1(input, &policy.fetch)
@@ -684,7 +700,11 @@ mod tests {
 
     #[test]
     fn two_independent_routes_share_the_queue_but_not_effects() {
-        let [page, crawl, probe] = contracts();
+        let [page, pdf, crawl, probe] = contracts();
+        assert_ne!(page.reference, pdf.reference);
+        assert_ne!(page.outputs, pdf.outputs);
+        assert_eq!(page.effects, pdf.effects);
+        assert_eq!(page.owner, pdf.owner);
         assert!(probe.effects.is_disjoint(&page.effects));
         assert!(probe.effects.is_disjoint(&crawl.effects));
         assert_eq!(probe.owner, page.owner);
@@ -695,6 +715,12 @@ mod tests {
         assert_eq!(route(&page, &build).unwrap().task_queue, QUEUE);
         assert_eq!(route(&crawl, &build).unwrap().task_queue, QUEUE);
         assert!(route(&page, "dev").is_err());
-        assert!(export_catalog(&build).is_ok());
+        let document = catalog_document(&build).unwrap();
+        for entry in document.entries {
+            assert_eq!(
+                entry.native_effect_admission,
+                trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1
+            );
+        }
     }
 }

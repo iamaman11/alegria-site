@@ -1,5 +1,8 @@
 use super::*;
-use dataforseo_contracts::{DataForSeoOrganicHitV1, DataForSeoSourceStatusV1};
+use dataforseo_contracts::{
+    serp_target::{MobileOs, SerpTarget},
+    DataForSeoOrganicHitV1, DataForSeoSourceStatusV1, SERP_SCHEMA_REVISION,
+};
 
 fn scope() -> RunScope {
     RunScope {
@@ -8,9 +11,10 @@ fn scope() -> RunScope {
     }
 }
 
-fn serp_input() -> DataForSeoGoogleOrganicSearchInputV1 {
-    DataForSeoGoogleOrganicSearchInputV1 {
-        schema_revision: 1,
+fn serp_input() -> DataForSeoGoogleOrganicSearchInputV2 {
+    DataForSeoGoogleOrganicSearchInputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: SerpTarget::Mobile(MobileOs::Android),
         scope: scope(),
         keyword: "kitchen cost reviews".into(),
         language_code: "en".into(),
@@ -21,10 +25,11 @@ fn serp_input() -> DataForSeoGoogleOrganicSearchInputV1 {
 }
 
 fn organic_discovery(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
-) -> DataForSeoGoogleOrganicSearchOutputV1 {
-    DataForSeoGoogleOrganicSearchOutputV1 {
-        schema_revision: 1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
+) -> DataForSeoGoogleOrganicSearchOutputV2 {
+    DataForSeoGoogleOrganicSearchOutputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: input.target,
         source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
         provider_task_id: "synthetic-task-1".into(),
         provider_response_hash: owner_content_hash(b"synthetic provider JSON"),

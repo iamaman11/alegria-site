@@ -1,5 +1,5 @@
-//! Independent native Google owner. Exact server History, active Start
-//! approval, scoped operator policy and committed one-use SQL permit precede
+//! Independent native Google owner. Exact server History, installed Start
+//! policy, scoped resource authority and committed one-use SQL permit precede
 //! every external request. No legacy direct connectivity command.
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
@@ -66,6 +66,7 @@ fn export_catalog(build: &str) -> Result<String> {
                 "route": route,
                 "parameter_schema": {"type": "object", "additionalProperties": false},
                 "owner_schema": schema,
+                "native_effect_admission": "local_policy_v1",
             }))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -133,8 +134,8 @@ struct Authority {
     run_id: String,
     parent_run_id: String,
     operation_id: String,
-    source_payload_hashes: BTreeMap<String, String>,
-    command_hash: String,
+    instance: String,
+    input_sha256: String,
     policy_id: Uuid,
     resource: Resource,
     max_response_bytes: u32,
@@ -145,14 +146,10 @@ impl Authority {
     fn verify(
         &self,
         invocation: &OwnerInvocationV1,
-        source: &[u8],
+        source_sha256: &str,
         command: &GoogleCommand,
     ) -> Result<(), Failure> {
         let checked = &invocation.checked_dispatch;
-        let bound = invocation
-            .bound_inputs
-            .get(&PortId::from("input"))
-            .ok_or(Failure::InvalidInput)?;
         if self.tenant_id != checked.scope.tenant_id
             || self.run_id != checked.scope.run_id
             || self.parent_run_id != invocation.parent.run_id
@@ -160,10 +157,9 @@ impl Authority {
             || self.context_key.is_empty()
             || self.policy_id.is_nil()
             || self.resource != Resource::from_command(command)
-            || self.command_hash != owner_content_hash(&invocation.command_bytes)
-            || self.source_payload_hashes.len() != 1
-            || self.source_payload_hashes.get(bound.artifact_id.as_str())
-                != Some(&owner_content_hash(source))
+            || self.instance != checked.instance.as_str()
+            || self.input_sha256 != source_sha256
+            || invocation.command_bytes != b"{}"
             || !(1..=4_194_304).contains(&self.max_response_bytes)
             || !(1..=180).contains(&self.timeout_seconds)
         {
@@ -320,20 +316,22 @@ impl GoogleActivities {
             Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::InvalidInput))?;
         let operation = checked.operation.id.as_str();
         let authority_json: String = sqlx::query_scalar(
-            "SELECT pipeline.read_google_owner_authority_v1($1,$2,$3,$4,$5)::text",
+            "SELECT pipeline.read_google_owner_authority_v2($1,$2,$3,$4,$5,$6)::text",
         )
         .bind(run)
         .bind(&invocation.parent.run_id)
         .bind(proof.parent_start_bytes())
         .bind(operation)
         .bind(source)
+        .bind(checked.instance.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(sql_error)?;
         let authority: Authority = serde_json::from_str(&authority_json)
             .map_err(|_| terminal(Failure::AdmissionDenied))?;
+        let source_sha256 = self.result_sha(source).await?;
         authority
-            .verify(invocation, source, &command)
+            .verify(invocation, &source_sha256, &command)
             .map_err(terminal)?;
         let class = command.prepare().map_err(terminal)?.credential_class();
         let secret = std::env::var(credential_name(class))
@@ -352,7 +350,7 @@ impl GoogleActivities {
         // Never send until an explicit successful commit.
         let mut transaction = self.pool.begin().await.map_err(sql_error)?;
         let begin: BeginResult = sqlx::query_as(
-            "SELECT * FROM pipeline.begin_google_owner_v1($1,$2,$3,$4,$5,$6,$7,$8::jsonb)",
+            "SELECT * FROM pipeline.begin_google_owner_v2($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9)",
         )
         .bind(run)
         .bind(&invocation.parent.run_id)
@@ -362,6 +360,7 @@ impl GoogleActivities {
         .bind(operation)
         .bind(source)
         .bind(&authority_json)
+        .bind(checked.instance.as_str())
         .fetch_one(&mut *transaction)
         .await
         .map_err(sql_error)?;
@@ -413,11 +412,12 @@ impl GoogleActivities {
                 let expected_sha = self.result_sha(&bytes).await?;
                 let mut confirmation = self.pool.begin().await.map_err(sql_error)?;
                 let stored: String =
-                    sqlx::query_scalar("SELECT pipeline.confirm_google_owner_v1($1,$2,$3,$4)")
+                    sqlx::query_scalar("SELECT pipeline.confirm_google_owner_v2($1,$2,$3,$4,$5)")
                         .bind(run)
                         .bind(&checked.execution_key)
                         .bind(permit)
                         .bind(&bytes)
+                        .bind(checked.instance.as_str())
                         .fetch_one(&mut *confirmation)
                         .await
                         .map_err(|_| terminal(Failure::OutcomeUnknown))?;
@@ -506,7 +506,9 @@ async fn run_worker() -> Result<()> {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                    == vec![route(&contract, &build)?],
+                    == vec![route(&contract, &build)?]
+                && bundle.native_start_mode(&contract.reference)
+                    == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "installed Google owner route mismatch"
         );
         let schema = schemas
@@ -525,9 +527,9 @@ async fn run_worker() -> Result<()> {
           SELECT 1 FROM pg_roles r WHERE r.rolname=session_user AND r.rolcanlogin AND NOT r.rolinherit
           AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb
           AND NOT r.rolreplication AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid))
-         AND has_function_privilege(current_user,'pipeline.read_google_owner_authority_v1(uuid,text,bytea,text,bytea)','EXECUTE')
-         AND has_function_privilege(current_user,'pipeline.begin_google_owner_v1(uuid,text,text,text,bytea,text,bytea,jsonb)','EXECUTE')
-         AND has_function_privilege(current_user,'pipeline.confirm_google_owner_v1(uuid,text,uuid,bytea)','EXECUTE')
+         AND has_function_privilege(current_user,'pipeline.read_google_owner_authority_v2(uuid,text,bytea,text,bytea,text)','EXECUTE')
+         AND has_function_privilege(current_user,'pipeline.begin_google_owner_v2(uuid,text,text,text,bytea,text,bytea,jsonb,text)','EXECUTE')
+         AND has_function_privilege(current_user,'pipeline.confirm_google_owner_v2(uuid,text,uuid,bytea,text)','EXECUTE')
          AND NOT has_any_column_privilege(current_user,'pipeline.google_owner_policies_v1','INSERT')
          AND NOT has_any_column_privilege(current_user,'pipeline.google_owner_attempts_v1','SELECT')
          AND NOT has_any_column_privilege(current_user,'pipeline.google_owner_results_v1','SELECT')",
@@ -631,7 +633,11 @@ mod tests {
     fn catalog_has_exact_seven_routes() {
         let catalog = export_catalog(&"a".repeat(40)).unwrap();
         let json: serde_json::Value = serde_json::from_str(&catalog).unwrap();
-        assert_eq!(json["entries"].as_array().unwrap().len(), 7);
+        let entries = json["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 7);
+        assert!(entries
+            .iter()
+            .all(|entry| entry["native_effect_admission"] == "local_policy_v1"));
         assert!(export_catalog("dev").is_err());
     }
 }

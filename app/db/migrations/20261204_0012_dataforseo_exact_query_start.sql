@@ -142,7 +142,7 @@ BEGIN
   -- predicates from the immediately preceding canonical reservation function.
   IF g.operation_id='dataforseo.google_organic.search' THEN
       IF NOT (
-          g.operation_revision=1
+          g.operation_revision=2
           AND g.limits->>'currency_code'='USD'
           AND (g.limits->>'max_effect_dispatches')::numeric=1
           AND (g.limits->>'max_provider_requests')::numeric=1

@@ -15,21 +15,27 @@ use operation_protocol::{
     PortId, RunScope, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::serp_target::SerpTarget;
 use thiserror::Error;
 use url::Url;
 
 pub mod demand;
 pub mod demand_wire;
 pub mod money;
+pub mod research;
+pub mod serp_target;
 
 pub const OPERATION_ID: &str = "dataforseo.google_organic.search";
-pub const OPERATION_REVISION: u32 = 1;
+pub const OPERATION_REVISION: u32 = 2;
 pub const OWNER_ID: &str = "dataforseo";
 pub const INPUT_PORT: &str = "query";
 pub const OUTPUT_PORT: &str = "organic_serp";
 pub const INPUT_ARTIFACT_TYPE: &str = "dataforseo.google_organic.query";
 pub const OUTPUT_ARTIFACT_TYPE: &str = "dataforseo.google_organic.discovery";
 pub const PAID_EFFECT_ID: &str = "dataforseo.google_organic.paid_task_post";
+/// Google Organic SERP query/discovery schema. Keyword demand contracts remain v1.
+pub const SERP_SCHEMA_REVISION: u16 = 2;
 pub const SCHEMA_REVISION: u16 = 1;
 
 /// A deliberately low per-task ceiling until a separate operator-authorized
@@ -46,13 +52,14 @@ pub const DATAFORSEO_OPERATOR_SIGNAL_V1: &str = "operator_admission_ready_datafo
 /// Task Queue or authority fields can be supplied from the recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DataForSeoGoogleOrganicSearchInputV1 {
+pub struct DataForSeoGoogleOrganicSearchInputV2 {
     pub schema_revision: u16,
     pub scope: RunScope,
     pub keyword: String,
     pub language_code: String,
     pub location_code: i64,
     pub depth: u32,
+    pub target: SerpTarget,
     pub max_cost_usd_micros: u64,
 }
 
@@ -70,6 +77,7 @@ pub enum DataForSeoSourceStatusV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataForSeoOrganicHitV1 {
+    /// Rank among organic results, never absolute SERP position.
     pub rank: u32,
     pub title: String,
     pub source_url: String,
@@ -81,8 +89,9 @@ pub struct DataForSeoOrganicHitV1 {
 /// provider response hash is not proof of source/owner authenticity by itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DataForSeoGoogleOrganicSearchOutputV1 {
+pub struct DataForSeoGoogleOrganicSearchOutputV2 {
     pub schema_revision: u16,
+    pub target: SerpTarget,
     pub source_status: DataForSeoSourceStatusV1,
     pub provider_task_id: String,
     pub provider_response_hash: String,
@@ -102,6 +111,8 @@ pub enum DataForSeoPaidFailureV1 {
     AdmissionDenied,
     #[error("dataforseo.paid.budget_denied")]
     BudgetDenied,
+    #[error("dataforseo.paid.provider_unavailable")]
+    ProviderUnavailable,
     #[error("dataforseo.paid.outcome_unknown")]
     OutcomeUnknown,
     #[error("dataforseo.paid.task_pending")]
@@ -158,7 +169,9 @@ pub enum DataForSeoContractError {
 /// A caller-supplied `expected_scope` is NOT an authenticated tenant token:
 /// the future owner must independently derive that scope from exact History.
 #[derive(Debug, Clone, Serialize)]
-pub struct DataForSeoParameterPreflightV1 {
+pub struct DataForSeoParameterPreflightV2 {
+    pub schema_revision: u16,
+    pub target: SerpTarget,
     pub status: &'static str,
     pub parameter_hash: String,
     pub declared_max_cost_usd_micros: u64,
@@ -167,7 +180,7 @@ pub struct DataForSeoParameterPreflightV1 {
     pub execution: &'static str,
 }
 
-pub struct DataForSeoGoogleOrganicSearchV1;
+pub struct DataForSeoGoogleOrganicSearchV2;
 
 /// Local type check only. The placeholder build-id is intentionally NOT an
 /// operator deployment credential, and cannot authorize an HTTP request.
@@ -183,7 +196,7 @@ fn typecheck_route<O: Operation>(
         contract_hash: fingerprint,
         workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
         task_queue: DATAFORSEO_OWNER_QUEUE_V1.to_owned(),
-        build_id: "dataforseo-owner-v1-local-typecheck-not-authority".to_owned(),
+        build_id: "dataforseo-owner-v2-local-typecheck-not-authority".to_owned(),
     };
     Ok((contract, route))
 }
@@ -247,8 +260,8 @@ fn decode_owner_validation<O: Operation>(
 
 pub fn verify_dataforseo_owner_invocation(
     invocation: &OwnerInvocationV1,
-) -> Result<DataForSeoGoogleOrganicSearchInputV1, DataForSeoContractError> {
-    let query = decode_owner_invocation::<DataForSeoGoogleOrganicSearchV1>(invocation, INPUT_PORT)?;
+) -> Result<DataForSeoGoogleOrganicSearchInputV2, DataForSeoContractError> {
+    let query = decode_owner_invocation::<DataForSeoGoogleOrganicSearchV2>(invocation, INPUT_PORT)?;
     validate_parameters_only(&query, &invocation.checked_dispatch.scope)?;
     Ok(query)
 }
@@ -256,36 +269,36 @@ pub fn verify_dataforseo_owner_invocation(
 pub fn validate_dataforseo_owner_request(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1, DataForSeoContractError> {
-    let query = decode_owner_validation::<DataForSeoGoogleOrganicSearchV1>(request, INPUT_PORT)?;
+    let query = decode_owner_validation::<DataForSeoGoogleOrganicSearchV2>(request, INPUT_PORT)?;
     validate_parameters_only(&query, &request.scope)?;
     OwnerValidationResultV1::accepted(request)
         .map_err(|_| DataForSeoContractError::InvalidOwnerValidation)
 }
 
-impl Operation for DataForSeoGoogleOrganicSearchV1 {
-    type Input = DataForSeoGoogleOrganicSearchInputV1;
-    type Output = DataForSeoGoogleOrganicSearchOutputV1;
+impl Operation for DataForSeoGoogleOrganicSearchV2 {
+    type Input = DataForSeoGoogleOrganicSearchInputV2;
+    type Output = DataForSeoGoogleOrganicSearchOutputV2;
     type Failure = DataForSeoContractError;
 
     fn contract() -> OperationContract {
         OperationContract {
             reference: OperationRef {
-                id: OperationId(OPERATION_ID.to_owned()),
-                revision: OPERATION_REVISION,
+                id: "dataforseo.google_organic.search".into(),
+                revision: 2,
             },
             owner: OperationOwnerId(OWNER_ID.to_owned()),
             inputs: BTreeMap::from([(
                 PortId(INPUT_PORT.to_owned()),
                 ArtifactSchema {
                     id: ArtifactTypeId(INPUT_ARTIFACT_TYPE.to_owned()),
-                    revision: u32::from(SCHEMA_REVISION),
+                    revision: u32::from(SERP_SCHEMA_REVISION),
                 },
             )]),
             outputs: BTreeMap::from([(
                 PortId(OUTPUT_PORT.to_owned()),
                 ArtifactSchema {
                     id: ArtifactTypeId(OUTPUT_ARTIFACT_TYPE.to_owned()),
-                    revision: u32::from(SCHEMA_REVISION),
+                    revision: u32::from(SERP_SCHEMA_REVISION),
                 },
             )]),
             invalidates: BTreeSet::new(),
@@ -302,7 +315,7 @@ impl Operation for DataForSeoGoogleOrganicSearchV1 {
 pub fn dataforseo_owner_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    owner_schema_v3::<DataForSeoGoogleOrganicSearchV1>(
+    owner_schema_v3::<DataForSeoGoogleOrganicSearchV2>(
         INPUT_PORT,
         OUTPUT_PORT,
         "dataforseo.google_organic.failure",
@@ -396,10 +409,10 @@ fn valid_language_code(language: &str) -> bool {
 /// Reusable pure DTO preflight for the future owner, not owner admission.
 /// Returns only a digest and explicit pending state, never query text.
 pub fn validate_parameters_only(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     expected_scope: &RunScope,
-) -> Result<DataForSeoParameterPreflightV1, DataForSeoContractError> {
-    if input.schema_revision != SCHEMA_REVISION {
+) -> Result<DataForSeoParameterPreflightV2, DataForSeoContractError> {
+    if input.schema_revision != SERP_SCHEMA_REVISION {
         return Err(DataForSeoContractError::Revision);
     }
     if !valid_request_scope(&input.scope, expected_scope) {
@@ -428,7 +441,9 @@ pub fn validate_parameters_only(
     }
     let parameter_bytes =
         serde_json::to_vec(input).map_err(|_| DataForSeoContractError::Encoding)?;
-    Ok(DataForSeoParameterPreflightV1 {
+    Ok(DataForSeoParameterPreflightV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: input.target,
         status: "pending_owner_admission",
         parameter_hash: blake3::hash(&parameter_bytes).to_hex().to_string(),
         declared_max_cost_usd_micros: input.max_cost_usd_micros,
@@ -442,21 +457,21 @@ pub fn validate_parameters_only(
 /// authenticate the provider task, webpage contents or real charged amount.
 /// Source URLs discovered here are NEVER authority for a crawler to fetch.
 pub fn validate_discovery_shape_only(
-    result: &DataForSeoGoogleOrganicSearchOutputV1,
-    request: &DataForSeoGoogleOrganicSearchInputV1,
+    result: &DataForSeoGoogleOrganicSearchOutputV2,
+    request: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<(), DataForSeoContractError> {
     let expected_hash =
         blake3::hash(&serde_json::to_vec(request).map_err(|_| DataForSeoContractError::Encoding)?)
             .to_hex()
             .to_string();
-    if result.input_hash != expected_hash {
+    if result.input_hash != expected_hash || result.target != request.target {
         return Err(DataForSeoContractError::InvalidDiscovery);
     }
     validate_discovery_bounds(result, request.depth, request.max_cost_usd_micros)
 }
 
 fn validate_discovery_bounds(
-    result: &DataForSeoGoogleOrganicSearchOutputV1,
+    result: &DataForSeoGoogleOrganicSearchOutputV2,
     depth: u32,
     max_cost: u64,
 ) -> Result<(), DataForSeoContractError> {
@@ -472,7 +487,7 @@ fn validate_discovery_bounds(
         .iter()
         .map(|hit| hit.rank)
         .collect::<BTreeSet<_>>();
-    if result.schema_revision != SCHEMA_REVISION
+    if result.schema_revision != SERP_SCHEMA_REVISION
         || !canonical_hash(&result.input_hash)
         || !canonical_hash(&result.provider_response_hash)
         || task_id.is_empty()
@@ -534,23 +549,23 @@ fn validate_discovery_bounds(
 /// Independently persist a completed, authenticated discovery. The PG owner
 /// must recover the original typed command and the immutable provider receipt
 /// from the same tenant/context; caller-provided hashes are not authority.
-pub struct PersistSerpSnapshotV1;
+pub struct PersistSerpSnapshotV2;
 
-pub const SERP_PERSIST_EFFECT_V1: &str = "postgres.serp_snapshot.persist";
+pub const SERP_PERSIST_EFFECT_V2: &str = "postgres.serp_snapshot.persist";
 pub const SERP_PERSIST_OPERATION_ID: &str = "seo.serp_snapshot.persist";
 
 /// Validate the externally authored discovery before looking up its original
 /// request. A shape check does not authenticate the result or grant a write.
 pub fn decode_serp_persist_input(
     bytes: &[u8],
-) -> Result<DataForSeoGoogleOrganicSearchOutputV1, SerpPersistFailureV1> {
-    use SerpPersistFailureV1 as F;
+) -> Result<DataForSeoGoogleOrganicSearchOutputV2, SerpPersistFailureV2> {
+    use SerpPersistFailureV2 as F;
     if bytes.len() > MAX_DISCOVERY_OUTPUT_BYTES {
         return Err(F::InvalidDiscovery);
     }
     let value =
         operation_protocol::decode_unique_schema_json(bytes).map_err(|_| F::InvalidDiscovery)?;
-    let result: DataForSeoGoogleOrganicSearchOutputV1 =
+    let result: DataForSeoGoogleOrganicSearchOutputV2 =
         serde_json::from_value(value).map_err(|_| F::InvalidDiscovery)?;
     if result.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
         return Err(F::FixtureDenied);
@@ -564,19 +579,20 @@ pub fn decode_serp_persist_input(
 
 pub fn decode_serp_original_request(
     bytes: &[u8],
-) -> Result<DataForSeoGoogleOrganicSearchInputV1, SerpPersistFailureV1> {
+) -> Result<DataForSeoGoogleOrganicSearchInputV2, SerpPersistFailureV2> {
     if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
-        return Err(SerpPersistFailureV1::InvalidDiscovery);
+        return Err(SerpPersistFailureV2::InvalidDiscovery);
     }
     let value = operation_protocol::decode_unique_schema_json(bytes)
-        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
-    serde_json::from_value(value).map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
+        .map_err(|_| SerpPersistFailureV2::InvalidDiscovery)?;
+    serde_json::from_value(value).map_err(|_| SerpPersistFailureV2::InvalidDiscovery)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SerpSnapshotV1 {
+pub struct SerpSnapshotV2 {
     pub snapshot_id: uuid::Uuid,
+    pub target: SerpTarget,
     pub source_run_id: uuid::Uuid,
     pub source_dispatch_key: String,
     pub source_admission_id: uuid::Uuid,
@@ -590,7 +606,7 @@ pub struct SerpSnapshotV1 {
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum SerpPersistFailureV1 {
+pub enum SerpPersistFailureV2 {
     #[error("SERP snapshot requires a real provider discovery, not a stub")]
     FixtureDenied,
     #[error("SERP discovery does not match the confirmed provider command")]
@@ -601,34 +617,34 @@ pub enum SerpPersistFailureV1 {
     PersistenceUnavailable,
 }
 
-impl Operation for PersistSerpSnapshotV1 {
-    type Input = DataForSeoGoogleOrganicSearchOutputV1;
-    type Output = SerpSnapshotV1;
-    type Failure = SerpPersistFailureV1;
+impl Operation for PersistSerpSnapshotV2 {
+    type Input = DataForSeoGoogleOrganicSearchOutputV2;
+    type Output = SerpSnapshotV2;
+    type Failure = SerpPersistFailureV2;
 
     fn contract() -> OperationContract {
         OperationContract {
             reference: OperationRef {
-                id: SERP_PERSIST_OPERATION_ID.into(),
-                revision: 1,
+                id: "seo.serp_snapshot.persist".into(),
+                revision: 2,
             },
             owner: "postgres_store".into(),
             inputs: BTreeMap::from([(
                 "discovery".into(),
                 ArtifactSchema {
                     id: OUTPUT_ARTIFACT_TYPE.into(),
-                    revision: 1,
+                    revision: u32::from(SERP_SCHEMA_REVISION),
                 },
             )]),
             outputs: BTreeMap::from([(
                 "snapshot".into(),
                 ArtifactSchema {
                     id: "seo.serp_snapshot".into(),
-                    revision: 1,
+                    revision: 2,
                 },
             )]),
             invalidates: BTreeSet::new(),
-            effects: BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)]),
+            effects: BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V2)]),
             idempotency: IdempotencyPolicy::AtMostOnce,
         }
     }
@@ -637,16 +653,16 @@ impl Operation for PersistSerpSnapshotV1 {
 /// Shape and original request binding only. This function performs no
 /// persistence and does not verify the provider's durable SQL/History proof.
 pub fn validate_serp_snapshot_discovery(
-    discovery: &DataForSeoGoogleOrganicSearchOutputV1,
-    original: &DataForSeoGoogleOrganicSearchInputV1,
-) -> Result<(), SerpPersistFailureV1> {
+    discovery: &DataForSeoGoogleOrganicSearchOutputV2,
+    original: &DataForSeoGoogleOrganicSearchInputV2,
+) -> Result<(), SerpPersistFailureV2> {
     if discovery.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
-        return Err(SerpPersistFailureV1::FixtureDenied);
+        return Err(SerpPersistFailureV2::FixtureDenied);
     }
     validate_parameters_only(original, &original.scope)
-        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
+        .map_err(|_| SerpPersistFailureV2::InvalidDiscovery)?;
     validate_discovery_shape_only(discovery, original)
-        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
+        .map_err(|_| SerpPersistFailureV2::InvalidDiscovery)
 }
 
 #[cfg(test)]
@@ -658,9 +674,9 @@ mod tests {
         TemporalExecutionIdentityV4, OWNER_INVOCATION_SCHEMA_REVISION,
     };
 
-    fn valid_input() -> DataForSeoGoogleOrganicSearchInputV1 {
-        DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+    fn valid_input() -> DataForSeoGoogleOrganicSearchInputV2 {
+        DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: RunScope {
                 tenant_id: "tenant-a".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -669,13 +685,14 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 10,
+            target: SerpTarget::Desktop(crate::serp_target::DesktopOs::Windows),
             max_cost_usd_micros: 100_000,
         }
     }
 
     fn owner_invocation() -> OwnerInvocationV1 {
         let input = valid_input();
-        owner_invocation_for::<DataForSeoGoogleOrganicSearchV1>(&input, &input.scope, INPUT_PORT)
+        owner_invocation_for::<DataForSeoGoogleOrganicSearchV2>(&input, &input.scope, INPUT_PORT)
     }
 
     fn owner_invocation_for<O: Operation>(
@@ -739,7 +756,7 @@ mod tests {
             verify_dataforseo_owner_invocation(&invocation).unwrap(),
             valid_input()
         );
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
+        let contract = DataForSeoGoogleOrganicSearchV2::contract();
         let contract_hash = contract.fingerprint().unwrap();
         let request = OwnerValidationRequestV1 {
             schema_revision: 1,
@@ -852,8 +869,9 @@ mod tests {
     #[test]
     fn stub_result_cannot_claim_paid_cost_or_real_source_status() {
         let request = valid_input();
-        let mut output = DataForSeoGoogleOrganicSearchOutputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let mut output = DataForSeoGoogleOrganicSearchOutputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
+            target: request.target,
             source_status: DataForSeoSourceStatusV1::StubFixtureOnly,
             provider_task_id: "stub-serp-0".into(),
             provider_response_hash: "b".repeat(64),
@@ -884,9 +902,9 @@ mod tests {
 
     #[test]
     fn paid_operation_contract_is_versioned_and_not_retryable_by_default() {
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
+        let contract = DataForSeoGoogleOrganicSearchV2::contract();
         assert_eq!(contract.reference.id.as_str(), OPERATION_ID);
-        assert_eq!(contract.reference.revision, 1);
+        assert_eq!(contract.reference.revision, 2);
         assert_eq!(contract.owner.as_str(), OWNER_ID);
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
         assert_eq!(
@@ -895,14 +913,14 @@ mod tests {
         );
         assert_eq!(contract.inputs.len(), 1);
         assert_eq!(contract.outputs.len(), 1);
-        assert_eq!(contract.inputs[&PortId(INPUT_PORT.into())].revision, 1);
-        assert_eq!(contract.outputs[&PortId(OUTPUT_PORT.into())].revision, 1);
+        assert_eq!(contract.inputs[&PortId(INPUT_PORT.into())].revision, 2);
+        assert_eq!(contract.outputs[&PortId(OUTPUT_PORT.into())].revision, 2);
         assert_eq!(contract.fingerprint().unwrap().as_str().len(), 64);
     }
 
     #[test]
     fn native_owner_v3_schema_attests_the_actual_query_result_and_failure() {
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
+        let contract = DataForSeoGoogleOrganicSearchV2::contract();
         let pinned = dataforseo_owner_schema_v3().unwrap();
         pinned.validate(&contract).unwrap();
         let input: serde_json::Value =
@@ -927,19 +945,20 @@ mod tests {
     #[test]
     fn snapshot_persist_uses_exact_discovery_type_and_denies_fixture() {
         let request = valid_input();
-        let contract = PersistSerpSnapshotV1::contract();
+        let contract = PersistSerpSnapshotV2::contract();
         assert_eq!(
             contract.inputs[&"discovery".into()],
-            DataForSeoGoogleOrganicSearchV1::contract().outputs[&OUTPUT_PORT.into()]
+            DataForSeoGoogleOrganicSearchV2::contract().outputs[&OUTPUT_PORT.into()]
         );
         assert_eq!(contract.owner.as_str(), "postgres_store");
         assert_eq!(
             contract.effects,
-            BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)])
+            BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V2)])
         );
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
-        let mut discovery = DataForSeoGoogleOrganicSearchOutputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let mut discovery = DataForSeoGoogleOrganicSearchOutputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
+            target: request.target,
             source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
             provider_task_id: "paid-task-1".into(),
             provider_response_hash: "a".repeat(64),
@@ -953,12 +972,12 @@ mod tests {
         discovery.input_hash = "b".repeat(64);
         assert_eq!(
             validate_serp_snapshot_discovery(&discovery, &request),
-            Err(SerpPersistFailureV1::InvalidDiscovery)
+            Err(SerpPersistFailureV2::InvalidDiscovery)
         );
         discovery.source_status = DataForSeoSourceStatusV1::StubFixtureOnly;
         assert_eq!(
             validate_serp_snapshot_discovery(&discovery, &request),
-            Err(SerpPersistFailureV1::FixtureDenied)
+            Err(SerpPersistFailureV2::FixtureDenied)
         );
     }
 
@@ -990,12 +1009,13 @@ mod tests {
     fn rejects_wrong_tenant_run_revision_keyword_locale_and_paid_budget() {
         let baseline = valid_input();
         let scope = baseline.scope.clone();
-        let check = |change: fn(&mut DataForSeoGoogleOrganicSearchInputV1)| {
+        let check = |change: fn(&mut DataForSeoGoogleOrganicSearchInputV2)| {
             let mut input = baseline.clone();
             change(&mut input);
             assert!(validate_parameters_only(&input, &scope).is_err());
         };
-        check(|input| input.schema_revision = 2);
+        check(|input| input.schema_revision = 1);
+        check(|input| input.schema_revision = 3);
         check(|input| input.scope.tenant_id = "other-tenant".into());
         check(|input| input.scope.tenant_id = " tenant-a".into());
         check(|input| input.scope.run_id = "arbitrary-client-string".into());
@@ -1018,8 +1038,9 @@ mod tests {
         let input_hash = validate_parameters_only(&input, &input.scope)
             .unwrap()
             .parameter_hash;
-        let valid = DataForSeoGoogleOrganicSearchOutputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let valid = DataForSeoGoogleOrganicSearchOutputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
+            target: input.target,
             source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
             provider_task_id: "provider-task-1".into(),
             provider_response_hash: "a".repeat(64),
@@ -1079,5 +1100,970 @@ mod tests {
         forged = valid;
         forged.organic_results[0].snippet = "x".repeat(MAX_DISCOVERY_OUTPUT_BYTES);
         assert!(validate_discovery_shape_only(&forged, &input).is_err());
+    }
+}
+
+#[cfg(test)]
+mod serp_target_wire_tests {
+    use crate::serp_target::{DesktopOs, MobileOs, SerpTarget};
+    use serde_json::json;
+
+    #[test]
+    fn supported_targets_round_trip_exact_provider_values() {
+        for target in [
+            SerpTarget::Desktop(DesktopOs::Windows),
+            SerpTarget::Desktop(DesktopOs::Macos),
+            SerpTarget::Mobile(MobileOs::Android),
+            SerpTarget::Mobile(MobileOs::Ios),
+        ] {
+            let wire = json!({"device": target.device(), "os": target.os()});
+            assert_eq!(serde_json::to_value(target).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<SerpTarget>(wire).unwrap(), target);
+            assert!(target.matches_echo(Some(target.device()), Some(target.os())));
+            assert!(!target.matches_echo(None, Some(target.os())));
+            assert!(!target.matches_echo(Some(target.device()), None));
+        }
+    }
+
+    #[test]
+    fn target_has_no_implicit_default_or_invalid_pair() {
+        for wire in [
+            json!({}),
+            json!({"device":"desktop"}),
+            json!({"device":"mobile","os":"windows"}),
+            json!({"device":"desktop","os":"ios"}),
+            json!({"device":"tablet","os":"android"}),
+            json!({"device":"mobile","os":"Android"}),
+            json!({"device":"mobile","os":"android","extra":true}),
+        ] {
+            assert!(serde_json::from_value::<SerpTarget>(wire).is_err());
+        }
+    }
+}
+
+/// The two Live research codecs share the existing owner JSON boundary.
+/// No provider HTTP, grant, archive, or runtime registration lives here.
+/// Shared immutable paid archive identity for Demand and Research.
+fn paid_archive_reference(
+    admission_id: uuid::Uuid,
+    dispatch_key: &str,
+    raw: &[u8],
+    normalized: &[u8],
+    provider_response_hash: &str,
+    max_raw_bytes: usize,
+) -> Option<demand::DemandArchiveRefV1> {
+    if admission_id.is_nil()
+        || dispatch_key.len() != 64
+        || !dispatch_key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || raw.is_empty()
+        || raw.len() > max_raw_bytes
+        || normalized.is_empty()
+        || provider_response_hash != blake3::hash(raw).to_hex().as_str()
+    {
+        return None;
+    }
+    Some(demand::DemandArchiveRefV1 {
+        admission_id,
+        dispatch_execution_key: dispatch_key.to_owned(),
+        raw_bytes: raw.len() as u64,
+        normalized_bytes: normalized.len() as u64,
+        normalized_hash: blake3::hash(normalized).to_hex().to_string(),
+    })
+}
+
+pub mod research_wire {
+    use super::*;
+    use crate::research::*;
+    use operation_protocol::OwnerResultV1;
+
+    pub const COMPETITORS_PATH: &str = "v3/dataforseo_labs/google/competitors_domain/live";
+    pub const BACKLINKS_PATH: &str = "v3/backlinks/summary/live";
+    pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    /// A single sealed Live request; no arbitrary endpoint or raw request body.
+    #[derive(Debug, Clone)]
+    pub enum ResearchTaskRequest {
+        Competitors(CompetitorDomainsRequestV1),
+        Backlinks(BacklinksSummaryRequestV1),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ResearchOutput {
+        Competitors(CompetitorDomainsEvidenceV1),
+        Backlinks(BacklinksSummaryEvidenceV1),
+    }
+
+    impl ResearchOutput {
+        pub fn evidence(&self) -> &ResearchEvidenceV1 {
+            match self {
+                Self::Competitors(output) => &output.evidence,
+                Self::Backlinks(output) => &output.evidence,
+            }
+        }
+    }
+
+    pub fn validate_research_owner_request(
+        request: &OwnerValidationRequestV1,
+    ) -> Result<OwnerValidationResultV1, ResearchFailureV1> {
+        let invalid = ResearchFailureV1::InvalidOwnerValidation;
+        if request.operation == DiscoverCompetitorDomainsV1::contract().reference {
+            let input = decode_owner_validation::<DiscoverCompetitorDomainsV1>(request, "input")
+                .map_err(|_| invalid)?;
+            input.validate(&request.scope)?;
+        } else if request.operation == ReadBacklinksSummaryV1::contract().reference {
+            let input = decode_owner_validation::<ReadBacklinksSummaryV1>(request, "input")
+                .map_err(|_| invalid)?;
+            input.validate(&request.scope)?;
+        } else {
+            return Err(invalid);
+        }
+        OwnerValidationResultV1::accepted(request).map_err(|_| invalid)
+    }
+
+    impl ResearchTaskRequest {
+        pub fn from_invocation(invocation: &OwnerInvocationV1) -> Result<Self, ResearchFailureV1> {
+            let dispatch = &invocation.checked_dispatch;
+            let invalid = ResearchFailureV1::InvalidOwnerInvocation;
+            if dispatch.operation == DiscoverCompetitorDomainsV1::contract().reference {
+                let input =
+                    decode_owner_invocation::<DiscoverCompetitorDomainsV1>(invocation, "input")
+                        .map_err(|_| invalid)?;
+                input.validate(&dispatch.scope)?;
+                Ok(Self::Competitors(input))
+            } else if dispatch.operation == ReadBacklinksSummaryV1::contract().reference {
+                let input = decode_owner_invocation::<ReadBacklinksSummaryV1>(invocation, "input")
+                    .map_err(|_| invalid)?;
+                input.validate(&dispatch.scope)?;
+                Ok(Self::Backlinks(input))
+            } else {
+                Err(invalid)
+            }
+        }
+
+        /// Reconstruct the exact receipt solely from the immutable Live POST.
+        pub fn owner_result(
+            &self,
+            admission_id: uuid::Uuid,
+            dispatch: &str,
+            raw: &[u8],
+        ) -> Result<OwnerResultV1, ResearchFailureV1> {
+            let output = self.decode(raw, self.scope())?;
+            let (contract, payload) = match output {
+                ResearchOutput::Competitors(output) => (
+                    DiscoverCompetitorDomainsV1::contract(),
+                    serde_json::to_vec(&competitor_archive_result(
+                        &output,
+                        admission_id,
+                        dispatch,
+                        raw,
+                    )?),
+                ),
+                ResearchOutput::Backlinks(output) => (
+                    ReadBacklinksSummaryV1::contract(),
+                    serde_json::to_vec(&output),
+                ),
+            };
+            let payload = payload.map_err(|_| ResearchFailureV1::Encoding)?;
+            let port = PortId::from("output");
+            Ok(OwnerResultV1 {
+                dispatch_execution_key: dispatch.to_owned(),
+                outputs: BTreeMap::from([(
+                    port.clone(),
+                    AdmittedArtifactV1 {
+                        schema: contract.outputs[&port].clone(),
+                        scope: self.scope().clone(),
+                        provenance: format!("dataforseo:paid-research:{dispatch}"),
+                        payload: payload.clone(),
+                    },
+                )]),
+                receipt_bytes: payload,
+            })
+        }
+
+        /// Recover only a candidate archive from the typed observed owner
+        /// result. Verification against immutable ledger bytes is mandatory.
+        pub fn competitor_archive_from_owner_result(
+            &self,
+            child_result: &OwnerResultV1,
+        ) -> Result<crate::demand::DemandArchiveRefV1, ResearchFailureV1> {
+            let Self::Competitors(input) = self else {
+                return Err(ResearchFailureV1::Target);
+            };
+            let candidate: CompetitorDomainsResultV1 =
+                serde_json::from_slice(&child_result.receipt_bytes)
+                    .map_err(|_| ResearchFailureV1::Encoding)?;
+            if &candidate.request != input
+                || candidate.archive.admission_id.is_nil()
+                || candidate.archive.dispatch_execution_key != child_result.dispatch_execution_key
+            {
+                return Err(ResearchFailureV1::Evidence);
+            }
+            Ok(candidate.archive)
+        }
+
+        /// A page is derived only after reconstructing the exact immutable
+        /// SQL and server Child result. This path has no provider transport.
+        pub fn verify_competitor_page(
+            &self,
+            child_result: &OwnerResultV1,
+            page: crate::demand::DemandPageRequestV1,
+            stored: crate::demand_wire::DemandStoredEvidence<'_>,
+        ) -> Result<CompetitorDomainsPageV1, ResearchFailureV1> {
+            let Self::Competitors(input) = self else {
+                return Err(ResearchFailureV1::Target);
+            };
+            if !(1..=MAX_COMPETITOR_READ_PAGE_ROWS).contains(&page.limit) {
+                return Err(ResearchFailureV1::Page);
+            }
+            let candidate: CompetitorDomainsResultV1 =
+                serde_json::from_slice(&child_result.receipt_bytes)
+                    .map_err(|_| ResearchFailureV1::Encoding)?;
+            let (Some(raw), Some(output), Some(receipt), Some(cost)) = (
+                stored.result_raw,
+                stored.output_bytes,
+                stored.receipt_bytes,
+                stored.actual_cost,
+            ) else {
+                return Err(ResearchFailureV1::Evidence);
+            };
+            let decoded = decode_competitors(raw, input, self.scope())?;
+            let result = competitor_archive_result(
+                &decoded,
+                candidate.archive.admission_id,
+                &child_result.dispatch_execution_key,
+                raw,
+            )?;
+            let expected = self.owner_result(
+                result.archive.admission_id,
+                &result.archive.dispatch_execution_key,
+                raw,
+            )?;
+            let expected_receipt =
+                serde_json::to_vec(&expected).map_err(|_| ResearchFailureV1::Encoding)?;
+            if stored.post_raw != raw
+                || stored.task_id != decoded.evidence.provider_task_id.to_string()
+                || i64::try_from(decoded.evidence.provider_reported_cost_usd_micros).ok()
+                    != Some(cost)
+                || stored.post_cost != cost
+                || candidate != result
+                || output != expected.receipt_bytes.as_slice()
+                || receipt != expected_receipt.as_slice()
+                || serde_json::to_vec(child_result).map_err(|_| ResearchFailureV1::Encoding)?
+                    != expected_receipt
+            {
+                return Err(ResearchFailureV1::Evidence);
+            }
+            if page.offset > result.returned_count {
+                return Err(ResearchFailureV1::Page);
+            }
+            let end = page
+                .offset
+                .saturating_add(page.limit)
+                .min(result.returned_count);
+            Ok(CompetitorDomainsPageV1 {
+                offset: page.offset,
+                next_offset: (end < result.returned_count).then_some(end),
+                domains: decoded.domains[page.offset as usize..end as usize].to_vec(),
+                result,
+            })
+        }
+
+        pub fn scope(&self) -> &RunScope {
+            match self {
+                Self::Competitors(input) => &input.scope,
+                Self::Backlinks(input) => &input.scope,
+            }
+        }
+
+        pub fn max_cost_usd_micros(&self) -> u64 {
+            match self {
+                Self::Competitors(input) => input.max_cost_usd_micros,
+                Self::Backlinks(input) => input.max_cost_usd_micros,
+            }
+        }
+
+        pub fn post_path(&self) -> &'static str {
+            match self {
+                Self::Competitors(_) => COMPETITORS_PATH,
+                Self::Backlinks(_) => BACKLINKS_PATH,
+            }
+        }
+
+        /// The ceiling comes from operator-owned verified endpoint pricing,
+        /// not the caller's spend cap or any previous receipt.
+        pub fn prepare(&self, scope: &RunScope, quote: u64) -> Result<Vec<u8>, ResearchFailureV1> {
+            if quote == 0 || quote > self.max_cost_usd_micros() {
+                return Err(ResearchFailureV1::Budget);
+            }
+            match self {
+                Self::Competitors(input) => competitors_post_bytes(input, scope),
+                Self::Backlinks(input) => backlinks_post_bytes(input, scope),
+            }
+        }
+
+        pub fn decode(
+            &self,
+            bytes: &[u8],
+            scope: &RunScope,
+        ) -> Result<ResearchOutput, ResearchFailureV1> {
+            match self {
+                Self::Competitors(input) => {
+                    decode_competitors(bytes, input, scope).map(ResearchOutput::Competitors)
+                }
+                Self::Backlinks(input) => {
+                    decode_backlinks(bytes, input, scope).map(ResearchOutput::Backlinks)
+                }
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct CompetitorQuery {
+        target: String,
+        location_code: i64,
+        language_code: String,
+        item_types: Vec<CompetitorItemTypeV1>,
+        limit: u32,
+        offset: u32,
+        max_rank_group: u32,
+        exclude_top_domains: bool,
+        include_clickstream_data: bool,
+        tag: String,
+    }
+
+    impl From<&CompetitorDomainsRequestV1> for CompetitorQuery {
+        fn from(input: &CompetitorDomainsRequestV1) -> Self {
+            Self {
+                target: input.domain.clone(),
+                location_code: input.location_code,
+                language_code: input.language_code.clone(),
+                item_types: input.item_types.clone(),
+                limit: input.limit,
+                offset: input.offset,
+                max_rank_group: input.max_rank_group,
+                exclude_top_domains: input.exclude_top_domains,
+                include_clickstream_data: false,
+                tag: input.scope.run_id.clone(),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct BacklinksQuery {
+        target: String,
+        include_subdomains: bool,
+        include_indirect_links: bool,
+        exclude_internal_backlinks: bool,
+        backlinks_status_type: BacklinkStatusV1,
+        rank_scale: BacklinkRankScaleV1,
+        tag: String,
+    }
+
+    impl From<&BacklinksSummaryRequestV1> for BacklinksQuery {
+        fn from(input: &BacklinksSummaryRequestV1) -> Self {
+            Self {
+                target: input.target.provider_value().to_owned(),
+                include_subdomains: input.include_subdomains,
+                include_indirect_links: input.include_indirect_links,
+                exclude_internal_backlinks: input.exclude_internal_backlinks,
+                backlinks_status_type: input.status,
+                rank_scale: input.rank_scale,
+                tag: input.scope.run_id.clone(),
+            }
+        }
+    }
+
+    pub fn competitors_post_bytes(
+        input: &CompetitorDomainsRequestV1,
+        scope: &RunScope,
+    ) -> Result<Vec<u8>, ResearchFailureV1> {
+        input.validate(scope)?;
+        serde_json::to_vec(&[CompetitorQuery::from(input)]).map_err(|_| ResearchFailureV1::Encoding)
+    }
+
+    pub fn backlinks_post_bytes(
+        input: &BacklinksSummaryRequestV1,
+        scope: &RunScope,
+    ) -> Result<Vec<u8>, ResearchFailureV1> {
+        input.validate(scope)?;
+        serde_json::to_vec(&[BacklinksQuery::from(input)]).map_err(|_| ResearchFailureV1::Encoding)
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope<Q, R> {
+        status_code: u32,
+        tasks: Vec<Task<Q, R>>,
+    }
+
+    #[derive(Deserialize)]
+    struct Task<Q, R> {
+        id: uuid::Uuid,
+        status_code: u32,
+        cost: serde_json::Number,
+        result_count: u32,
+        path: Vec<String>,
+        data: Q,
+        result: Vec<R>,
+    }
+
+    fn read_one<Q, R, I>(
+        bytes: &[u8],
+        path: &str,
+        expected: Q,
+        input: &I,
+        cap: u64,
+    ) -> Result<(ResearchEvidenceV1, R), ResearchFailureV1>
+    where
+        Q: serde::de::DeserializeOwned + PartialEq,
+        R: serde::de::DeserializeOwned,
+        I: Serialize,
+    {
+        let invalid = ResearchFailureV1::Evidence;
+        if bytes.is_empty() || bytes.len() > MAX_RESPONSE_BYTES {
+            return Err(invalid);
+        }
+        let mut envelope: Envelope<Q, R> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        if envelope.status_code != 20000 || envelope.tasks.len() != 1 {
+            return Err(invalid);
+        }
+        let mut task = envelope.tasks.pop().ok_or(invalid)?;
+        let cost = money::usd_micros(&task.cost.to_string()).ok_or(invalid)?;
+        if task.status_code != 20000
+            || task.id.is_nil()
+            || cost > cap
+            || task.result_count != 1
+            || task.result.len() != 1
+            || !task.path.iter().map(String::as_str).eq(path.split('/'))
+            || task.data != expected
+        {
+            return Err(invalid);
+        }
+        let input_bytes = serde_json::to_vec(input).map_err(|_| ResearchFailureV1::Encoding)?;
+        Ok((
+            ResearchEvidenceV1 {
+                provider_task_id: task.id,
+                input_hash: blake3::hash(&input_bytes).to_hex().to_string(),
+                provider_response_hash: blake3::hash(bytes).to_hex().to_string(),
+                provider_reported_cost_usd_micros: cost,
+            },
+            task.result.pop().ok_or(invalid)?,
+        ))
+    }
+
+    #[derive(Deserialize)]
+    struct CompetitorReport {
+        se_type: String,
+        target: String,
+        location_code: i64,
+        language_code: String,
+        total_count: u64,
+        items_count: u32,
+        items: Option<Vec<CompetitorRow>>,
+    }
+
+    #[derive(Deserialize)]
+    struct CompetitorRow {
+        se_type: String,
+        domain: String,
+        intersections: u64,
+        avg_position: Option<f64>,
+        full_domain_metrics: Option<Exposure>,
+        metrics: Option<Exposure>,
+    }
+
+    #[derive(Deserialize)]
+    struct Exposure {
+        organic: Option<ExposureMetric>,
+        paid: Option<ExposureMetric>,
+        featured_snippet: Option<ExposureMetric>,
+        local_pack: Option<ExposureMetric>,
+    }
+
+    #[derive(Deserialize)]
+    struct ExposureMetric {
+        count: Option<u64>,
+        etv: Option<f64>,
+    }
+
+    fn exposure(
+        metric: Option<ExposureMetric>,
+    ) -> Result<Option<SearchExposureV1>, ResearchFailureV1> {
+        metric
+            .map(|metric| {
+                if metric
+                    .etv
+                    .is_some_and(|value| !value.is_finite() || value < 0.0)
+                {
+                    return Err(ResearchFailureV1::Evidence);
+                }
+                Ok(SearchExposureV1 {
+                    keyword_count: metric.count,
+                    estimated_traffic_volume: metric.etv,
+                })
+            })
+            .transpose()
+    }
+
+    fn metrics(value: Option<Exposure>) -> Result<Option<CompetitorMetricsV1>, ResearchFailureV1> {
+        value
+            .map(|value| {
+                Ok(CompetitorMetricsV1 {
+                    organic: exposure(value.organic)?,
+                    paid: exposure(value.paid)?,
+                    featured_snippet: exposure(value.featured_snippet)?,
+                    local_pack: exposure(value.local_pack)?,
+                })
+            })
+            .transpose()
+    }
+
+    fn competitor_archive_result(
+        output: &CompetitorDomainsEvidenceV1,
+        admission_id: uuid::Uuid,
+        dispatch: &str,
+        raw: &[u8],
+    ) -> Result<CompetitorDomainsResultV1, ResearchFailureV1> {
+        let normalized = serde_json::to_vec(output).map_err(|_| ResearchFailureV1::Encoding)?;
+        let archive = paid_archive_reference(
+            admission_id,
+            dispatch,
+            raw,
+            &normalized,
+            &output.evidence.provider_response_hash,
+            MAX_RESPONSE_BYTES,
+        )
+        .ok_or(ResearchFailureV1::Evidence)?;
+        Ok(CompetitorDomainsResultV1 {
+            request: output.request.clone(),
+            evidence: output.evidence.clone(),
+            total_count: output.total_count,
+            returned_count: output.domains.len() as u32,
+            archive,
+        })
+    }
+
+    pub fn decode_competitors(
+        bytes: &[u8],
+        input: &CompetitorDomainsRequestV1,
+        scope: &RunScope,
+    ) -> Result<CompetitorDomainsEvidenceV1, ResearchFailureV1> {
+        input.validate(scope)?;
+        let (evidence, report): (_, CompetitorReport) = read_one(
+            bytes,
+            COMPETITORS_PATH,
+            CompetitorQuery::from(input),
+            input,
+            input.max_cost_usd_micros,
+        )?;
+        let invalid = ResearchFailureV1::Evidence;
+        let rows = report.items.unwrap_or_default();
+        if report.se_type != "google"
+            || report.target != input.domain
+            || report.location_code != input.location_code
+            || report.language_code != input.language_code
+            || rows.len() != report.items_count as usize
+            || report.items_count > input.limit
+            || u64::from(report.items_count)
+                > report.total_count.saturating_sub(u64::from(input.offset))
+        {
+            return Err(invalid);
+        }
+        let mut seen = BTreeSet::new();
+        let mut domains = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.se_type != "google"
+                || !valid_domain(&row.domain)
+                || !seen.insert(row.domain.clone())
+                || row
+                    .avg_position
+                    .is_some_and(|value| !value.is_finite() || !(1.0..=100.0).contains(&value))
+            {
+                return Err(invalid);
+            }
+            domains.push(CompetitorDomainV1 {
+                domain: row.domain,
+                intersecting_keywords: row.intersections,
+                average_intersection_position: row.avg_position,
+                full_domain_metrics: metrics(row.full_domain_metrics)?,
+                intersection_metrics: metrics(row.metrics)?,
+            });
+        }
+        Ok(CompetitorDomainsEvidenceV1 {
+            request: input.clone(),
+            evidence,
+            total_count: report.total_count,
+            domains,
+        })
+    }
+
+    #[derive(Deserialize)]
+    struct BacklinksReport {
+        target: String,
+        rank: Option<u16>,
+        backlinks: Option<u64>,
+        referring_domains: Option<u64>,
+        referring_main_domains: Option<u64>,
+        referring_pages: Option<u64>,
+        broken_backlinks: Option<u64>,
+        broken_pages: Option<u64>,
+        backlinks_spam_score: Option<u8>,
+    }
+
+    pub fn decode_backlinks(
+        bytes: &[u8],
+        input: &BacklinksSummaryRequestV1,
+        scope: &RunScope,
+    ) -> Result<BacklinksSummaryEvidenceV1, ResearchFailureV1> {
+        input.validate(scope)?;
+        let (evidence, report): (_, BacklinksReport) = read_one(
+            bytes,
+            BACKLINKS_PATH,
+            BacklinksQuery::from(input),
+            input,
+            input.max_cost_usd_micros,
+        )?;
+        if report.target != input.target.provider_value()
+            || report
+                .rank
+                .is_some_and(|rank| rank > input.rank_scale.maximum())
+            || report.backlinks_spam_score.is_some_and(|score| score > 100)
+        {
+            return Err(ResearchFailureV1::Evidence);
+        }
+        Ok(BacklinksSummaryEvidenceV1 {
+            request: input.clone(),
+            evidence,
+            rank: report.rank,
+            backlinks: report.backlinks,
+            referring_domains: report.referring_domains,
+            referring_main_domains: report.referring_main_domains,
+            referring_pages: report.referring_pages,
+            broken_backlinks: report.broken_backlinks,
+            broken_pages: report.broken_pages,
+            backlinks_spam_score: report.backlinks_spam_score,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::{json, Value};
+
+        fn scope() -> RunScope {
+            RunScope {
+                tenant_id: "tenant-a".into(),
+                run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+            }
+        }
+
+        fn competitors() -> CompetitorDomainsRequestV1 {
+            CompetitorDomainsRequestV1 {
+                schema_revision: SCHEMA_REVISION,
+                scope: scope(),
+                domain: "example.com".into(),
+                location_code: 2840,
+                language_code: "en".into(),
+                item_types: vec![CompetitorItemTypeV1::Organic, CompetitorItemTypeV1::Paid],
+                limit: 10,
+                offset: 0,
+                max_rank_group: 100,
+                exclude_top_domains: false,
+                max_cost_usd_micros: 100_000,
+            }
+        }
+
+        fn backlinks() -> BacklinksSummaryRequestV1 {
+            BacklinksSummaryRequestV1 {
+                schema_revision: SCHEMA_REVISION,
+                scope: scope(),
+                target: BacklinkTargetV1::Page("https://example.com/page".into()),
+                include_subdomains: false,
+                include_indirect_links: true,
+                exclude_internal_backlinks: true,
+                status: BacklinkStatusV1::Live,
+                rank_scale: BacklinkRankScaleV1::OneHundred,
+                max_cost_usd_micros: 100_000,
+            }
+        }
+
+        fn response(path: &str, request: &[u8], report: Value) -> Value {
+            let post: Vec<Value> = serde_json::from_slice(request).unwrap();
+            json!({
+                "status_code": 20000,
+                "tasks": [{
+                    "id": "123e4567-e89b-42d3-a456-426614174001",
+                    "status_code": 20000,
+                    "cost": 0.02,
+                    "result_count": 1,
+                    "path": path.split('/').collect::<Vec<_>>(),
+                    "data": post[0],
+                    "result": [report]
+                }]
+            })
+        }
+
+        #[test]
+        fn research_live_codecs_bind_exact_request() {
+            let input = competitors();
+            let request = ResearchTaskRequest::Competitors(input.clone());
+            assert!(request.prepare(&scope(), 0).is_err());
+            assert!(request.prepare(&scope(), 100_001).is_err());
+            let post = request.prepare(&scope(), 100_000).unwrap();
+            assert_eq!(request.post_path(), COMPETITORS_PATH);
+            assert_eq!(
+                DiscoverCompetitorDomainsV1::contract().idempotency,
+                IdempotencyPolicy::AtMostOnce
+            );
+            competitor_domains_schema_v3().unwrap();
+            backlinks_summary_schema_v3().unwrap();
+            let mut raw = response(
+                COMPETITORS_PATH,
+                &post,
+                json!({
+                    "se_type": "google",
+                    "target": "example.com",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "total_count": 2,
+                    "items_count": 1,
+                    "items": [{
+                        "se_type": "google",
+                        "domain": "other.example",
+                        "intersections": 12,
+                        "avg_position": 4.5,
+                        "full_domain_metrics": {
+                            "organic": {"count": 42, "etv": 15.5},
+                            "paid": null
+                        },
+                        "metrics": {
+                            "organic": {"count": 12, "etv": 2.5},
+                            "featured_snippet": {"count": 3, "etv": 1.0}
+                        }
+                    }]
+                }),
+            );
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            let decoded = decode_competitors(&bytes, &input, &scope()).unwrap();
+            let admission = uuid::Uuid::from_u128(1);
+            let dispatch = "a".repeat(64);
+            let receipt = request.owner_result(admission, &dispatch, &bytes).unwrap();
+            let repeated = request.owner_result(admission, &dispatch, &bytes).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&receipt).unwrap(),
+                serde_json::to_vec(&repeated).unwrap()
+            );
+            let payload = &receipt.outputs[&PortId::from("output")];
+            assert_eq!(payload.scope, scope());
+            assert_eq!(payload.payload, receipt.receipt_bytes);
+            assert_eq!(decoded.total_count, 2);
+            assert_eq!(decoded.domains[0].intersecting_keywords, 12);
+            assert_eq!(decoded.domains[0].average_intersection_position, Some(4.5));
+            let full = decoded.domains[0].full_domain_metrics.as_ref().unwrap();
+            let overlap = decoded.domains[0].intersection_metrics.as_ref().unwrap();
+            assert_eq!(full.organic.as_ref().unwrap().keyword_count, Some(42));
+            assert_eq!(full.paid, None);
+            assert_eq!(overlap.organic.as_ref().unwrap().keyword_count, Some(12));
+            assert_eq!(
+                overlap.featured_snippet.as_ref().unwrap().keyword_count,
+                Some(3)
+            );
+            assert_eq!(decoded.evidence.provider_reported_cost_usd_micros, 20_000);
+            assert_eq!(
+                decoded.evidence.provider_response_hash,
+                blake3::hash(&bytes).to_hex().to_string()
+            );
+            for (field, value) in [
+                ("location_code", json!(1)),
+                ("limit", json!(11)),
+                ("tag", json!("foreign")),
+                ("item_types", json!(["paid", "organic"])),
+            ] {
+                let mut forged = raw.clone();
+                forged["tasks"][0]["data"][field] = value;
+                assert!(decode_competitors(
+                    &serde_json::to_vec(&forged).unwrap(),
+                    &input,
+                    &scope()
+                )
+                .is_err());
+            }
+            raw["tasks"][0]["result"][0]["items_count"] = json!(2);
+            assert!(
+                decode_competitors(&serde_json::to_vec(&raw).unwrap(), &input, &scope()).is_err()
+            );
+        }
+
+        #[test]
+        fn full_competitor_archive_is_small_and_pages_are_exact() {
+            let mut input = competitors();
+            input.limit = 1000;
+            let request = ResearchTaskRequest::Competitors(input.clone());
+            let post = request.prepare(&scope(), 100_000).unwrap();
+            let rows = (0..1000)
+                .map(|index| {
+                    let metrics = json!({
+                        "organic": {"count": 42, "etv": 15.5},
+                        "paid": {"count": 18, "etv": 3.5},
+                        "featured_snippet": {"count": 3, "etv": 1.0},
+                        "local_pack": {"count": 2, "etv": 0.5}
+                    });
+                    json!({
+                        "se_type": "google",
+                        "domain": format!("d{index:04}.{}.{}.example", "a".repeat(63), "b".repeat(63)),
+                        "intersections": 12,
+                        "avg_position": 4.5,
+                        "full_domain_metrics": metrics.clone(),
+                        "metrics": metrics
+                    })
+                })
+                .collect::<Vec<_>>();
+            let raw = serde_json::to_vec(&response(
+                COMPETITORS_PATH,
+                &post,
+                json!({
+                    "se_type": "google",
+                    "target": "example.com",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "total_count": 1100,
+                    "items_count": 1000,
+                    "items": rows
+                }),
+            ))
+            .unwrap();
+            let admission = uuid::Uuid::from_u128(2);
+            let dispatch = "b".repeat(64);
+            let full = decode_competitors(&raw, &input, &scope()).unwrap();
+            assert_eq!(full.domains.len(), 1000);
+            let full_bytes = serde_json::to_vec(&full).unwrap();
+            assert!(full_bytes.len() > 524288);
+            let result = request.owner_result(admission, &dispatch, &raw).unwrap();
+            let receipt = serde_json::to_vec(&result).unwrap();
+            assert!(receipt.len() < 32768);
+            let summary: CompetitorDomainsResultV1 =
+                serde_json::from_slice(&result.receipt_bytes).unwrap();
+            assert_eq!(summary.total_count, 1100);
+            assert_eq!(summary.returned_count, 1000);
+            assert_eq!(summary.archive.admission_id, admission);
+            assert_eq!(summary.archive.normalized_bytes, full_bytes.len() as u64);
+            let stored = || crate::demand_wire::DemandStoredEvidence {
+                task_id: "123e4567-e89b-42d3-a456-426614174001",
+                post_raw: &raw,
+                post_cost: 20_000,
+                result_raw: Some(&raw),
+                output_bytes: Some(&result.receipt_bytes),
+                receipt_bytes: Some(&receipt),
+                actual_cost: Some(20_000),
+            };
+            let mut all = Vec::new();
+            for offset in (0..1000).step_by(100) {
+                let page = request
+                    .verify_competitor_page(
+                        &result,
+                        crate::demand::DemandPageRequestV1 { offset, limit: 100 },
+                        stored(),
+                    )
+                    .unwrap();
+                assert_eq!(page.result, summary);
+                assert_eq!(page.offset, offset);
+                assert_eq!(page.next_offset, (offset < 900).then_some(offset + 100));
+                all.extend(page.domains);
+            }
+            assert_eq!(all, full.domains);
+            let selection = crate::demand::DemandPageRequestV1 {
+                offset: 0,
+                limit: 1,
+            };
+            let mut forged = stored();
+            forged.actual_cost = Some(20_001);
+            assert!(request
+                .verify_competitor_page(&result, selection, forged)
+                .is_err());
+            let mut forged = stored();
+            forged.receipt_bytes = Some(b"{}");
+            assert!(request
+                .verify_competitor_page(&result, selection, forged)
+                .is_err());
+            assert!(request
+                .verify_competitor_page(
+                    &result,
+                    crate::demand::DemandPageRequestV1 {
+                        offset: 1001,
+                        limit: 1
+                    },
+                    stored(),
+                )
+                .is_err());
+        }
+
+        #[test]
+        fn backlink_missing_data_is_not_zero_and_budget_is_fenced() {
+            let input = backlinks();
+            let post = backlinks_post_bytes(&input, &scope()).unwrap();
+            let raw = response(
+                BACKLINKS_PATH,
+                &post,
+                json!({
+                    "target": "https://example.com/page",
+                    "rank": 70,
+                    "backlinks": 0,
+                    "referring_domains": null,
+                    "broken_backlinks": 0
+                }),
+            );
+            let decoded =
+                decode_backlinks(&serde_json::to_vec(&raw).unwrap(), &input, &scope()).unwrap();
+            assert_eq!(decoded.rank, Some(70));
+            assert_eq!(decoded.backlinks, Some(0));
+            assert_eq!(decoded.referring_domains, None);
+            for (field, value) in [
+                ("rank", json!(101)),
+                ("backlinks_spam_score", json!(101)),
+                ("target", json!("example.com")),
+            ] {
+                let mut forged = raw.clone();
+                forged["tasks"][0]["result"][0][field] = value;
+                assert!(
+                    decode_backlinks(&serde_json::to_vec(&forged).unwrap(), &input, &scope())
+                        .is_err()
+                );
+            }
+            let mut over_budget = raw.clone();
+            over_budget["tasks"][0]["cost"] = json!(0.11);
+            assert!(
+                decode_backlinks(&serde_json::to_vec(&over_budget).unwrap(), &input, &scope())
+                    .is_err()
+            );
+            let mut wrong_path = raw;
+            wrong_path["tasks"][0]["path"] = json!(["v3", "backlinks", "other", "live"]);
+            assert!(
+                decode_backlinks(&serde_json::to_vec(&wrong_path).unwrap(), &input, &scope())
+                    .is_err()
+            );
+        }
+
+        #[test]
+        fn invalid_scope_target_and_selection_are_rejected_before_encoding() {
+            let mut input = competitors();
+            let mut foreign = scope();
+            foreign.tenant_id = "tenant-b".into();
+            assert!(competitors_post_bytes(&input, &foreign).is_err());
+            input.item_types.push(CompetitorItemTypeV1::Organic);
+            assert!(competitors_post_bytes(&input, &scope()).is_err());
+            input = competitors();
+            input.domain = "https://example.com/".into();
+            assert!(competitors_post_bytes(&input, &scope()).is_err());
+            let mut input = backlinks();
+            input.include_subdomains = true;
+            assert!(backlinks_post_bytes(&input, &scope()).is_err());
+            input = backlinks();
+            input.target = BacklinkTargetV1::Page("https://user@example.com/page".into());
+            assert!(backlinks_post_bytes(&input, &scope()).is_err());
+            input = backlinks();
+            input.max_cost_usd_micros = 0;
+            assert!(backlinks_post_bytes(&input, &scope()).is_err());
+        }
     }
 }

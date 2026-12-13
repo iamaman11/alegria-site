@@ -17,13 +17,15 @@ use operation_protocol::{
 };
 use postgres_store::{
     raw_snapshot_write::{
-        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotTime, RawSnapshotWrite,
+        insert_raw_snapshot_in_tx, RawPdfArchiveRef, RawSectionWrite, RawSnapshotBody,
+        RawSnapshotTime, RawSnapshotWrite,
     },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{Deserialize, Serialize};
 use source_html::raw_source_registration::prepare_raw_source_registration_v1;
+use source_pdf::registration::prepare_raw_pdf_registration_v1;
 use source_section_contracts::raw_source_registration::{
     RawSourceCaptureV1, RawSourceRecordV1, RawSourceRegistrationFailureV1 as Failure,
     RegisterRawSourceV1,
@@ -40,6 +42,11 @@ use web_fetch_contracts::operation_owner_schema_json::{
 };
 
 pub(crate) use source_section_contracts::raw_source_registration::RAW_SOURCE_REGISTER_ID as OPERATION_ID;
+
+enum RegisteredArchive {
+    Html(web_capture_archive::VerifiedArchivedPageV1),
+    Pdf(web_capture_archive::VerifiedArchivedPdfV1),
+}
 
 fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
     ensure!(
@@ -503,12 +510,26 @@ impl RawSourceOwner {
             let selected = self.capture(&mut tx, &row, &input, tenant).await?;
             let root = self.archive_root.clone();
             let locator = input.clone();
+            let expected_tenant = tenant.to_owned();
             let (archive, prepared, captured_at) = tokio::task::spawn_blocking(move || {
+                if let SelectedWebCaptureV1::Pdf(snapshot) = &selected {
+                    let archive = web_capture_archive::read_archived_pdf_v1(&root, snapshot)
+                        .map_err(|_| Failure::ArchiveUnavailable)?;
+                    let prepared =
+                        prepare_raw_pdf_registration_v1(&locator, &expected_tenant, &archive)?;
+                    let captured_at = Ok(snapshot.captured_at_utc.clone());
+                    return Ok((
+                        RegisteredArchive::Pdf(archive),
+                        prepared.source,
+                        captured_at,
+                    ));
+                }
                 let archive = web_capture_archive::read_selected_capture_v1(&root, &selected)
                     .map_err(|_| Failure::ArchiveUnavailable)?;
                 let html =
                     std::str::from_utf8(archive.html()).map_err(|_| Failure::UnsupportedContent)?;
                 let (url, final_url, hash, length) = match &selected {
+                    SelectedWebCaptureV1::Pdf(_) => return Err(Failure::UnsupportedContent),
                     SelectedWebCaptureV1::Page(page) => (
                         &page.source_url,
                         &page.final_url,
@@ -526,17 +547,38 @@ impl RawSourceOwner {
                     &locator, url, final_url, hash, length, html,
                 )?;
                 let captured_at = match selected {
+                    SelectedWebCaptureV1::Pdf(_) => return Err(Failure::UnsupportedContent),
                     SelectedWebCaptureV1::Page(page) => Ok(page.captured_at_utc),
                     SelectedWebCaptureV1::Crawl { page, .. } => Err(page.captured_at_unix_millis),
                 };
-                Ok::<_, Failure>((archive, prepared, captured_at))
+                Ok::<_, Failure>((RegisteredArchive::Html(archive), prepared, captured_at))
             })
             .await
             .map_err(|_| terminal(Failure::ArchiveUnavailable))?
             .map_err(terminal)?;
-            let html = std::str::from_utf8(archive.html())
-                .map_err(|_| terminal(Failure::UnsupportedContent))?;
-            let evidence = archive.evidence();
+            let (body, evidence, extractor) = match &archive {
+                RegisteredArchive::Html(html) => (
+                    RawSnapshotBody::Html(
+                        std::str::from_utf8(html.html())
+                            .map_err(|_| terminal(Failure::UnsupportedContent))?,
+                    ),
+                    html.evidence(),
+                    "primitives::html_sections@2",
+                ),
+                RegisteredArchive::Pdf(pdf) => {
+                    let snapshot = pdf.snapshot();
+                    (
+                        RawSnapshotBody::Pdf(RawPdfArchiveRef {
+                            snapshot_key: &snapshot.snapshot_key,
+                            evidence_key: &snapshot.evidence_key,
+                            content_hash: &snapshot.content_hash,
+                            body_bytes: snapshot.body_bytes,
+                        }),
+                        pdf.evidence(),
+                        "source_pdf::sections@1",
+                    )
+                }
+            };
             let sections = prepared
                 .sections
                 .sections
@@ -562,7 +604,7 @@ impl RawSourceOwner {
                 redirect_chain: &evidence.visited_urls,
             };
             let content = RawContent {
-                extractor: "primitives::html_sections@2",
+                extractor,
                 content_hash: &prepared.content_hash,
                 section_count: sections.len(),
             };
@@ -587,7 +629,7 @@ impl RawSourceOwner {
                     canonical: &prepared.canonical,
                     word_count: prepared.word_count,
                     content: &content,
-                    raw_html: html,
+                    body,
                     sections: &sections,
                 },
             )

@@ -76,6 +76,17 @@ impl NativePolicy {
         }
     }
 
+    pub(super) fn schedule_identity(&self) -> Result<(&str, &str), PureApplicationError> {
+        #[cfg(feature = "native-policy")]
+        {
+            Ok((&self.context, &self.principal))
+        }
+        #[cfg(not(feature = "native-policy"))]
+        {
+            Err(PureApplicationError::PolicyUnavailable)
+        }
+    }
+
     pub(super) async fn authorize(
         &self,
         run: &OperationDagRunV6,
@@ -150,3 +161,8 @@ impl NativePolicy {
         }
     }
 }
+
+#[cfg(feature = "native-policy")]
+mod paid_archive;
+#[cfg(feature = "native-policy")]
+pub(super) use paid_archive::{ArchiveReadRequest, VerifiedArchivePage};

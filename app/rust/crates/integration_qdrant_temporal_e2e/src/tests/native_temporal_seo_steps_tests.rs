@@ -142,7 +142,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
     use seo_steps::site_plan_author::{AuthorSitePlan,SitePlanEditsV1,PageEditV1,AuthoredPageKindV1,AuthoredIntentV1};
-    assert_eq!(schemas.len(), 21);
+    assert_eq!(schemas.len(), 27);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -244,10 +244,23 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         "components":components,"templates":{"default":{"body_typography":"body","header":true,
             "navigation":true,"footer":true,"components":{}}},"default_template":"default"
     });
-    use seo_steps::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, BrowserAssessmentV1, BrowserIssueV1, TechnicalAssessmentV1, TechnicalAuditInputV1, TechnicalIssueV1};
-    let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
+    use seo_steps::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, BrowserAssessmentV1, BrowserIssueV1, TechnicalAssessmentV2, TechnicalAuditInputV1, TechnicalIssueV1};
+    let html = r#"<html lang="en"><head><title>Example</title><meta name="description" content="Guide"><link rel="canonical" href="/guide"><meta name="viewport" content="width=device-width"><link rel="alternate" hreflang="en" href="https://example.test/guide"><link rel="alternate" hreflang="pl" href="/pl/"></head><body><h1>Guide</h1><img src="logo.png"></body></html>"#;
     let technical = TechnicalAuditInputV1 { url: "https://example.test/guide".into(), html: html.into(), content_hash: owner_content_hash(html.as_bytes()), http_status: None, x_robots_tag: None };
-    use seo_steps::monitoring_series::{CompareMonitoringSeries, MonitoringSeriesAssessmentV1};
+    use seo_steps::monitoring_series::{CompareMonitoringPages, CompareMonitoringSeries, MonitoringPageAssessmentV1, MonitoringSeriesAssessmentV1};
+    let monitoring_page=|start:i64,end:i64,time:i64,value:f64| serde_json::to_vec(&serde_json::json!({
+        "request":{"scope":{"tenant_id":"ci-native-seo-steps-owner","context_key":"site"},
+            "identity":{"subject":"https://example.test/","segment":"https_probe","metric":"http_probe_latency_ms"},
+            "start_utc_seconds":start,"end_utc_seconds":end,"page":{"after_utc_seconds":null,"limit":10}},
+        "observed_at_utc_seconds":400,"next_after_utc_seconds":null,
+        "observations":[{"measurement":{"sample":{"observed_at_utc_seconds":time,"value":value},
+            "declared_source_reference":null},"evidence_basis":"caller_supplied",
+            "stored_at_utc_seconds":350,"first_dispatch_key":"a".repeat(64)}]
+    })).unwrap();
+    let monitoring_ports=std::collections::BTreeMap::from([
+        ("baseline".into(),monitoring_page(100,200,110,100.0)),
+        ("current".into(),monitoring_page(200,300,210,150.0)),
+    ]);
     let authored_edits=SitePlanEditsV1 {
         pages:vec![PageEditV1::Create {key:"contact".into(),url_path:"/contact/".into(),
             parent:None,kind:AuthoredPageKindV1::Contact,intent:AuthoredIntentV1::Navigational,
@@ -332,8 +345,9 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps_native_v2_case(AuditBrowserQuality::contract(), br#"{"observation":{"source":{"kind":"caller_supplied"},"url":"https://example.test/","viewport_width_css_px":360,"viewport_height_css_px":800,"document_scroll_width_css_px":400,"document_client_width_css_px":360,"http_status":200,"dom_content_loaded_ms":100,"load_event_ms":200,"largest_contentful_paint_ms":null,"cumulative_layout_shift_millionths":null,"console_error_count":0,"request_failure_count":2,"images_missing_alt":null}}"#.to_vec(), &build_id),
         seo_steps_native_v2_case(CompareMonitoringSeries::contract(), br#"{"baseline":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":100,"end_utc_seconds":200,"samples":[{"observed_at_utc_seconds":110,"value":100.0},{"observed_at_utc_seconds":120,"value":200.0}]},"current":{"identity":{"subject":"https://example.test/","segment":"all","metric":"http_probe_latency_ms"},"start_utc_seconds":200,"end_utc_seconds":300,"samples":[{"observed_at_utc_seconds":210,"value":300.0}]}}"#.to_vec(), &build_id),
         seo_steps_native_v2_ports_case(AuthorSitePlan::contract(), author_ports, &build_id),
+        seo_steps_native_v2_ports_case(CompareMonitoringPages::contract(), monitoring_ports, &build_id),
     ];
-    let entries = cases.iter()
+    let mut entries = cases.iter()
         .flat_map(|(run, routes)| run.pinned_routes.iter().map(move |route| (route, routes)))
         .map(|(route, routes)| {
             let contract = routes.catalog().contract(&route.operation).unwrap();
@@ -346,10 +360,28 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 "owner_schema": pinned,
             })
         }).collect::<Vec<_>>();
+    // Produced-only projection is installed but cannot run as an external one-step case.
+    for projection in [
+        seo_steps::monitoring_projection::ProjectHttpProbe::contract(),
+        seo_steps::monitoring_projection::ProjectPageSpeed::contract(),
+        seo_steps::monitoring_projection::ProjectCrux::contract(),
+        seo_steps::monitoring_projection::ProjectSearchConsole::contract(),
+        seo_steps::monitoring_projection::ProjectAnalytics::contract(),
+    ] {
+    let route=operation_protocol::PinnedOwnerRouteV1 {
+        operation:projection.reference.clone(),owner:projection.owner.clone(),
+        contract_hash:projection.fingerprint().unwrap(),
+        workflow_type:operation_protocol::OWNER_OPERATION_CHILD_TYPE_V1.into(),
+        task_queue:"alegria-seo-steps-pure-owner-v1".into(),build_id:build_id.clone(),
+    };
+    entries.push(serde_json::json!({"contract":projection,"route":route,
+        "parameter_schema":{"type":"object","additionalProperties":false},
+        "owner_schema":schemas[&route.operation]}));
+    }
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), cases.len());
+    assert_eq!(installed.routes.catalog().contracts().count(), cases.len()+5);
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");
@@ -526,10 +558,15 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output, DesignSpecAssessmentV2::Consistent);
             },
             17 => {
-                let output: TechnicalAssessmentV1 = serde_json::from_slice(payload).unwrap();
+                let output: TechnicalAssessmentV2 = serde_json::from_slice(payload).unwrap();
                 assert_eq!(output.images_missing_alt, 1);
                 assert!(output.issues.contains(&TechnicalIssueV1::HttpStatusUnverified));
                 assert_eq!(output.canonical_url.as_deref(), Some("https://example.test/guide"));
+                assert_eq!(output.hreflang_declarations.len(),2);
+                assert_eq!(output.hreflang_declarations[1].resolved_url.as_deref(),Some("https://example.test/pl/"));
+                assert!(output.issues.contains(&TechnicalIssueV1::RelativeHreflangTarget));
+                assert!(!output.issues.contains(&TechnicalIssueV1::MissingHreflangSelfReference));
+                eprintln!("CI_TEMPORAL_QUALITY_MULTILINGUAL_DECLARATIONS=PASS exact_html local_diagnostics no_remote_claim");
             },
             18 => {
                 let output: BrowserAssessmentV1 = serde_json::from_slice(payload).unwrap();
@@ -549,6 +586,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
                 assert_eq!(output.tree.page_nodes[0].canonical_url_path,"/contact/");
                 assert!(output.tree.keyword_clusters.is_empty());
                 eprintln!("CI_TEMPORAL_SITE_AUTHOR_INDEPENDENT=PASS");
+            },
+            21 => {
+                let output:MonitoringPageAssessmentV1=serde_json::from_slice(payload).unwrap();
+                assert_eq!(output.assessment.absolute_change,50.0);
+                assert_eq!(output.assessment.relative_change_ratio,Some(0.5));
+                assert_eq!(serde_json::to_value(output.row_basis).unwrap(),"caller_supplied");
+                eprintln!("CI_TEMPORAL_MONITORING_PAGE_COMPARE_INDEPENDENT=PASS");
             },
             _ => unreachable!(),
         }
@@ -762,6 +806,17 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         (CompareMonitoringSeries::contract(), b"null".as_slice()),
     ].into_iter().map(|(contract,payload)| seo_steps_native_v2_case(contract,payload.to_vec(),&build_id))
         .collect::<Vec<_>>();
+    // Both pages are well-formed on their own, but foreign context data
+    // must not be compared even when metric, subject and windows match.
+    let mut foreign_page: serde_json::Value =
+        serde_json::from_slice(&monitoring_page(200,300,210,150.0)).unwrap();
+    foreign_page["request"]["scope"]["context_key"] = serde_json::json!("foreign");
+    invalid_cases.push(seo_steps_native_v2_ports_case(
+        CompareMonitoringPages::contract(),std::collections::BTreeMap::from([
+            ("baseline".into(),monitoring_page(100,200,110,100.0)),
+            ("current".into(),serde_json::to_vec(&foreign_page).unwrap()),
+        ]),&build_id,
+    ));
     let mut invalid_reconcile = reconcile_input.clone();
     invalid_reconcile.tree.page_nodes[0].scope_signature = "foreign".into();
     invalid_cases.push(seo_steps_native_v2_ports_case(

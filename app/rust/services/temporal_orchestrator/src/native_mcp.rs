@@ -18,6 +18,7 @@ use axum::{
 };
 use operation_protocol::{
     decode_unique_schema_json,
+    scheduled_recipe::ScheduleTimingV1,
     signed_native_mcp_v1::{
         verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
         NATIVE_MCP_MAX_REPLY_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
@@ -30,6 +31,7 @@ use serde_json::{json, Value};
 use crate::{
     direct_pure,
     native_policy::NativePolicy,
+    native_schedule,
     pure_application::{self, PureApplicationError, PureExecution, RequestId},
 };
 
@@ -157,7 +159,11 @@ struct CompareRequest {
     second_request_id: String,
 }
 
-async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePolicy>) -> Reply {
+async fn dispatch(
+    command: &SignedNativeMcpCommandV1,
+    policy: Option<&NativePolicy>,
+    key: Option<&[u8; 32]>,
+) -> Reply {
     use NativeMcpAction::*;
     let invalid = || Reply::error(command, Status::Invalid, "invalid_payload");
     let not_ready = || Reply::error(command, Status::NotReady, "installation_unavailable");
@@ -165,10 +171,152 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
+    let resume_schedule = command.action == ExecuteDag
+        && payload == json!({"target": "schedule", "control": "resume"});
+    let update_schedule = command.action == ExecuteDag
+        && payload.get("target") == Some(&json!("schedule"))
+        && payload.get("control") == Some(&json!("update"))
+        && payload.get("schedule").is_some()
+        && payload.as_object().is_some_and(|object| object.len() == 3);
+    if command.action == ExecuteDag
+        && (payload.get("target").is_some() || payload.get("control").is_some())
+        && !resume_schedule
+        && !update_schedule
+    {
+        return invalid();
+    }
+    let timing = match payload
+        .as_object_mut()
+        .expect("checked object")
+        .remove("schedule")
+    {
+        None => None,
+        Some(value) => {
+            if !matches!(command.action, Validate | ExecuteDag)
+                || payload.get("mode").is_some_and(|mode| mode != "structure")
+            {
+                return invalid();
+            }
+            match serde_json::from_value::<ScheduleTimingV1>(value) {
+                Ok(timing) if timing.validate().is_ok() => Some(timing),
+                _ => return invalid(),
+            }
+        }
+    };
     let request_id = match RequestId::parse(&command.request_id) {
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
     };
+    if command.action == GetRun && payload.get("archive_page").is_some() {
+        #[cfg(not(feature = "native-policy"))]
+        {
+            return not_ready();
+        }
+        #[cfg(feature = "native-policy")]
+        {
+            let Ok(request) =
+                serde_json::from_value::<crate::native_policy::ArchiveReadRequest>(payload)
+            else {
+                return invalid();
+            };
+            if !request.valid() {
+                return invalid();
+            }
+            let Some(policy) = policy else {
+                return not_ready();
+            };
+            let Ok(tenant) = direct_pure::installed_tenant() else {
+                return not_ready();
+            };
+            let Ok(application) = direct_pure::installed_application() else {
+                return not_ready();
+            };
+            let Ok(config) = direct_pure::installed_temporal_config() else {
+                return not_ready();
+            };
+            let client = match config.connect().await {
+                Ok(client) => client,
+                Err(error) => return Reply::application(command, error),
+            };
+            return match pure_application::read_paid_archive(
+                client,
+                &config,
+                &request_id,
+                &tenant,
+                policy,
+                &application,
+                request,
+            )
+            .await
+            {
+                Ok(result) => Reply::result(command, Status::Observed, result),
+                Err(error) => {
+                    tracing::warn!(error = %error, "native paid archive read refused");
+                    Reply::error(
+                        command,
+                        Status::Unavailable,
+                        "paid_archive_unavailable_or_untrusted",
+                    )
+                }
+            };
+        }
+    }
+    if resume_schedule
+        || update_schedule
+        || (matches!(command.action, GetRun | CancelRun)
+            && payload == json!({"target": "schedule"}))
+    {
+        let (Some(policy), Some(key)) = (policy, key) else {
+            return not_ready();
+        };
+        let Ok(tenant) = direct_pure::installed_tenant() else {
+            return not_ready();
+        };
+        let Ok(config) = direct_pure::installed_temporal_config() else {
+            return not_ready();
+        };
+        let client = match config.connect().await {
+            Ok(client) => client,
+            Err(error) => return Reply::application(command, error),
+        };
+        let result = match command.action {
+            GetRun => native_schedule::observe(&client, &tenant, &request_id, policy, key).await,
+            CancelRun => native_schedule::pause(&client, &tenant, &request_id, policy, key).await,
+            ExecuteDag if update_schedule => {
+                let Some(timing) = timing else {
+                    return invalid();
+                };
+                native_schedule::update_timing(
+                    &client,
+                    config.namespace(),
+                    &tenant,
+                    &request_id,
+                    policy,
+                    key,
+                    timing,
+                )
+                .await
+            }
+            ExecuteDag => native_schedule::resume(&client, &tenant, &request_id, policy, key).await,
+            _ => unreachable!("checked schedule control"),
+        };
+        return match result {
+            Ok(observed) => Reply::result(
+                command,
+                match command.action {
+                    GetRun => Status::Observed,
+                    CancelRun => Status::CancelRequested,
+                    ExecuteDag => Status::Accepted,
+                    _ => unreachable!("checked schedule control"),
+                },
+                observed,
+            ),
+            Err(error) => {
+                tracing::warn!(error = %error, "native schedule observation/control failed");
+                Reply::error(command, Status::Unavailable, "native_application_error")
+            }
+        };
+    }
     if matches!(
         command.action,
         ListOperations | GetRun | CancelRun | Diagnostics
@@ -230,7 +378,30 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
                     };
                     if command.action == Validate && mode == ValidationMode::Structure {
                         return match application.validate_structure(&request_id, &request) {
-                            Ok(result) => Reply::result(command, Status::StructurallyValid, result),
+                            Ok(result) => {
+                                if let Some(timing) = timing {
+                                    let mut result = match serde_json::to_value(result) {
+                                        Ok(result) => result,
+                                        Err(_) => {
+                                            return Reply::error(
+                                                command,
+                                                Status::Unavailable,
+                                                "result_serialization_failed",
+                                            );
+                                        }
+                                    };
+                                    result["schedule_validation"] = json!({
+                                        "timing": timing,
+                                        "validation_level": "timing_shape_and_window_only",
+                                        "temporal_calendar_validation": "not_performed",
+                                        "schedule_created": false,
+                                        "occurrence_authorized": false,
+                                    });
+                                    Reply::result(command, Status::StructurallyValid, result)
+                                } else {
+                                    Reply::result(command, Status::StructurallyValid, result)
+                                }
+                            }
                             Err(error) => Reply::application(command, error),
                         };
                     }
@@ -250,6 +421,41 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
                         Ok(client) => client,
                         Err(error) => return Reply::application(command, error),
                     };
+                    if let Some(timing) = timing {
+                        let (Some(policy), Some(key)) = (policy, key) else {
+                            return not_ready();
+                        };
+                        let Ok(tenant) = direct_pure::installed_tenant() else {
+                            return not_ready();
+                        };
+                        let pure_application::PureRequest::Recipe(recipe) = request else {
+                            return invalid();
+                        };
+                        return match native_schedule::create(
+                            &client,
+                            &tenant,
+                            &request_id,
+                            policy,
+                            key,
+                            timing,
+                            recipe,
+                            prepared.step_count(),
+                        )
+                        .await
+                        {
+                            Ok(observation) => {
+                                Reply::result(command, Status::Accepted, observation)
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %error, "native schedule creation outcome unconfirmed");
+                                Reply::error(
+                                    command,
+                                    Status::StartOutcomeUnknown,
+                                    "native_application_error",
+                                )
+                            }
+                        };
+                    }
                     let execution = if mode == ValidationMode::Owners {
                         pure_application::start_owner_validation(&client, &prepared).await
                     } else {
@@ -362,7 +568,7 @@ async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, 
             Json(json!({"error": "invalid_signed_native_command"})),
         );
     };
-    let reply = dispatch(&command, config.policy.as_ref()).await;
+    let reply = dispatch(&command, config.policy.as_ref(), Some(&config.key)).await;
     let reply = match serde_json::to_vec(&reply) {
         Ok(bytes) if bytes.len() <= MAX_REPLY_BYTES => reply,
         _ => Reply::error(
@@ -456,7 +662,16 @@ pub(super) async fn serve() -> Result<()> {
     // The operator and the native fixture observe the actual listener.
     // Listener availability is not Temporal or owner readiness evidence.
     println!("NATIVE_MCP_LISTENING={}", listener.local_addr()?);
-    axum::serve(listener, router(config)).await?;
+    if let Some(policy) = config.policy.clone() {
+        let key = config.key;
+        let server = async {
+            axum::serve(listener, router(config)).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(server, native_schedule::run_worker(policy, key))?;
+    } else {
+        axum::serve(listener, router(config)).await?;
+    }
     Ok(())
 }
 
@@ -481,15 +696,102 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "native-policy")]
+    #[test]
+    fn archive_selection_is_bounded_and_has_no_raw_authority() {
+        use crate::native_policy::ArchiveReadRequest;
+
+        let valid = br#"{"archive_page":{"step":"one_step","offset":0,"limit":100}}"#;
+        assert!(serde_json::from_slice::<ArchiveReadRequest>(valid)
+            .unwrap()
+            .valid());
+        for invalid in [
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":0}}"#.as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":251}}"#.as_slice(),
+            br#"{"archive_page":{"step":"a/b","offset":0,"limit":1}}"#.as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1,"admission_id":"forged"}}"#
+                .as_slice(),
+            br#"{"archive_page":{"step":"one_step","offset":0,"limit":1},"target":"schedule"}"#
+                .as_slice(),
+        ] {
+            assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
+        }
+    }
+
     #[tokio::test]
     async fn malformed_and_authority_fields_refused_before_any_dependency() {
         for payload in [r#"{"tenant":"foreign"}"#, r#"{"x":1,"x":2}"#, "[]"] {
-            let result = dispatch(&command(NativeMcpAction::ListOperations, payload), None).await;
+            let result = dispatch(
+                &command(NativeMcpAction::ListOperations, payload),
+                None,
+                None,
+            )
+            .await;
             assert_eq!(result.status, Status::Invalid);
             let wire = serde_json::to_value(result).unwrap();
             assert!(wire.get("result").is_none());
             assert_eq!(wire["code"], "invalid_payload");
         }
+    }
+
+    #[tokio::test]
+    async fn scheduling_cannot_smuggle_a_start_or_owner_validation() {
+        for (action, payload) in [
+            (
+                NativeMcpAction::Execute,
+                r#"{"steps":[],"schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            ),
+            (
+                NativeMcpAction::Validate,
+                r#"{"steps":[],"mode":"owners","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            ),
+            (
+                NativeMcpAction::Validate,
+                r#"{"steps":[],"schedule":{"kind":"interval","first_at_utc_seconds":1800000000,"every_seconds":0}}"#,
+            ),
+            (
+                NativeMcpAction::Validate,
+                r#"{"steps":[],"schedule":{"kind":"once","at_utc_seconds":1800000000,"tenant":"foreign"}}"#,
+            ),
+        ] {
+            let result = dispatch(&command(action, payload), None, None).await;
+            assert_eq!(result.status, Status::Invalid);
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_is_exclusive_and_requires_installed_policy() {
+        for payload in [
+            r#"{"target":"schedule","control":"resume","steps":[]}"#,
+            r#"{"target":"schedule","control":"resume","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            r#"{"target":"schedule","control":"unknown"}"#,
+            r#"{"control":"resume"}"#,
+            r#"{"target":"schedule","control":"update"}"#,
+            r#"{"target":"schedule","control":"update","schedule":{"kind":"once","at_utc_seconds":1800000000},"steps":[]}"#,
+        ] {
+            let result = dispatch(&command(NativeMcpAction::ExecuteDag, payload), None, None).await;
+            assert_eq!(result.status, Status::Invalid);
+        }
+        let result = dispatch(
+            &command(
+                NativeMcpAction::ExecuteDag,
+                r#"{"target":"schedule","control":"resume"}"#,
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::NotReady);
+        let result = dispatch(
+            &command(
+                NativeMcpAction::ExecuteDag,
+                r#"{"target":"schedule","control":"update","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::NotReady);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! Only observed publication-owner results may supply a materialized object.
 use std::collections::BTreeMap;
 
-pub use media_asset_contracts::MediaSiteV1;
+pub use media_asset_contracts::{MaterializedMediaRefV1, MaterializedMediaV1, MediaSiteV1};
 use media_asset_contracts::{MediaFormatV1, MediaManifestV1};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,18 +24,6 @@ fn digest(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn run_id(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }
-        })
-        && value != "00000000-0000-0000-0000-000000000000"
 }
 
 /// Authored rights statement. An owner's assertion is not external legal
@@ -95,21 +83,6 @@ impl MediaRightsV1 {
                 } => expires_at_utc_seconds.is_none_or(|expiry| utc_seconds < expiry),
                 Self::Restricted { .. } | Self::Unknown { .. } => false,
             }
-    }
-}
-
-/// A reference to independently confirmed materialization, not a file path
-/// or a caller-declared MIME/size. The owner resolves the saved result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MaterializedMediaRefV1 {
-    pub run_id: String,
-    pub dispatch_key: String,
-}
-
-impl MaterializedMediaRefV1 {
-    pub fn valid(&self) -> bool {
-        run_id(&self.run_id) && digest(&self.dispatch_key)
     }
 }
 
@@ -209,13 +182,6 @@ impl MediaAssetDraftV1 {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MaterializedMediaV1 {
-    pub reference: MaterializedMediaRefV1,
-    pub manifest: MediaManifestV1,
 }
 
 /// Immutable metadata revision. Changing rights or bytes does not rewrite

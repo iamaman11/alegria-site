@@ -1285,7 +1285,7 @@ async fn truth_review_editorial_acceptance(live:Option<AuthorizedEditorialAccept
     // Shared raw insertion path: the caller owns COMMIT, so source bytes
     // and section IDs can later be bound to an exact native receipt.
     use postgres_store::raw_snapshot_write::{
-        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotWrite,
+        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotBody, RawSnapshotWrite,
     };
     let url = "https://raw-registration.example.test/fees";
     let html = "<h1>Fee</h1><p>Consular fee is 35 EUR</p>";
@@ -1332,7 +1332,7 @@ async fn truth_review_editorial_acceptance(live:Option<AuthorizedEditorialAccept
         canonical: "",
         word_count: 5,
         content: &content,
-        raw_html: html,
+        body: RawSnapshotBody::Html(html),
         sections: &invalid_sections,
     };
     assert!(insert_raw_snapshot_in_tx(&mut tx, &invalid).await.is_err());
@@ -1349,7 +1349,7 @@ async fn truth_review_editorial_acceptance(live:Option<AuthorizedEditorialAccept
     let mut tx = postgres.pool.begin().await.unwrap();
     let digest_source = RawSnapshotWrite {
         sections: &[],
-        raw_html: quote,
+        body: RawSnapshotBody::Html(quote),
         ..invalid
     };
     let digest = insert_raw_snapshot_in_tx(&mut tx, &digest_source)
@@ -1363,7 +1363,7 @@ async fn truth_review_editorial_acceptance(live:Option<AuthorizedEditorialAccept
     }];
     let valid = RawSnapshotWrite {
         sections: &valid_sections,
-        raw_html: html,
+        body: RawSnapshotBody::Html(html),
         ..digest_source
     };
     let mut tx = postgres.pool.begin().await.unwrap();

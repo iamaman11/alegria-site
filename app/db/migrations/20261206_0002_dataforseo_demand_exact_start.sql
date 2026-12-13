@@ -177,7 +177,9 @@ BEGIN
   IF g.operation_id IN ('dataforseo.google_organic.search',
       'dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query') THEN
       IF NOT (
-          g.operation_revision=1
+          ((g.operation_id='dataforseo.google_organic.search' AND g.operation_revision=2)
+           OR (g.operation_id IN ('dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query')
+               AND g.operation_revision=1))
           AND g.limits->>'currency_code'='USD'
           AND (g.limits->>'max_effect_dispatches')::numeric=1
           AND (g.limits->>'max_provider_requests')::numeric=1

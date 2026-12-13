@@ -23,7 +23,15 @@ use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
     SubmitManualEditorialDraftInputV1,
 };
-use crate::monitoring_series::{CompareMonitoringSeries, MonitoringSeriesFailureV1};
+use crate::monitoring_projection::{
+    AnalyticsProjectionSelectionV1, CruxProjectionSelectionV1, HttpProbeProjectionSelectionV1,
+    PageSpeedProjectionSelectionV1, ProjectAnalytics, ProjectCrux, ProjectHttpProbe,
+    ProjectPageSpeed, ProjectSearchConsole, SearchConsoleProjectionSelectionV1,
+};
+use crate::monitoring_series::{
+    validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
+    MonitoringPageAssessmentV1, MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
+};
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
@@ -35,6 +43,15 @@ use crate::owner_pure_operations::{
     RedactEditorialPii, SerpNormalizeFailureV1,
 };
 use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, QualityFailureV1};
+use google_contracts::{
+    AnalyticsReportObservationV1, CruxObservationV1, PageSpeedObservationV1,
+    SearchPerformanceObservationV1,
+};
+use planning_contracts::monitoring::{
+    MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
+    MonitoringPersistRequestV1,
+};
+use web_fetch_contracts::availability::AvailabilityObservationV1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeoStepsPureWireError {
@@ -458,6 +475,168 @@ fn site_author_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaError
     .seal(&contract)
 }
 
+fn monitoring_page_failure(failure: MonitoringSeriesFailureV1) -> SeoStepsPureWireError {
+    serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
+        SeoStepsPureWireError::DomainFailure {
+            operation: CompareMonitoringPages::contract().reference,
+            failure_json,
+        }
+    })
+}
+
+fn decode_monitoring_page(
+    bytes: &[u8],
+) -> Result<MonitoringObservationPageV1, SeoStepsPureWireError> {
+    let value = operation_protocol::decode_unique_schema_json(bytes)
+        .map_err(|_| SeoStepsPureWireError::InvalidInput)?;
+    serde_json::from_value(value).map_err(|_| SeoStepsPureWireError::InvalidInput)
+}
+
+/// External pages cannot assert a provider-confirmed basis. Produced
+/// pages are evaluated only after independent owner History attestation.
+pub fn validate_monitoring_page_ports(
+    ports: &BTreeMap<PortId, Vec<u8>>,
+    tenant: &str,
+) -> Result<(), SeoStepsPureWireError> {
+    let contract = CompareMonitoringPages::contract();
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    for (port, bytes) in ports {
+        if !contract.inputs.contains_key(port) {
+            return Err(SeoStepsPureWireError::InvalidInput);
+        }
+        let page = decode_monitoring_page(bytes)?;
+        if page.request.scope.tenant_id != tenant
+            || validate_complete_page(&page).map_err(monitoring_page_failure)?
+                != MonitoringEvidenceBasisV1::CallerSupplied
+        {
+            return Err(monitoring_page_failure(
+                MonitoringSeriesFailureV1::IncompatibleEvidence,
+            ));
+        }
+    }
+    if ports.len() == 2 {
+        execute_monitoring_page_ports(ports, tenant)?;
+    }
+    Ok(())
+}
+
+pub fn execute_monitoring_page_ports(
+    ports: &BTreeMap<PortId, Vec<u8>>,
+    tenant: &str,
+) -> Result<Vec<u8>, SeoStepsPureWireError> {
+    let bytes = ports
+        .values()
+        .try_fold(0usize, |total, input| total.checked_add(input.len()));
+    if bytes.is_none_or(|total| total > DAG_MAX_INPUT_BYTES) {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    if ports.len() != 2 {
+        return Err(SeoStepsPureWireError::InvalidInput);
+    }
+    let decode = |port: &str| {
+        decode_monitoring_page(
+            ports
+                .get(&PortId::from(port))
+                .ok_or(SeoStepsPureWireError::InvalidInput)?,
+        )
+    };
+    let input = MonitoringPageCompareInputV1 {
+        baseline: decode("baseline")?,
+        current: decode("current")?,
+    };
+    if input.baseline.request.scope.tenant_id != tenant
+        || input.current.request.scope.tenant_id != tenant
+    {
+        return Err(monitoring_page_failure(
+            MonitoringSeriesFailureV1::IncompatibleScope,
+        ));
+    }
+    let output = CompareMonitoringPages::evaluate(&input).map_err(monitoring_page_failure)?;
+    serialize_output(&output)
+}
+
+fn projection_schema<O: Operation, S: schemars::JsonSchema, I: schemars::JsonSchema>(
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = O::contract();
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            (
+                "selection".into(),
+                descriptor::<S>(
+                    &contract.inputs[&PortId::from("selection")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+            (
+                "observation".into(),
+                descriptor::<I>(
+                    &contract.inputs[&PortId::from("observation")],
+                    WireRole::DeserializeInput,
+                )?,
+            ),
+        ]),
+        outputs: BTreeMap::from([(
+            "output".into(),
+            descriptor::<MonitoringPersistRequestV1>(
+                &contract.outputs[&PortId::from("output")],
+                WireRole::SerializeOutput,
+            )?,
+        )]),
+        failure: descriptor::<MonitoringFailureV1>(
+            &ArtifactSchema {
+                id: "monitoring.failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?,
+    }
+    .seal(&contract)
+}
+
+fn monitoring_page_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = CompareMonitoringPages::contract();
+    let input = |port: &str| {
+        descriptor::<MonitoringObservationPageV1>(
+            &contract.inputs[&PortId::from(port)],
+            WireRole::DeserializeInput,
+        )
+    };
+    OwnerOperationSchemaV3 {
+        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        operation: contract.reference.clone(),
+        owner: contract.owner.clone(),
+        v2_contract_fingerprint: contract.fingerprint()?,
+        inputs: BTreeMap::from([
+            ("baseline".into(), input("baseline")?),
+            ("current".into(), input("current")?),
+        ]),
+        outputs: BTreeMap::from([(
+            "output".into(),
+            descriptor::<MonitoringPageAssessmentV1>(
+                &contract.outputs[&PortId::from("output")],
+                WireRole::SerializeOutput,
+            )?,
+        )]),
+        failure: descriptor::<MonitoringSeriesFailureV1>(
+            &ArtifactSchema {
+                id: "monitoring.series.compare_failure".into(),
+                revision: 1,
+            },
+            WireRole::SerializeFailure,
+        )?,
+    }
+    .seal(&contract)
+}
+
 fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     let contract = ReconcileSite::contract();
     let input = |port: &str| {
@@ -520,6 +699,28 @@ pub use planning_contracts::operation_owner_schema_json::decode_site_plan_change
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
+        monitoring_page_schema()?,
+        projection_schema::<
+            ProjectHttpProbe,
+            HttpProbeProjectionSelectionV1,
+            AvailabilityObservationV1,
+        >()?,
+        projection_schema::<
+            ProjectPageSpeed,
+            PageSpeedProjectionSelectionV1,
+            PageSpeedObservationV1,
+        >()?,
+        projection_schema::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>()?,
+        projection_schema::<
+            ProjectSearchConsole,
+            SearchConsoleProjectionSelectionV1,
+            SearchPerformanceObservationV1,
+        >()?,
+        projection_schema::<
+            ProjectAnalytics,
+            AnalyticsProjectionSelectionV1,
+            AnalyticsReportObservationV1,
+        >()?,
         owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("monitoring.series.compare_failure"),
@@ -838,10 +1039,16 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 21);
+        assert_eq!(schemas.len(), 27);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
+                CompareMonitoringPages::contract(),
+                ProjectHttpProbe::contract(),
+                ProjectPageSpeed::contract(),
+                ProjectCrux::contract(),
+                ProjectSearchConsole::contract(),
+                ProjectAnalytics::contract(),
                 AuditTechnicalQuality::contract(),
                 AuditBrowserQuality::contract(),
                 ValidateDesignSiteSpec::contract(),

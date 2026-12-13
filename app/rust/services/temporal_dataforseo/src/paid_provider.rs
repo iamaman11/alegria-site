@@ -10,10 +10,11 @@ use std::{path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
+use dataforseo_contracts::research_wire::{ResearchTaskRequest, MAX_RESPONSE_BYTES};
 use dataforseo_contracts::{
-    validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
-    SCHEMA_REVISION,
+    validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV2,
+    DataForSeoGoogleOrganicSearchOutputV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
+    SERP_SCHEMA_REVISION,
 };
 use reqwest::{Client, Url};
 use serde::Serialize;
@@ -170,16 +171,19 @@ fn provider_task(bytes: &[u8], cap: usize) -> Result<Value> {
     Ok(tasks[0].clone())
 }
 
-fn task_data_matches_query(data: &Value, input: &DataForSeoGoogleOrganicSearchInputV1) -> bool {
+fn task_data_matches_query(data: &Value, input: &DataForSeoGoogleOrganicSearchInputV2) -> bool {
     data["keyword"].as_str() == Some(input.keyword.as_str())
         && data["language_code"].as_str() == Some(input.language_code.as_str())
         && data["location_code"].as_i64() == Some(input.location_code)
         && data["depth"].as_u64() == Some(u64::from(input.depth))
+        && input
+            .target
+            .matches_echo(data["device"].as_str(), data["os"].as_str())
 }
 
 pub(super) fn parse_post_receipt(
     bytes: &[u8],
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<PostedTask> {
     let task = provider_task(bytes, MAX_POST_BYTES)?;
     ensure!(
@@ -210,49 +214,57 @@ fn parse_organic_hits(value: &Value, depth: u32) -> Result<Vec<DataForSeoOrganic
     let results = value["result"]
         .as_array()
         .context("missing completed provider result")?;
+    ensure!(!results.is_empty(), "completed provider result is empty");
     for result in results {
-        if let Some(items) = result["items"].as_array() {
-            for item in items {
-                if item["type"].as_str() != Some("organic") {
-                    continue;
-                }
-                let rank = item["rank_group"]
-                    .as_u64()
-                    .or_else(|| item["rank_absolute"].as_u64())
-                    .and_then(|rank| u32::try_from(rank).ok())
-                    .context("organic rank missing")?;
-                ensure!(
-                    rank > 0 && rank <= depth && ranks.insert(rank),
-                    "invalid organic rank"
-                );
-                let title = item["title"].as_str().context("missing organic title")?;
-                let url = item["url"].as_str().context("missing organic source URL")?;
-                let source = Url::parse(url)?;
-                ensure!(
-                    source.scheme() == "https"
-                        && source.username().is_empty()
-                        && source.password().is_none()
-                        && source.host_str().is_some()
-                        && source.fragment().is_none(),
-                    "organic discovery URL must be direct HTTPS"
-                );
-                let snippet = item["description"].as_str().unwrap_or_default();
-                let domain = source.host_str().unwrap_or_default().to_ascii_lowercase();
-                ensure!(
-                    title.len() <= 4096
-                        && url.len() <= 2048
-                        && snippet.len() <= 8192
-                        && domain.len() <= 256,
-                    "organic discovery fields exceed typed bounds"
-                );
-                hits.push(DataForSeoOrganicHitV1 {
-                    rank,
-                    title: title.to_owned(),
-                    source_url: url.to_owned(),
-                    domain_norm: domain,
-                    snippet: snippet.to_owned(),
-                });
+        let items = result["items"]
+            .as_array()
+            .context("missing or invalid SERP items")?;
+        if let Some(count) = result.get("items_count") {
+            ensure!(
+                count.as_u64() == u64::try_from(items.len()).ok(),
+                "SERP item count differs from returned items"
+            );
+        }
+        for item in items {
+            let item_type = item["type"].as_str().context("missing SERP item type")?;
+            if item_type != "organic" {
+                continue;
             }
+            let rank = item["rank_group"]
+                .as_u64()
+                .and_then(|rank| u32::try_from(rank).ok())
+                .context("organic rank_group missing or invalid")?;
+            ensure!(
+                rank > 0 && rank <= depth && ranks.insert(rank),
+                "invalid organic rank"
+            );
+            let title = item["title"].as_str().context("missing organic title")?;
+            let url = item["url"].as_str().context("missing organic source URL")?;
+            let source = Url::parse(url)?;
+            ensure!(
+                source.scheme() == "https"
+                    && source.username().is_empty()
+                    && source.password().is_none()
+                    && source.host_str().is_some()
+                    && source.fragment().is_none(),
+                "organic discovery URL must be direct HTTPS"
+            );
+            let snippet = item["description"].as_str().unwrap_or_default();
+            let domain = source.host_str().unwrap_or_default().to_ascii_lowercase();
+            ensure!(
+                title.len() <= 4096
+                    && url.len() <= 2048
+                    && snippet.len() <= 8192
+                    && domain.len() <= 256,
+                "organic discovery fields exceed typed bounds"
+            );
+            hits.push(DataForSeoOrganicHitV1 {
+                rank,
+                title: title.to_owned(),
+                source_url: url.to_owned(),
+                domain_norm: domain,
+                snippet: snippet.to_owned(),
+            });
         }
     }
     ensure!(
@@ -265,7 +277,7 @@ fn parse_organic_hits(value: &Value, depth: u32) -> Result<Vec<DataForSeoOrganic
 pub(super) fn parse_get_response(
     bytes: &[u8],
     task_id: &str,
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<TaskRead> {
     ensure!(valid_task_id(task_id), "invalid paid task id for task_get");
     let task = provider_task(bytes, MAX_GET_BYTES)?;
@@ -311,10 +323,10 @@ pub(super) fn parse_get_response(
 }
 
 pub(super) fn validated_output(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     post: &PostedTask,
     get: &CompletedTask,
-) -> Result<DataForSeoGoogleOrganicSearchOutputV1> {
+) -> Result<DataForSeoGoogleOrganicSearchOutputV2> {
     let cost = post
         .reported_cost_usd_micros
         .checked_add(get.reported_cost_usd_micros)
@@ -323,8 +335,9 @@ pub(super) fn validated_output(
         cost <= input.max_cost_usd_micros,
         "DataForSEO total cost exceeds grant cap"
     );
-    let result = DataForSeoGoogleOrganicSearchOutputV1 {
-        schema_revision: SCHEMA_REVISION,
+    let result = DataForSeoGoogleOrganicSearchOutputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: input.target,
         source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
         provider_task_id: post.task_id.clone(),
         provider_response_hash: blake3::hash(&get.raw_bytes).to_hex().to_string(),
@@ -352,19 +365,21 @@ struct StandardPostRequest<'a> {
     language_code: &'a str,
     location_code: i64,
     depth: u32,
+    device: &'static str,
+    os: &'static str,
     max_crawl_pages: u32,
     priority: u8,
 }
 
 pub(super) struct PreparedStandardPost<'a> {
-    input: &'a DataForSeoGoogleOrganicSearchInputV1,
+    input: &'a DataForSeoGoogleOrganicSearchInputV2,
     wire: StandardPostRequest<'a>,
     pub maximum_quoted_cost_usd_micros: u64,
 }
 
 impl<'a> PreparedStandardPost<'a> {
     pub(super) fn prepare(
-        input: &'a DataForSeoGoogleOrganicSearchInputV1,
+        input: &'a DataForSeoGoogleOrganicSearchInputV2,
         tariff: StandardTariff,
     ) -> Result<Self> {
         dataforseo_contracts::validate_parameters_only(input, &input.scope)?;
@@ -427,6 +442,8 @@ impl<'a> PreparedStandardPost<'a> {
                 language_code: &input.language_code,
                 location_code: input.location_code,
                 depth: input.depth,
+                device: input.target.device(),
+                os: input.target.os(),
                 max_crawl_pages: pages,
                 priority: 1,
             },
@@ -480,7 +497,7 @@ impl LiveDataForSeoHttp {
     pub(super) async fn get_posted(
         &self,
         task_id: &str,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        input: &DataForSeoGoogleOrganicSearchInputV2,
     ) -> Result<TaskRead> {
         ensure!(valid_task_id(task_id), "invalid saved provider task ID");
         let bytes = self
@@ -534,6 +551,35 @@ impl LiveDataForSeoHttp {
         self.get_bytes(&path, MAX_DEMAND_RAW_BYTES).await
     }
 
+    /// Same pinned, non-retrying HTTP boundary as SERP and Demand.
+    /// The caller must first commit the existing SQL paid claim.
+    pub(super) async fn post_research_once(
+        &self,
+        request: &ResearchTaskRequest,
+        quote: u64,
+    ) -> Result<PostedTask> {
+        let body = request.prepare(request.scope(), quote)?;
+        let raw_bytes = self
+            .post_bytes(
+                request.post_path(),
+                body,
+                MAX_RESPONSE_BYTES,
+                Duration::from_secs(90),
+            )
+            .await?;
+        let output = request.decode(&raw_bytes, request.scope())?;
+        let evidence = output.evidence();
+        ensure!(
+            evidence.provider_reported_cost_usd_micros <= quote,
+            "DataForSEO research charge exceeds verified tariff quote"
+        );
+        Ok(PostedTask {
+            task_id: evidence.provider_task_id.to_string(),
+            raw_bytes,
+            reported_cost_usd_micros: evidence.provider_reported_cost_usd_micros,
+        })
+    }
+
     async fn post_bytes(
         &self,
         path: &str,
@@ -581,11 +627,12 @@ async fn read_bounded(mut response: reqwest::Response, cap: usize) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dataforseo_contracts::serp_target::{DesktopOs, MobileOs, SerpTarget};
     use operation_protocol::RunScope;
 
-    fn query() -> DataForSeoGoogleOrganicSearchInputV1 {
-        DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+    fn query() -> DataForSeoGoogleOrganicSearchInputV2 {
+        DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: RunScope {
                 tenant_id: "tenant-a".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -594,12 +641,13 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 10,
+            target: SerpTarget::Desktop(DesktopOs::Windows),
             max_cost_usd_micros: 10_000,
         }
     }
 
     fn post() -> Vec<u8> {
-        br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"11151548-1307-0066-0000-aecf8c56ea58","cost":0.0006,"data":{"keyword":"custom kitchens","language_code":"en","location_code":2840,"depth":10}}]}"#
+        br#"{"status_code":20000,"tasks":[{"status_code":20100,"id":"11151548-1307-0066-0000-aecf8c56ea58","cost":0.0006,"data":{"keyword":"custom kitchens","language_code":"en","location_code":2840,"depth":10,"device":"desktop","os":"windows"}}]}"#
             .to_vec()
     }
 
@@ -624,7 +672,9 @@ mod tests {
         assert_eq!(wire["max_crawl_pages"], 2);
         assert_eq!(wire["depth"], 11);
         assert_eq!(wire["priority"], 1);
-        assert_eq!(wire.as_object().unwrap().len(), 6);
+        assert_eq!(wire["device"], "desktop");
+        assert_eq!(wire["os"], "windows");
+        assert_eq!(wire.as_object().unwrap().len(), 8);
 
         input.keyword = "[SITE:example.org] (allintitle:kitchens)".into();
         input.max_cost_usd_micros = 29999;
@@ -669,6 +719,47 @@ mod tests {
     }
 
     #[test]
+    fn exact_target_is_shared_by_provider_wire_and_both_receipts() {
+        let mut input = query();
+        let tariff = StandardTariff {
+            normal_page_ceiling_usd_micros: 600,
+        };
+        let targets = [
+            SerpTarget::Desktop(DesktopOs::Windows),
+            SerpTarget::Desktop(DesktopOs::Macos),
+            SerpTarget::Mobile(MobileOs::Android),
+            SerpTarget::Mobile(MobileOs::Ios),
+        ];
+        for target in targets {
+            input.target = target;
+            let prepared = PreparedStandardPost::prepare(&input, tariff).unwrap();
+            let wire = serde_json::to_value(&prepared.wire).unwrap();
+            assert_eq!(wire["device"], target.device());
+            assert_eq!(wire["os"], target.os());
+
+            let mut posted: Value = serde_json::from_slice(&post()).unwrap();
+            posted["tasks"][0]["data"]["device"] = json!(target.device());
+            posted["tasks"][0]["data"]["os"] = json!(target.os());
+            let mut completed: Value = serde_json::from_slice(&get()).unwrap();
+            completed["tasks"][0]["data"] = posted["tasks"][0]["data"].clone();
+            let post_bytes = serde_json::to_vec(&posted).unwrap();
+            let get_bytes = serde_json::to_vec(&completed).unwrap();
+            let task_id = posted["tasks"][0]["id"].as_str().unwrap();
+            for expected in targets {
+                input.target = expected;
+                assert_eq!(
+                    parse_post_receipt(&post_bytes, &input).is_ok(),
+                    target == expected
+                );
+                assert_eq!(
+                    parse_get_response(&get_bytes, task_id, &input).is_ok(),
+                    target == expected
+                );
+            }
+        }
+    }
+
+    #[test]
     fn immutable_task_provenance_and_cost_fail_closed() {
         let input = query();
         for (old, bad) in [
@@ -676,6 +767,8 @@ mod tests {
             ("2840", "2203"),
             ("20100", "40501"),
             ("0.0006", "0.6"),
+            ("desktop", "mobile"),
+            ("windows", "macos"),
         ] {
             let modified = String::from_utf8(post()).unwrap().replace(old, bad);
             assert!(parse_post_receipt(modified.as_bytes(), &input).is_err());
@@ -702,6 +795,8 @@ mod tests {
             "language_code": input.language_code.clone(),
             "location_code": input.location_code,
             "depth": input.depth,
+            "device": input.target.device(),
+            "os": input.target.os(),
         });
         assert!(matches!(
             parse_get_response(&serde_json::to_vec(&echoed).unwrap(), task_id, &input),
@@ -712,6 +807,8 @@ mod tests {
             ("language_code", json!("de")),
             ("location_code", json!(2203)),
             ("depth", json!(100)),
+            ("device", json!("mobile")),
+            ("os", json!("macos")),
         ] {
             let mut tampered = echoed.clone();
             tampered["tasks"][0]["data"][field] = altered;
@@ -720,6 +817,53 @@ mod tests {
                     .is_err(),
                 "{field}: GET cannot relabel an approved query"
             );
+        }
+    }
+
+    #[test]
+    fn absolute_position_cannot_substitute_organic_group_rank() {
+        let input = query();
+        let task_id = "11151548-1307-0066-0000-aecf8c56ea58";
+        let mut response: Value = serde_json::from_slice(&get()).unwrap();
+        let item = &mut response["tasks"][0]["result"][0]["items"][0];
+        item.as_object_mut().unwrap().remove("rank_group");
+        assert!(
+            parse_get_response(&serde_json::to_vec(&response).unwrap(), task_id, &input).is_err()
+        );
+    }
+
+    #[test]
+    fn malformed_serp_is_not_a_confirmed_empty_organic_result() {
+        let input = query();
+        let task_id = "11151548-1307-0066-0000-aecf8c56ea58";
+        let original: Value = serde_json::from_slice(&get()).unwrap();
+        for malformed in [
+            json!([]),
+            json!([{}]),
+            json!([{"items": null}]),
+            json!([{"items": {}}]),
+            json!([{"items": [{}]}]),
+            json!([{"items": [{"type": null}]}]),
+            json!([{"items_count": 1, "items": []}]),
+        ] {
+            let mut response = original.clone();
+            response["tasks"][0]["result"] = malformed;
+            let bytes = serde_json::to_vec(&response).unwrap();
+            assert!(parse_get_response(&bytes, task_id, &input).is_err());
+        }
+
+        for valid in [
+            json!([{"items_count": 0, "items": []}]),
+            json!([{"items_count": 1, "items": [{"type": "paid"}]}]),
+        ] {
+            let mut response = original.clone();
+            response["tasks"][0]["result"] = valid;
+            let bytes = serde_json::to_vec(&response).unwrap();
+            let TaskRead::Completed(result) = parse_get_response(&bytes, task_id, &input).unwrap()
+            else {
+                panic!("expected complete");
+            };
+            assert!(result.organic_hits.is_empty());
         }
     }
 

@@ -109,6 +109,8 @@ The owner declaration is the source of the required SQL function sets:
 - `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
 - `pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)`
 - `pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)`
+- `pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)`
+- `pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)`
 - `pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)`
 - `pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)`
 - `pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)`
@@ -416,7 +418,9 @@ this optional SQL dependency. Configure the function-only Start DSN via
 `SITE_ARCHITECT_NATIVE_POLICY_CONTEXT` and the authenticated subject via
 `SITE_ARCHITECT_NATIVE_MCP_SUBJECT`. Grant only EXECUTE on
 `authorize_site_architect_local_run_v1(uuid,text,text,bytea)` and
-`verify_site_architect_local_start_v1(uuid,text,text,bytea)` plus schema USAGE.
+`verify_site_architect_local_start_v1(uuid,text,text,bytea)`, and for archived
+paid results `read_dataforseo_installed_archive_v1(uuid,text,text,bytea,text,text,bytea,text,uuid,bytea,text)`
+plus schema USAGE.
 No policy credentials or context-selection fields enter MCP commands.
 The existing CI fixture starts a real five-node, cross-domain DAG via the native CLI
 and checks exact History, duplicate refusal and foreign-context refusal.
@@ -1437,3 +1441,360 @@ with an existing delivery reservation cannot switch origins merely by
 editing the installed configuration, and the local pointer must agree
 with the exact reserved predecessor even for first delivery. This is
 installed transport configuration, not a new CMS or a user-selectable target.
+
+### Google owner: installed policy cutover
+
+The Google owner uses the canonical installed execution policy (one Start per
+single operation or DAG) and its existing separately provisioned resource
+policy. Explicitly allow the necessary Google effects in the installed site
+policy, and provision each Google resource policy row with the exact tenant,
+`context_key`, operation, resource, timeout and response budget. Legacy rows
+without a context are retained as history and do not authorize a new call.
+Sitemap submission requires its own explicitly authorized mutation and write
+credential; a read policy or credential does not authorize submission.
+
+The restricted Google owner LOGIN needs EXECUTE on exactly these entrypoints
+(in addition to its ordinary connection/schema access):
+
+- `pipeline.read_google_owner_authority_v2(uuid,text,bytea,text,bytea,text)`
+- `pipeline.begin_google_owner_v2(uuid,text,text,text,bytea,text,bytea,jsonb,text)`
+- `pipeline.confirm_google_owner_v2(uuid,text,uuid,bytea,text)`
+
+Do not grant direct table access to provider evidence or policy writes. The
+migration retains legacy attempt/result rows, removes the old grant-based
+Google entrypoints, and makes permits and receipts independent per DAG node.
+No external provider call or Windows installation is established by migration
+or catalog export alone.
+
+### Monitoring: confirmed HTTPS probe measurements
+
+Use the existing `monitoring.observations.persist@1` with a measurement
+`provider_source` of kind `http_probe` containing the source run ID,
+dispatch key and Web owner result SHA-256 (from its durable owner receipt).
+The subject is the exact requested URL; segment is `https_probe`.
+The measurement timestamp is the observation's UTC milliseconds truncated
+to whole seconds. `http_probe_availability` is 1 for a final 2xx response
+and 0 for a measured non-success HTTP response. `http_probe_latency_ms`
+is the entire probe duration, not browser or body transfer time. Transport
+failure without an HTTP observation must not be recorded as a zero sample.
+No continuous uptime or causal attribution is implied.
+
+PostgreSQL independently resolves the immutable receipt and checks tenant,
+context, operation, URL, time, status and value. It records
+`confirmed_http_probe` only on a match. Without the typed locator, the
+measurement remains `caller_supplied`. Free-form source labels never confer
+trust. A conflicting sample is rejected; old rows are not retroactively
+promoted. Two observations in the same series within the same UTC second
+may conflict; the source receipt retains millisecond precision.
+
+Read back with the existing `monitoring.observations.query@1`. No additional
+database role, MCP command or table access is required. This mechanism
+certifies matching owner receipt provenance, not live provider acceptance.
+The integration fixture supplies a controlled upstream SQL receipt and
+exercises the native monitoring owner separately.
+
+### Monitoring: PageSpeed category scores
+
+Use the same persist/query operations with a `provider_source` of kind
+`google_page_speed`: source run ID, dispatch key and the output BLAKE3 hash
+from the Google owner receipt. The database resolves the committed Google
+result and checks the installed policy's tenant, context, resource, exact
+operation and receipt identity. The projected metric is one of
+`lighthouse_performance_ratio`, `lighthouse_accessibility_ratio`,
+`lighthouse_seo_ratio`. Scores remain ratios (0–1), not percentages.
+A null/missing score is not a measurement; a measured zero is valid.
+
+The subject must exactly match both the requested URL and final URL.
+The segment is `lighthouse:<strategy>:<version>:locale=<locale-or-empty>`,
+for example `lighthouse:mobile:13.0.0:locale=`. The sample timestamp is
+the provider Lighthouse fetch time in whole UTC seconds, not the receipt
+commit time. This intentionally rejects redirected URLs and separates
+mobile/desktop, Lighthouse versions and requested locales. The original
+report remains intact in the existing Google ledger. This is lab data,
+not CrUX field measurements or evidence of a particular site revision.
+The native monitoring integration test uses a controlled SQL-only
+upstream receipt; real external Google acceptance remains separate.
+
+### Monitoring: CrUX field percentiles
+
+Use the existing persist/query operations with a `google_crux` source
+locator: run ID, dispatch key, Google output hash, and exact
+`collection_start_date` / `collection_end_date` from the receipt. The
+subject is the exact requested and observed URL or origin. Segment is
+`crux:p75:<url|origin>:<all|phone|desktop|tablet>`. The supported
+metrics are `crux_lcp_ms`, `crux_inp_ms` and `crux_cls`. LCP and INP
+are milliseconds; CLS is dimensionless. Missing percentiles are refused,
+not converted to zero. The observation timestamp is the actual UTC
+retrieval instant (whole seconds); the collection calendar dates remain
+in the typed locator and are not represented as a fictitious UTC sample.
+Repeated retrievals can cover overlapping collection periods; simple
+sample means do not establish independent windows or causal effects.
+
+PageSpeed and CrUX share one private Google receipt resolver. Only
+provider-specific metric and resource/period checks differ. The exact
+original report is retained in the Google ledger. Normalized/redirected
+targets are not silently combined. The controlled SQL upstream fixtures
+are not live provider acceptance.
+
+### Monitoring: Search Console and GA4 reported aggregates
+
+The same persist/query operations accept `google_search_console` and
+`google_analytics` source locators containing the exact source run ID,
+dispatch key, output hash and inclusive `period.start_date` /
+`period.end_date`. For GA4, also provide `coverage` with the exact
+`time_zone`, `sampled`, `subject_to_thresholding` and
+`data_loss_from_other_row` fields of the typed observation. Null means
+unknown, not false. The retrieval UTC instant (whole seconds) is the
+sample time; calendar periods stay separate. No midnight conversion.
+
+Search Console subject is the canonical property ID (`sc-domain:example.org`
+or the exact URL-prefix property), and segment is
+`gsc:total:<search_type>:<observed_aggregation>:days=<inclusive-days>`.
+Only unfiltered, ungrouped final reports with one aggregate row and zero
+pagination offset qualify; no client-side summation of query/page rows.
+The supported metrics are clicks, impressions, CTR ratio and position.
+Zero observed counts are valid; no row is not zero, and CTR/position
+without impressions are undefined.
+
+GA4 subject is `ga4:<property_id>`; segment is
+`ga4:total:<time_zone>:days=<inclusive-days>:sampled=<true|false|unknown>:thresholded=<true|false|unknown>:other=<true|false|unknown>`.
+Only a single ungrouped total row at offset zero qualifies; metric
+headers and exact integer cells must match the request. The users
+metric is explicitly `totalUsers`, not activeUsers. Counts outside
+the safe integer range of the existing numeric contract are refused.
+Known sampling/thresholding/data loss is preserved and separated from
+false or unknown; an authenticated receipt is not a completeness claim.
+
+Original provider reports (including grouped/paginated reports) remain
+available from the existing owner. Projection of arbitrary row/dimension
+series, independent reporting-period comparisons, automatic composition,
+site-revision linkage and live provider acceptance are separate work.
+
+### Monitoring: DataForSEO organic rank
+
+The existing persist/query operations accept the
+`data_for_seo_organic_rank` metric. Its value is an integer 1–100.
+For authenticated provenance use the `data_for_seo_serp` locator
+with source run ID, dispatch key and the provider response hash from
+the completed paid discovery. Subject is the exact direct HTTPS URL;
+segment is `dataforseo:organic:<location_code>:<language_code>:depth=<depth>:keyword=<keyword>`.
+The private PostgreSQL check resolves the already committed paid
+receipt in the same tenant/context; its typed output and raw response
+must agree on the best observed organic rank_group for that URL.
+An absolute rank fallback is not accepted as a group rank; absence
+is not a numeric rank. The sample time is the durable receipt commit
+instant, not a purported provider observation timestamp. This is
+SERP discovery evidence, not proof of page contents or a site's
+Search Console average position. No new provider charge is made by
+the projection; manually supplied measurements remain caller_supplied.
+
+The production paid owner uses installed execution policy and its
+existing budget fence. Monthly keyword demand projection is described below.
+SQL-only paid ledger fixtures and native monitoring refusal/readback tests
+do not establish live paid acceptance or an automatically composed
+provider-to-monitoring DAG.
+
+### DataForSEO installed spending and automatic execution
+
+The existing `site_architect_execution_policies_v1` has two additional
+administrator-owned limits, expressed in integer USD micros:
+`dataforseo_max_run_cost_usd_micros` and
+`dataforseo_max_day_cost_usd_micros`. Both default to zero (disabled).
+The run ceiling must not exceed the UTC-day ceiling. No real tariff
+or paid budget is inferred from test values.
+
+The private owner admission function `admit_dataforseo_installed_v1`
+requires the exact installed Start, exact parent and child History
+payloads, child Started event identity, and typed external query.
+It creates an immutable admission in the existing paid ledger without
+a one-use grant. It is not callable by the Start principal or through
+public SQL; only the isolated paid owner may be granted EXECUTE.
+
+The first POST fence rechecks the active policy and locks the
+tenant/context before counting the existing immutable attempts.
+A committed first attempt conservatively reserves the full query
+cost cap for both run and UTC day, including uncertain or cancelled
+attempts. It is never refunded within that day. A policy revision
+does not reset historical reservations. Exact posted/confirmed reads
+do not initiate a new charge. SQLSTATE AV006 identifies a spend
+ceiling refusal. This is a conservative reservation limit, not a
+claim that provider billing equals the cap or occurs at a specific
+UTC instant. Multi-context account-wide spend limits are not provided.
+
+The production worker automatically attests the exact Temporal parent
+and Child histories and the complete ValidateOnly wave before admission.
+All five native catalog entries advertise installed policy. The release
+profile never registers the old signal-driven workflow. It requires the
+root-owned exact-source catalog and an independent function-only tenant
+login. Grant only the following paid capabilities (no direct table access
+and no legacy admission lookup):
+
+- `pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text)`
+- `pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint)`
+- `pipeline.record_dataforseo_paid_task_v2(uuid,bytea,text,text,bytea,bigint)`
+- `pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text)`
+- `pipeline.confirm_dataforseo_paid_owner_v2(uuid,bytea,text,text,bytea,bytea,bytea,bigint)`
+
+Provider configuration is loaded only after admission. Missing or invalid
+configuration produces `dataforseo.paid.provider_unavailable` without
+reserving a first attempt. Installed histories replay with `--replay-history`.
+The historical local-only acceptance fixture still explicitly selects its
+old independent grant path and uses `--replay-fixture-history`; this is not
+a release fallback. The native negative tests cover SERP and both Demand operations without
+credentials, exhausted budget, absent Start and valid admission with no
+provider configuration; the two Research operations have independent
+native zero-budget refusal and History replay tests. No live paid POST
+or billing is claimed.
+
+The existing operator-owned `dataforseo.env` may specify positive ceilings
+in integer USD micros for `DATAFORSEO_COMPETITORS_TASK_CEILING_USD_MICROS`
+and `DATAFORSEO_BACKLINKS_TASK_CEILING_USD_MICROS`. Set each only from a
+verified conservative full-task tariff for the corresponding Live method.
+Missing ceilings cannot authorize a new POST; no fixture tariff or
+provider credentials are installed by default.
+
+Competitor discovery retains the full paid Live response in the existing
+immutable paid ledger. Its compact output records the exact query,
+provider task/cost/hash, total matching count, returned count and archive
+identity (raw and normalized lengths and digest). Provider offset/limit
+choose the paid query; archive offset/limit read only those already paid
+rows in provider order, without another request. Backlinks summary stays
+a bounded inline result. The existing signed `site_architect_get_run` accepts
+`archive_page: {step, offset, limit}` alongside the original request UUID.
+Use `one_step` for an independent execute or the exact recipe step ID;
+offset selects already returned rows. The command client independently
+attests the completed parent and Child History and checks the immutable
+ledger receipt before returning a verified page (competitors 1–100 rows,
+demand 1–250). Only the existing function-only native Start login receives
+EXECUTE on
+`pipeline.read_dataforseo_installed_archive_v1(uuid,text,text,bytea,text,text,bytea,text,uuid,bytea,text)`.
+No direct ledger access, provider credentials or per-operation grant is
+needed by the client. The private evidence helper is never granted.
+The default Temporal worker remains provider-neutral; archive codec and
+History reader are optional dependencies of the non-worker native-policy
+client only. The new signed archive route requires exact-source CI and
+installed acceptance; real paid-provider results are not yet claimed.
+
+### Monitoring: DataForSEO monthly keyword demand
+
+Use the existing persist/query operations with metric
+`data_for_seo_monthly_searches`, exact provider-returned keyword as
+subject, and segment
+`dataforseo:demand:<location_code>:<language_code>:partners=<true|false>:<year>-<MM>`.
+The `data_for_seo_demand` locator contains source run ID, dispatch key,
+provider response hash, normalized archive hash, year and month. The
+private common paid-receipt lookup is shared with SERP. The projection
+checks the compact owner result, exact raw archive scope and month cell.
+It accepts a measured zero, not null, missing keywords/months, ambiguous
+rows or report-wide search_volume. Counts are provider estimates, not
+site traffic; only exact nonnegative safe integers are accepted.
+Observation time is receipt commit UTC seconds; the calendar month is
+part of the segment, so revisions of an estimate for the same month
+can be read together without conflating different months.
+
+Both existing Demand operations and Standard/Live modes share this
+projection. The SQL-only controlled upstream tests do not represent
+actual provider responses. The raw archive is parsed on demand (bounded
+by the existing 128 MiB receipt limit); throughput for large archives
+still needs measurement. Cross-month comparison, automatic typed
+projection, positive native provider composition, and external paid
+acceptance remain unproven. CPC and competition remain available in the
+original typed archive, not in this monthly-count series.
+
+### Monitoring: compare complete query pages
+
+The existing pure SEO owner exposes `monitoring.series.compare_pages@1`
+with two typed ports (`baseline` and `current`), each accepting the exact
+`monitoring.observations.page@1` emitted by the existing PostgreSQL query.
+Use two Produced edges in the same native DAG to avoid copying samples
+into a new request. Both edges require the exact query operation/output
+and independent server History attestation before comparison. Two external
+pages are also accepted as an independent operation, but only with
+caller-supplied rows; mixed bindings and externally asserted provider
+confirmation are refused. The pure result describes row basis, not
+independent provider authenticity or causation.
+
+Both pages must be complete, nonempty, same tenant/context and same series
+identity with homogeneous equal evidence basis. Retrieval windows must
+not overlap. For Google calendar-period reports, require one sample per
+page and disjoint equal-length reporting periods; repeated CrUX rolling
+reports or repeated overlapping aggregate reports cannot be averaged as
+independent data. Same-month DataForSEO demand comparisons represent
+estimate revisions, not cross-month demand growth. The existing raw
+sample comparison remains available for explicitly caller-supplied values.
+There is no new service, storage, MCP command or orchestration runtime.
+
+### Monitoring: project a saved DataForSEO receipt
+
+`monitoring.projection.dataforseo_receipt@1` accepts the site scope, original
+canonical run ID and dispatch key, and a typed selection (organic rank URL or
+monthly keyword/year/month). It returns `monitoring.observations.persist_request@1`,
+which can be bound to the existing persistence operation. It does not send a
+provider request or accept a caller-authored value or timestamp. The original
+receipt must belong to the same tenant and context. The installed policy must
+allow `postgres.monitoring.project_dataforseo`. The existing function-only
+monitoring-reader LOGIN requires EXECUTE on both
+`pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text)` and
+`pipeline.project_monitoring_dataforseo_v1(uuid,text,bytea,bytea,text)`, and no
+private projection functions. A fresh paid result still needs its own exact
+Produced binding into the projection; the historical locator path does not
+assert that automatic composition is complete.
+
+Fresh paid results use `monitoring.projection.dataforseo_rank@1`,
+`monitoring.projection.dataforseo_ideas@1`, or
+`monitoring.projection.dataforseo_metrics@1`. Each requires an external
+`monitoring.projection.dataforseo_selection@1` and the specific Produced
+provider output. No run/dispatch IDs are accepted in the selection. PostgreSQL
+checks the exact parent, selection bytes, separate History writer, producer
+operation/output port and original paid receipt bytes before using the same
+measurement derivation as historical reads. The monitoring reader additionally
+requires EXECUTE on
+`pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text)`.
+
+### Monitoring: resolve publication revision
+
+`monitoring.revision.resolve@1` reads an existing immutable sample by site
+scope, series identity and observation second. It uses the existing
+`postgres.monitoring.query` authority and the same monitoring-reader LOGIN
+(EXECUTE on `pipeline.resolve_monitoring_revision_v1(uuid,text,bytea,bytea,text)`).
+Only confirmed HTTPS and PageSpeed page observations can be associated with
+a verified Astro release at the exact canonical URL. The entire observation
+second must follow canonical finalization and precede any next delivery
+reservation. Unknown transitions, retired or missing pages, caller-supplied
+samples and aggregate/provider-period reports do not get an invented link.
+An association identifies the verified historical publication and HTML hash;
+it does not prove that the sampled response had that hash or that a revision
+caused a change. No second revision history or measurement mutation.
+
+### Schedule authoring (stage 9, protocol slice)
+
+Scheduling is a caller-selected execution mode of a generic recipe, not a
+monitoring-specific timer. No default interval or scheduled monitoring is
+installed by the application. The user/ChatGPT chooses once, interval, or
+calendar timing, including its timezone and optional end. The typed
+`operation_protocol::scheduled_recipe::ScheduledRecipeV1` is an unadmitted
+recipe definition. Each trusted nominal firing compiles a fresh run against
+the installed catalog. A saved recipe is not a permanent effect grant: every
+occurrence must pass the same current installed Start policy and provider
+budgets. The caller supplies literal business inputs; a recurring schedule
+does not silently rewrite report dates. Actual Temporal Schedule lifecycle,
+server-attested firing identity and automatic Start are not exposed by this
+protocol slice. Keep the existing nine MCP tools; schedule creation, read and
+cancellation must be execution-control modes, not new per-provider tools.
+
+The native runtime now has a candidate Schedule adapter: `execute_dag` with
+an explicit `schedule` creates a native Temporal Schedule, `get_run` with
+`target: "schedule"` reads its status and recent occurrence request IDs,
+and `cancel_run` with the same target pauses future firings (preserves history,
+does not cancel started runs). The already installed native command process
+hosts the internal schedule Workflow/Activity poller when its policy is
+configured. Definitions are sealed with a domain-separated MAC using the
+installed native key and bound to the tenant, context and principal. A firing
+is matched to its actual Temporal Schedule action and Start History; the
+server-assigned launcher Run ID is the ordinary business request UUID. The
+current catalog and installed Start policy are evaluated per firing. No
+provider is called by the Schedule adapter itself. No schedules are installed
+by default. Schedule update/resume and real server acceptance are still open.
+The launcher uses the existing bounded parent-result observer; an ambiguous
+or failed result does not trigger a new Start. A Schedule's overlap behavior
+is not proof that all underlying business effects are terminal.

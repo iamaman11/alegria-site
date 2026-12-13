@@ -609,6 +609,16 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 google = runtime / "gsc_sync"
                 google.write_bytes(b"exact Google owner runtime")
                 google.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_dataforseo"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                paid = runtime / "temporal_dataforseo"
+                paid.write_bytes(b"exact DataForSEO owner runtime")
+                paid.chmod(0o755)
+                with self.assertRaisesRegex(FileNotFoundError, "temporal_seo_steps_pure"):
+                    suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
+                seo = runtime / "temporal_seo_steps_pure"
+                seo.write_bytes(b"exact SEO Steps owner runtime")
+                seo.chmod(0o755)
                 with patch("sys.stdout", new_callable=io.StringIO):
                     env = suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
                 self.assertEqual(env["INTEGRATION_PG_EFFECT_WORKER_BIN"], str(pg))
@@ -620,6 +630,8 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 self.assertEqual(env["INTEGRATION_WEB_OWNER_BIN"], str(web))
                 self.assertEqual(env["INTEGRATION_PUBLISHING_OWNER_BIN"], str(publishing))
                 self.assertEqual(env["INTEGRATION_GOOGLE_OWNER_BIN"], str(google))
+                self.assertEqual(env["INTEGRATION_DATAFORSEO_EFFECT_WORKER_BIN"], str(paid))
+                self.assertEqual(env["INTEGRATION_SEO_STEPS_PURE_OWNER_BIN"], str(seo))
 
     def test_full_workspace_tests_delegated_only_to_parallel_verify_owner(self) -> None:
         suites = ["cms_review_revision", "knowledge_a13", "temporal_restart"]
@@ -905,7 +917,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 "CI_GATE_A_OPERATION=web.site.crawl@1 evidence=live_accepted",
             ], successful=True)
 
-    def test_gate_a_seo_design_quality_monitoring_requires_twenty_one_paired_observations(self) -> None:
+    def test_gate_a_seo_design_quality_monitoring_requires_exact_matrix_observations(self) -> None:
         operations = [
             "cms.review.decision.check@1",
             "design.site_spec.validate@2",
@@ -916,6 +928,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "editorial.page_admissibility.check@1",
             "editorial.pii.redact@1",
             "monitoring.series.compare@1",
+            "monitoring.series.compare_pages@1",
             "planning.ia.build@1",
             "planning.links.recommend@1",
             "planning.site_plan.author@1",
@@ -923,7 +936,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "publishing.preview.validate@1",
             "publishing.rebuild_impact.detect@1",
             "quality.browser.audit@1",
-            "quality.technical.audit@1",
+            "quality.technical.audit@2",
             "seo_steps.build_seo_opportunities@1",
             "seo_steps.extract_procedural_rules@1",
             "seo_steps.normalize_serp_queries@1",
@@ -935,20 +948,26 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         ]
         observed = gate_a_fixture_observations("seo_steps_native_v2", lines, successful=True)
         self.assertEqual(observed["status"], "passed_fixture_suite")
-        self.assertEqual(len(observed["operations"]), 21)
-        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]), 20)
+        self.assertEqual({row["operation"] for row in observed["operations"]}, set(operations))
+        self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]),
+                         len(operations) - 1)
         for operation in (
             "design.site_spec.validate@2", "quality.browser.audit@1",
-            "quality.technical.audit@1", "monitoring.series.compare@1",
-            "planning.site_plan.author@1",
+            "quality.technical.audit@2", "monitoring.series.compare@1",
+            "planning.site_plan.author@1", "monitoring.series.compare_pages@1",
         ):
             incomplete = [line for line in lines if operation not in line]
             with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
                 gate_a_fixture_observations("seo_steps_native_v2", incomplete, successful=True)
 
+        wrong = [line.replace("monitoring.series.compare_pages@1", "cms.review.request@1")
+                 for line in lines]
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("seo_steps_native_v2", wrong, successful=True)
+
     def test_gate_a_precompiled_fixture_does_not_promote_sql_or_stub_to_live_acceptance(self) -> None:
         command = list(SUITE_OWNERS["dataforseo_paid_owner_pg_v2"]["command"])
-        marker = ("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 "
+        marker = ("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 "
                   "evidence=sql_fixture_snapshot_receipt_idempotency_no_temporal\n")
         with patch("run_scoped_cargo_feedback.subprocess.Popen", return_value=FakeProcess([
             marker, marker, "test result: ok. 1 passed; 0 failed; finished\n",
@@ -960,7 +979,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         self.assertEqual(result["gate_a_fixture_observations"], {
             "status": "passed_fixture_suite",
             "operations": [{
-                "operation": "seo.serp_snapshot.persist@1",
+                "operation": "seo.serp_snapshot.persist@2",
                 "in_canonical_matrix": True,
                 "evidence": ["sql_fixture_snapshot_receipt_idempotency_no_temporal"],
                 "live_acceptance": False,

@@ -87,7 +87,15 @@ fn pure_operations_have_real_strict_owner_dto_schema_bounds() {
     assert!(author.effects.is_empty());
     assert_eq!(author.inputs.len(), 2);
     assert_eq!(author.outputs, reconcile.outputs);
-    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 21);
+    let pages = crate::monitoring_series::CompareMonitoringPages::contract();
+    assert_eq!(pages.inputs.len(), 2);
+    assert_eq!(pages.outputs.len(), 1);
+    assert!(pages.effects.is_empty());
+    let projection = crate::monitoring_projection::ProjectHttpProbe::contract();
+    assert_eq!(projection.inputs.len(), 2);
+    assert_eq!(projection.outputs.len(), 1);
+    assert!(projection.effects.is_empty());
+    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 27);
 }
 
 #[test]

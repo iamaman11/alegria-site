@@ -6,7 +6,7 @@ edition = "2021"
 [features]
 default = []
 # The policy-enabled native command build is client-only, not a worker.
-native-policy = ["dep:sqlx"]
+native-policy = ["dep:sqlx", "dep:dataforseo_contracts", "dep:temporal_owner_history"]
 # Frozen Pure V3/Effect V4/V5 Histories and new strict Pure V4 are served only
 # by the explicit site-owned variant. The default generic DAG binary still
 # never links site application or Truth/SEO domain crates.
@@ -31,6 +31,10 @@ trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 qdrant_contracts = { path = "../../crates/qdrant_contracts", optional = true } # frozen V1 only
 serde = { workspace = true }
 sqlx = { workspace = true, optional = true }
+# Read-only archive verification in the authenticated command client only.
+dataforseo_contracts = { path = "../../crates/dataforseo_contracts", optional = true }
+temporal_owner_history = { path = "../../crates/temporal_owner_history", optional = true }
+futures = { workspace = true }
 futures-util = "0.3"
 anyhow = { workspace = true }
 serde_json = { workspace = true }
@@ -38,5 +42,6 @@ prost = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
+tonic = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

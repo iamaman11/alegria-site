@@ -411,10 +411,10 @@ PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
     "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider", "-p", "temporal_web_fetch",
-    "-p", "temporal_knowledge_vector", "-p", "temporal_graph_owner", "-p", "temporal_worker", "-p", "gsc_sync",
+    "-p", "temporal_knowledge_vector", "-p", "temporal_graph_owner", "-p", "temporal_worker", "-p", "gsc_sync", "-p", "temporal_dataforseo", "-p", "temporal_seo_steps_pure",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider", "--bin", "temporal_web_fetch",
-    "--bin", "temporal_knowledge_vector", "--bin", "temporal_graph_owner", "--bin", "temporal_worker", "--bin", "gsc_sync",
+    "--bin", "temporal_knowledge_vector", "--bin", "temporal_graph_owner", "--bin", "temporal_worker", "--bin", "gsc_sync", "--bin", "temporal_dataforseo", "--bin", "temporal_seo_steps_pure",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -531,6 +531,8 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     # from the existing worker binary; the scoped runner must stage it too.
     "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
     "INTEGRATION_GOOGLE_OWNER_BIN": "gsc_sync",
+    "INTEGRATION_DATAFORSEO_EFFECT_WORKER_BIN": "temporal_dataforseo",
+    "INTEGRATION_SEO_STEPS_PURE_OWNER_BIN": "temporal_seo_steps_pure",
 }
 
 # A13 reads only admissible, unscoped verified facts from disposable PostgreSQL
@@ -618,6 +620,8 @@ SUITE_OWNERS = {
             "app/db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql",
             "app/rust/crates/integration_pg_app_e2e/src/lib.rs",
             "app/rust/crates/integration_pg_app_e2e/src/tests/dataforseo_paid_owner_v2_tests.rs",
+            "app/db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql",
+            "app/db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql",
             "app/db/migrations/20261127_0003_operation_dag_one_step_request_grants_v1.sql",
         },
         "prefixes": (
@@ -1198,7 +1202,10 @@ SUITE_OWNERS = {
                         "integration_qdrant_temporal_e2e"},
         "on_unknown_global_input": True,
         "prepare": ONE_STEP_GRANT_NATIVE_V1_PREPARE,
-        "runtime_binaries": ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES,
+        "runtime_binaries": {
+            **ONE_STEP_GRANT_NATIVE_V1_RUNTIME_BINARIES,
+            "INTEGRATION_NATIVE_POLICY_BIN": "temporal_orchestrator_native_policy",
+        },
         "command": (
             "cargo", "test", "-p", "integration_qdrant_temporal_e2e", "--features", "e2e",
             "--lib", "mixed_pure_native_", "--locked", "--", "--nocapture",
@@ -1296,6 +1303,15 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs",
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_cms_review_owner_tests.rs",
             "app/db/migrations/20261207_0001_google_owner_admission.sql",
+            "app/db/migrations/20261213_0001_google_installed_policy.sql",
+            "app/db/migrations/20261213_0002_monitoring_probe_evidence.sql",
+            "app/db/migrations/20261213_0003_monitoring_google_evidence.sql",
+            "app/db/migrations/20261213_0004_monitoring_google_reports.sql",
+            "app/db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql",
+            "app/db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql",
+            "app/db/migrations/20261213_0006_monitoring_dataforseo_rank.sql",
+            "app/db/migrations/20261213_0007_dataforseo_installed_budget.sql",
+            "app/db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql",
             "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
             "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
             "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",
@@ -1341,6 +1357,8 @@ SUITE_OWNERS = {
             "app/rust/services/temporal_pg_effects/",
             "app/rust/services/temporal_editorial_provider/",
             "app/rust/services/gsc_sync/",
+            "app/rust/services/temporal_dataforseo/",
+            "app/rust/crates/dataforseo_contracts/",
             "app/rust/crates/google_contracts/",
             "app/rust/services/temporal_knowledge_vector/",
             "app/rust/services/temporal_graph_owner/",
@@ -1361,7 +1379,7 @@ SUITE_OWNERS = {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
             "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts", "web_https_transport",
-            "gsc_sync", "google_contracts",
+            "gsc_sync", "google_contracts", "temporal_dataforseo", "dataforseo_contracts",
             "temporal_knowledge_vector", "temporal_graph_owner", "knowledge_vector_core", "media_asset_store", "media_asset_contracts", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even

@@ -30,7 +30,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::knowledge_model::{
         CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
     };
-    use truth_domain::authored_source::ImportAuthoredSource;
+    use truth_domain::authored_source::{ImportAuthoredSource, ImportSuppliedOffice, ImportSuppliedPdf};
     use truth_domain::source_catalog::ReadSourceCatalog;
     use truth_domain::vector_rerank::PrepareSourceRerank;
     use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
@@ -211,7 +211,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     ];
     let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
+        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
     assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
     for contract in knowledge_contracts {
@@ -246,6 +246,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<ReadEntityDictionary>(failure).unwrap()
         } else if contract.reference==ImportAuthoredSource::contract().reference {
             owner_schema::<ImportAuthoredSource>(failure).unwrap()
+        } else if contract.reference==ImportSuppliedPdf::contract().reference {
+            owner_schema::<ImportSuppliedPdf>(failure).unwrap()
+        } else if contract.reference==ImportSuppliedOffice::contract().reference {
+            owner_schema::<ImportSuppliedOffice>(failure).unwrap()
         } else if contract.reference==ReadSourceCatalog::contract().reference {
             owner_schema::<ReadSourceCatalog>(failure).unwrap()
         } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
@@ -759,6 +763,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          'ci-foreign-nav-page',$1,'page','Foreign warranty','/foreign-shop/warranty/')",
     ).bind(&foreign_signature).execute(&pg.pool).await.unwrap();
     for (name,migration) in [
+        ("20261207_0003_monitoring_observations.sql",include_str!("../../../../../db/migrations/20261207_0003_monitoring_observations.sql")),
         ("20261207_0007_navigation_scope_identity.sql",include_str!("../../../../../db/migrations/20261207_0007_navigation_scope_identity.sql")),
         ("20261207_0008_navigation_scope_admission.sql",include_str!("../../../../../db/migrations/20261207_0008_navigation_scope_admission.sql")),
         ("20261207_0009_authored_knowledge_schema.sql",include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql")),
@@ -809,6 +814,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("20261211_0008_astro_site_finalization.sql",include_str!("../../../../../db/migrations/20261211_0008_astro_site_finalization.sql")),
         ("20261211_0009_astro_release_artifact_identity.sql",include_str!("../../../../../db/migrations/20261211_0009_astro_release_artifact_identity.sql")),
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
+        ("20261213_0015_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0015_supplied_pdf_import.sql")),
+        ("20261213_0017_supplied_office_import.sql",include_str!("../../../../../db/migrations/20261213_0017_supplied_office_import.sql")),
+        ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
@@ -873,7 +881,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
-         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer),
+             pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer),
+             pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text),
              pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text),
@@ -954,6 +964,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ("pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)",true),
         ("pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)",true),
+        ("pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)",true),
+        ("pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)",true),
         ("pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)",false),
@@ -1221,6 +1233,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE",&files.reader_dsn)
         .env("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE",&files.schema_writer_dsn)
         .env("PG_KNOWLEDGE_READER_DATABASE_URL_FILE",&files.schema_reader_dsn)
+        .env("SEO_STATIC_RELEASE_ROOT",&files.media_root)
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -3218,6 +3231,23 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert_eq!(observed["result"]["parent_workflow_run_id"],
                 accepted["result"]["parent_workflow_run_id"]);
             assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+            // Signed native read must not reinterpret a successful non-paid
+            // operation as a paid archive, even with valid run and step IDs.
+            for selection in [
+                json!({"archive_page":{"step":"one_step","offset":0,"limit":1}}),
+                json!({"archive_page":{"step":"missing_step","offset":0,"limit":1}}),
+            ] {
+                let refused=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                    &read_id,selection).await;
+                assert_eq!(refused["status"],"unavailable","{refused}");
+                assert_eq!(refused["code"],"paid_archive_unavailable_or_untrusted");
+                assert!(refused.get("result").is_none());
+            }
+            let malformed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&read_id,
+                json!({"archive_page":{"step":"one_step","offset":0,"limit":251}})).await;
+            assert_eq!(malformed["status"],"invalid");
+            assert!(malformed.get("result").is_none());
+            eprintln!("CI_NATIVE_PAID_ARCHIVE_DENIAL=PASS exact_nonpaid_history wrong_step invalid_page");
             let counts:(i64,i64)=sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                         (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
@@ -3902,6 +3932,202 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 eprintln!("CI_TEMPORAL_MEDIA_INSPECT=PASS");
                 eprintln!("CI_TEMPORAL_MEDIA_MATERIALIZE=PASS");
                 eprintln!("CI_TEMPORAL_MEDIA_UNGRANTED_WRITE_DENIED=PASS");
+
+                // Materialize a real supplied PDF under the same installed
+                // site policy, then import it through the knowledge owner.
+                // Neither the caller nor the fixture invents an owner receipt.
+                let pdf=include_bytes!("../../../acquisition/tests/fixtures/two_text_pages.pdf");
+                let pdf_hash=owner_content_hash(pdf);
+                let pdf_run=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&pdf_run,
+                    json!({"operation":{"id":"media.asset.materialize","revision":2},"input":{
+                        "site":media_site,"source":{"content_hash":pdf_hash,"byte_length":pdf.len(),
+                            "content":{"kind":"inline","bytes":pdf.as_slice()}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&pdf_run));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let pdf_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let pdf_manifest:MediaManifestV1=serde_json::from_slice(&pdf_receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(pdf_manifest.inspection.format,MediaFormatV1::Pdf);
+                assert_eq!(pdf_manifest.inspection.content_hash,pdf_hash);
+                let pdf_path=files.media_root.join(&pdf_manifest.storage_key);
+                assert_eq!(fs::read(&pdf_path).unwrap(),pdf);
+                let pdf_dispatch=pdf_receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                let pdf_ref=json!({"run_id":pdf_run,"dispatch_key":pdf_dispatch});
+                let pdf_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel","topic_key":"cities"});
+                let pdf_input=json!({"scope":pdf_scope,"original":pdf_ref,
+                    "permission":"internal_research","observed_at_utc_seconds":1797177600_u64});
+                let pdf_op=json!({"id":"evidence.supplied_pdf.import","revision":1});
+                let import_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&import_id,
+                    json!({"operation":pdf_op,"input":pdf_input})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&import_id));
+                let completion=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                if let Err(error)=&completion {
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&import_id,json!({})).await;
+                    panic!("Native supplied PDF import failed: {error:?}; observation={observed}");
+                }
+                let imported:OperationDagReceiptV1=completion.unwrap().to_value(&PayloadConverter::serde_json());
+                let source:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &imported.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(source.source.origin,truth_domain::authored_source::AuthoredSourceOriginV1::SuppliedDocument);
+                assert_eq!(source.source.origin_reference,format!("media-pdf:{pdf_run}:{pdf_dispatch}:{pdf_hash}"));
+                let read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
+                    json!({"operation":{"id":"evidence.sources.read","revision":1},"input":{"scope":pdf_scope,
+                        "selection":{"kind":"list_sections","snapshot":{"source_key":format!("authored:{}",source.source.source_key),
+                            "snapshot_ref":source.source.snapshot_key},"offset":0,"limit":16}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&read_id));
+                let read=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let read_receipt:OperationDagReceiptV1=read.to_value(&PayloadConverter::serde_json());
+                let result:serde_json::Value=serde_json::from_slice(&read_receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result["kind"],"sections");
+                let sections=result["sections"].as_array().unwrap();
+                assert_eq!(sections.len(),source.source.section_count);
+                assert!(result["next_offset"].is_null());
+                let mut text=String::new();
+                for section in sections {
+                    let section_read_id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&section_read_id,
+                        json!({"operation":{"id":"evidence.sources.read","revision":1},"input":{"scope":pdf_scope,
+                            "selection":{"kind":"exact_section","reference":section["source"]}}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&section_read_id));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let found:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(found["kind"],"found");
+                    assert_eq!(found["section"]["source"],section["source"]);
+                    assert_eq!(found["section_content_hash"],section["text_hash"]);
+                    let fragment=found["section"]["text"].as_str().unwrap();
+                    assert_eq!(owner_content_hash(fragment.as_bytes()),section["text_hash"].as_str().unwrap());
+                    text.push_str(fragment);
+                }
+                for expected in ["PDF page 1","PDF page 2","EUR 25","15 days"] {
+                    assert!(text.contains(expected),"missing {expected}: {text}");
+                }
+                let mut missing=pdf_input.clone();
+                missing["original"]["dispatch_key"]=json!("f".repeat(64));
+                let mut wrong_format=pdf_input.clone();
+                wrong_format["original"]=json!({"run_id":physical_id,"dispatch_key":single_dispatch});
+                let mut corrupted=pdf.to_vec();
+                *corrupted.last_mut().unwrap()^=1;
+                fs::write(&pdf_path,&corrupted).unwrap();
+                for refused in [missing,wrong_format,pdf_input.clone()] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":pdf_op,"input":refused})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    assert!(timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
+                        .bind(Uuid::parse_str(&id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(count,0);
+                }
+                fs::write(&pdf_path,pdf).unwrap();
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
+                    .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(count,1);
+                eprintln!("CI_NATIVE_SUPPLIED_PDF_IMPORT=PASS materialization native_registration catalog_read missing_receipt wrong_format tamper_denied");
+
+                // Real Office packages through the same media and Knowledge
+                // owners. Positive materialization, import and exact readback;
+                // wrong format and changed original must not write evidence.
+                let office_cases:[(&str,&[u8],&str,&str);2]=[
+                    ("docx",include_bytes!("../../../source_office/tests/fixtures/supplied.docx"),
+                        "DOCX main body","Kitchen & furniture"),
+                    ("xlsx",include_bytes!("../../../source_office/tests/fixtures/supplied.xlsx"),
+                        "XLSX sheet Costs","B1 [formula, not evaluated]: 10+15 [cached value]: 25"),
+                ];
+                for (format,bytes,heading,expected_text) in office_cases {
+                    let hash=owner_content_hash(bytes);
+                    let material_run=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&material_run,
+                        json!({"operation":{"id":"media.asset.materialize","revision":2},"input":{
+                            "site":media_site,"source":{"content_hash":hash,"byte_length":bytes.len(),
+                                "content":{"kind":"inline","bytes":bytes}}}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&material_run));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let material_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let original:MediaManifestV1=serde_json::from_slice(
+                        &material_receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(original.inspection.format,MediaFormatV1::Unknown);
+                    assert_eq!(original.inspection.content_hash,hash);
+                    let original_path=files.media_root.join(&original.storage_key);
+                    assert_eq!(fs::read(&original_path).unwrap(),bytes);
+                    let dispatch=material_receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                    let input=json!({"scope":pdf_scope,"original":{"run_id":material_run,"dispatch_key":dispatch},
+                        "format":format,"permission":"internal_research","observed_at_utc_seconds":1797177601_u64});
+                    let operation=ImportSuppliedOffice::contract().reference;
+                    let import_run=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&import_run,
+                        json!({"operation":operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&import_run));
+                    let completion=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                    if let Err(error)=&completion {
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&import_run,json!({})).await;
+                        panic!("Native supplied {format} failed: {error:?}; observation={observed}");
+                    }
+                    let imported:OperationDagReceiptV1=completion.unwrap().to_value(&PayloadConverter::serde_json());
+                    let source:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
+                        &imported.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(source.source.origin_reference,format!("media-office:{format}:{material_run}:{dispatch}:{hash}"));
+                    assert_eq!(source.source.section_count,1);
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&import_run,json!({})).await;
+                    assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"],true);
+                    let read_run=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_run,
+                        json!({"operation":ReadSourceCatalog::contract().reference,"input":{"scope":pdf_scope,
+                            "selection":{"kind":"exact_section","reference":{
+                                "source_key":format!("authored:{}",source.source.source_key),
+                                "snapshot_ref":source.source.snapshot_key,"section_id":"0"}}}})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&read_run));
+                    let completed=timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                    let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    let found:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                    assert_eq!(found["kind"],"found");
+                    let text=found["section"]["text"].as_str().unwrap();
+                    assert!(text.contains(heading) && text.contains(expected_text),"{text}");
+                    assert_eq!(owner_content_hash(text.as_bytes()),source.source.content_hash);
+                    let mut wrong=input.clone();
+                    wrong["format"]=json!(if format=="docx" {"xlsx"} else {"docx"});
+                    let denied=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&denied,
+                        json!({"operation":operation,"input":wrong})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&denied));
+                    assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    let mut changed=bytes.to_vec();
+                    *changed.last_mut().unwrap()^=1;
+                    fs::write(&original_path,&changed).unwrap();
+                    let tampered=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&tampered,
+                        json!({"operation":operation,"input":input})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&tampered));
+                    assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    fs::write(&original_path,bytes).unwrap();
+                    for (id,expected) in [(&import_run,1_i64),(&denied,0),(&tampered,0)] {
+                        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
+                            .bind(Uuid::parse_str(id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(count,expected);
+                    }
+                    eprintln!("CI_NATIVE_SUPPLIED_OFFICE_IMPORT=PASS format={format} materialization native_registration catalog_read wrong_format tamper_denied");
+                }
+
 
                 let rendition_id=Uuid::new_v4().to_string();
                 let rendition_request=editorial_core::media_asset::ImageRenditionRequestV1 {
@@ -5786,6 +6012,64 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(!files.media_root.join("public").exists());
                     eprintln!("CI_NATIVE_ASTRO_ROUTE_FINALIZATION_SQL=PASS retire={retire} signed_prepare exact_route_proof canonical_cms outbox replay retained_history no_external_effect");
                 }
+                    // Resolve historical observations against two actual,
+                    // separately finalized Astro releases. The same city
+                    // revision is present in all releases; association must
+                    // follow the observation instant and immutable delivery,
+                    // not whichever release is current when queried.
+                    let releases:Vec<(String,f64,f64,sqlx::types::Json<serde_json::Value>)>=sqlx::query_as(
+                        "SELECT d.delivery_key,
+                                extract(epoch FROM d.reserved_at)::double precision,
+                                extract(epoch FROM f.finalized_at)::double precision,
+                                f.published_links_v1
+                         FROM pipeline.publishing_delivery_attempts_v1 d
+                         JOIN pipeline.publishing_release_admissions_v1 a USING(admission_key)
+                         JOIN pipeline.publishing_finalizations_v1 f USING(delivery_key)
+                         WHERE d.origin=$1 AND a.tenant_id=$2 AND a.context_key=$3
+                         ORDER BY d.reserved_at,d.delivery_key")
+                        .bind(origin).bind(tenant).bind(context).fetch_all(pool).await.unwrap();
+                    assert_eq!(releases.len(),3,"first release plus two sequential Astro releases");
+                    let first_at=releases[0].2.ceil() as i64;
+                    let second_at=releases[1].2.ceil() as i64;
+                    assert!((first_at+1) as f64<=releases[1].1,
+                        "first release needs a full observation second before its successor");
+                    assert!((second_at+1) as f64<=releases[2].1,
+                        "second release needs a full observation second before its successor");
+                    let first_links=&releases[0].3.0;
+                    let second_links=&releases[1].3.0;
+                    assert_eq!(first_links["origin"],origin);
+                    assert_eq!(second_links["origin"],origin);
+                    let first_page=first_links["pages"].as_array().unwrap().iter()
+                        .find(|page|page["page_node_key"]=="ci-travel-cities").unwrap();
+                    let second_page=second_links["pages"].as_array().unwrap().iter()
+                        .find(|page|page["page_node_key"]=="ci-travel-cities").unwrap();
+                    assert_eq!(first_page["canonical_url_path"],second_page["canonical_url_path"]);
+                    assert_eq!(first_page["revision_id"],city_revision);
+                    assert_eq!(second_page["revision_id"],city_revision);
+                    let subject=format!("{}{}",origin,first_page["canonical_url_path"].as_str().unwrap());
+                    for (release,links,page,at,basis) in [
+                        (&releases[0],first_links,first_page,first_at,"confirmed_http_probe"),
+                        (&releases[1],second_links,second_page,second_at,"confirmed_google_page_speed"),
+                    ] {
+                        let association:serde_json::Value=sqlx::query_scalar(
+                            "SELECT pipeline.monitoring_revision_at_v1($1,$2,$3,$4,$5)")
+                            .bind(tenant).bind(context).bind(&subject).bind(at).bind(basis)
+                            .fetch_one(pool).await.unwrap();
+                        assert_eq!(association["kind"],"associated","{association}");
+                        assert_eq!(association["origin"],origin);
+                        assert_eq!(association["delivery_key"],release.0);
+                        assert_eq!(association["verification_key"],links["verification_key"]);
+                        assert_eq!(association["candidate_hash"],links["candidate_hash"]);
+                        assert_eq!(association["page_node_key"],page["page_node_key"]);
+                        assert_eq!(association["revision_id"],page["revision_id"]);
+                        assert_eq!(association["html_sha256"],page["html_sha256"]);
+                    }
+                    let unconfirmed:serde_json::Value=sqlx::query_scalar(
+                        "SELECT pipeline.monitoring_revision_at_v1($1,$2,$3,$4,'caller_supplied')")
+                        .bind(tenant).bind(context).bind(&subject).bind(first_at)
+                        .fetch_one(pool).await.unwrap();
+                    assert_eq!(unconfirmed["kind"],"unconfirmed_observation");
+                    eprintln!("CI_NATIVE_MONITORING_REVISION_ASSOCIATION=PASS actual_first_second_releases exact_page_revision delivery_verification_html_proof historical_instant http_probe google_pagespeed caller_supplied_refusal");
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=route_finalization");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=research_and_source");
@@ -5807,10 +6091,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let SourceCatalogReadResultV1::Listed {sources,next_after}=actual else {
                     panic!("expected newly imported source");
                 };
-                assert_eq!(sources.len(),1);
-                assert_eq!(sources[0].reference.source_key,format!("authored:{}",material.source_key()));
-                assert_eq!(sources[0].reference.snapshot_ref,material.snapshot_key());
-                assert_eq!(sources[0].observation_count,1);
+                assert_eq!(sources.len(),4,"authored material and the imported PDF, DOCX and XLSX");
+                let authored_key=format!("authored:{}",material.source_key());
+                let authored=sources.iter().find(|source|source.reference.source_key==authored_key).unwrap();
+                assert_eq!(authored.reference.snapshot_ref,material.snapshot_key());
+                assert_eq!(authored.observation_count,1);
+                for prefix in ["media-pdf:","media-office:docx:","media-office:xlsx:"] {
+                    let source=sources.iter().find(|source|matches!(&source.provenance,
+                        truth_domain::source_catalog::SourceProvenanceV1::Authored {
+                            origin:truth_domain::authored_source::AuthoredSourceOriginV1::SuppliedDocument,origin_reference,..}
+                            if origin_reference.starts_with(prefix))).unwrap();
+                    assert_eq!(source.observation_count,1);
+                }
                 assert_eq!(next_after,None);
                 // The recorded expert/author remains the authenticated
                 // workspace principal, not the site key or the SQL login.
@@ -5966,7 +6258,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 // snapshot bytes are NOT successful HTTPS or Temporal History.
                 use web_fetch_contracts::{WebFetchRequestV1,WebPageSnapshotV1,WebPublicPageFetchV1};
                 use source_section_contracts::raw_source_registration::{RawSourceCaptureV1,RegisterRawSourceV1};
-                use postgres_store::raw_snapshot_write::{insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime};
+                use postgres_store::raw_snapshot_write::{insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime,RawSnapshotBody};
                 let mut source_routes=TrustedRouteCatalog::default();
                 for contract in [WebPublicPageFetchV1::contract(),RegisterRawSourceV1::contract()] {
                     let route=PinnedOwnerRouteV1 {
@@ -6079,7 +6371,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         status_code:200,content_type:"text/html",final_url:&snapshot.final_url,
                         redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
                         title:"City",meta_desc:"",canonical:"",word_count:3,content:&trace,
-                        raw_html:html,sections:&sections,
+                        body:RawSnapshotBody::Html(html),sections:&sections,
                     };
                     let mut tx=raw_owner_pg.begin().await.unwrap();
                     assert!(record(None).fetch_optional(&mut *tx).await.unwrap().is_none());

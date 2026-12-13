@@ -53,6 +53,7 @@
       "decision": "SPLIT",
       "operations": [
         "web.public_page.fetch@1",
+        "web.public_pdf.fetch@1",
         "web.site.crawl@1",
         "evidence.raw_source.register@1"
       ]
@@ -224,8 +225,8 @@
       "id": "PL-01",
       "decision": "SPLIT",
       "operations": [
-        "dataforseo.google_organic.search@1",
-        "seo.serp_snapshot.persist@1"
+        "dataforseo.google_organic.search@2",
+        "seo.serp_snapshot.persist@2"
       ]
     },
     {
@@ -381,6 +382,20 @@
       ]
     },
     {
+      "id": "DEM-03",
+      "decision": "KEEP",
+      "operations": [
+        "dataforseo.competitor_domains.discover@1"
+      ]
+    },
+    {
+      "id": "DEM-04",
+      "decision": "KEEP",
+      "operations": [
+        "dataforseo.backlinks_summary.read@1"
+      ]
+    },
+    {
       "id": "DES-01",
       "decision": "KEEP",
       "operations": [
@@ -412,7 +427,7 @@
       "id": "QA-01",
       "decision": "KEEP",
       "operations": [
-        "quality.technical.audit@1"
+        "quality.technical.audit@2"
       ]
     },
     {
@@ -482,7 +497,7 @@
       "id": "MON-01",
       "decision": "KEEP",
       "operations": [
-        "monitoring.availability.observe@1"
+        "monitoring.availability.observe@2"
       ]
     },
     {
@@ -504,6 +519,83 @@
       "decision": "KEEP",
       "operations": [
         "monitoring.series.compare@1"
+      ]
+    },
+    {
+      "id": "MON-05",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.series.compare_pages@1"
+      ]
+    },
+    {
+      "id": "MON-06",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.http_probe@2"
+      ]
+    },
+    {
+      "id": "MON-07",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.page_speed@1"
+      ]
+    },
+    {
+      "id": "MON-08",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.crux@1"
+      ]
+    },
+    {
+      "id": "MON-09",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.search_console@1"
+      ]
+    },
+    {
+      "id": "MON-10",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.analytics@1"
+      ]
+    },
+    {
+      "id": "MON-11",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_receipt@1"
+      ]
+    },
+    {
+      "id": "MON-12",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_rank@2"
+      ]
+    },
+    {
+      "id": "MON-13",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_ideas@1"
+      ]
+    },
+    {
+      "id": "MON-14",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.projection.dataforseo_metrics@1"
+      ]
+    },
+    {
+      "id": "MON-15",
+      "decision": "KEEP",
+      "operations": [
+        "monitoring.revision.resolve@1"
       ]
     },
     {
@@ -679,6 +771,20 @@
       "decision": "KEEP",
       "operations": [
         "evidence.authored_source.import@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-03b",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.supplied_pdf.import@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-03c",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.supplied_office.import@1"
       ]
     },
     {
@@ -1057,8 +1163,9 @@
     "semantic.commercial_signals@1": "app/rust/crates/seo_domain/src/extraction/signal_owner_operations.rs",
     "truth.judge_completeness@1": "app/rust/crates/truth_domain/src/operations.rs",
     "truth.detect_contradictions@1": "app/rust/crates/truth_domain/src/operations.rs",
-    "dataforseo.google_organic.search@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    "dataforseo.google_organic.search@2": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "web.public_page.fetch@1": "app/rust/crates/web_fetch_contracts/src/lib.rs",
+    "web.public_pdf.fetch@1": "app/rust/crates/web_fetch_contracts/src/lib.rs",
     "seo_steps.normalize_serp_queries@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "seo_steps.build_seo_opportunities@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "planning.ia.build@1": "app/rust/crates/seo_steps/src/owner_pure_operations/planning.rs",
@@ -1086,7 +1193,7 @@
     "knowledge.evidence.query@1": "app/rust/crates/truth_domain/src/observation_contract.rs",
     "site.state.read@1": "app/rust/crates/planning_contracts/src/site_state.rs",
     "planning.site_reconcile@1": "app/rust/crates/planning_contracts/src/reconcile.rs",
-    "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    "seo.serp_snapshot.persist@2": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "planning.page_route.commit@1": "app/rust/crates/planning_contracts/src/page_route.rs",
     "planning.page_route.read@1": "app/rust/crates/planning_contracts/src/page_route.rs",
     "planning.site_inventory.read@1": "app/rust/crates/planning_contracts/src/site_inventory.rs",
@@ -1116,7 +1223,7 @@
     "media.asset.inspect@2": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.materialize@2": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.rendition@1": "app/rust/crates/editorial_core/src/media_asset.rs",
-    "quality.technical.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
+    "quality.technical.audit@2": "app/rust/crates/seo_steps/src/quality_audit.rs",
     "quality.browser.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
     "quality.browser.observe@1": "app/rust/crates/editorial_core/src/browser_quality.rs",
     "google.search_console.performance.query@1": "app/rust/crates/google_contracts/src/lib.rs",
@@ -1127,7 +1234,18 @@
     "google.pagespeed.audit@1": "app/rust/crates/google_contracts/src/lib.rs",
     "google.crux.metrics.query@1": "app/rust/crates/google_contracts/src/lib.rs",
     "monitoring.series.compare@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
-    "monitoring.availability.observe@1": "app/rust/crates/web_fetch_contracts/src/availability.rs",
+    "monitoring.series.compare_pages@1": "app/rust/crates/seo_steps/src/monitoring_series.rs",
+    "monitoring.projection.http_probe@2": "app/rust/crates/seo_steps/src/monitoring_projection.rs",
+    "monitoring.projection.page_speed@1": "app/rust/crates/seo_steps/src/monitoring_projection.rs",
+    "monitoring.projection.crux@1": "app/rust/crates/seo_steps/src/monitoring_projection.rs",
+    "monitoring.projection.search_console@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
+    "monitoring.projection.analytics@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
+    "monitoring.projection.dataforseo_receipt@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
+    "monitoring.projection.dataforseo_rank@2": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
+    "monitoring.projection.dataforseo_ideas@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
+    "monitoring.projection.dataforseo_metrics@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
+    "monitoring.revision.resolve@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
+    "monitoring.availability.observe@2": "app/rust/crates/web_fetch_contracts/src/availability.rs",
     "monitoring.observations.persist@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "monitoring.observations.query@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
     "knowledge.schema.validate@1": "app/rust/crates/truth_domain/src/knowledge_operations.rs",
@@ -1141,6 +1259,7 @@
     "evidence.source_versions.compare@1": "app/rust/crates/acquisition/src/source_version_comparison.rs",
     "acquisition.text.section@1": "app/rust/crates/acquisition/src/operations.rs",
     "evidence.authored_source.import@1": "app/rust/crates/truth_domain/src/authored_source.rs",
+    "evidence.supplied_pdf.import@1": "app/rust/crates/truth_domain/src/authored_source.rs",
     "evidence.sources.read@1": "app/rust/crates/truth_domain/src/source_catalog.rs",
     "evidence.source_policy.commit@1": "app/rust/crates/truth_domain/src/source_policy.rs",
     "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs",
@@ -1194,7 +1313,10 @@
     "publishing.release.check_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.release.deliver_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.release.verify_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
-    "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs"
+    "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
+    "dataforseo.competitor_domains.discover@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
+    "dataforseo.backlinks_summary.read@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
+    "evidence.supplied_office.import@1": "app/rust/crates/truth_domain/src/authored_source.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
@@ -1306,7 +1428,7 @@
     }
   },
   "open_source_gaps": [
-    "Explicit public PDF download and file import actions need source inventory before claiming complete external-provider coverage.",
+    "Review public PDF download and file import acceptance: public capture, authored text, supplied PDF and DOCX/XLSX now have declared source routes; native exact-build and installed external-provider evidence still required.",
     "Expand provider inventory by actual useful SEO actions, not by declaring the existing 52 code candidates deployable."
   ]
 }

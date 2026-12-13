@@ -68,6 +68,8 @@ WORKFLOW_TYPES = (
     "AlegriaOperationDagV2Workflow",
     "AlegriaOwnerValidationParentV1Workflow",
     "AlegriaOwnerValidateV1Workflow",
+    # Native scheduled launcher; inventoried before any live acceptance.
+    "AlegriaScheduledRecipeV1Workflow",
 )
 # Historical name retained for compatibility with the local safety tests.
 LEGACY_TYPES = WORKFLOW_TYPES
@@ -172,6 +174,8 @@ QUARANTINE_RELATIONS = (
 # NO-GO until an owner supplies its real replay implementation. A Workflow
 # Type alone is not a queue identity: pure V1 exists in two Worker generations.
 REPLAY_ROUTES: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("AlegriaScheduledRecipeV1Workflow", "alegria-native-schedule-v1"):
+        ("orchestrator", "--replay-scheduled-recipe-history", "CI_TEMPORAL_ORCHESTRATOR_REPLAY=PASS"),
     ("SeoSiteBuildCanonicalCutoverWorkflow", "alegria-pipeline"):
         ("legacy", "--replay-history", "CI_TEMPORAL_HISTORY_REPLAY=PASS"),
     ("SeoSiteBuildComposableV2Workflow", "alegria-pipeline"):

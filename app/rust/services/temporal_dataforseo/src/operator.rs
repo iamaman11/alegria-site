@@ -26,7 +26,9 @@ use temporalio_client::{
 use temporalio_common::protos::temporal::api::history::v1::{history_event::Attributes, History};
 use uuid::Uuid;
 
-use super::{is_demand_operation, validate_owner_request, CheckedRequest, OwnerMode};
+use super::{
+    is_demand_operation, is_research_operation, validate_owner_request, CheckedRequest, OwnerMode,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -485,8 +487,9 @@ async fn prove_all_validations(
         );
         accepted.verify_success(&typed)?;
         if node.operation
-            == dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract().reference
+            == dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract().reference
             || is_demand_operation(&node.operation)
+            || is_research_operation(&node.operation)
         {
             let independently_checked = validate_owner_request(&typed)?;
             ensure!(
@@ -583,6 +586,67 @@ async fn attest_from_server(request: &IssueRequest, build_id: &str) -> Result<Ve
     let attested = prove_effect_pair(request, build_id, &parent, &child)?;
     prove_all_validations(&client, &namespace, request, &parent, &attested).await?;
     Ok(attested)
+}
+
+/// Production paid Activity attests the same server Histories as the
+/// independent issuer, then obtains the installed-policy admission directly.
+/// No grant, issuer process, signal or caller-authored locator is required.
+pub(super) async fn admit_installed(
+    client: &Client,
+    namespace: &str,
+    build_id: &str,
+    pool: &PgPool,
+    invocation: &OwnerInvocationV1,
+    child_id: String,
+    child_run: String,
+) -> Result<Uuid> {
+    let request = IssueRequest {
+        // This locator is internal; the SQL ledger generates the durable ID.
+        admission_id: Uuid::parse_str(&child_run)?,
+        canonical_run_id: Uuid::parse_str(&invocation.checked_dispatch.scope.run_id)?,
+        parent_workflow_id: invocation.parent.workflow_id.clone(),
+        parent_workflow_run_id: invocation.parent.run_id.clone(),
+        child_workflow_id: child_id,
+        child_workflow_run_id: child_run,
+        expires_in_seconds: 300,
+    };
+    validate_locator(&request, build_id)?;
+    let parent = fetch_exact_history(
+        client,
+        namespace,
+        &request.parent_workflow_id,
+        &request.parent_workflow_run_id,
+    )
+    .await?;
+    let child = fetch_exact_history(
+        client,
+        namespace,
+        &request.child_workflow_id,
+        &request.child_workflow_run_id,
+    )
+    .await?;
+    let proof = prove_effect_pair(&request, build_id, &parent, &child)?;
+    ensure!(
+        serde_json::to_vec(invocation)? == proof.child_start_bytes,
+        "DataForSEO Activity differs from exact server Child Start"
+    );
+    proof.input.ensure_mode(OwnerMode::Paid)?;
+    prove_all_validations(client, namespace, &request, &parent, &proof).await?;
+    let command_hash = owner_content_hash(&proof.invocation.command_bytes);
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT pipeline.admit_dataforseo_installed_v1($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(request.canonical_run_id)
+    .bind(&request.parent_workflow_run_id)
+    .bind(&proof.parent_start_bytes)
+    .bind(&request.child_workflow_run_id)
+    .bind(&proof.child_start_bytes)
+    .bind(proof.child_started_event_id)
+    .bind(&proof.invocation.command_bytes)
+    .bind(command_hash)
+    .fetch_one(pool)
+    .await?;
+    Ok(id)
 }
 
 /// The operator is a separate PostgreSQL LOGIN, not a worker with an extra

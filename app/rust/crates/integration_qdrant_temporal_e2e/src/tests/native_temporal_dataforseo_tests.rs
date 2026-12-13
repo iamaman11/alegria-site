@@ -15,25 +15,27 @@ fn dataforseo_v2_fixture(
     operation_protocol::TrustedRouteCatalog,
 ) {
     use dataforseo_contracts::{
-        DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchV1,
-        INPUT_PORT, OUTPUT_PORT, SCHEMA_REVISION,
+        DataForSeoGoogleOrganicSearchInputV2, DataForSeoGoogleOrganicSearchV2,
+        INPUT_PORT, OUTPUT_PORT, SERP_SCHEMA_REVISION,
     };
+    use dataforseo_contracts::serp_target::{DesktopOs, SerpTarget};
     use operation_protocol::RunScope;
     let scope = RunScope {
         tenant_id: tenant.to_owned(),
         run_id: run_id.to_string(),
     };
-    let input = DataForSeoGoogleOrganicSearchInputV1 {
-        schema_revision: SCHEMA_REVISION,
+    let input = DataForSeoGoogleOrganicSearchInputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
         scope: scope.clone(),
         keyword: keyword.to_owned(),
         language_code: "en".into(),
         location_code: 2840,
         depth: 5,
+        target: SerpTarget::Desktop(DesktopOs::Windows),
         max_cost_usd_micros: 100_000,
     };
     let bytes = serde_json::to_vec(&input).unwrap();
-    dataforseo_single_node_fixture::<DataForSeoGoogleOrganicSearchV1>(
+    dataforseo_single_node_fixture::<DataForSeoGoogleOrganicSearchV2>(
         scope, bytes, build_id, INPUT_PORT, OUTPUT_PORT,
     )
 }
@@ -644,7 +646,7 @@ async fn run_authorized_demand(mode: dataforseo_contracts::demand::DemandModeV1)
 
 #[cfg(feature = "e2e")]
 async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
-    use dataforseo_contracts::{DataForSeoGoogleOrganicSearchOutputV1, DataForSeoSourceStatusV1};
+    use dataforseo_contracts::{DataForSeoGoogleOrganicSearchOutputV2, DataForSeoSourceStatusV1};
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, OperationDagReceiptV1, OPERATION_DAG_PARENT_QUEUE_V2,
         OPERATION_DAG_PARENT_TYPE_V2,
@@ -736,7 +738,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
         assert_eq!(document["entries"].as_array().unwrap().len(), count);
         document
     };
-    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3", 3);
+    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3", 5);
     let serp_document = export(&pg_bin, "--export-serp-snapshot-catalog", 1);
     let source = &document["entries"][0];
     assert_eq!(
@@ -745,11 +747,16 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     );
     assert_eq!(source["route"], serde_json::to_value(&success.pinned_routes[0]).unwrap());
     use dataforseo_contracts::demand::{DiscoverKeywordIdeasV1, QueryKeywordMetricsV1};
+    use dataforseo_contracts::research::{DiscoverCompetitorDomainsV1, ReadBacklinksSummaryV1};
     for (index, contract, schema) in [
         (1, DiscoverKeywordIdeasV1::contract(),
          dataforseo_contracts::demand::keyword_ideas_schema_v3().unwrap()),
         (2, QueryKeywordMetricsV1::contract(),
          dataforseo_contracts::demand::keyword_metrics_schema_v3().unwrap()),
+        (3, DiscoverCompetitorDomainsV1::contract(),
+         dataforseo_contracts::research::competitor_domains_schema_v3().unwrap()),
+        (4, ReadBacklinksSummaryV1::contract(),
+         dataforseo_contracts::research::backlinks_summary_schema_v3().unwrap()),
     ] {
         let entry = &document["entries"][index];
         assert_eq!(entry["contract"], serde_json::to_value(contract).unwrap());
@@ -760,12 +767,15 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&document);
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    for contract in [DiscoverKeywordIdeasV1::contract(), QueryKeywordMetricsV1::contract()] {
+    for contract in [DiscoverKeywordIdeasV1::contract(), QueryKeywordMetricsV1::contract(),
+        DiscoverCompetitorDomainsV1::contract(), ReadBacklinksSummaryV1::contract()] {
         assert_eq!(installed.routes.catalog().contract(&contract.reference), Some(&contract));
+        assert_eq!(installed.native_start_mode(&contract.reference),
+            Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy));
     }
-    let persist_contract = dataforseo_contracts::PersistSerpSnapshotV1::contract();
+    let persist_contract = dataforseo_contracts::PersistSerpSnapshotV2::contract();
     assert_eq!(installed.routes.catalog().contract(&persist_contract.reference), Some(&persist_contract));
-    let source_contract = dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract();
+    let source_contract = dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract();
     assert_eq!(source_contract.outputs[&dataforseo_contracts::OUTPUT_PORT.into()],
         persist_contract.inputs[&"discovery".into()]);
     eprintln!("CI_TEMPORAL_DATAFORSEO_NATIVE_V3_CATALOG=PASS");
@@ -907,7 +917,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
 
     // One implementation of the independent Persist Start for all three
     // cases: stub, forged paid-looking input, and genuine paid receipt.
-    let persist_snapshot = async |discovery: DataForSeoGoogleOrganicSearchOutputV1,
+    let persist_snapshot = async |discovery: DataForSeoGoogleOrganicSearchOutputV2,
                                   context: &str,
                                   forged: bool,
                                   paid_source: Option<(Uuid, Uuid, String)>| {
@@ -995,13 +1005,13 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 .to_value(&PayloadConverter::serde_json());
             assert_eq!(receipt.order, vec!["persist".into()]);
             let output = &receipt.artifacts[&"result".into()];
-            let snapshot: dataforseo_contracts::SerpSnapshotV1 =
+            let snapshot: dataforseo_contracts::SerpSnapshotV2 =
                 serde_json::from_slice(&output.payload).unwrap();
             assert_eq!(snapshot.source_run_id, *source_run_id);
             assert_eq!(snapshot.source_admission_id, *source_admission_id);
             assert_eq!(&snapshot.source_dispatch_key, source_dispatch);
             assert_eq!(snapshot.query, paid_keyword);
-            let discovery_typed: DataForSeoGoogleOrganicSearchOutputV1 =
+            let discovery_typed: DataForSeoGoogleOrganicSearchOutputV2 =
                 serde_json::from_slice(&discovery).unwrap();
             assert_eq!(snapshot.provider_task_id, discovery_typed.provider_task_id);
             assert_eq!(snapshot.organic_result_count as usize, discovery_typed.organic_results.len());
@@ -1066,11 +1076,11 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
         ).bind(&scope.run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts, if paid_source.is_some() { (1,1) } else { (0,0) });
         if paid_source.is_some() {
-            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=paid_discovery_native_snapshot_sql_child_both_replays");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=paid_discovery_native_snapshot_sql_child_both_replays");
         } else if forged {
-            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=forged_discovery_no_receipt_execution_replay");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=forged_discovery_no_receipt_execution_replay");
         } else {
-            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=stub_discovery_validate_only_denied_replay");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=stub_discovery_validate_only_denied_replay");
         }
     };
 
@@ -1124,6 +1134,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             paid_command
                     .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
                     .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2", "true")
+                    .env("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE", "true")
                     .env(
                         "DATAFORSEO_OWNER_DATABASE_URL_FILE",
                         &paid_roles.worker_secret,
@@ -1441,7 +1452,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                         .bind_untyped(client.clone());
                     let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                     let file=secret("dataforseo-demand-paid-history",std::str::from_utf8(&history).unwrap());
-                    let result=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    let result=Command::new(&dataforseo_bin).arg("--replay-fixture-history").arg(&file)
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
                         .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
@@ -1463,7 +1474,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
                 assert_eq!(receipt.order, vec!["serp_search".into()]);
                 let payload = &receipt.artifacts[&"serp_discovery".into()].payload;
-                let discovery: DataForSeoGoogleOrganicSearchOutputV1 = serde_json::from_slice(payload).unwrap();
+                let discovery: DataForSeoGoogleOrganicSearchOutputV2 = serde_json::from_slice(payload).unwrap();
                 assert_eq!(discovery.source_status, DataForSeoSourceStatusV1::SerpDiscoveryOnly);
                 let original = dataforseo_contracts::decode_serp_original_request(
                     &run.owner_commands[&"serp_search".into()].command_bytes).unwrap();
@@ -1505,7 +1516,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                         .bind_untyped(client.clone());
                     let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                     let file=secret("dataforseo-paid-child-history",std::str::from_utf8(&history).unwrap());
-                    let result=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    let result=Command::new(&dataforseo_bin).arg("--replay-fixture-history").arg(&file)
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
                         .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
@@ -1514,7 +1525,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     assert!(result.status.success(),"paid DataForSEO SDK replay failed");
                     assert!(String::from_utf8_lossy(&result.stdout).contains("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS"));
                 }
-                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=real_paid_native_sql_child_both_replays");
+                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=real_paid_native_sql_child_both_replays");
                 // Separate Temporal Start; source authority is recovered from
                 // the existing receipt/History, not an in-memory DAG edge.
                 persist_snapshot(discovery,context,false,Some((business_id,admission_id,actual.dispatch_execution_key))).await;
@@ -1593,7 +1604,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     let history = handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
                         .to_json().await.unwrap();
                     let file = secret("dataforseo-demand-denied-history", std::str::from_utf8(&history).unwrap());
-                    let result = Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    let result = Command::new(&dataforseo_bin).arg("--replay-fixture-history").arg(&file)
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
                         .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
@@ -1606,7 +1617,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 eprintln!("CI_GATE_A_OPERATION={}@{} evidence=paid_budget_denial_native_history_both_replays_no_provider_call",
                     op.id.as_str(), op.revision);
             } else {
-                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=paid_budget_denial_no_provider_call");
+                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=paid_budget_denial_no_provider_call");
             }
             eprintln!("CI_DATAFORSEO_PAID_NATIVE_HISTORY_BUDGET_DENIAL=PASS");
             continue;
@@ -1723,7 +1734,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(receipt.order.len(), 1);
             assert_eq!(receipt.owner_results.len(), 1);
             let payload = &receipt.artifacts[&"serp_discovery".into()].payload;
-            let typed: DataForSeoGoogleOrganicSearchOutputV1 =
+            let typed: DataForSeoGoogleOrganicSearchOutputV2 =
                 serde_json::from_slice(payload).expect("real owner typed discovery output");
             assert_eq!(
                 typed.source_status,
@@ -1768,7 +1779,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(actual.receipt_bytes, stored.receipt_bytes);
             assert_eq!(stub.count("POST ", "reliable owner task"), 1);
             assert!(stub.count("GET ", "stub-serp-71") >= 2);
-            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_fixture_sql_child_readback_restart");
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=stub_fixture_sql_child_readback_restart");
             eprintln!("CI_DATAFORSEO_NATIVE_TEMPORAL_SQL_HTTP_RESTART_GET_ONLY=PASS");
 
             // No provider fixture is eligible to become a canonical SERP snapshot.
@@ -1834,8 +1845,130 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             );
             worker_pool.close().await;
             assert_eq!(stub.count("POST ", "ambiguous owner task"), 1);
-            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_ambiguous_post_no_second_effect");
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=stub_ambiguous_post_no_second_effect");
             eprintln!("CI_DATAFORSEO_NATIVE_AMBIGUOUS_POST_FAIL_CLOSED=PASS");
         }
+    }
+
+    // Exercise the real installed owner, not the legacy grant lane.
+    // Zero configured budget guarantees denial before credentials or HTTP.
+    if live.is_none() {
+        let mut previous = worker.0.take().unwrap();
+        previous.kill().unwrap();
+        previous.wait().unwrap();
+        for migration in [
+            include_str!("../../../../../db/migrations/20261207_0009_authored_knowledge_schema.sql"),
+            include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
+            include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
+        }
+        let worker_dsn = fs::read_to_string(&paid_roles.worker_secret).unwrap();
+        let worker_pool = sqlx::PgPool::connect(&worker_dsn).await.unwrap();
+        let worker_role:String=sqlx::query_scalar("SELECT session_user::text").fetch_one(&worker_pool).await.unwrap();
+        worker_pool.close().await;
+        assert!(worker_role.starts_with("dfs_worker_") && worker_role.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_'));
+        let starter_role=format!("dfs_start_{}",Uuid::new_v4().simple());
+        const PASSWORD:&str="disposable_installed_dataforseo_start";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {starter_role} LOGIN NOINHERIT PASSWORD '{PASSWORD}';
+             GRANT CONNECT ON DATABASE alegria TO {starter_role};
+             GRANT USAGE ON SCHEMA pipeline TO {starter_role};
+             GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {starter_role};
+             REVOKE EXECUTE ON FUNCTION pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint) FROM {worker_role};
+             GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker_role};"
+        ))).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES($1::name,$2)")
+            .bind(&starter_role).bind(tenant).execute(&pg.pool).await.unwrap();
+        let starter_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
+            &format!("postgres://{starter_role}:{PASSWORD}@"),1);
+        let starter=sqlx::PgPool::connect(&starter_dsn).await.unwrap();
+        let context=format!("ci-research-installed-{}",Uuid::new_v4());
+        sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES($1,'US','tourist','BY')")
+            .bind(&context).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+            .bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+            (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+            VALUES($1::name,$2,$3,'ci-research',1,ARRAY['dataforseo.competitor_domains.paid_task_post','dataforseo.backlinks_summary.paid_task_post'],524288,1,600)")
+            .bind(&starter_role).bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+        worker.0=Some(Command::new(&dataforseo_bin)
+            .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
+            .env_remove("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE")
+            .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2","true")
+            .env("DATAFORSEO_OWNER_DATABASE_URL_FILE",&paid_roles.worker_secret)
+            .env("DATAFORSEO_OWNER_TENANT_ID",tenant)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&catalog.0)
+            .env("WORKER_BUILD_ID",&build_id)
+            .env("TEMPORAL_URL",&temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE",&temporal.namespace)
+            .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
+            .env_remove("DATABASE_URL").spawn().unwrap());
+        use dataforseo_contracts::research::{
+            BacklinkRankScaleV1,BacklinkStatusV1,BacklinkTargetV1,BacklinksSummaryRequestV1,
+            CompetitorDomainsRequestV1,CompetitorItemTypeV1,
+        };
+        use temporalio_client::WorkflowExecutionInfo;
+        for competitors in [true,false] {
+            let id=Uuid::new_v4();
+            let scope=operation_protocol::RunScope{tenant_id:tenant.into(),run_id:id.to_string()};
+            let (run,_routes)=if competitors {
+                let input=CompetitorDomainsRequestV1{schema_revision:1,scope:scope.clone(),
+                    domain:"example.com".into(),location_code:2840,language_code:"en".into(),
+                    item_types:vec![CompetitorItemTypeV1::Organic],limit:10,offset:0,max_rank_group:100,
+                    exclude_top_domains:false,max_cost_usd_micros:20000};
+                dataforseo_single_node_fixture::<DiscoverCompetitorDomainsV1>(
+                    scope,serde_json::to_vec(&input).unwrap(),&build_id,"input","output")
+            } else {
+                let input=BacklinksSummaryRequestV1{schema_revision:1,scope:scope.clone(),
+                    target:BacklinkTargetV1::Domain("example.com".into()),include_subdomains:true,
+                    include_indirect_links:true,exclude_internal_backlinks:true,status:BacklinkStatusV1::Live,
+                    rank_scale:BacklinkRankScaleV1::OneHundred,max_cost_usd_micros:20000};
+                dataforseo_single_node_fixture::<ReadBacklinksSummaryV1>(
+                    scope,serde_json::to_vec(&input).unwrap(),&build_id,"input","output")
+            };
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(id).bind(&context).bind("ci-research").bind(serde_json::to_vec(&run).unwrap())
+                .fetch_one(&starter).await.unwrap());
+            let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                    operation_dag_parent_workflow_id_v2(&id.to_string())).build()).await.unwrap();
+            assert!(timeout(Duration::from_secs(75),parent.get_result(WorkflowGetResultOptions::default()))
+                .await.expect("installed budget denial terminates").is_err());
+            let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .into_events().await.unwrap();
+            let children=events.iter().filter_map(|event|match &event.attributes{
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref(),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),2,"one ValidateOnly and one effect Child");
+            let mut denied=false;
+            for child in children {
+                let handle=WorkflowExecutionInfo::builder().namespace(temporal.namespace.clone())
+                    .workflow_id(child.workflow_id.clone()).run_id(child.run_id.clone()).build()
+                    .bind_untyped(client.clone());
+                let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build());
+                let events=history.into_events().await.unwrap();
+                if child.workflow_id.starts_with("alegria-owner-operation-v2-") {
+                    denied=events.iter().any(|event|matches!(&event.attributes,
+                        Some(Attributes::ActivityTaskFailedEventAttributes(a)) if a.failure.as_ref()
+                            .is_some_and(|f|f.message.contains("dataforseo.paid.budget_denied"))));
+                }
+                let bytes=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                let file=secret("dataforseo-installed-research-history",std::str::from_utf8(&bytes).unwrap());
+                let replay=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE").env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
+                    .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+                fs::remove_file(file).unwrap();
+                assert!(replay.status.success(),"installed research replay: {}",String::from_utf8_lossy(&replay.stderr));
+            }
+            assert!(denied,"typed SQL budget denial in real Child History");
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1")
+                .bind(id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(count,0,"budget denial precedes admission and provider");
+            eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_RESEARCH=PASS competitors={competitors} typed_budget_denial both_replays zero_admissions");
+        }
+        starter.close().await;
     }
 }

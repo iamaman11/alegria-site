@@ -78,9 +78,56 @@ pub(crate) async fn connect_role_group(
     )
     .fetch_one(&pool)
     .await?;
-    ensure!(
-        rights,
-        "PostgreSQL owner requires exact function-only capability"
-    );
+    if !rights {
+        let missing: Vec<String> = sqlx::query_scalar(
+            "SELECT signature FROM unnest($1::text[]) AS f(signature)
+             WHERE to_regprocedure(signature) IS NULL
+                OR NOT has_function_privilege(current_user,to_regprocedure(signature),'EXECUTE')
+             ORDER BY signature",
+        )
+        .bind(
+            functions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&pool)
+        .await?;
+        let unexpected_functions: Vec<String> = sqlx::query_scalar(
+            "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+             WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
+               AND p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')
+               AND p.oid <> 'pipeline.current_session_tenant_v1()'::regprocedure
+               AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) AS f(signature)
+                               WHERE p.oid=to_regprocedure(f.signature))
+             ORDER BY p.oid::regprocedure::text",
+        )
+        .bind(
+            functions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&pool)
+        .await?;
+        let unexpected_relations: Vec<String> = sqlx::query_scalar(
+            "SELECT format('%I.%I',n.nspname,c.relname) FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+             WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
+               AND c.relkind IN ('r','p','v','m','f')
+               AND (has_any_column_privilege(current_user,c.oid,'SELECT')
+                 OR has_any_column_privilege(current_user,c.oid,'INSERT')
+                 OR has_any_column_privilege(current_user,c.oid,'UPDATE')
+                 OR has_table_privilege(current_user,c.oid,'DELETE')
+                 OR has_table_privilege(current_user,c.oid,'TRUNCATE'))
+             ORDER BY n.nspname,c.relname",
+        )
+        .fetch_all(&pool)
+        .await?;
+        anyhow::bail!(
+            "PostgreSQL owner requires exact function-only capability: {env}; missing={missing:?}; unexpected_functions={unexpected_functions:?}; unexpected_relations={unexpected_relations:?}"
+        );
+    }
     Ok(Some(pool))
 }

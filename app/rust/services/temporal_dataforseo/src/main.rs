@@ -12,13 +12,17 @@ use dataforseo_contracts::demand::{
     DiscoverKeywordIdeasV1, QueryKeywordMetricsV1,
 };
 use dataforseo_contracts::demand_wire::{validate_demand_owner_request, DemandTaskRequest};
+use dataforseo_contracts::research::{
+    DiscoverCompetitorDomainsV1, ReadBacklinksSummaryV1, ResearchFailureV1,
+};
+use dataforseo_contracts::research_wire::{validate_research_owner_request, ResearchTaskRequest};
 use dataforseo_contracts::{
     validate_dataforseo_owner_request, validate_discovery_shape_only,
     verify_dataforseo_owner_invocation, DataForSeoContractError,
-    DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchOutputV1,
-    DataForSeoGoogleOrganicSearchV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
+    DataForSeoGoogleOrganicSearchInputV2, DataForSeoGoogleOrganicSearchOutputV2,
+    DataForSeoGoogleOrganicSearchV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
     DATAFORSEO_ACTIVITY_QUEUE_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT, OUTPUT_PORT,
-    SCHEMA_REVISION,
+    SCHEMA_REVISION, SERP_SCHEMA_REVISION,
 };
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, AdmittedArtifactV1, Operation,
@@ -126,16 +130,21 @@ fn typed_failure_message(error: DataForSeoContractError) -> String {
 
 #[derive(Debug)]
 enum CheckedRequest {
-    Serp(DataForSeoGoogleOrganicSearchInputV1),
+    Serp(DataForSeoGoogleOrganicSearchInputV2),
     Demand(Box<DemandTaskRequest>),
+    Research(Box<ResearchTaskRequest>),
 }
 
 impl CheckedRequest {
     fn decode(invocation: &OwnerInvocationV1) -> Result<Self> {
         if invocation.checked_dispatch.operation
-            == DataForSeoGoogleOrganicSearchV1::contract().reference
+            == DataForSeoGoogleOrganicSearchV2::contract().reference
         {
             Ok(Self::Serp(verify_dataforseo_owner_invocation(invocation)?))
+        } else if is_research_operation(&invocation.checked_dispatch.operation) {
+            Ok(Self::Research(Box::new(
+                ResearchTaskRequest::from_invocation(invocation)?,
+            )))
         } else {
             Ok(Self::Demand(Box::new(DemandTaskRequest::from_invocation(
                 invocation,
@@ -143,14 +152,11 @@ impl CheckedRequest {
         }
     }
 
-    fn is_demand(&self) -> bool {
-        matches!(self, Self::Demand(_))
-    }
-
     fn scope(&self) -> &operation_protocol::RunScope {
         match self {
             Self::Serp(input) => &input.scope,
             Self::Demand(request) => request.scope(),
+            Self::Research(request) => request.scope(),
         }
     }
 
@@ -158,27 +164,32 @@ impl CheckedRequest {
         match self {
             Self::Serp(input) => input.max_cost_usd_micros,
             Self::Demand(request) => request.max_cost_usd_micros(),
+            Self::Research(request) => request.max_cost_usd_micros(),
         }
     }
 
     fn contract(&self) -> operation_protocol::OperationContract {
         match self {
-            Self::Serp(_) => DataForSeoGoogleOrganicSearchV1::contract(),
+            Self::Serp(_) => DataForSeoGoogleOrganicSearchV2::contract(),
             Self::Demand(request) => request.contract(),
+            Self::Research(request) => match request.as_ref() {
+                ResearchTaskRequest::Competitors(_) => DiscoverCompetitorDomainsV1::contract(),
+                ResearchTaskRequest::Backlinks(_) => ReadBacklinksSummaryV1::contract(),
+            },
         }
     }
 
     fn input_port(&self) -> &'static str {
         match self {
             Self::Serp(_) => INPUT_PORT,
-            Self::Demand(_) => "input",
+            Self::Demand(_) | Self::Research(_) => "input",
         }
     }
 
     fn ensure_mode(&self, mode: OwnerMode) -> Result<()> {
         ensure!(
-            !self.is_demand() || mode == OwnerMode::Paid,
-            "DataForSEO Demand requires paid owner mode"
+            matches!(self, Self::Serp(_)) || mode == OwnerMode::Paid,
+            "DataForSEO Demand and Research require paid owner mode"
         );
         Ok(())
     }
@@ -187,6 +198,22 @@ impl CheckedRequest {
 fn is_demand_operation(operation: &operation_protocol::OperationRef) -> bool {
     operation == &DiscoverKeywordIdeasV1::contract().reference
         || operation == &QueryKeywordMetricsV1::contract().reference
+}
+
+fn is_research_operation(operation: &operation_protocol::OperationRef) -> bool {
+    operation == &DiscoverCompetitorDomainsV1::contract().reference
+        || operation == &ReadBacklinksSummaryV1::contract().reference
+}
+
+fn research_validation_failure(error: ResearchFailureV1) -> WorkflowTermination {
+    let message = format!(
+        "{} {}",
+        error,
+        serde_json::to_string(&error).expect("closed Research failure DTO")
+    );
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+        std::io::Error::other(message),
+    ))
 }
 
 fn demand_validation_failure(error: DemandFailureV1) -> WorkflowTermination {
@@ -212,6 +239,8 @@ fn validation_failure(error: DataForSeoContractError) -> WorkflowTermination {
 fn validate_owner_request(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1> {
     if is_demand_operation(&request.operation) {
         Ok(validate_demand_owner_request(request)?)
+    } else if is_research_operation(&request.operation) {
+        Ok(validate_research_owner_request(request)?)
     } else {
         Ok(validate_dataforseo_owner_request(request)?)
     }
@@ -253,6 +282,15 @@ fn demand_activity_options() -> ActivityOptions {
     options
 }
 
+fn research_activity_options() -> ActivityOptions {
+    let mut options = paid_activity_options(true);
+    options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+        schedule_to_close: Duration::from_secs(900),
+        start_to_close: Duration::from_secs(120),
+    };
+    options
+}
+
 fn paid_activity_options(effect: bool) -> ActivityOptions {
     let mut options = probe_options();
     if effect {
@@ -284,6 +322,8 @@ impl AlegriaOwnerValidateV1Workflow {
         let request = ctx.state(|state| state.request.clone());
         if is_demand_operation(&request.operation) {
             validate_demand_owner_request(&request).map_err(demand_validation_failure)
+        } else if is_research_operation(&request.operation) {
+            validate_research_owner_request(&request).map_err(research_validation_failure)
         } else {
             validate_dataforseo_owner_request(&request).map_err(validation_failure)
         }
@@ -395,19 +435,62 @@ impl AlegriaOwnerOperationV1Workflow {
     }
 }
 
+/// Production registers only this implementation of the native owner type.
+#[workflow]
+struct InstalledDataForSeoWorkflow {
+    invocation: OwnerInvocationV1,
+}
+
+#[workflow_methods]
+impl InstalledDataForSeoWorkflow {
+    #[init]
+    fn new(_ctx: &WorkflowContextView, invocation: OwnerInvocationV1) -> Self {
+        Self { invocation }
+    }
+
+    #[run(name = "AlegriaOwnerOperationV1Workflow")]
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
+        let invocation = ctx.state(|state| state.invocation.clone());
+        let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        let research = is_research_operation(&invocation.checked_dispatch.operation);
+        if demand {
+            DemandTaskRequest::from_invocation(&invocation).map_err(demand_validation_failure)?;
+        } else if research {
+            ResearchTaskRequest::from_invocation(&invocation)
+                .map_err(research_validation_failure)?;
+        } else {
+            verify_dataforseo_owner_invocation(&invocation).map_err(validation_failure)?;
+        }
+        Ok(ctx
+            .start_activity(
+                DataForSeoActivities::materialize_installed_paid_v1,
+                invocation,
+                if demand {
+                    demand_activity_options()
+                } else if research {
+                    research_activity_options()
+                } else {
+                    paid_activity_options(true)
+                },
+            )
+            .await?)
+    }
+}
+
 /// Clearly distinct from a provider receipt. No consumer hypothesis may
 /// count this fixture as evidence, even if its typed bytes are structurally
 /// valid. The same output works through the generic DAG output port.
 fn offline_fixture_result(
     invocation: &OwnerInvocationV1,
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     task_id: &str,
     response_bytes: &[u8],
     organic_results: Vec<DataForSeoOrganicHitV1>,
 ) -> Result<OwnerResultV1> {
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
-    let output = DataForSeoGoogleOrganicSearchOutputV1 {
-        schema_revision: SCHEMA_REVISION,
+    let contract = DataForSeoGoogleOrganicSearchV2::contract();
+    let output = DataForSeoGoogleOrganicSearchOutputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: input.target,
         source_status: DataForSeoSourceStatusV1::StubFixtureOnly,
         provider_task_id: task_id.to_owned(),
         provider_response_hash: blake3::hash(response_bytes).to_hex().to_string(),
@@ -482,7 +565,7 @@ async fn capped_stub_json(mut response: reqwest::Response, cap: usize) -> Result
     Ok(bytes)
 }
 
-async fn stub_task_post(url: &Url, input: &DataForSeoGoogleOrganicSearchInputV1) -> Result<String> {
+async fn stub_task_post(url: &Url, input: &DataForSeoGoogleOrganicSearchInputV2) -> Result<String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -495,6 +578,8 @@ async fn stub_task_post(url: &Url, input: &DataForSeoGoogleOrganicSearchInputV1)
             "language_code": input.language_code,
             "location_code": input.location_code,
             "depth": input.depth,
+            "device": input.target.device(),
+            "os": input.target.os(),
             "priority": 1,
         })])
         .send()
@@ -603,9 +688,17 @@ async fn stub_task_get(
     Ok((bytes, hits))
 }
 
+struct InstalledAuthority {
+    client: Client,
+    namespace: String,
+    build_id: String,
+    runtime: tokio::sync::OnceCell<PaidRuntime>,
+}
+
 struct DataForSeoActivities {
     pool: Arc<PgPool>,
     paid: Option<PaidRuntime>,
+    installed: Option<InstalledAuthority>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -706,16 +799,97 @@ impl DataForSeoActivities {
     }
 }
 
+fn paid_activity_error(demand: bool, research: bool, error: PaidFailure) -> ActivityError {
+    let message = if research {
+        let failure = ResearchFailureV1::Paid(error);
+        format!(
+            "{} {}",
+            failure,
+            serde_json::to_string(&failure).expect("closed Research failure DTO")
+        )
+    } else if demand {
+        let failure = DemandFailureV1::Paid(error);
+        format!(
+            "{} {}",
+            failure,
+            serde_json::to_string(&failure).expect("closed Demand failure DTO")
+        )
+    } else {
+        typed_failure_message(error.into())
+    };
+    if error.retryable() {
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
+    } else {
+        non_retryable(message)
+    }
+}
+
 #[activities]
 impl DataForSeoActivities {
+    #[activity]
+    async fn materialize_installed_paid_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let authority = self
+            .installed
+            .as_ref()
+            .ok_or_else(|| non_retryable("installed paid Activity forbidden on fixture owner"))?;
+        let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        let research = is_research_operation(&invocation.checked_dispatch.operation);
+        let (child_id, child_run) =
+            checked_activity_identity(&ctx, &invocation, OwnerMode::Paid)
+                .map_err(|_| paid_activity_error(demand, research, PaidFailure::AdmissionDenied))?;
+        let admission = operator::admit_installed(
+            &authority.client,
+            &authority.namespace,
+            &authority.build_id,
+            &self.pool,
+            &invocation,
+            child_id,
+            child_run,
+        )
+        .await
+        .map_err(|error| match error.downcast::<sqlx::Error>() {
+            Ok(sql) => {
+                paid_activity_error(demand, research, paid_runtime::paid_failure_from_sql(sql))
+            }
+            Err(error) => {
+                eprintln!("DataForSEO exact History admission denied: {error:#}");
+                paid_activity_error(demand, research, PaidFailure::AdmissionDenied)
+            }
+        })?;
+        // Never load provider credentials before the exact policy and spend
+        // gate. Missing configuration is a typed failure, not a fake result.
+        let paid = authority
+            .runtime
+            .get_or_try_init(|| async { build_paid_runtime(&self.pool) })
+            .await
+            .map_err(|error| {
+                eprintln!("DataForSEO provider configuration unavailable: {error:#}");
+                paid_activity_error(demand, research, PaidFailure::ProviderUnavailable)
+            })?;
+        let result = if demand {
+            paid.execute_demand(admission, &invocation).await
+        } else if research {
+            let quote = research_quote(&invocation.checked_dispatch.operation)
+                .map_err(|_| paid_activity_error(false, true, PaidFailure::BudgetDenied))?;
+            paid.execute_research(admission, &invocation, quote).await
+        } else {
+            paid.execute(admission, &invocation).await
+        };
+        result.map_err(|error| paid_activity_error(demand, research, error))
+    }
+
     #[activity]
     async fn check_paid_operator_admission_v2(
         self: Arc<Self>,
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<bool, ActivityError> {
-        if self.paid.is_none() {
-            return Err(non_retryable("paid Activity forbidden on fixture owner"));
+        if self.paid.is_none() || self.installed.is_some() {
+            return Err(non_retryable("legacy paid admission is fixture-only"));
         }
         self.admitted_id(&ctx, &invocation, OwnerMode::Paid)
             .await
@@ -729,6 +903,9 @@ impl DataForSeoActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
+        if self.installed.is_some() {
+            return Err(non_retryable("legacy paid Activity is fixture-only"));
+        }
         let paid = self
             .paid
             .as_ref()
@@ -746,23 +923,7 @@ impl DataForSeoActivities {
         } else {
             paid.execute(admission, &invocation).await
         };
-        result.map_err(|error| {
-            let message = if demand {
-                let failure = DemandFailureV1::Paid(error);
-                format!(
-                    "{} {}",
-                    failure,
-                    serde_json::to_string(&failure).expect("closed Demand failure DTO")
-                )
-            } else {
-                typed_failure_message(error.into())
-            };
-            if error.retryable() {
-                ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
-            } else {
-                non_retryable(message)
-            }
-        })
+        result.map_err(|error| paid_activity_error(demand, false, error))
     }
 
     #[activity]
@@ -772,7 +933,7 @@ impl DataForSeoActivities {
         invocation: OwnerInvocationV1,
     ) -> Result<bool, ActivityError> {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if self.paid.is_some() {
+        if self.paid.is_some() || self.installed.is_some() {
             return Err(non_retryable("fixture Activity forbidden on paid owner"));
         }
         self.admitted_id(&ctx, &invocation, OwnerMode::Stub)
@@ -787,7 +948,7 @@ impl DataForSeoActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        if self.paid.is_some() {
+        if self.paid.is_some() || self.installed.is_some() {
             return Err(non_retryable("fixture Activity forbidden on paid owner"));
         }
         let admission = self
@@ -888,7 +1049,7 @@ impl DataForSeoActivities {
         &self,
         invocation: &OwnerInvocationV1,
         admission: Uuid,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        input: &DataForSeoGoogleOrganicSearchInputV2,
         task_id: &str,
     ) -> Result<OwnerResultV1, ActivityError> {
         let (response_bytes, hits) = stub_task_get(
@@ -996,7 +1157,7 @@ async fn assert_isolated_worker_role(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
+async fn assert_isolated_paid_worker_role(pool: &PgPool, installed: bool) -> Result<()> {
     let tenant = std::env::var("DATAFORSEO_OWNER_TENANT_ID")?;
     let row = sqlx::query(
         "SELECT session_user=current_user AND r.rolcanlogin AND NOT r.rolinherit
@@ -1007,6 +1168,8 @@ async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
                 pipeline.current_session_tenant_v1() AS tenant,
                 has_function_privilege(session_user,
                     'pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint)','EXECUTE') AS lookup_allowed,
+                coalesce(has_function_privilege(session_user,to_regprocedure(
+                    'pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text)'),'EXECUTE'),false) AS installed_allowed,
                 has_function_privilege(session_user,
                     'pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint)','EXECUTE') AS begin_allowed,
                 has_function_privilege(session_user,
@@ -1022,7 +1185,8 @@ async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
     ensure!(
         row.try_get::<bool, _>("isolated")?
             && row.try_get::<Option<String>, _>("tenant")?.as_deref() == Some(tenant.as_str())
-            && row.try_get::<bool, _>("lookup_allowed")?
+            && row.try_get::<bool, _>("lookup_allowed")? != installed
+            && row.try_get::<bool, _>("installed_allowed")? == installed
             && row.try_get::<bool, _>("begin_allowed")?
             && row.try_get::<bool, _>("record_allowed")?
             && row.try_get::<bool, _>("read_allowed")?
@@ -1118,11 +1282,73 @@ fn demand_settings() -> Result<Option<DemandSettings>> {
     }
 }
 
+fn research_quote(operation: &operation_protocol::OperationRef) -> Result<Option<u64>> {
+    let name = if operation == &DiscoverCompetitorDomainsV1::contract().reference {
+        "DATAFORSEO_COMPETITORS_TASK_CEILING_USD_MICROS"
+    } else if operation == &ReadBacklinksSummaryV1::contract().reference {
+        "DATAFORSEO_BACKLINKS_TASK_CEILING_USD_MICROS"
+    } else {
+        anyhow::bail!("unknown DataForSEO research tariff");
+    };
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(value) => {
+            let quote = value.parse::<u64>()?;
+            ensure!(
+                (1..=dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS).contains(&quote),
+                "invalid operator-owned DataForSEO research tariff"
+            );
+            Ok(Some(quote))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn build_paid_runtime(pool: &PgPool) -> Result<PaidRuntime> {
+    let ceiling: u64 =
+        std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
+    ensure!(
+        ceiling > 0 && ceiling <= dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS,
+        "paid DataForSEO requires trusted positive Standard tariff ceiling"
+    );
+    let provider = LiveDataForSeoHttp::new(LiveCredentials::from_operator_file_env()?)?;
+    Ok(PaidRuntime::new(
+        pool.clone(),
+        provider,
+        StandardTariff {
+            normal_page_ceiling_usd_micros: ceiling,
+        },
+        demand_settings()?,
+    ))
+}
+
 async fn run_worker() -> Result<()> {
     let mode = OwnerMode::from_flags(
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1").as_deref() == Ok("true"),
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2").as_deref() == Ok("true"),
     )?;
+    let legacy_fixture =
+        std::env::var("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE").as_deref() == Ok("true");
+    let endpoint = std::env::var("TEMPORAL_URL")?;
+    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
+    ensure!(
+        !endpoint.is_empty() && !namespace.is_empty(),
+        "explicit Temporal context required"
+    );
+    if legacy_fixture {
+        ensure!(
+            mode == OwnerMode::Paid && Url::parse(&endpoint)?.host_str() == Some("127.0.0.1"),
+            "legacy paid acceptance requires isolated local test Temporal"
+        );
+    }
+    let installed = mode == OwnerMode::Paid && !legacy_fixture;
+    let build_id = if installed {
+        let build = std::env::var("WORKER_BUILD_ID")?;
+        verify_installed_catalog(&build)?;
+        Some(build)
+    } else {
+        None
+    };
     let pool = PgPool::connect(&database_secret_file()?).await?;
     let paid = match mode {
         OwnerMode::Stub => {
@@ -1131,22 +1357,12 @@ async fn run_worker() -> Result<()> {
             None
         }
         OwnerMode::Paid => {
-            assert_isolated_paid_worker_role(&pool).await?;
-            let ceiling: u64 =
-                std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
-            ensure!(
-                ceiling > 0 && ceiling <= dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS,
-                "paid DataForSEO requires trusted positive Standard tariff ceiling"
-            );
-            let provider = LiveDataForSeoHttp::new(LiveCredentials::from_operator_file_env()?)?;
-            Some(PaidRuntime::new(
-                pool.clone(),
-                provider,
-                StandardTariff {
-                    normal_page_ceiling_usd_micros: ceiling,
-                },
-                demand_settings()?,
-            ))
+            assert_isolated_paid_worker_role(&pool, installed).await?;
+            if installed {
+                None
+            } else {
+                Some(build_paid_runtime(&pool)?)
+            }
         }
     };
     let runtime = Runtime::from_current_tokio(
@@ -1154,22 +1370,26 @@ async fn run_worker() -> Result<()> {
             .build()
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
-    let endpoint = std::env::var("TEMPORAL_URL")?;
-    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
-    ensure!(
-        !endpoint.is_empty() && !namespace.is_empty(),
-        "explicit Temporal context required"
-    );
     let client = connect_client(&endpoint, &namespace).await?;
     let mut command_options = WorkerOptions::new(DATAFORSEO_OWNER_QUEUE_V1).build();
     command_options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
-    command_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    if installed {
+        command_options.register_workflow::<InstalledDataForSeoWorkflow>()?;
+    } else {
+        command_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    }
     let mut command = Worker::new(&runtime, client.clone(), command_options)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let activities = WorkerOptions::new(mode.activity_queue())
         .register_activities(DataForSeoActivities {
             pool: Arc::new(pool),
             paid,
+            installed: build_id.map(|build_id| InstalledAuthority {
+                client: client.clone(),
+                namespace,
+                build_id,
+                runtime: tokio::sync::OnceCell::new(),
+            }),
         })
         .build();
     let mut effect =
@@ -1178,7 +1398,7 @@ async fn run_worker() -> Result<()> {
     Ok(())
 }
 
-async fn replay_history(path: &Path) -> Result<()> {
+async fn replay_history(path: &Path, installed: bool) -> Result<()> {
     let history = WorkflowHistory::from_json(&std::fs::read(path)?)
         .map_err(|error| anyhow::anyhow!("invalid DataForSEO owner History: {error}"))?;
     let mut options = WorkflowReplayerOptions::new()
@@ -1186,7 +1406,11 @@ async fn replay_history(path: &Path) -> Result<()> {
         .task_queue(DATAFORSEO_OWNER_QUEUE_V1.to_owned())
         .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
-    options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    if installed {
+        options.register_workflow::<InstalledDataForSeoWorkflow>()?;
+    } else {
+        options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    }
     WorkflowReplayer::new(options)
         .map_err(|error| anyhow::anyhow!("{error}"))?
         .replay_workflow(history)
@@ -1205,7 +1429,7 @@ fn export_catalog(build: &str) -> Result<String> {
     let mut entries = Vec::new();
     for (contract, owner_schema, input_port) in [
         (
-            DataForSeoGoogleOrganicSearchV1::contract(),
+            DataForSeoGoogleOrganicSearchV2::contract(),
             dataforseo_contracts::dataforseo_owner_schema_v3()?,
             INPUT_PORT,
         ),
@@ -1217,6 +1441,16 @@ fn export_catalog(build: &str) -> Result<String> {
         (
             QueryKeywordMetricsV1::contract(),
             dataforseo_contracts::demand::keyword_metrics_schema_v3()?,
+            "input",
+        ),
+        (
+            DiscoverCompetitorDomainsV1::contract(),
+            dataforseo_contracts::research::competitor_domains_schema_v3()?,
+            "input",
+        ),
+        (
+            ReadBacklinksSummaryV1::contract(),
+            dataforseo_contracts::research::backlinks_summary_schema_v3()?,
             "input",
         ),
     ] {
@@ -1236,12 +1470,39 @@ fn export_catalog(build: &str) -> Result<String> {
             "route": route,
             "parameter_schema": parameters,
             "owner_schema": owner_schema,
+            "native_effect_admission": "local_policy_v1",
         }));
     }
     Ok(serde_json::to_string(&json!({
         "schema_revision": 3,
         "entries": entries,
     }))?)
+}
+
+fn verify_installed_catalog(build: &str) -> Result<()> {
+    let path = std::env::var("TEMPORAL_OPERATION_DAG_CATALOG_PATH")?;
+    let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
+    let expected: Value = serde_json::from_str(&export_catalog(build)?)?;
+    for entry in expected["entries"]
+        .as_array()
+        .context("DataForSEO compiled catalog entries missing")?
+    {
+        let contract: operation_protocol::OperationContract =
+            serde_json::from_value(entry["contract"].clone())?;
+        let route: operation_protocol::PinnedOwnerRouteV1 =
+            serde_json::from_value(entry["route"].clone())?;
+        let schema: operation_protocol::PinnedOwnerOperationSchemaV3 =
+            serde_json::from_value(entry["owner_schema"].clone())?;
+        ensure!(
+            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+                && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route]
+                && bundle.native_start_mode(&contract.reference)
+                    == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+            "installed DataForSEO owner route mismatch"
+        );
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
+    }
+    Ok(())
 }
 
 /// Operator-local typed result readback. The SQL function independently
@@ -1290,6 +1551,7 @@ async fn main() -> Result<()> {
         }
         ensure!(
             arg == "--replay-history"
+                || arg == "--replay-fixture-history"
                 || arg == "--issue-stub-admission"
                 || arg == "--issue-paid-admission"
                 || arg == "--read-demand-result",
@@ -1308,7 +1570,7 @@ async fn main() -> Result<()> {
             operator::issue_paid_from_file(Path::new(&file)).await?;
             println!("CI_TEMPORAL_DATAFORSEO_PAID_OPERATOR_ISSUED=PASS");
         } else {
-            replay_history(Path::new(&file)).await?;
+            replay_history(Path::new(&file), arg == "--replay-history").await?;
             println!("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS");
         }
         return Ok(());
@@ -1358,6 +1620,17 @@ mod tests {
         String::from_utf8(request).expect("fixture HTTP request is UTF-8")
     }
 
+    #[test]
+    fn installed_catalog_declares_all_five_paid_operations() {
+        let catalog: Value =
+            serde_json::from_str(&export_catalog(&"a".repeat(40)).unwrap()).unwrap();
+        let entries = catalog["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 5);
+        assert!(entries
+            .iter()
+            .all(|entry| entry["native_effect_admission"] == "local_policy_v1"));
+    }
+
     #[tokio::test]
     async fn physical_stub_post_then_retry_get_never_posts_twice() {
         // Exercises real loopback POST/GET bytes, including a transient GET
@@ -1387,8 +1660,8 @@ mod tests {
             observed
         });
 
-        let input = DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let input = DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: operation_protocol::RunScope {
                 tenant_id: "fixture-tenant".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -1397,6 +1670,9 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 5,
+            target: dataforseo_contracts::serp_target::SerpTarget::Desktop(
+                dataforseo_contracts::serp_target::DesktopOs::Windows,
+            ),
             max_cost_usd_micros: 100_000,
         };
         let endpoint = Url::parse(&format!("http://{address}/")).unwrap();
@@ -1462,8 +1738,8 @@ mod tests {
                 .unwrap();
             request
         });
-        let input = DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let input = DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: operation_protocol::RunScope {
                 tenant_id: "fixture-tenant".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -1472,6 +1748,9 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 5,
+            target: dataforseo_contracts::serp_target::SerpTarget::Desktop(
+                dataforseo_contracts::serp_target::DesktopOs::Windows,
+            ),
             max_cost_usd_micros: 100_000,
         };
         let endpoint = Url::parse(&format!("http://{address}/")).unwrap();

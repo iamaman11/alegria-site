@@ -30,6 +30,9 @@ from check_rust_adapter_boundaries import (
     WEB_FETCH_OWNER_TRANSPORT_SOURCE_FILES,
     OUTBOX_MANIFEST,
     ORCHESTRATOR_MANIFEST,
+    NATIVE_SCHEDULE_SOURCE,
+    NATIVE_SCHEDULE_UPDATE_CALL,
+    direct_sdk_scan_source,
     PG_E2E_DIR,
     PG_E2E_SRC,
     PG_E2E_TEMPORAL_SDKS,
@@ -87,6 +90,17 @@ class GenericParentDefaultIsolationTests(unittest.TestCase):
         self.assertTrue(any("cannot link historical" in error for error in errors))
         self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
 
+    def test_native_archive_codec_and_history_are_client_only(self) -> None:
+        for name in ("dataforseo_contracts", "temporal_owner_history"):
+            modified = copy.deepcopy(self.manifest)
+            modified["dependencies"][name]["optional"] = False
+            self.assertTrue(any("command-client" in error
+                                for error in generic_parent_default_local_edges_failures(modified)))
+            self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
+            modified = copy.deepcopy(self.manifest)
+            modified["features"]["legacy-workflows"].append("dep:" + name)
+            self.assertNotEqual(default_generic_parent_feature_failures(modified), [])
+
     def test_new_default_feature_or_missing_core_fails_closed(self) -> None:
         modified = copy.deepcopy(self.manifest)
         modified["features"]["default"] = ["legacy-qdrant-v1"]
@@ -124,6 +138,21 @@ class GenericParentDefaultIsolationTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(any("seo_application" in error for error in errors))
         self.assertTrue(any("vector_qdrant" in error for error in errors))
+
+
+class NativeScheduleTransportBoundaryTests(unittest.TestCase):
+    def test_only_one_sdk_update_envelope_is_allowed_in_native_schedule(self) -> None:
+        call = NATIVE_SCHEDULE_UPDATE_CALL
+        self.assertNotIn("tonic::", direct_sdk_scan_source(NATIVE_SCHEDULE_SOURCE, call))
+        for forbidden in (
+            "tonic::transport::Channel::from_static(url)",
+            "use tonic::Request;",
+            call,
+        ):
+            self.assertIn("tonic::", direct_sdk_scan_source(
+                NATIVE_SCHEDULE_SOURCE, call + "\n" + forbidden))
+        self.assertIn("tonic::", direct_sdk_scan_source(
+            NATIVE_SCHEDULE_SOURCE.with_name("workflow.rs"), call))
 
 
 class NativeAcquisitionPureOwnerBoundaryTests(unittest.TestCase):

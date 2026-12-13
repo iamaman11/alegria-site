@@ -25,11 +25,13 @@ use postgres_store::{
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
-        prepare_source_embeddings, prepare_source_rerank, query_expert_decisions,
-        query_research_questions, read, read_admissibility, read_candidate, read_dictionary,
-        read_source_catalog, read_source_fragment_decision, read_source_matrix, read_source_policy,
+        persist_supplied_office_in_tx, persist_supplied_pdf_in_tx, prepare_source_embeddings,
+        prepare_source_rerank, query_expert_decisions, query_research_questions, read,
+        read_admissibility, read_candidate, read_dictionary, read_source_catalog,
+        read_source_fragment_decision, read_source_matrix, read_source_policy,
         read_verified_knowledge, record_candidate_expert_decision, record_source_fragment_decision,
-        review_source_search, search_verified_knowledge, KnowledgeSchemaRun,
+        resolve_supplied_office_in_tx, resolve_supplied_pdf_in_tx, review_source_search,
+        search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
         commit_page_route, commit_site_project, commit_site_topic, list_site_projects,
@@ -44,7 +46,9 @@ use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     ApplicationFailure,
 };
-use truth_domain::authored_source::{AuthoredSourceReceiptV1, ImportAuthoredSource};
+use truth_domain::authored_source::{
+    AuthoredSourceReceiptV1, ImportAuthoredSource, ImportSuppliedOffice, ImportSuppliedPdf,
+};
 use truth_domain::knowledge_candidate_store::{
     AssessKnowledgeAdmissibility, CommitKnowledgeCandidate, CommitVerifiedKnowledge,
     QueryExpertDecisions, ReadKnowledgeCandidate, RecordCandidateExpertDecision,
@@ -245,6 +249,10 @@ knowledge_operations! {
         "pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)";
     ImportSource: ImportAuthoredSource, Writer,
         "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)";
+    ImportPdf: ImportSuppliedPdf, Writer,
+        "pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)";
+    ImportOffice: ImportSuppliedOffice, Writer,
+        "pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)";
     ReadSource: ReadSourceCatalog, Reader,
         "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
     PrepareSourceEmbeddings: PrepareSourceEmbeddings, Reader,
@@ -404,7 +412,13 @@ fn decode(
         return Err(Failure::WireInvalid.into());
     }
     let entry = registration(operation).ok_or(Failure::WireInvalid)?;
-    (entry.decode)(bytes, tenant)
+    let request = (entry.decode)(bytes, tenant)?;
+    // The authored-text route must not claim a receipt-backed PDF identity.
+    // Reject this at ValidateOnly as well as at the PostgreSQL boundary.
+    if let Request::ImportSource(input) = &request {
+        input.validate_authored_input(tenant)?;
+    }
+    Ok(request)
 }
 
 pub(crate) fn validate_preflight(
@@ -718,6 +732,108 @@ impl KnowledgeSchemaOwner {
                 }
                 Ok(result)
             }
+            Request::ImportPdf(input) => {
+                let root = std::env::var_os("SEO_STATIC_RELEASE_ROOT")
+                    .map(std::path::PathBuf::from)
+                    .filter(|root| root.is_absolute())
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?;
+                let original =
+                    resolve_supplied_pdf_in_tx(&mut tx, &input, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                let tenant = run.tenant_id.to_owned();
+                let material = tokio::task::spawn_blocking(move || {
+                    use source_pdf::media::MediaPdfPreparationFailureV1 as PdfFailure;
+                    let site = editorial_core::media_library::MediaSiteV1 {
+                        tenant_id: tenant.clone(),
+                        site_key: input.scope.site_key.clone(),
+                    };
+                    let prepared = source_pdf::media::prepare_media_pdf_v1(
+                        &root,
+                        &site,
+                        &site,
+                        &original.manifest,
+                    )
+                    .map_err(|error| match error {
+                        PdfFailure::ScopeMismatch => Failure::AdmissionDenied,
+                        PdfFailure::UnsupportedFormat => Failure::InvalidInput,
+                        PdfFailure::Storage(_) => Failure::ReceiptInvalid,
+                        PdfFailure::Parse(error) => supplied_pdf_parse_failure(error),
+                    })?;
+                    input.prepare_material(&tenant, &original, &prepared.sections)
+                })
+                .await
+                .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?
+                .map_err(activity_failure)?;
+                let expected = AuthoredSourceReceiptV1 {
+                    source: material.summary(),
+                    dispatch_key: checked.execution_key.clone(),
+                };
+                let result = self.result(invocation, &expected)?;
+                let stored =
+                    persist_supplied_pdf_in_tx(&mut tx, &material, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                if stored != expected {
+                    return Err(terminal(Failure::ReceiptInvalid));
+                }
+                tx.commit()
+                    .await
+                    .map_err(|_| terminal(Failure::OutcomeUnknown))?;
+                Ok(result)
+            }
+            Request::ImportOffice(input) => {
+                let root = std::env::var_os("SEO_STATIC_RELEASE_ROOT")
+                    .map(std::path::PathBuf::from)
+                    .filter(|root| root.is_absolute())
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?;
+                let original =
+                    resolve_supplied_office_in_tx(&mut tx, &input, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                let tenant = run.tenant_id.to_owned();
+                let material = tokio::task::spawn_blocking(move || {
+                    let site = editorial_core::media_library::MediaSiteV1 {
+                        tenant_id: tenant.clone(),
+                        site_key: input.scope.site_key.clone(),
+                    };
+                    let sections = source_office::prepare_media_office_v1(
+                        &root,
+                        &site,
+                        &original.manifest,
+                        input.format,
+                    )
+                    .map_err(supplied_office_failure)?;
+                    input.prepare_material(&tenant, &original, &sections)
+                })
+                .await
+                .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?
+                .map_err(activity_failure)?;
+                let expected = AuthoredSourceReceiptV1 {
+                    source: material.summary(),
+                    dispatch_key: checked.execution_key.clone(),
+                };
+                let result = self.result(invocation, &expected)?;
+                let stored =
+                    persist_supplied_office_in_tx(&mut tx, &material, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                if stored != expected {
+                    return Err(terminal(Failure::ReceiptInvalid));
+                }
+                tx.commit()
+                    .await
+                    .map_err(|_| terminal(Failure::OutcomeUnknown))?;
+                Ok(result)
+            }
             Request::ReadSource(input) => {
                 let output = read_source_catalog(pool, &input, run)
                     .await
@@ -891,6 +1007,35 @@ impl KnowledgeSchemaOwner {
     }
 }
 
+fn supplied_office_failure(error: source_office::OfficeFailureV1) -> Failure {
+    use source_office::OfficeFailureV1 as Office;
+
+    match error {
+        Office::ResourceLimit => Failure::ResultTooLarge,
+        Office::InvalidIdentity | Office::Storage(_) => Failure::ReceiptInvalid,
+        Office::InvalidPackage | Office::UnsupportedContent | Office::InvalidXml => {
+            Failure::InvalidInput
+        }
+    }
+}
+
+fn supplied_pdf_parse_failure(error: source_pdf::PdfParseFailureV1) -> Failure {
+    use source_pdf::PdfParseFailureV1 as Pdf;
+
+    match error {
+        Pdf::InputTooLarge
+        | Pdf::ObjectLimitExceeded
+        | Pdf::LoadStreamLimitExceeded
+        | Pdf::PageStreamLimitExceeded { .. }
+        | Pdf::PageCountOutOfRange
+        | Pdf::TextLimitExceeded { .. } => Failure::ResultTooLarge,
+        Pdf::InvalidDigest => Failure::ReceiptInvalid,
+        Pdf::InvalidDocument | Pdf::UnreadablePage { .. } | Pdf::EmptyPage { .. } => {
+            Failure::InvalidInput
+        }
+    }
+}
+
 fn media_activity_failure(failure: MediaLibraryFailureV1) -> ActivityError {
     let message = failure.diagnostic_message();
     if failure.retryable() {
@@ -970,6 +1115,68 @@ mod tests {
             request.produced_input_ports.clear();
             assert!(validate_preflight(&request).is_err());
         }
+    }
+
+    #[test]
+    fn supplied_pdf_parse_diagnostics_distinguish_limits_identity_and_content() {
+        use source_pdf::PdfParseFailureV1 as Pdf;
+
+        for error in [
+            Pdf::InputTooLarge,
+            Pdf::ObjectLimitExceeded,
+            Pdf::LoadStreamLimitExceeded,
+            Pdf::PageStreamLimitExceeded { page: 2 },
+            Pdf::PageCountOutOfRange,
+            Pdf::TextLimitExceeded { page: 2 },
+        ] {
+            assert_eq!(supplied_pdf_parse_failure(error), Failure::ResultTooLarge);
+        }
+        assert_eq!(
+            supplied_pdf_parse_failure(Pdf::InvalidDigest),
+            Failure::ReceiptInvalid
+        );
+        for error in [
+            Pdf::InvalidDocument,
+            Pdf::UnreadablePage { page: 1 },
+            Pdf::EmptyPage { page: 2 },
+        ] {
+            assert_eq!(supplied_pdf_parse_failure(error), Failure::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn authored_source_preflight_refuses_reserved_pdf_identity() {
+        use truth_domain::{
+            authored_source::{
+                AuthoredSourceImportV1, AuthoredSourceOriginV1, DeclaredMaterialPermissionV1,
+            },
+            knowledge_model::KnowledgeScopeV1,
+        };
+
+        let operation = ImportAuthoredSource::contract().reference;
+        let mut input = AuthoredSourceImportV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            origin: AuthoredSourceOriginV1::SuppliedDocument,
+            origin_reference: "customer document".into(),
+            permission: DeclaredMaterialPermissionV1::InternalResearch,
+            observed_at_utc_seconds: 123,
+            text: "Customer supplied text".into(),
+        };
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(matches!(
+            decode(&operation, &bytes, "tenant"),
+            Ok(Request::ImportSource(_))
+        ));
+        input.origin_reference = "media-pdf:forged".into();
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(matches!(
+            decode(&operation, &bytes, "tenant"),
+            Err(InvocationFailure::Storage(Failure::AdmissionDenied))
+        ));
     }
 
     #[test]
