@@ -21,7 +21,12 @@ pub enum MobileOs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "device", content = "os", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "device",
+    content = "os",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum SerpTarget {
     Desktop(DesktopOs),
     Mobile(MobileOs),

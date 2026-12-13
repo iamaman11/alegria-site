@@ -747,8 +747,7 @@ mod tests {
         let item = &mut response["tasks"][0]["result"][0]["items"][0];
         item.as_object_mut().unwrap().remove("rank_group");
         assert!(
-            parse_get_response(&serde_json::to_vec(&response).unwrap(), task_id, &input)
-                .is_err()
+            parse_get_response(&serde_json::to_vec(&response).unwrap(), task_id, &input).is_err()
         );
     }
 
