@@ -17,6 +17,7 @@ dependencies = [
  "serde",
  "serde_json",
  "source_html",
+ "source_pdf",
  "source_section_contracts",
  "url",
  "web_capture_archive",
@@ -5261,6 +5262,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "source_pdf"
+version = "0.1.0"
+dependencies = [
+ "lopdf",
+ "primitives",
+ "schemars 1.2.3",
+ "serde",
+ "source_html",
+ "source_section_contracts",
+ "web_capture_archive",
+]
+
+[[package]]
 name = "source_section_contracts"
 version = "0.1.0"
 dependencies = [
@@ -5825,6 +5839,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "source_html",
+ "source_pdf",
  "source_section_contracts",
  "sqlx",
  "temporal_owner_history",

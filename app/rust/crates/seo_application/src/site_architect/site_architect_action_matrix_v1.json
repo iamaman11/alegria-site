@@ -1396,7 +1396,7 @@
     }
   },
   "open_source_gaps": [
-    "Public PDF capture requires end-to-end acceptance and registration; file import actions remain to be completed before claiming complete external-provider coverage.",
+    "Explicit public PDF download and file import actions need source inventory before claiming complete external-provider coverage.",
     "Expand provider inventory by actual useful SEO actions, not by declaring the existing 52 code candidates deployable."
   ]
 }

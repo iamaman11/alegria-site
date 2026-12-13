@@ -258,6 +258,7 @@ pub fn read_selected_capture_v1(
     use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
 
     let snapshot = match selected {
+        SelectedWebCaptureV1::Pdf(_) => return Err(invalid_data("PDF is not HTML")),
         SelectedWebCaptureV1::Page(page) => SnapshotRef {
             tenant: &page.tenant_id,
             source_url: &page.source_url,

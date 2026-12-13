@@ -1,0 +1,13 @@
+[package]
+name = "source_pdf"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+lopdf = { workspace = true }
+primitives = { path = "../primitives" }
+schemars = "1.2.3"
+serde = { workspace = true }
+source_html = { path = "../source_html" }
+source_section_contracts = { path = "../source_section_contracts" }
+web_capture_archive = { path = "../web_capture_archive" }

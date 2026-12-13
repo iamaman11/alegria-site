@@ -50,7 +50,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert!(export.status.success(),"Web owner catalog export failed");
     let mut document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
     let entries=document["entries"].as_array().unwrap();
-    assert_eq!(entries.len(),3);
+    assert_eq!(entries.len(),4);
     let schemas=web_owner_schemas().unwrap();
     let contracts=[WebPublicPageFetchV1::contract(),WebSiteCrawlV1::contract(),ObserveAvailabilityV1::contract()];
     let mut routes=BTreeMap::new();

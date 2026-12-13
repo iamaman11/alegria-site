@@ -304,6 +304,7 @@ pub fn decode_web_result_bytes(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedWebCaptureV1 {
     Page(crate::WebPageSnapshotV1),
+    Pdf(crate::WebPdfSnapshotV1),
     Crawl {
         tenant_id: String,
         page: crate::site_crawl::ArchivedCrawlPageV1,
@@ -329,8 +330,15 @@ pub fn select_web_capture_v1(
         return Err(WebPreflightError::InvalidInput);
     }
     match decode_web_result_bytes(request, result_bytes)? {
-        WebResultV1::Availability(_) | WebResultV1::Pdf(_) => {
-            Err(WebPreflightError::InvalidInput)
+        WebResultV1::Availability(_) => Err(WebPreflightError::InvalidInput),
+        WebResultV1::Pdf(pdf) => {
+            if pdf.tenant_id != tenant_id {
+                return Err(WebPreflightError::TenantMismatch);
+            }
+            if pdf.source_url != source_url || pdf.content_hash != content_hash {
+                return Err(WebPreflightError::InvalidInput);
+            }
+            Ok(SelectedWebCaptureV1::Pdf(pdf))
         }
         WebResultV1::Page(page) => {
             if page.tenant_id != tenant_id {
