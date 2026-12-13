@@ -14,7 +14,7 @@ ALTER TABLE monitoring.series_observations_v1
 -- Observation time is the retrieval instant, never a reconstructed midnight.
 CREATE FUNCTION pipeline.monitoring_report_days_v1(
     p_observation JSONB,p_source JSONB,p_row JSONB)
-RETURNS INTEGER LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $
+RETURNS INTEGER LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
 DECLARE v_period JSONB:=p_source->'period';v_start TEXT;v_end TEXT;v_time NUMERIC;
 BEGIN
     IF jsonb_typeof(v_period) IS DISTINCT FROM 'object'
