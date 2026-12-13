@@ -9,7 +9,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     use google_contracts::wire::GoogleCommand;
     use planning_contracts::monitoring::{
         PersistMonitoringObservationsV1, QueryMonitoringObservationsV1,
-        MonitoringPersistReceiptV1, MonitoringObservationPageV1,
+        MonitoringPersistReceiptV1, MonitoringObservationPageV1, MonitoringEvidenceBasisV1,
     };
     use editorial_core::cms_review_contracts::{
         CheckCmsReviewDecision, CmsApprovedRevisionV1, CmsCheckedDecisionV1,
@@ -175,6 +175,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         include_str!("../../../../../db/migrations/20261211_0002_publication_dispatch_ledger.sql"),
         include_str!("../../../../../db/migrations/20261211_0005_astro_preview_policy.sql"),
         include_str!("../../../../../db/migrations/20261213_0001_google_installed_policy.sql"),
+        include_str!("../../../../../db/migrations/20261213_0002_monitoring_probe_evidence.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await.unwrap();
     }
@@ -204,10 +205,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let reserver = "cms_reserver";
     let publishing_writer = "publishing_writer";
     let google_writer = "google_writer";
+    let probe_writer="probe_fixture_writer";
     let monitoring_writer="monitoring_writer";
     let monitoring_reader="monitoring_reader";
     let policy_start="cms_policy_start";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, monitoring_writer, monitoring_reader, policy_start] {
+    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, probe_writer, monitoring_writer, monitoring_reader, policy_start] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -240,6 +242,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
          GRANT EXECUTE ON FUNCTION pipeline.read_google_owner_authority_v2(uuid,text,bytea,text,bytea,text),
              pipeline.begin_google_owner_v2(uuid,text,text,text,bytea,text,bytea,jsonb,text),
              pipeline.confirm_google_owner_v2(uuid,text,uuid,bytea,text) TO {google_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
+              pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {probe_writer};
          GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
@@ -485,9 +489,107 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             "target":target,"form_factor":null,"metrics":["largest_contentful_paint"]
         })),
     ];
+    // SQL-only upstream fixture with an independently scoped Web owner permit.
+    // The following native monitoring children do not claim a live HTTPS probe.
+    let probe_contract=web_fetch_contracts::availability::ObserveAvailabilityV1::contract();
+    let mut probe_catalog=ContractCatalog::default();
+    probe_catalog.register_contract(probe_contract.clone()).unwrap();
+    let probe_run=Uuid::new_v4();
+    let probe_scope=RunScope{tenant_id:tenant.into(),run_id:probe_run.to_string()};
+    let probe_parent=operation_dag_parent_workflow_id_v2(&probe_scope.run_id);
+    let probe_parent_run=Uuid::new_v4().to_string();
+    let probe_child_run=Uuid::new_v4().to_string();
+    let probe_dispatch=owner_content_hash(probe_child_run.as_bytes());
+    let probe_request=serde_json::json!({"probe":{
+        "tenant_id":tenant,"source_url":"https://example.org/",
+        "allowed_hosts":["example.org"],"max_response_bytes":4096,
+        "max_redirects":1,"timeout_seconds":5
+    }});
+    let probe_bytes=serde_json::to_vec(&probe_request).unwrap();
+    let probe_input_schema=probe_contract.inputs[&PortId::from("input")].clone();
+    let probe_plan=ExecutionPlan{
+        schema_revision:PLAN_SCHEMA_REVISION,scope:probe_scope.clone(),
+        allowed_effects:probe_contract.effects.clone(),
+        external_artifacts:BTreeMap::from([("probe".into(),ExternalArtifact{
+            schema:probe_input_schema.clone(),scope:probe_scope.clone(),provenance:"sql-fixture".into()
+        })]),pinned_contracts:Vec::new(),
+        nodes:vec![OperationNode{
+            instance:"probe".into(),operation:probe_contract.reference.clone(),
+            inputs:BTreeMap::from([("input".into(),ArtifactBinding::External{artifact:"probe".into()})]),
+            outputs:BTreeMap::from([("output".into(),"observation".into())]),
+            after:BTreeSet::new(),permitted_effects:probe_contract.effects.clone()
+        }],hash:PlanHash(String::new()),
+    }.seal(&probe_catalog).unwrap();
+    let probe_start=OperationDagRunV6{
+        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
+        admitted:BTreeMap::from([("probe".into(),AdmittedArtifactV1{
+            schema:probe_input_schema,scope:probe_scope,provenance:"sql-fixture".into(),payload:probe_bytes.clone()
+        })]),
+        owner_commands:BTreeMap::from([("probe".into(),OwnerCommandWireV1{
+            operation:probe_contract.reference.clone(),owner:probe_contract.owner.clone(),
+            contract_hash:probe_contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec()
+        })]),pinned_routes:Vec::new(),plan:probe_plan,
+    };
+    let probe_start_bytes=serde_json::to_vec(&probe_start).unwrap();
+    let probe_start_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+        .bind(&probe_start_bytes).fetch_one(&pg.pool).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+        (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+        VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
+        .bind(probe_run).bind(tenant).bind(context).bind(probe_start.plan.hash.as_str()).bind(&probe_parent)
+        .execute(&business_pg).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+        (parent_workflow_run_id,canonical_run_id,tenant_id,context_key,parent_workflow_id,
+         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '10 minutes')")
+        .bind(&probe_parent_run).bind(probe_run).bind(tenant).bind(context).bind(&probe_parent)
+        .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+        .bind(probe_start.plan.hash.as_str()).bind(&probe_start_sha).execute(&governance_pg).await.unwrap();
+    sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+        (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,timeout_seconds,
+         max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+        VALUES($1::name,$2,'monitoring.availability.observe',ARRAY['example.org'],4096,1,5,1,0,4096,10,
+         clock_timestamp()+interval '10 minutes')")
+        .bind(probe_writer).bind(tenant).execute(&pg.pool).await.unwrap();
+    let probe_pool=pool_for(probe_writer);
+    let probe_permit:Uuid=sqlx::query_scalar("SELECT send_permit FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(probe_run).bind("probe").bind(tenant).bind(probe_contract.reference.id.as_str())
+        .bind(&probe_parent_run).bind(&probe_child_run).bind(&probe_dispatch).bind(&probe_start_bytes).bind(&probe_bytes)
+        .fetch_one(&probe_pool).await.unwrap();
+    let probe_observation=serde_json::json!({"request":probe_request,"observed_at_utc_millis":100000,
+        "final_url":"https://example.org/","http_status":503,"status":"http_non_success",
+        "elapsed_ms":125,"redirects":[],"robots_proof_hashes":{"https://example.org/":"a".repeat(64)}});
+    let typed_probe:web_fetch_contracts::availability::AvailabilityObservationV1=serde_json::from_value(probe_observation).unwrap();
+    typed_probe.validate(&typed_probe.request).unwrap();
+    let probe_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+        .bind(&probe_dispatch).bind(probe_permit).bind(serde_json::to_vec(&typed_probe).unwrap())
+        .fetch_one(&probe_pool).await.unwrap();
+    let probe_locator=serde_json::json!({"kind":"http_probe","run_id":probe_run,
+        "dispatch_key":probe_dispatch,"receipt_sha256":probe_sha});
+    let verified_row=serde_json::json!({"sample":{"observed_at_utc_seconds":100,"value":0},
+        "declared_source_reference":null,"provider_source":probe_locator});
+    let basis_sql="SELECT pipeline.monitoring_measurement_basis_v1($1,$2,$3,$4,$5,$6)";
+    assert!(sqlx::query_scalar::<_,String>(basis_sql)
+        .bind(tenant).bind(context).bind("https://example.org/").bind("https_probe")
+        .bind("http_probe_availability").bind(&verified_row)
+        .fetch_one(&pool_for(monitoring_writer)).await.is_err());
+    // Administrative SQL fixture verifies the private invariant independently.
+    for (checked_tenant,checked_context,checked_url,time) in [
+        ("foreign-tenant",context,"https://example.org/",100),
+        (tenant,"foreign-context","https://example.org/",100),
+        (tenant,context,"https://other.example/",100),
+        (tenant,context,"https://example.org/",101),
+    ] {
+        let mut wrong=verified_row.clone();
+        wrong["sample"]["observed_at_utc_seconds"]=serde_json::json!(time);
+        assert!(sqlx::query_scalar::<_,String>(basis_sql)
+            .bind(checked_tenant).bind(checked_context).bind(checked_url).bind("https_probe")
+            .bind("http_probe_availability").bind(wrong).fetch_one(&pg.pool).await.is_err());
+    }
+
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..44) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..49) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -507,11 +609,37 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(policy.rows_affected(),1);
         }
         let granted = !matches!(case,7|21|39|41|42);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=48).contains(&case);
         let installed=google || monitoring;
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            44..=47=>{
+                let mut row=verified_row.clone();
+                if case==45 {
+                    row["sample"]["value"]=serde_json::json!(125);
+                } else if case==46 {
+                    row["sample"]["value"]=serde_json::json!(1);
+                } else if case==47 {
+                    row["provider_source"]["receipt_sha256"]=serde_json::json!("b".repeat(64));
+                }
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.org/","segment":"https_probe",
+                        "metric":if case==45 {"http_probe_latency_ms"} else {"http_probe_availability"}},
+                    "measurements":[row]
+                });
+                (PersistMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
+            48=>{
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.org/","segment":"https_probe","metric":"http_probe_availability"},
+                    "start_utc_seconds":1,"end_utc_seconds":200,
+                    "page":{"limit":10,"after_utc_seconds":null}
+                });
+                (QueryMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
             35|36|39|40=>{
                 let input=serde_json::json!({
                     "scope":{"tenant_id":tenant,"context_key":context},
@@ -786,6 +914,13 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
         }
+        if matches!(case,46|47) {
+            assert!(result.is_err());
+            assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.evidence_invalid"));
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(count,0);
+        }
         let mut replay_histories=vec![history];
         if succeeds || publishing || google || monitoring {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
@@ -799,10 +934,29 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                44|45=>{
+                    let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.newly_inserted,1);
+                    assert_eq!(value.observations.len(),1);
+                    let row=&value.observations[0];
+                    assert_eq!(row.evidence_basis,MonitoringEvidenceBasisV1::ConfirmedHttpProbe);
+                    assert_eq!(row.measurement.sample.value,if case==45 {125.0} else {0.0});
+                    assert_eq!(serde_json::to_value(&row.measurement).unwrap()["provider_source"],probe_locator);
+                },
+                48=>{
+                    let value:MonitoringObservationPageV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.observations.len(),1);
+                    let row=&value.observations[0];
+                    assert_eq!(row.evidence_basis,MonitoringEvidenceBasisV1::ConfirmedHttpProbe);
+                    assert_eq!(row.measurement.sample.value,0.0);
+                    assert_eq!(serde_json::to_value(&row.measurement).unwrap()["provider_source"],probe_locator);
+                    assert!(value.next_after_utc_seconds.is_none());
+                },
                 35|36=>{
                     let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.newly_inserted,if case==35 {2} else {0});
                     assert_eq!(value.observations.len(),2);
+                    assert!(value.observations.iter().all(|row|row.evidence_basis==MonitoringEvidenceBasisV1::CallerSupplied));
                     let stored:serde_json::Value=sqlx::query_scalar(
                         "SELECT receipt FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1 AND instance='one_step'")
                         .bind(run_id).fetch_one(&pg.pool).await.unwrap();
@@ -1005,7 +1159,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
             (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(monitoring_counts,(2,2));
+    assert_eq!(monitoring_counts,(4,4));
+    eprintln!("CI_TEMPORAL_MONITORING_PROBE_RECEIPT_PROJECTION=PASS sql_fixture non_success latency readback forged_value_hash_scope_denied");
     // The same native Start compiler and installed policy must also handle
     // repeated writes and reads inside one DAG, not only isolated runs.
     {
@@ -1120,7 +1275,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(4,2,0,0));
+        assert_eq!(counts,(6,2,0,0));
         let observed=native_command().arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();

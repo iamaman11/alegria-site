@@ -92,12 +92,56 @@ impl MonitoringSeriesIdentityV1 {
     }
 }
 
+/// A locator is a request to verify an immutable owner receipt, not a claim
+/// of authenticity. PostgreSQL resolves it in the same tenant and context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MonitoringProviderSourceV1 {
+    HttpProbe {
+        run_id: String,
+        dispatch_key: String,
+        receipt_sha256: String,
+    },
+}
+
+impl MonitoringProviderSourceV1 {
+    fn valid_for(&self, identity: &MonitoringSeriesIdentityV1) -> bool {
+        match self {
+            Self::HttpProbe {
+                run_id,
+                dispatch_key,
+                receipt_sha256,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(receipt_sha256)
+                    && identity.segment == "https_probe"
+                    && matches!(
+                        identity.metric,
+                        MonitoringMetricV1::HttpProbeAvailability
+                            | MonitoringMetricV1::HttpProbeLatencyMs
+                    )
+            }
+        }
+    }
+
+    fn evidence_basis(&self) -> MonitoringEvidenceBasisV1 {
+        match self {
+            Self::HttpProbe { .. } => MonitoringEvidenceBasisV1::ConfirmedHttpProbe,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MonitoringMeasurementV1 {
     pub sample: MonitoringSampleV1,
     /// Optional caller assertion; never authenticated provider provenance.
     pub declared_source_reference: Option<String>,
+    /// Independently checked by the persistence owner; never caller attested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_source: Option<MonitoringProviderSourceV1>,
 }
 
 impl MonitoringMeasurementV1 {
@@ -107,6 +151,17 @@ impl MonitoringMeasurementV1 {
                 .declared_source_reference
                 .as_deref()
                 .is_none_or(valid_label)
+            && self.provider_source.as_ref().is_none_or(|source| {
+                self.declared_source_reference.is_none() && source.valid_for(identity)
+            })
+    }
+
+    fn expected_evidence_basis(&self) -> MonitoringEvidenceBasisV1 {
+        self.provider_source
+            .as_ref()
+            .map_or(MonitoringEvidenceBasisV1::CallerSupplied, |source| {
+                source.evidence_basis()
+            })
     }
 }
 
@@ -114,6 +169,8 @@ impl MonitoringMeasurementV1 {
 #[serde(rename_all = "snake_case")]
 pub enum MonitoringEvidenceBasisV1 {
     CallerSupplied,
+    /// Exact immutable Web owner receipt, not a continuous uptime claim.
+    ConfirmedHttpProbe,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -164,6 +221,7 @@ fn hash(value: &str) -> bool {
 impl MonitoringStoredObservationV1 {
     fn valid_for(&self, identity: &MonitoringSeriesIdentityV1) -> bool {
         self.measurement.valid_for(identity)
+            && self.evidence_basis == self.measurement.expected_evidence_basis()
             && self.stored_at_utc_seconds > 0
             && hash(&self.first_dispatch_key)
     }
@@ -404,6 +462,7 @@ mod tests {
                     value: 3.5,
                 },
                 declared_source_reference: None,
+                provider_source: None,
             }],
         }
     }
@@ -422,6 +481,39 @@ mod tests {
             PersistMonitoringObservationsV1::contract().effects,
             QueryMonitoringObservationsV1::contract().effects,
         );
+    }
+
+    #[test]
+    fn provider_locator_is_typed_and_cannot_relabel_caller_evidence() {
+        let mut input = request();
+        input.identity.metric = MonitoringMetricV1::HttpProbeAvailability;
+        input.identity.segment = "https_probe".into();
+        input.measurements[0].sample.value = 0.0;
+        input.measurements[0].provider_source = Some(MonitoringProviderSourceV1::HttpProbe {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            receipt_sha256: "b".repeat(64),
+        });
+        assert!(input.validate("tenant").is_ok());
+        let mut row = MonitoringStoredObservationV1 {
+            measurement: input.measurements[0].clone(),
+            evidence_basis: MonitoringEvidenceBasisV1::CallerSupplied,
+            stored_at_utc_seconds: 200,
+            first_dispatch_key: "c".repeat(64),
+        };
+        assert!(!row.valid_for(&input.identity));
+        row.evidence_basis = MonitoringEvidenceBasisV1::ConfirmedHttpProbe;
+        assert!(row.valid_for(&input.identity));
+        row.measurement.provider_source = None;
+        assert!(!row.valid_for(&input.identity));
+        input.measurements[0].declared_source_reference = Some("untrusted".into());
+        assert!(input.validate("tenant").is_err());
+        input.measurements[0].declared_source_reference = None;
+        input.identity.segment = "all".into();
+        assert!(input.validate("tenant").is_err());
+        input.identity.segment = "https_probe".into();
+        input.identity.metric = MonitoringMetricV1::SearchConsoleClicks;
+        assert!(input.validate("tenant").is_err());
     }
 
     #[test]

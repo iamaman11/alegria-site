@@ -1461,3 +1461,30 @@ migration retains legacy attempt/result rows, removes the old grant-based
 Google entrypoints, and makes permits and receipts independent per DAG node.
 No external provider call or Windows installation is established by migration
 or catalog export alone.
+
+### Monitoring: confirmed HTTPS probe measurements
+
+Use the existing `monitoring.observations.persist@1` with a measurement
+`provider_source` of kind `http_probe` containing the source run ID,
+dispatch key and Web owner result SHA-256 (from its durable owner receipt).
+The subject is the exact requested URL; segment is `https_probe`.
+The measurement timestamp is the observation's UTC milliseconds truncated
+to whole seconds. `http_probe_availability` is 1 for a final 2xx response
+and 0 for a measured non-success HTTP response. `http_probe_latency_ms`
+is the entire probe duration, not browser or body transfer time. Transport
+failure without an HTTP observation must not be recorded as a zero sample.
+No continuous uptime or causal attribution is implied.
+
+PostgreSQL independently resolves the immutable receipt and checks tenant,
+context, operation, URL, time, status and value. It records
+`confirmed_http_probe` only on a match. Without the typed locator, the
+measurement remains `caller_supplied`. Free-form source labels never confer
+trust. A conflicting sample is rejected; old rows are not retroactively
+promoted. Two observations in the same series within the same UTC second
+may conflict; the source receipt retains millisecond precision.
+
+Read back with the existing `monitoring.observations.query@1`. No additional
+database role, MCP command or table access is required. This mechanism
+certifies matching owner receipt provenance, not live provider acceptance.
+The integration fixture supplies a controlled upstream SQL receipt and
+exercises the native monitoring owner separately.
