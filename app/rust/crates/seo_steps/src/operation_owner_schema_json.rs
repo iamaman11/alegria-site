@@ -24,8 +24,9 @@ use crate::editorial_effect_contracts::{
     SubmitManualEditorialDraftInputV1,
 };
 use crate::monitoring_projection::{
-    CruxProjectionSelectionV1, HttpProbeProjectionSelectionV1, PageSpeedProjectionSelectionV1,
-    ProjectCrux, ProjectHttpProbe, ProjectPageSpeed,
+    AnalyticsProjectionSelectionV1, CruxProjectionSelectionV1, HttpProbeProjectionSelectionV1,
+    PageSpeedProjectionSelectionV1, ProjectAnalytics, ProjectCrux, ProjectHttpProbe,
+    ProjectPageSpeed, ProjectSearchConsole, SearchConsoleProjectionSelectionV1,
 };
 use crate::monitoring_series::{
     validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
@@ -46,7 +47,10 @@ use planning_contracts::monitoring::{
     MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
     MonitoringPersistRequestV1,
 };
-use google_contracts::{CruxObservationV1, PageSpeedObservationV1};
+use google_contracts::{
+    AnalyticsReportObservationV1, CruxObservationV1, PageSpeedObservationV1,
+    SearchPerformanceObservationV1,
+};
 use web_fetch_contracts::availability::AvailabilityObservationV1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -707,6 +711,16 @@ pub fn seo_steps_owner_schemas(
             PageSpeedObservationV1,
         >()?,
         projection_schema::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>()?,
+        projection_schema::<
+            ProjectSearchConsole,
+            SearchConsoleProjectionSelectionV1,
+            SearchPerformanceObservationV1,
+        >()?,
+        projection_schema::<
+            ProjectAnalytics,
+            AnalyticsProjectionSelectionV1,
+            AnalyticsReportObservationV1,
+        >()?,
         owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("monitoring.series.compare_failure"),
@@ -1025,7 +1039,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 25);
+        assert_eq!(schemas.len(), 27);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
@@ -1033,6 +1047,8 @@ mod tests {
                 ProjectHttpProbe::contract(),
                 ProjectPageSpeed::contract(),
                 ProjectCrux::contract(),
+                ProjectSearchConsole::contract(),
+                ProjectAnalytics::contract(),
                 AuditTechnicalQuality::contract(),
                 AuditBrowserQuality::contract(),
                 ValidateDesignSiteSpec::contract(),

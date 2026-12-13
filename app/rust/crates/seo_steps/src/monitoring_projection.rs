@@ -1,11 +1,19 @@
 //! Deterministic conversion of exact Web and Google results into the existing
 //! monitoring persistence contract. PostgreSQL independently verifies the
 //! original immutable provider receipt; a locator is not provider authority.
+mod reports;
+
+pub use reports::{
+    project_analytics, project_search_console, AnalyticsProjectionSelectionV1, ProjectAnalytics,
+    ProjectSearchConsole, SearchConsoleProjectionSelectionV1,
+};
+
 use editorial_core::owner_pure_operations::pure_contract;
 use google_contracts::{
-    CruxFormFactorV1, CruxMetricV1, CruxMetricsV1, CruxObservationV1, CruxTargetV1, GoogleInputV1,
+    AnalyticsReportV1, CruxFormFactorV1, CruxMetricV1, CruxMetricsV1, CruxObservationV1,
+    CruxTargetV1, GoogleInputV1,
     LighthouseCategoryV1, PageSpeedAuditV1, PageSpeedObservationV1, PageSpeedStrategyV1,
-    ProviderEvidenceV1, ProviderSourceV1,
+    ProviderEvidenceV1, ProviderSourceV1, SearchPerformanceV1,
 };
 use operation_protocol::{
     decode_unique_schema_json, owner_content_hash, Operation, OperationContract, OperationRef,
@@ -56,24 +64,33 @@ impl Operation for ProjectHttpProbe {
     type Failure = Failure;
 
     fn contract() -> OperationContract {
-        let mut contract = pure_contract(
+        projection_contract(
             "monitoring.projection.http_probe",
             "monitoring.projection.http_probe_selection",
-            "monitoring.observations.persist_request",
-        );
-        let selection = contract.inputs[&PortId::from("input")].clone();
-        let observation =
-            ObserveAvailabilityV1::contract().outputs[&PortId::from("output")].clone();
-        contract.inputs = BTreeMap::from([
-            ("selection".into(), selection),
-            ("observation".into(), observation),
-        ]);
-        contract.outputs = BTreeMap::from([(
-            "output".into(),
-            PersistMonitoringObservationsV1::contract().inputs[&PortId::from("input")].clone(),
-        )]);
-        contract
+            ObserveAvailabilityV1::contract(),
+        )
     }
+}
+
+fn projection_contract(
+    id: &str,
+    selection_schema: &str,
+    producer: OperationContract,
+) -> OperationContract {
+    let mut contract = pure_contract(id, selection_schema, "monitoring.observations.persist_request");
+    let selection = contract.inputs[&PortId::from("input")].clone();
+    contract.inputs = BTreeMap::from([
+        ("selection".into(), selection),
+        (
+            "observation".into(),
+            producer.outputs[&PortId::from("output")].clone(),
+        ),
+    ]);
+    contract.outputs = BTreeMap::from([(
+        "output".into(),
+        PersistMonitoringObservationsV1::contract().inputs[&PortId::from("input")].clone(),
+    )]);
+    contract
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -106,15 +123,11 @@ impl Operation for ProjectPageSpeed {
     type Failure = Failure;
 
     fn contract() -> OperationContract {
-        let mut contract = ProjectHttpProbe::contract();
-        contract.reference.id = "monitoring.projection.page_speed".into();
-        contract.inputs.get_mut(&PortId::from("selection")).unwrap().id =
-            "monitoring.projection.page_speed_selection".into();
-        contract.inputs.insert(
-            "observation".into(),
-            PageSpeedAuditV1::contract().outputs[&PortId::from("output")].clone(),
-        );
-        contract
+        projection_contract(
+            "monitoring.projection.page_speed",
+            "monitoring.projection.page_speed_selection",
+            PageSpeedAuditV1::contract(),
+        )
     }
 }
 
@@ -148,15 +161,11 @@ impl Operation for ProjectCrux {
     type Failure = Failure;
 
     fn contract() -> OperationContract {
-        let mut contract = ProjectHttpProbe::contract();
-        contract.reference.id = "monitoring.projection.crux".into();
-        contract.inputs.get_mut(&PortId::from("selection")).unwrap().id =
-            "monitoring.projection.crux_selection".into();
-        contract.inputs.insert(
-            "observation".into(),
-            CruxMetricsV1::contract().outputs[&PortId::from("output")].clone(),
-        );
-        contract
+        projection_contract(
+            "monitoring.projection.crux",
+            "monitoring.projection.crux_selection",
+            CruxMetricsV1::contract(),
+        )
     }
 }
 
@@ -167,6 +176,10 @@ pub fn projection_producer(operation: &OperationRef) -> Option<OperationRef> {
         Some(PageSpeedAuditV1::contract().reference)
     } else if operation == &ProjectCrux::contract().reference {
         Some(CruxMetricsV1::contract().reference)
+    } else if operation == &ProjectSearchConsole::contract().reference {
+        Some(SearchPerformanceV1::contract().reference)
+    } else if operation == &ProjectAnalytics::contract().reference {
+        Some(AnalyticsReportV1::contract().reference)
     } else {
         None
     }
@@ -191,6 +204,10 @@ pub fn validate_projection_selection(
         decode::<PageSpeedProjectionSelectionV1>(bytes)?.scope
     } else if operation == &ProjectCrux::contract().reference {
         decode::<CruxProjectionSelectionV1>(bytes)?.scope
+    } else if operation == &ProjectSearchConsole::contract().reference {
+        decode::<SearchConsoleProjectionSelectionV1>(bytes)?.scope
+    } else if operation == &ProjectAnalytics::contract().reference {
+        decode::<AnalyticsProjectionSelectionV1>(bytes)?.scope
     } else {
         return Err(Failure::InvalidInput);
     };
@@ -214,6 +231,10 @@ pub fn execute_projection(
         project_page_speed(&decode(selection)?, source, observation)
     } else if operation == &ProjectCrux::contract().reference {
         project_crux(&decode(selection)?, source, observation)
+    } else if operation == &ProjectSearchConsole::contract().reference {
+        project_search_console(&decode(selection)?, source, observation)
+    } else if operation == &ProjectAnalytics::contract().reference {
+        project_analytics(&decode(selection)?, source, observation)
     } else {
         Err(Failure::InvalidInput)
     }

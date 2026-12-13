@@ -43,6 +43,8 @@ pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     catalog.register::<crate::monitoring_projection::ProjectHttpProbe>()?;
     catalog.register::<crate::monitoring_projection::ProjectPageSpeed>()?;
     catalog.register::<crate::monitoring_projection::ProjectCrux>()?;
+    catalog.register::<crate::monitoring_projection::ProjectSearchConsole>()?;
+    catalog.register::<crate::monitoring_projection::ProjectAnalytics>()?;
     catalog.register::<ExtractProceduralRules>()?;
     catalog.register::<NormalizeSerpQueries>()?;
     catalog.register::<BuildSeoOpportunities>()?;

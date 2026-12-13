@@ -20,8 +20,9 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::monitoring_projection::{
-    execute_projection, projection_producer, validate_projection_selection, MonitoringProjectionSourceIdentityV1,
-    ProjectCrux, ProjectHttpProbe, ProjectPageSpeed,
+    execute_projection, projection_producer, validate_projection_selection,
+    MonitoringProjectionSourceIdentityV1, ProjectAnalytics, ProjectCrux, ProjectHttpProbe,
+    ProjectPageSpeed, ProjectSearchConsole,
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
@@ -1109,7 +1110,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 9);
+        assert_eq!(entries.len(), sample_operations().len() + 11);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),
@@ -1118,6 +1119,8 @@ mod tests {
             ProjectHttpProbe::contract(),
             ProjectPageSpeed::contract(),
             ProjectCrux::contract(),
+            ProjectSearchConsole::contract(),
+            ProjectAnalytics::contract(),
         ] {
             assert_eq!(
                 installed.catalog().contract(&contract.reference),

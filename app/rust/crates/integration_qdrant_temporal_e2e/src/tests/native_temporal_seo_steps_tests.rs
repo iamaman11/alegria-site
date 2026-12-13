@@ -142,7 +142,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
     use seo_steps::site_plan_author::{AuthorSitePlan,SitePlanEditsV1,PageEditV1,AuthoredPageKindV1,AuthoredIntentV1};
-    assert_eq!(schemas.len(), 25);
+    assert_eq!(schemas.len(), 27);
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
@@ -365,6 +365,8 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
         seo_steps::monitoring_projection::ProjectHttpProbe::contract(),
         seo_steps::monitoring_projection::ProjectPageSpeed::contract(),
         seo_steps::monitoring_projection::ProjectCrux::contract(),
+        seo_steps::monitoring_projection::ProjectSearchConsole::contract(),
+        seo_steps::monitoring_projection::ProjectAnalytics::contract(),
     ] {
     let route=operation_protocol::PinnedOwnerRouteV1 {
         operation:projection.reference.clone(),owner:projection.owner.clone(),
@@ -379,7 +381,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&serde_json::json!({"schema_revision":3,"entries":entries}));
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    assert_eq!(installed.routes.catalog().contracts().count(), cases.len()+3);
+    assert_eq!(installed.routes.catalog().contracts().count(), cases.len()+5);
 
     let temporal = TemporalHarness::start().await.expect("disposable native Temporal server");
     let parent_bin = binary("INTEGRATION_EFFECT_DAG_WORKER_BIN");
