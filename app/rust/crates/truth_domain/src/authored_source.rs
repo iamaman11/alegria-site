@@ -1,6 +1,7 @@
 //! Authored materials are immutable observations, never verified facts.
 //! The existing PostgreSQL owner authenticates scope and persists exact bytes.
 
+use media_asset_contracts::{MaterializedMediaRefV1, MaterializedMediaV1, MediaFormatV1};
 use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -173,6 +174,92 @@ impl AuthoredSourceSummaryV1 {
 pub struct AuthoredSourceReceiptV1 {
     pub source: AuthoredSourceSummaryV1,
     pub dispatch_key: String,
+}
+
+/// Import a caller-supplied document from an independently confirmed media
+/// receipt. The caller cannot supply extracted text, a manifest or a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SuppliedPdfImportV1 {
+    pub scope: KnowledgeScopeV1,
+    pub original: MaterializedMediaRefV1,
+    pub permission: DeclaredMaterialPermissionV1,
+    pub observed_at_utc_seconds: u64,
+}
+
+impl SuppliedPdfImportV1 {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !self.scope.valid_for(tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if !self.original.valid()
+            || !(1..=i64::MAX as u64).contains(&self.observed_at_utc_seconds)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+
+    /// The original identifier records the immutable materialization and its
+    /// digest, not a fictional public URL. Each independently materialized
+    /// file is its own supplied document. This does not grant source authority.
+    pub fn prepare_material(
+        &self,
+        tenant: &str,
+        resolved: &MaterializedMediaV1,
+        sections: &source_section_contracts::DocumentSectionsV1,
+    ) -> Result<AuthoredSourceImportV1, Failure> {
+        self.validate(tenant)?;
+        let context = format!("site|{}", self.scope.site_key);
+        if resolved.reference != self.original
+            || resolved.manifest.inspection.format != MediaFormatV1::Pdf
+            || resolved
+                .manifest
+                .validate_identity(tenant, &context)
+                .is_err()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        if sections.sections.is_empty() {
+            return Err(Failure::InvalidInput);
+        }
+        let mut text = String::new();
+        for (order, section) in sections.sections.iter().enumerate() {
+            if section.section_order != order
+                || section.content_md.trim().is_empty()
+                || section.content_hash != blake3::hash(section.content_md.as_bytes()).to_hex().as_str()
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            // Page labels identify extraction boundaries; they are not facts
+            // asserted by the document. Preserve the native extracted text.
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&section.heading_path);
+            text.push_str("\n");
+            text.push_str(&section.content_md);
+            if text.len() > MAX_TEXT_BYTES {
+                return Err(Failure::ResultTooLarge);
+            }
+        }
+        let material = AuthoredSourceImportV1 {
+            scope: self.scope.clone(),
+            origin: AuthoredSourceOriginV1::SuppliedDocument,
+            origin_reference: format!(
+                "media-pdf:{}:{}:{}",
+                self.original.run_id,
+                self.original.dispatch_key,
+                resolved.manifest.inspection.content_hash
+            ),
+            permission: self.permission,
+            observed_at_utc_seconds: self.observed_at_utc_seconds,
+            text,
+        };
+        material.validate(tenant)?;
+        material.summary().validate(tenant)?;
+        Ok(material)
+    }
 }
 
 pub struct ImportAuthoredSource;

@@ -46,8 +46,8 @@ pub fn prepare_media_pdf_v1(
         MAX_ORIGINAL_PDF_BYTES_V1,
     )
     .map_err(Failure::Storage)?;
-    let sections = parse_original_pdf_v1(&bytes, &manifest.inspection.content_hash)
-        .map_err(Failure::Parse)?;
+    let sections =
+        parse_original_pdf_v1(&bytes, &manifest.inspection.content_hash).map_err(Failure::Parse)?;
     Ok(PreparedMediaPdfV1 {
         site: expected_site.clone(),
         original: manifest.clone(),

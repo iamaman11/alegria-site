@@ -6778,6 +6778,7 @@ name = "truth_domain"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "media_asset_contracts",
  "operation_protocol",
  "regex",
  "schemars 1.2.3",
