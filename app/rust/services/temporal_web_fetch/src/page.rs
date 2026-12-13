@@ -5,11 +5,18 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use web_fetch_contracts::runtime_policy::{OperatorFetchPolicyV1, RuntimeWebFetchError};
-use web_fetch_contracts::{WebFetchRequestV1, WebPageFetchFailureV1, WebPageSnapshotV1};
+use web_fetch_contracts::runtime_policy::{
+    OperatorFetchPolicyV1, RuntimeWebFetchError, WebFetchTransportResultV1,
+};
+use web_fetch_contracts::{
+    WebFetchRequestV1, WebPageFetchFailureV1, WebPageSnapshotV1, WebPdfSnapshotV1,
+};
 
-use crate::archive::persist_captured_html_v1;
-use web_https_transport::{capture_admitted_public_page_v1, NativePageCaptureV1};
+use crate::archive::{persist_captured_html_v1, persist_captured_pdf_v1};
+use web_https_transport::{
+    capture_admitted_public_page_v1, capture_admitted_public_pdf_v1, NativePageCaptureV1,
+    NativePdfCaptureV1,
+};
 
 pub fn capture_admitted_public_page_and_persist_v1(
     request: &WebFetchRequestV1,
@@ -17,12 +24,26 @@ pub fn capture_admitted_public_page_and_persist_v1(
     trusted_archive_root: &Path,
 ) -> Result<WebPageSnapshotV1, WebPageFetchFailureV1> {
     let capture = capture_admitted_public_page_v1(request, operator)?;
-    let timestamp = SystemTime::now()
+    persist_page_v1(request, trusted_archive_root, capture, captured_millis()?)
+}
+
+fn captured_millis() -> Result<i64, WebPageFetchFailureV1> {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
-        .ok_or(WebPageFetchFailureV1::Clock)?;
-    persist_page_v1(request, trusted_archive_root, capture, timestamp)
+        .ok_or(WebPageFetchFailureV1::Clock)
+}
+
+/// The PDF effect adapter uses the same tenant admission, clock and archive.
+/// The owner still has to issue the durable execution receipt.
+pub fn capture_admitted_public_pdf_and_persist_v1(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    trusted_archive_root: &Path,
+) -> Result<WebPdfSnapshotV1, WebPageFetchFailureV1> {
+    let capture = capture_admitted_public_pdf_v1(request, operator)?;
+    persist_pdf_v1(request, trusted_archive_root, capture, captured_millis()?)
 }
 
 /// The transport and archive result are tied to the exact requested URL.
@@ -34,7 +55,32 @@ fn persist_page_v1(
     capture: NativePageCaptureV1,
     captured_at_unix_millis: i64,
 ) -> Result<WebPageSnapshotV1, WebPageFetchFailureV1> {
-    let checked = &capture.checked_transport;
+    let timestamp = checked_capture_timestamp(
+        request,
+        &capture.checked_transport,
+        captured_at_unix_millis,
+    )?;
+    let stored = persist_captured_html_v1(trusted_archive_root, &request.tenant_id, &capture)
+        .map_err(|_| WebPageFetchFailureV1::Archive)?;
+    Ok(WebPageSnapshotV1 {
+        tenant_id: request.tenant_id.clone(),
+        snapshot_key: stored.relative_snapshot_key,
+        evidence_key: stored.relative_evidence_key,
+        source_url: request.source_url.clone(),
+        final_url: capture.checked_transport.final_url,
+        content_hash: stored.content_hash,
+        captured_at_utc: timestamp,
+        body_bytes: stored.body_bytes,
+        robots_evidence_hash: stored.robots_evidence_hash,
+        redirect_chain_hash: stored.redirect_chain_hash,
+    })
+}
+
+fn checked_capture_timestamp(
+    request: &WebFetchRequestV1,
+    checked: &WebFetchTransportResultV1,
+    captured_at_unix_millis: i64,
+) -> Result<String, WebPageFetchFailureV1> {
     if checked.visited_urls.first() != Some(&request.source_url)
         || checked.visited_urls.last() != Some(&checked.final_url)
         || checked.visited_urls.len() != usize::from(checked.validated_redirects) + 1
@@ -46,12 +92,25 @@ fn persist_page_v1(
     {
         return Err(RuntimeWebFetchError::TransportNotVerified.into());
     }
-    let timestamp = DateTime::<Utc>::from_timestamp_millis(captured_at_unix_millis)
+    Ok(DateTime::<Utc>::from_timestamp_millis(captured_at_unix_millis)
         .ok_or(WebPageFetchFailureV1::Clock)?
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
-    let stored = persist_captured_html_v1(trusted_archive_root, &request.tenant_id, &capture)
+        .to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+fn persist_pdf_v1(
+    request: &WebFetchRequestV1,
+    trusted_archive_root: &Path,
+    capture: NativePdfCaptureV1,
+    captured_at_unix_millis: i64,
+) -> Result<WebPdfSnapshotV1, WebPageFetchFailureV1> {
+    let timestamp = checked_capture_timestamp(
+        request,
+        &capture.checked_transport,
+        captured_at_unix_millis,
+    )?;
+    let stored = persist_captured_pdf_v1(trusted_archive_root, &request.tenant_id, &capture)
         .map_err(|_| WebPageFetchFailureV1::Archive)?;
-    let snapshot = WebPageSnapshotV1 {
+    Ok(WebPdfSnapshotV1 {
         tenant_id: request.tenant_id.clone(),
         snapshot_key: stored.relative_snapshot_key,
         evidence_key: stored.relative_evidence_key,
@@ -62,8 +121,7 @@ fn persist_page_v1(
         body_bytes: stored.body_bytes,
         robots_evidence_hash: stored.robots_evidence_hash,
         redirect_chain_hash: stored.redirect_chain_hash,
-    };
-    Ok(snapshot)
+    })
 }
 
 #[cfg(test)]
