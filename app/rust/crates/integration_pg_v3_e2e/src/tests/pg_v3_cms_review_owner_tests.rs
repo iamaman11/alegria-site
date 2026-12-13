@@ -119,7 +119,19 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     assert!(paid_export.status.success(),"DataForSEO catalog export failed");
     let paid_document:serde_json::Value=serde_json::from_slice(&paid_export.stdout).unwrap();
     let paid_entries=paid_document["entries"].as_array().unwrap();
-    assert_eq!(paid_entries.len(),3);
+    use dataforseo_contracts::research::{DiscoverCompetitorDomainsV1, ReadBacklinksSummaryV1};
+    let expected_paid=[
+        dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract(),
+        dataforseo_contracts::demand::DiscoverKeywordIdeasV1::contract(),
+        dataforseo_contracts::demand::QueryKeywordMetricsV1::contract(),
+        DiscoverCompetitorDomainsV1::contract(),
+        ReadBacklinksSummaryV1::contract(),
+    ];
+    assert_eq!(paid_entries.len(),expected_paid.len());
+    for contract in expected_paid {
+        assert_eq!(paid_entries.iter().filter(|entry|
+            entry["contract"]==serde_json::to_value(&contract).unwrap()).count(),1);
+    }
     let mut paid_contracts=BTreeMap::new();
     for entry in paid_entries {
         assert_eq!(entry["native_effect_admission"],"local_policy_v1");

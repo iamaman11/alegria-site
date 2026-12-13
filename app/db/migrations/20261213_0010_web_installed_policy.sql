@@ -331,7 +331,10 @@ BEGIN
     SELECT * INTO r FROM pipeline.raw_source_registration_receipts_v1 rr
         WHERE rr.run_id=p_run AND rr.instance_id=p_instance;
     IF FOUND THEN
-        IF r.tenant_id<>p_tenant OR r.context_key IS DISTINCT FROM v_input->>'context_key'
+        -- The exact immutable source hash below binds context_key as well
+        -- as the other selector fields; read_raw_source_capture_v1 already
+        -- checks the target context against the independent Start authority.
+        IF r.tenant_id<>p_tenant
            OR r.parent_run<>p_parent_run OR r.child_run<>p_child_run
            OR r.dispatch_key<>p_dispatch OR r.source_sha256<>v_source_sha
            OR r.capture_dispatch_key<>v_input->>'capture_dispatch_key'
@@ -406,9 +409,9 @@ BEGIN
               OR s.content_hash IS NULL OR s.content_hash !~ '^[0-9a-f]{64}$'))
     THEN RAISE EXCEPTION 'Raw source persisted sections denied' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.raw_source_registration_receipts_v1 AS rr
-        (run_id,instance_id,tenant_id,context_key,parent_run,child_run,dispatch_key,source_sha256,
+        (run_id,instance_id,tenant_id,parent_run,child_run,dispatch_key,source_sha256,
          capture_dispatch_key,capture_sha256,page_id,section_ids,final_url)
-    VALUES(p_run,p_instance,p_tenant,v_input->>'context_key',p_parent_run,p_child_run,p_dispatch,v_source_sha,
+    VALUES(p_run,p_instance,p_tenant,p_parent_run,p_child_run,p_dispatch,v_source_sha,
            v_input->>'capture_dispatch_key',c.capture_sha256,p_page_id,v_sections,v_final_url)
     RETURNING rr.* INTO r;
     RETURN QUERY SELECT r.receipt_id,r.page_id,r.section_ids,r.final_url;

@@ -30,7 +30,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     use truth_domain::knowledge_model::{
         CardinalityV1, KnowledgeSchemaV1, KnowledgeScopeV1, KnowledgeValueTypeV1, PredicateSpecV1,
     };
-    use truth_domain::authored_source::ImportAuthoredSource;
+    use truth_domain::authored_source::{ImportAuthoredSource, ImportSuppliedPdf};
     use truth_domain::source_catalog::ReadSourceCatalog;
     use truth_domain::vector_rerank::PrepareSourceRerank;
     use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
@@ -211,7 +211,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     ];
     let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
+        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
     assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
     for contract in knowledge_contracts {
@@ -246,6 +246,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             owner_schema::<ReadEntityDictionary>(failure).unwrap()
         } else if contract.reference==ImportAuthoredSource::contract().reference {
             owner_schema::<ImportAuthoredSource>(failure).unwrap()
+        } else if contract.reference==ImportSuppliedPdf::contract().reference {
+            owner_schema::<ImportSuppliedPdf>(failure).unwrap()
         } else if contract.reference==ReadSourceCatalog::contract().reference {
             owner_schema::<ReadSourceCatalog>(failure).unwrap()
         } else if contract.reference==PrepareSourceEmbeddings::contract().reference {
