@@ -258,11 +258,7 @@ impl OwnerPureOperation for AuditTechnicalQuality {
         };
         let canonicals = doc
             .select(&selector("head link[rel]")?)
-            .filter(|item| {
-                item.value()
-                    .attr("rel")
-                    .is_some_and(has_canonical_rel)
-            })
+            .filter(|item| item.value().attr("rel").is_some_and(has_canonical_rel))
             .collect::<Vec<_>>();
         let canonical_url = if canonicals.is_empty() {
             issues.push(Issue::MissingCanonical);
