@@ -523,9 +523,7 @@ pub fn project_http_probe(
             MonitoringMetricV1::HttpProbeAvailability,
             match observation.status {
                 AvailabilityStatusV1::HttpSuccess => 1.0,
-                AvailabilityStatusV1::HttpNonSuccess | AvailabilityStatusV1::RequestTimedOut => {
-                    0.0
-                }
+                AvailabilityStatusV1::HttpNonSuccess | AvailabilityStatusV1::RequestTimedOut => 0.0,
             },
         ),
         HttpProbeMetricV1::LatencyMs => {

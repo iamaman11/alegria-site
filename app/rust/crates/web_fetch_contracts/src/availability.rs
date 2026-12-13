@@ -73,8 +73,7 @@ impl AvailabilityObservationV1 {
             || !match (self.status, self.http_status) {
                 (AvailabilityStatusV1::HttpSuccess, Some(200..=299)) => true,
                 (AvailabilityStatusV1::HttpNonSuccess, Some(status)) => {
-                    (300..=599).contains(&status)
-                        && !matches!(status, 301 | 302 | 303 | 307 | 308)
+                    (300..=599).contains(&status) && !matches!(status, 301 | 302 | 303 | 307 | 308)
                 }
                 (AvailabilityStatusV1::RequestTimedOut, None) => self.elapsed_ms > 0,
                 _ => false,

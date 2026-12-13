@@ -577,23 +577,19 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
         )?;
         authorize_runtime_web_fetch_http_v1(&hop, &robots)?;
         robots_hashes_by_url.insert(target.clone(), robots.robots_policy_hash);
-        let response = match transport.fetch_response_with_limits(
-            &hop,
-            kind,
-            remaining_bytes,
-            remaining_ms,
-        ) {
-            Err(RuntimeWebFetchError::ProbeRequestTimedOut)
-                if kind == WebResponseKindV1::AvailabilityProbe =>
-            {
-                return Ok(AvailabilityTransportOutcomeV2::RequestTimedOut {
-                    final_url: target,
-                    redirect_hops,
-                    robots_hashes_by_url,
-                });
-            }
-            result => result?,
-        };
+        let response =
+            match transport.fetch_response_with_limits(&hop, kind, remaining_bytes, remaining_ms) {
+                Err(RuntimeWebFetchError::ProbeRequestTimedOut)
+                    if kind == WebResponseKindV1::AvailabilityProbe =>
+                {
+                    return Ok(AvailabilityTransportOutcomeV2::RequestTimedOut {
+                        final_url: target,
+                        redirect_hops,
+                        robots_hashes_by_url,
+                    });
+                }
+                result => result?,
+            };
         if !response.tls_hostname_verified || response.connected_peer_address != selected {
             return Err(RuntimeWebFetchError::TransportNotVerified);
         }
