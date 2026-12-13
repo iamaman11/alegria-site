@@ -753,7 +753,7 @@ impl KnowledgeSchemaOwner {
                         PdfFailure::ScopeMismatch => Failure::AdmissionDenied,
                         PdfFailure::UnsupportedFormat => Failure::InvalidInput,
                         PdfFailure::Storage(_) => Failure::ReceiptInvalid,
-                        PdfFailure::Parse(_) => Failure::InvalidInput,
+                        PdfFailure::Parse(error) => supplied_pdf_parse_failure(error),
                     })?;
                     input.prepare_material(&tenant, &original, &prepared.sections)
                 })
@@ -950,6 +950,23 @@ impl KnowledgeSchemaOwner {
     }
 }
 
+fn supplied_pdf_parse_failure(error: source_pdf::PdfParseFailureV1) -> Failure {
+    use source_pdf::PdfParseFailureV1 as Pdf;
+
+    match error {
+        Pdf::InputTooLarge
+        | Pdf::ObjectLimitExceeded
+        | Pdf::LoadStreamLimitExceeded
+        | Pdf::PageStreamLimitExceeded { .. }
+        | Pdf::PageCountOutOfRange
+        | Pdf::TextLimitExceeded { .. } => Failure::ResultTooLarge,
+        Pdf::InvalidDigest => Failure::ReceiptInvalid,
+        Pdf::InvalidDocument | Pdf::UnreadablePage { .. } | Pdf::EmptyPage { .. } => {
+            Failure::InvalidInput
+        }
+    }
+}
+
 fn media_activity_failure(failure: MediaLibraryFailureV1) -> ActivityError {
     let message = failure.diagnostic_message();
     if failure.retryable() {
@@ -1028,6 +1045,33 @@ mod tests {
             assert!(validate_preflight(&request).is_ok());
             request.produced_input_ports.clear();
             assert!(validate_preflight(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn supplied_pdf_parse_diagnostics_distinguish_limits_identity_and_content() {
+        use source_pdf::PdfParseFailureV1 as Pdf;
+
+        for error in [
+            Pdf::InputTooLarge,
+            Pdf::ObjectLimitExceeded,
+            Pdf::LoadStreamLimitExceeded,
+            Pdf::PageStreamLimitExceeded { page: 2 },
+            Pdf::PageCountOutOfRange,
+            Pdf::TextLimitExceeded { page: 2 },
+        ] {
+            assert_eq!(supplied_pdf_parse_failure(error), Failure::ResultTooLarge);
+        }
+        assert_eq!(
+            supplied_pdf_parse_failure(Pdf::InvalidDigest),
+            Failure::ReceiptInvalid
+        );
+        for error in [
+            Pdf::InvalidDocument,
+            Pdf::UnreadablePage { page: 1 },
+            Pdf::EmptyPage { page: 2 },
+        ] {
+            assert_eq!(supplied_pdf_parse_failure(error), Failure::InvalidInput);
         }
     }
 
