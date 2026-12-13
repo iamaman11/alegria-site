@@ -809,7 +809,7 @@ pub struct CmsContentUrlPageV1 {
     pub url_path: String,
 }
 
-fn content_url_path_valid(path: &str) -> bool {
+pub(crate) fn content_url_path_valid(path: &str) -> bool {
     path == "/"
         || (path.len() <= 512
             && path.starts_with('/')

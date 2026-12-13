@@ -236,14 +236,6 @@ enum Command {
         #[arg(long, default_value_t = 15)]
         requeue_jitter_sec: i64,
     },
-    BuildStaticSite {
-        #[arg(long)]
-        database_url: Option<String>,
-        #[arg(long, default_value = "app/rust/dist/static-site")]
-        output_dir: String,
-        #[arg(long, default_value = "https://example.com")]
-        base_url: String,
-    },
     /// Recover missing semantic sections from existing HTML bytes; no network or LLM.
     RawReextractEmpty {
         #[arg(long)]
@@ -378,25 +370,6 @@ enum Command {
         strict: bool,
         #[arg(long)]
         report_json: Option<String>,
-    },
-    CmsApprovePublish {
-        #[arg(long)]
-        database_url: Option<String>,
-        #[arg(long)]
-        temporal_url: Option<String>,
-        #[arg(long)]
-        page_node_key: String,
-        /// Exact immutable revision being reviewed; required for every decision.
-        #[arg(long)]
-        revision_id: String,
-        #[arg(long)]
-        actor_role: String,
-        #[arg(long, default_value = "")]
-        reason: String,
-        #[arg(long, default_value = "app/rust/dist/static-site")]
-        output_dir: String,
-        #[arg(long, default_value = "https://example.com")]
-        base_url: String,
     },
     CmsBlock {
         #[arg(long)]

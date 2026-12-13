@@ -1,6 +1,6 @@
 //! Native Publishing owner mode of the existing Temporal runtime.
-//! Separate queues preserve logical operation ownership; no route is installed
-//! by compilation or catalog export. The narrow authority LOGIN is distinct
+//! One native publication queue owns Astro and media effects; no route is
+//! installed by compilation or catalog export. The narrow authority LOGIN is distinct
 //! from the existing trusted infrastructure executor. Never grant raw private
 //! SQL to the authority LOGIN.
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
@@ -26,13 +26,12 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
 use temporalio_sdk::workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions};
 use temporalio_sdk::{
-    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext,
-    WorkflowContextView, WorkflowResult, WorkflowTermination,
+    ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
+    WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use uuid::Uuid;
 
 const PUBLICATION_QUEUE: &str = "alegria-publication-owner-v1";
-const ADMISSION_QUEUE: &str = "alegria-publication-admission-v1";
 
 fn contract(operation: &OperationRef) -> Result<OperationContract> {
     publishing_effect_contracts()
@@ -41,15 +40,11 @@ fn contract(operation: &OperationRef) -> Result<OperationContract> {
         .context("unknown Publishing effect")
 }
 
-fn queue(contract: &OperationContract) -> &'static str {
-    if contract.owner.as_str() == "postgres_store" {
-        ADMISSION_QUEUE
-    } else {
-        PUBLICATION_QUEUE
-    }
-}
-
 fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
+    ensure!(
+        contract.owner.as_str() == "publication_runtime",
+        "invalid Publishing contract owner"
+    );
     ensure!(
         build.len() == 40
             && build.bytes().all(|b| b.is_ascii_hexdigit())
@@ -61,7 +56,7 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
         owner: contract.owner.clone(),
         contract_hash: contract.fingerprint()?,
         workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: queue(contract).into(),
+        task_queue: PUBLICATION_QUEUE.into(),
         build_id: build.into(),
     })
 }
@@ -99,7 +94,16 @@ fn build_catalog(build: &str) -> Result<Catalog> {
                 route: route(&contract, build)?,
                 owner_schema: schemas[&contract.reference].clone(),
                 native_effect_admission: match contract.reference.id.as_str() {
-                    "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
+                    "media.asset.inspect"
+                    | "media.asset.materialize"
+                    | "media.asset.rendition"
+                    | "publishing.preview.build"
+                    | "publishing.preview.read"
+                    | "quality.browser.observe_private"
+                    | "publishing.release.prepare"
+                    | "publishing.release.check_astro"
+                    | "publishing.release.deliver_astro"
+                    | "publishing.release.verify_astro" => {
                         Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1)
                     }
                     _ => None,
@@ -122,10 +126,103 @@ fn export_catalog(build: &str) -> Result<String> {
     Ok(serde_json::to_string(&build_catalog(build)?)?)
 }
 
+fn failure_diagnostic(failure: PublishingFailureV1, retryable: bool) -> ActivityError {
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+
+    // The closed enum supplies a bounded public code, never a provider
+    // message, private path, SQL text or input data.
+    let code = match failure {
+        PublishingFailureV1::InvalidInput => "invalid_input",
+        PublishingFailureV1::InputTooLarge => "input_too_large",
+        PublishingFailureV1::InvalidPath => "invalid_path",
+        PublishingFailureV1::IdentityMismatch => "identity_mismatch",
+        PublishingFailureV1::ContentMismatch => "content_mismatch",
+        PublishingFailureV1::AuthorityMissing => "authority_missing",
+        PublishingFailureV1::StaleRelease => "stale_release",
+        PublishingFailureV1::StorageUnavailable => "storage_unavailable",
+        PublishingFailureV1::DeliveryUnavailable => "delivery_unavailable",
+        PublishingFailureV1::ReadbackMismatch => "readback_mismatch",
+        PublishingFailureV1::BrowserUnavailable => "browser_unavailable",
+        PublishingFailureV1::BrowserDriverUnavailable => "browser_driver_unavailable",
+        PublishingFailureV1::BrowserNotInstalled => "browser_not_installed",
+        PublishingFailureV1::BrowserSandboxUnavailable => "browser_sandbox_unavailable",
+        PublishingFailureV1::BrowserProtocolMismatch => "browser_protocol_mismatch",
+        PublishingFailureV1::BrowserTimedOut => "browser_timed_out",
+        PublishingFailureV1::BrowserNavigationFailed => "browser_navigation_failed",
+        PublishingFailureV1::BrowserMeasurementFailed => "browser_measurement_failed",
+        PublishingFailureV1::BrowserCleanupFailed => "browser_cleanup_failed",
+        PublishingFailureV1::BrowserNetworkNotAdmitted => "browser_network_not_admitted",
+        PublishingFailureV1::BrowserNetworkCaptureFailed => "browser_network_capture_failed",
+        PublishingFailureV1::BrowserDnsUnavailable => "browser_dns_unavailable",
+        PublishingFailureV1::BrowserUnsafeDestination => "browser_unsafe_destination",
+        PublishingFailureV1::BrowserTlsPeerMismatch => "browser_tls_peer_mismatch",
+        PublishingFailureV1::BrowserRobotsDenied => "browser_robots_denied",
+        PublishingFailureV1::BrowserNetworkBudgetExceeded => "browser_network_budget_exceeded",
+        PublishingFailureV1::BrowserRedirectRejected => "browser_redirect_rejected",
+        PublishingFailureV1::BrowserResponseRejected => "browser_response_rejected",
+        PublishingFailureV1::BrowserContentIntegrityFailed => "browser_content_integrity_failed",
+    };
+    let diagnostic = OwnerFailureDiagnosticV1 {
+        code: format!("publishing.{code}"),
+        item_index: None,
+    };
+    eprintln!("PUBLISHING_OWNER_FAILURE={}", diagnostic.code);
+    let error = std::io::Error::other(diagnostic.temporal_message());
+    ActivityError::application(if retryable {
+        ApplicationFailure::new(error)
+    } else {
+        ApplicationFailure::non_retryable(error)
+    })
+}
+
 fn terminal(failure: PublishingFailureV1) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        serde_json::to_string(&failure).unwrap_or_else(|_| "publishing.failure".into()),
-    )))
+    failure_diagnostic(failure, false)
+}
+
+fn astro_reconcilable_operation(operation: &OperationRef) -> bool {
+    operation.revision == 1
+        && matches!(
+            operation.id.as_str(),
+            "publishing.release.deliver_astro" | "publishing.release.verify_astro"
+        )
+}
+
+// After the exact owner attempt has been recorded, only an inconclusive
+// readback may request another observation. The SQL owner fence will return
+// reconciliation mode, not a second upload permit.
+fn retry_astro_readback(operation: &OperationRef, failure: &PublishingFailureV1) -> bool {
+    astro_reconcilable_operation(operation)
+        && matches!(failure, PublishingFailureV1::ReadbackMismatch)
+}
+
+fn execution_error(operation: &OperationRef, error: PublishingOwnerError) -> ActivityError {
+    match error {
+        PublishingOwnerError::Failure(failure) => {
+            let retryable = retry_astro_readback(operation, &failure);
+            failure_diagnostic(failure, retryable)
+        }
+        other => adapter_error(other),
+    }
+}
+
+fn publication_activity_options(operation: &OperationRef) -> ActivityOptions {
+    let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(600));
+    if astro_reconcilable_operation(operation) {
+        // A lost worker must not consume the entire operation budget.
+        // This is a per-attempt execution deadline, not a propagation sleep.
+        // The persisted reservation prevents overlapping attempts from
+        // ever starting a second upload.
+        options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+            schedule_to_close: Duration::from_secs(600),
+            start_to_close: Duration::from_secs(240),
+        };
+    }
+    options.retry_policy = Some(
+        temporalio_common::RetryPolicy::builder()
+            .maximum_attempts(3)
+            .build(),
+    );
+    options
 }
 
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
@@ -139,6 +236,9 @@ fn adapter_error(error: PublishingOwnerError) -> ActivityError {
         PublishingOwnerError::AuthorityPending => ActivityError::application(
             ApplicationFailure::new(std::io::Error::other("publishing.authority_pending")),
         ),
+        PublishingOwnerError::StoragePending => {
+            failure_diagnostic(PublishingFailureV1::StorageUnavailable, true)
+        }
         PublishingOwnerError::Failure(failure) => terminal(failure),
     }
 }
@@ -166,7 +266,7 @@ impl PublishingActivities {
         let info = ctx.info();
         if info.workflow_type.as_deref() != Some(OWNER_OPERATION_CHILD_TYPE_V1)
             || info.task_queue != self.task_queue
-            || queue(&operation) != self.task_queue
+            || operation.owner.as_str() != "publication_runtime"
         {
             return Err(terminal(F::AuthorityMissing));
         }
@@ -197,8 +297,9 @@ impl PublishingActivities {
             .begin(run, invocation, &execution, observed.parent_start_bytes())
             .await
             .map_err(adapter_error)?;
-        let (authority, permit) = match decision {
-            PublishingOwnerDecision::First(authority, permit) => (authority, permit),
+        let (authority, permit, reconcile_only) = match decision {
+            PublishingOwnerDecision::First(authority, permit) => (authority, permit, false),
+            PublishingOwnerDecision::Reconcile(authority, permit) => (authority, permit, true),
             PublishingOwnerDecision::Confirmed(result) => {
                 result
                     .verify_integrity(checked, &self.routes)
@@ -209,9 +310,16 @@ impl PublishingActivities {
         };
         let output = self
             .adapter
-            .execute(run, &authority, &checked.operation, prepared)
+            .execute(
+                run,
+                &authority,
+                &checked.operation,
+                &checked.execution_key,
+                prepared,
+                reconcile_only,
+            )
             .await
-            .map_err(adapter_error)?;
+            .map_err(|error| execution_error(&checked.operation, error))?;
         let (port, payload) = output.encode(&checked.operation).map_err(terminal)?;
         let schema = operation
             .outputs
@@ -298,12 +406,7 @@ impl AlegriaOwnerOperationV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|s| s.invocation.clone());
         prepare_publishing_effect_invocation(&invocation).map_err(workflow_error)?;
-        let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(600));
-        options.retry_policy = Some(
-            temporalio_common::RetryPolicy::builder()
-                .maximum_attempts(3)
-                .build(),
-        );
+        let options = publication_activity_options(&invocation.checked_dispatch.operation);
         Ok(ctx
             .execute_activity(
                 PublishingActivities::execute_publishing_owner_v1,
@@ -317,7 +420,6 @@ impl AlegriaOwnerOperationV1Workflow {
 fn parse_queue(value: &str) -> Result<&'static str> {
     match value {
         "publication_runtime" => Ok(PUBLICATION_QUEUE),
-        "postgres_store" => Ok(ADMISSION_QUEUE),
         _ => anyhow::bail!("unknown Publishing owner"),
     }
 }
@@ -334,10 +436,7 @@ async fn run_worker(task_queue: &'static str) -> Result<()> {
     );
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(&path)?;
     let schemas = publishing_effect_owner_schemas()?;
-    for contract in publishing_effect_contracts()
-        .into_iter()
-        .filter(|c| queue(c) == task_queue)
-    {
+    for contract in publishing_effect_contracts() {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
@@ -415,23 +514,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_routes_keep_the_two_owner_queues_separate() {
+    fn only_astro_delivery_and_verification_retry_inconclusive_readback() {
+        use PublishingFailureV1 as F;
+        for contract in publishing_effect_contracts() {
+            let operation = &contract.reference;
+            let reconcilable = matches!(
+                operation.id.as_str(),
+                "publishing.release.deliver_astro" | "publishing.release.verify_astro"
+            );
+            assert_eq!(
+                retry_astro_readback(operation, &F::ReadbackMismatch),
+                reconcilable
+            );
+            for failure in [
+                F::AuthorityMissing,
+                F::IdentityMismatch,
+                F::ContentMismatch,
+                F::StaleRelease,
+                F::DeliveryUnavailable,
+                F::StorageUnavailable,
+            ] {
+                assert!(!retry_astro_readback(operation, &failure));
+            }
+            let options = publication_activity_options(operation);
+            if reconcilable {
+                assert!(matches!(
+                    options.close_timeouts,
+                    ActivityCloseTimeouts::ScheduleAndStartToClose {
+                        schedule_to_close,
+                        start_to_close,
+                    } if schedule_to_close == Duration::from_secs(600)
+                        && start_to_close == Duration::from_secs(240)
+                ));
+            } else {
+                assert!(!matches!(
+                    options.close_timeouts,
+                    ActivityCloseTimeouts::ScheduleAndStartToClose { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_routes_use_only_the_native_publication_queue() {
         let build = "a".repeat(40);
         let document = export_catalog(&build).unwrap();
         let contracts = publishing_effect_contracts();
+        assert_eq!(contracts.len(), 11);
+        assert!(parse_queue("postgres_store").is_err());
         assert_eq!(
-            contracts
-                .iter()
-                .filter(|c| queue(c) == ADMISSION_QUEUE)
-                .count(),
-            1
-        );
-        assert_eq!(
-            contracts
-                .iter()
-                .filter(|c| queue(c) == PUBLICATION_QUEUE)
-                .count(),
-            9
+            parse_queue("publication_runtime").unwrap(),
+            PUBLICATION_QUEUE
         );
         let exported = build_catalog(&build).unwrap();
         let expected_operations = contracts
@@ -450,9 +583,16 @@ mod tests {
         for contract in contracts {
             use trusted_owner_catalog::NativeEffectAdmissionV1;
             let expected = match contract.reference.id.as_str() {
-                "media.asset.inspect" | "media.asset.materialize" | "media.asset.rendition" => {
-                    Some(NativeEffectAdmissionV1::LocalPolicyV1)
-                }
+                "media.asset.inspect"
+                | "media.asset.materialize"
+                | "media.asset.rendition"
+                | "publishing.preview.build"
+                | "publishing.preview.read"
+                | "quality.browser.observe_private"
+                | "publishing.release.prepare"
+                | "publishing.release.check_astro"
+                | "publishing.release.deliver_astro"
+                | "publishing.release.verify_astro" => Some(NativeEffectAdmissionV1::LocalPolicyV1),
                 _ => None,
             };
             let entry = exported
@@ -464,7 +604,7 @@ mod tests {
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
                 route(&contract, &build).unwrap().task_queue,
-                queue(&contract)
+                PUBLICATION_QUEUE
             );
             assert!(route(&contract, "dev").is_err());
         }

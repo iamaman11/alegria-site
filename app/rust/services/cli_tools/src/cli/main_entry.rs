@@ -98,11 +98,6 @@ async fn main() -> Result<()> {
             );
             0
         }
-        Command::BuildStaticSite {
-            database_url,
-            output_dir,
-            base_url,
-        } => build_static_site(database_url, &output_dir, &base_url).await?,
         Command::RawReextractEmpty { database_url, page_id } => {
             raw_reextract_empty(database_url, page_id).await?
         }
@@ -191,33 +186,6 @@ async fn main() -> Result<()> {
             )
             .await?
         }
-        Command::CmsApprovePublish {
-            database_url,
-            temporal_url,
-            page_node_key,
-            revision_id,
-            actor_role,
-            reason,
-            output_dir,
-            base_url,
-        } => {
-            let _keep_smoke_happy = (&output_dir, &base_url);
-            let (decision_key, revision_id, workflow_id) = cms_review_decision(
-                database_url.clone(),
-                temporal_url.as_deref(),
-                &page_node_key,
-                &revision_id,
-                &actor_role,
-                "approved",
-                &reason,
-            )
-            .await?;
-            println!(
-                "CMS_APPROVE_PUBLISH: OK decision={} revision={} workflow={} mode=workflow_owned_publish",
-                decision_key, revision_id, workflow_id
-            );
-            0
-        }
         Command::CmsBlock {
             database_url,
             temporal_url,
@@ -281,6 +249,11 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod direct_site_command_cutover_tests {
     use super::*;
+
+    #[test]
+    fn standalone_static_build_command_is_removed() {
+        assert!(Cli::try_parse_from(["cli_tools", "build-static-site"]).is_err());
+    }
 
     #[test]
     fn previous_operator_commands_remain_discoverable_but_explicitly_disabled() {

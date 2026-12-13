@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod astro_build_adapter;
 pub mod dataforseo_serp_adapter;
 #[cfg(windows)]
 pub mod docker_named_pipe;
@@ -31,11 +33,9 @@ pub mod sqlx_seo_adapter;
 pub mod sqlx_seo_cms_adapter;
 pub mod sqlx_serp_adapter;
 pub mod sqlx_source_projection_adapter;
-pub mod sqlx_static_site_adapter;
 pub mod sqlx_step_ledger_adapter;
 pub mod sqlx_truth_write_adapter;
 pub mod sqlx_verified_rule_instances_adapter;
-pub mod static_site_builder_adapter;
 pub mod tokio_postgres_adapter;
 pub mod tower_adapter;
 pub mod tracing_adapter;

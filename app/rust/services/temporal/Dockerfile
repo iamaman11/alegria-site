@@ -42,7 +42,7 @@ RUN find /app/app/rust -type f -name '*.rs' \
     --bin temporal_worker --bin temporal_starter --bin cli_tools
 
 # The same Temporal worker owns native Cloudflare static release deployment.
-# Node is required only for the pinned official cf CLI; no extra container.
+# Node hosts the pinned official cf CLI and the canonical Astro builder.
 FROM node:26.13.1-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -56,6 +56,12 @@ WORKDIR /app
 # rebuild nor an assets-only release should reinstall identical dependencies.
 COPY infra/cloudflare/seo-static/package.json /app/infra/cloudflare/seo-static/package.json
 RUN npm install --prefix /app/infra/cloudflare/seo-static --no-audit --no-fund
+
+# Install exactly the committed Astro dependency graph once, at image build.
+COPY infra/cloudflare/seo-static/astro/package.json infra/cloudflare/seo-static/astro/package-lock.json /app/infra/cloudflare/seo-static/astro/
+RUN npm ci --prefix /app/infra/cloudflare/seo-static/astro --omit=dev --no-audit --no-fund
+ENV ALEGRIA_ASTRO_NODE=/usr/local/bin/node \
+    ALEGRIA_ASTRO_ENTRYPOINT=/app/infra/cloudflare/seo-static/astro/build.mjs
 
 # Website config/assets and the exact-source release envelope are independent
 # of the compiler and Node dependency layers. BuildKit COPY --link keeps their

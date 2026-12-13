@@ -28,7 +28,7 @@ NATIVE_QDRANT_COMPILERS = (
     "rust-e2e-v3-binaries",
 )
 PG_COMPILERS = (
-    "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-pg-harness",
+    "verify", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-pg-harness",
     "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
 )
 # The canonical shard partition owns the set of measured paths.  This table
@@ -74,6 +74,7 @@ if len(E2E_PATHS) != sum(map(len, E2E_RUNNER_PARTITIONS.values())):
 # Actual YAML step labels, deliberately not regex-based guesses about whether
 # Cargo ran. These are observable GitHub step durations, NOT per-rustc CPU time.
 COMPILER_STEPS = {
+    "verify": "Workspace crate tests and both mandatory policy phases",
     "rust-e2e-graph-harness": "Compile real Graph/Neo4j owner E2E test executable",
     "rust-e2e-qdrant-harness": "Compile real Qdrant/PG owner E2E test executable",
     "rust-e2e-pg-app-harness": "Compile real PostgreSQL application owner E2E test executable",
@@ -360,7 +361,15 @@ def analyze(
             "event_to_e2e_finish_seconds": seconds(created, runner_done),
             "compiler_steps": compile_steps,
         })
+    impact = by_name.get("impact")
+    impact_started = timestamp(impact.get("started_at")) if impact else None
+    impact_finished = timestamp(impact.get("completed_at")) if impact else None
+    if impact_started is not None and not created <= impact_started <= observed_at:
+        raise ValueError("impact startup timestamp differs from the workflow")
     return {
+        "event_to_impact_start_seconds": seconds(created, impact_started) if impact_started else None,
+        "impact_job_seconds": seconds(impact_started, impact_finished)
+        if impact_started and impact_finished else None,
         "run_id": run.get("id"),
         "head_sha": run.get("head_sha"),
         "checkout_sha": checkout_sha,
@@ -392,6 +401,10 @@ def to_summary(report: dict) -> str:
         "this observation alone is **not** an accepted ≤180s green result.",
         "",
     ]
+    if report["event_to_impact_start_seconds"] is not None:
+        rows += [f"Event to first impact runner: **{report['event_to_impact_start_seconds']:.1f}s**.",
+                 f"Impact execution: **{report['impact_job_seconds']:.1f}s**."
+                 if report["impact_job_seconds"] is not None else "Impact execution not finished.", ""]
     if report["measured_paths"]:
         rows += ["| Real E2E path | Last required compiler | Ready since event | Runner gap | Real E2E job | End since event |",
                  "| --- | --- | ---: | ---: | ---: | ---: |"]

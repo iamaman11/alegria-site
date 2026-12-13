@@ -10,7 +10,7 @@ CLI_STATIC = ROOT / "app/rust/services/cli_tools/src/cli/static_site.rs"
 CMS_REVIEW_DECISION = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/human_review_decision.rs"
 CMS_REVIEW_INSPECT = ROOT / "app/rust/services/cli_tools/src/cli/cms_inspect.rs"
 PUBLISHING_POLICY = ROOT / "app/rust/crates/seo_domain/src/publishing.rs"
-PUBLISH_FINALIZE = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/finalize_publish.rs"
+PUBLISH_FINALIZE = ROOT / "app/rust/crates/postgres_store/src/cms_publication.rs"
 
 
 def read_file_resolved(path: Path) -> str:
@@ -33,24 +33,25 @@ def main() -> int:
     cli = read_file_resolved(CLI)
     cms = read_file_resolved(CMS)
     schema = SCHEMA.read_text(encoding="utf-8")
-    static = STATIC.read_text(encoding="utf-8")
+    if STATIC.exists():
+        failures.append("retired Rust renderer still exists")
     cli_static = CLI_STATIC.read_text(encoding="utf-8")
     review_decision = CMS_REVIEW_DECISION.read_text(encoding="utf-8")
     review_inspect = CMS_REVIEW_INSPECT.read_text(encoding="utf-8")
     publishing_policy = PUBLISHING_POLICY.read_text(encoding="utf-8")
     publish_finalize = PUBLISH_FINALIZE.read_text(encoding="utf-8")
-    if "static_site_builder_adapter::build_static_site(" not in cli_static:
-        failures.append("headless CLI does not delegate to canonical shared renderer")
+    if "static_site_builder_adapter::build_static_site(" in cli_static or "BuildStaticSite" in cli:
+        failures.append("retired standalone headless renderer is still exposed")
     if "fn render_page(" in cli_static or "fn build_static_artifacts(" in cli_static:
         failures.append("duplicate headless CLI renderer must not exist")
+    if "CmsApprovePublish" in cli or "legacy_approval_with_publication_command_is_removed" not in cli:
+        failures.append("legacy approval-and-publication CLI must be removed")
     for needle in [
         "CmsReviewList",
         "CmsReviewShow",
-        "CmsApprovePublish",
         "CmsBlock",
         "CmsReopen",
         "cms_review_decision",
-        "build_static_site(database_url, &output_dir, &base_url)",
     ]:
         if needle not in cli:
             failures.append(f"cli_tools missing `{needle}`")
@@ -74,8 +75,9 @@ def main() -> int:
             failures.append(f"CMS adapter missing `{needle}`")
     if 'Self::Published => "seo_page_published"' not in publishing_policy:
         failures.append("Publishing policy must own the published event type")
-    if "let event_type = outcome.event_type();" not in publish_finalize:
-        failures.append("CMS adapter must use the Publishing event decision")
+    for needle in ["pub async fn finalize_astro_site_in_tx(", '"seo_page_published"', "outbox_emit_many_in_tx(tx, &outbox)"]:
+        if needle not in publish_finalize:
+            failures.append(f"canonical Astro CMS finalizer missing `{needle}`")
     if '"section_role": "internal_links"' in cms:
         failures.append("CMS must not duplicate the static builder's related-links section")
     for needle in [
@@ -92,16 +94,6 @@ def main() -> int:
     ]:
         if needle not in review_inspect:
             failures.append(f"live-pointer-safe review inspection missing `{needle}`")
-    for needle in [
-        "render_content_blocks",
-        "content-block--",
-        "content_blocks",
-        'section_role == "internal_links"',
-        "render_related_links",
-    ]:
-        if needle not in static:
-            failures.append(f"static/headless renderer missing `{needle}`")
-
     if failures:
         print("HEADLESS_CMS_PUBLISH_FLOW_SMOKE: FAILED")
         for failure in failures:

@@ -1243,3 +1243,197 @@ CMS media blocks/cards and asset fonts retain the existing exact byte identity (
 ### Stage 7 — physical media on installed policy
 
 The physical inspect/materialize operations now use the explicit site-scoped source contract at operation revision 2 and input schema revision 2. They resolve a registered owned site through the same installed native policy as the catalogue. The shared exact node admission verifies the operation and schema revision and exact Start bytes, including site identity. The existing publication attempt/result ledger, separate authority LOGIN, content-addressed storage and independent physical readback are retained. The typed Rust authority checks the exact source SHA-256 and site context for these operations; other publication effects retain their existing admission. No per-operation approval is required for these two site media operations beyond the installed policy's explicit effects. The subsequent `20261211_0002_publication_dispatch_ledger.sql` migration generalizes the same ledger to `(run_id, dispatch_key)` with a unique run/instance fence, preserving existing bytes and nonces. Site-media admission identifies the exact node from the attested parent; identical inputs in different nodes remain independent. Catalogue resolution joins the exact dispatch. The native CI scenario exercises two materializations within one DAG and a catalogue reference to the second result. CI success and physical installation remain separate obligations. The local physical media operations are independent of a public HTTPS origin: a site can prepare its private files before choosing or provisioning a domain. Public release origin checks remain unchanged. The native media store now contains a bounded image rendition implementation using image-rs (PNG/JPEG/WebP input, explicit WebP lossless or JPEG output, aspect-ratio bounds, orientation, immutable source/output manifests, decoded output verification). Unit tests cover pixel decoding, alpha, no upscaling, deterministic retry and site isolation. `media.asset.rendition@1` now uses the same native publication route, site policy, dispatch ledger and typed DTOs. The catalogue resolves variants only from confirmed rendition results whose exact original manifest matches the registered original. The signed native E2E scenario includes physical rendition, rejection of unrelated variants, catalogue readback and CMS use of the derivative. The existing `get_run` exposes `dispatch_references` by caller-defined step ID (for single-operation execution, `one_step`). Each value is the exact `{run_id, dispatch_key}` ready to use as an original or variant reference in `media.library.commit`. This is a convenience view of the observed parent receipt, not a new authorization, database record, independent owner proof or automatic cross-run DAG dependency. The receiving catalogue independently verifies it against the durable owner result. Execution and installation still require CI/runtime acceptance.
+
+### Stage 8: private Astro input (source implementation)
+
+The private `AstroSiteSnapshotV1` reuses persisted authored CMS receipts,
+design revisions and exact media pins. `20261211_0004_astro_snapshot.sql`
+loads explicitly selected page and design revisions in one PostgreSQL
+statement, including only their referenced media library revisions. It
+rejects unknown, duplicate or out-of-site selections, never selects a
+newer revision implicitly, and grants no new LOGIN privileges. This
+internal source-read boundary does not authorize public delivery. The
+current planned URL/locale are captured alongside each immutable page.
+A latest move decision projects its exact destination into a private preview
+only while the original public path and revision still agree. The selected
+retired page can still be inspected privately; omit it explicitly for a
+prospective site preview. Neither preview changes public CMS state.
+The release preflight requires exact live route base and selected destination
+for Move, or explicit omission for Retire. The verified site release applies
+the route and its canonical Outbox in the existing transaction. Applied
+decisions are reconstructed from finalized admissions for subsequent releases.
+The route lifecycle still requires CI and controlled physical acceptance.
+The default authored design template is explicit until per-page selection
+is connected. The E2E uses the actual stage 7 authored CMS and media rows.
+Physical Astro build, link/navigation/SEO export, current rights and
+release admission, output verification and installed tool acceptance remain
+open. Do not treat a valid source snapshot as a rendered candidate.
+
+The private build adapter now loads the exact persisted snapshot, stages
+verified selected media, invokes the installed Astro process with an empty
+inherited environment and a bounded execution deadline, and independently
+observes the resulting HTML and binary file inventory. The compact typed
+candidate contains source selection, snapshot BLAKE3, builder version/source
+SHA and file size/digest map, not file bodies. Readback rejects modified files,
+unexpected output, wrong page/revision markers and media content mismatches.
+Private robots and preview markers prevent this candidate from being treated
+as a public artifact. The process log is private. The native Temporal operation is wired and CI #1958 independently
+confirmed exact PostgreSQL input, real Astro output and binary readback.
+The public delivery contract and fresh-chat preview remain open.
+
+The new subject operation `publishing.preview.build@1` uses the existing
+`execute` / `get_run` commands, installed site policy effect
+`publication.preview.build` and exact publication dispatch receipt.
+It accepts only site scope, design revision and page/revision selection.
+The installed owner requires absolute `ALEGRIA_ASTRO_NODE` and
+`ALEGRIA_ASTRO_ENTRYPOINT` paths and its existing `WORKER_BUILD_ID`.
+The private work directory is derived from the exact dispatch key under the
+existing release root, never from a caller path. Confirmed receipt replay
+independently rereads the private candidate. An uncertain attempt is not
+restarted. The existing Temporal Worker image now installs the committed Astro
+package-lock with npm ci and supplies both absolute builder paths by
+image defaults. CI also checks the immutable source tree with an
+unprivileged Node process, no network and the existing read-only runtime
+security model. These source changes still require CI confirmation and
+physical installed MCP acceptance; there is no public delivery authority.
+
+The independent operation `publishing.preview.read@1` uses the same
+MCP execute/get_run and publication owner. Supply site scope, the completed
+build request UUID and dispatch key, snapshot hash, page key and byte offset.
+It recovers the confirmed candidate from the existing ledger, rereads
+the exact scoped snapshot and actual HTML, checks file identity and returns
+bounded UTF-8 chunks with the canonical path, revision, full size/hash and
+next offset. It exposes no arbitrary filesystem path, new public URL,
+permission to publish, or browser screenshot. CI proves exact HTML readback
+and rejection of wrong candidate, foreign site, missing page and offset
+when the new native scenario passes.
+
+The independent `quality.browser.observe_private@1` operation accepts
+the same confirmed page reference (offset zero) plus viewport dimensions.
+The existing publication owner resolves the same ledger and verifies the
+complete private artifact. The existing native Playwright/CDP browser
+loads exact local HTML, CSS, image and font bytes from an offline synthetic
+origin, not from HTTPS. It reports scoped page identity and actual geometry,
+resource and alt observations; no public network status or permission to
+publish is inferred. The native MCP fixture covers 390 and 1280 px viewports.
+This does not yet expose screenshots in ChatGPT.
+
+The installed Astro builder supports the owner-supplied internal
+`ALEGRIA_ASTRO_RELEASE_ORIGIN` mode for preparing indexable release bytes.
+Both modes use the same templates and exact selected resources. Release mode
+emits canonical links, sitemap and robots for the configured HTTPS origin;
+private preview remains noindex and disallows crawling. Neither mode may
+write the immutable public marker or claim published CMS state. Both retain
+the private staging marker; the existing deployment adapter rejects it.
+The next owner slice must verify the public-mode artifact and admission
+before delivery. The Astro test exercises both modes without network access.
+
+The native `publishing.release.prepare@1` operation takes only a confirmed
+preview reference (site scope, build run ID, dispatch key, snapshot hash).
+The same publication owner rechecks physical bytes and current CMS
+approvals, renders the configured public origin with the same Astro
+installation, checks canonical HTML, sitemap, robots, selected media and
+exact file inventory, and repeats eligibility checks after rendering.
+Its result lists the exact prepared files, still with the private marker.
+This is not a delivery authorization or a published release.
+
+The prepared Astro receipt binds the deterministic delivery manifest hash.
+The existing publication adapter's `PublicReleaseFile` representation is
+projected directly from the independently reread Astro bytes, with exact
+routes, per-asset SHA-256, snapshot and approval identity. The projection
+excludes the private marker, logs, snapshot and staged input files.
+It creates neither a deployable directory nor a public marker. The same
+verified projection is available for the existing immutable release
+writer after separate delivery admission. No CMS state changes here.
+
+The Astro-specific `publishing.release.check_astro@1` replaces reliance
+on caller manifests with a confirmed preparation reference plus its
+delivery manifest hash. The existing publication owner ledger persists
+the result binding the exact prepared receipt, origin and current approval
+hash. This is the multi-page Astro check, not an external effect reservation
+or provider acknowledgement. The legacy one-page check remains until the
+delivery/finalization migration is complete. Future delivery must recover
+this check from the ledger and revalidate current decisions before reserving
+the upload. The fixture tests a mismatched manifest, reapproval and revocation.
+
+The Astro delivery manifest now also contains exact SHA-256 and byte lengths
+for all page HTML, robots.txt and sitemap.xml documents, not only CSS/media.
+Its hash therefore binds every public file. Existing Cloudflare preflight,
+asset staging and HTTPS acceptance verify these observations through the
+same manifest validation code. The legacy manifest remains supported only
+until the planned removal of its renderer. This is not a delivery reservation.
+
+The Astro release check persists its site-wide admission in the existing
+`publishing_release_admissions_v1` ledger and returns its admission key.
+The existing reservation function accepts both page and site admissions;
+for Astro it reobserves exact snapshot and approvals under the origin lock.
+The same durable attempt fence rejects a second upload. The following
+native delivery and finalization operations use this ledger.
+
+The typed `publishing.release.deliver_astro@1` accepts the exact admission
+returned by the check, with no caller-supplied path, origin override or file
+bodies. The full admission is stored unchanged in the existing SQL ledger.
+The owner recovers the confirmed preparation, independently verifies bytes,
+and requires the installed exact tenant/site binding from
+`SEO_STATIC_SITE_DESTINATIONS_JSON` to match the Cloudflare destination. The explicit `publication.deliver`
+effect must be allowed by the installed policy. The existing reservation,
+origin lock, immutable writer, activation, transport and delivery receipt
+are reused; retries never authorize a second upload. Site journal identity
+is distinct from a legacy page identity. An acknowledged delivery is not a
+verified publication. Site finalization and startup reconciliation are implemented in the
+verification path below; do not authorize actual public delivery until
+the full chain is accepted. CI tests exact typed receipt shape in a discarded
+transaction and refusal before reservation when the provider is not installed.
+
+The typed `publishing.release.verify_astro@1` accepts the exact delivery
+receipt, reopens the confirmed preparation, and checks its immutable
+deployed counterpart and pending site journal. The existing public
+readback transport must independently compare all HTTP response bytes,
+including CSS and media, before the existing verification ledger records
+the typed whole-site proof. Neither upload acknowledgement nor the caller
+can supply public observations. The operation has no upload effect. The same proof ledger remains
+authoritative; the installed owner finalizes CMS in the proof transaction
+and retains the pending journal until durable finalization and readback.
+
+Whole-site preparation accepts an unchanged exact current published authored
+revision with its original, independently revalidated editorial approval.
+The ordinary CMS approved-working-revision selector remains strict. This
+allows subsequent site releases without reapproving unchanged live pages;
+stale historical revisions and missing/currently invalid evidence still fail.
+
+Whole-site CMS finalization uses the existing immutable
+`pipeline.publishing_finalizations_v1` record. The restricted SQL transaction
+locks the exact authored state, rechecks snapshot and approval identity,
+records all selected revisions, their artifacts and canonical CMS events.
+A deferred constraint checks every page's exact protobuf Outbox identity
+before commit, not only the first page. Existing verified graph link
+evidence remains attached to the same release. The test exercises the
+private SQL transaction and refusal to commit without Outbox. The runtime supplies independently extracted evidence and exact
+protobuf Outbox envelopes in the same transaction. The common verified
+link extractor accepts actual binary media and external stylesheet bytes;
+no second HTML renderer is used. Site journal recovery reconstructs the
+exact admitted deployed file set, corroborates the committed CMS and
+proof, and performs readback before removing the journal. Startup never
+uploads. This implementation requires CI and controlled physical
+acceptance; it does not authorize real public publication.
+
+#### Installed site destinations
+
+Configure the existing Publishing owner's private `publishing.env` once:
+```dotenv
+SEO_STATIC_SITE_DESTINATIONS_JSON=[{"scope":{"tenant_id":"tenant","site_key":"travel"},"origin":"https://alegria-seo-travel.alegria-site.workers.dev"},{"scope":{"tenant_id":"tenant","site_key":"catalog"},"origin":"https://alegria-seo-catalog.alegria-site.workers.dev"}]
+```
+The examples are illustrative, not authorized deployment requests. An absent
+configuration permits private preview but not site release preparation or
+public effect. Every binding has one exact tenant/site and unique dedicated
+static Worker origin. One owner resolves preparation, check, delivery and
+verification by that same binding; each public pointer and pending journal
+lives below the existing release root in `site-output-<site_key>/`. The
+Cloudflare subprocess receives its origin through a child-local environment,
+never through shared mutable process settings. Startup reconciles each bound
+site independently, with the existing durable ledger and origin lock; it
+never uploads. Provider credentials and approval remain required. A site
+with an existing delivery reservation cannot switch origins merely by
+editing the installed configuration, and the local pointer must agree
+with the exact reserved predecessor even for first delivery. This is
+installed transport configuration, not a new CMS or a user-selectable target.

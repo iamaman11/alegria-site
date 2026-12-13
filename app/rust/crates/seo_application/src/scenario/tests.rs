@@ -12,7 +12,7 @@ mod tests {
         CmsReviewDecisionOutcome, CmsReviewDecisionPort, CmsReviewDecisionRequest,
         CrawlIngestRepository, GraphCapabilityPort, GraphReasoningPort, OrganicSerpResponse,
         PlanningRepository, ProjectionBarrierStatus, ProjectionStatusRepository,
-        PublishArtifactRepository, RebuildDependencyEvidence, RebuildRepository,
+        RebuildDependencyEvidence, RebuildRepository,
         SemanticLinkCandidate, SemanticLinkSearchPort, SeoBuildInputRepository,
         SeoBuildRegistrationRepository, SeoSiteBuildRegistrationRequest, SerpIngestRepository,
         SerpSearchPort,
@@ -391,34 +391,6 @@ mod tests {
             _revision_id: &str,
         ) -> Result<Option<seo_ports::CmsApproval>, DomainError> {
             Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl PublishArtifactRepository for FakeRepo {
-        fn resolve_publish_materialize_input(
-            &self,
-            input: &PublishMaterializeInputPayload,
-        ) -> PublishMaterializeInputPayload {
-            input.clone()
-        }
-
-        async fn persist_publish_materialize_output(
-            &self,
-            _input: &PublishMaterializeInputPayload,
-            output: &PublishMaterializeOutputPayload,
-        ) -> Result<PublishMaterializeOutputPayload, DomainError> {
-            Ok(output.clone())
-        }
-        async fn persist_finalize_publish_output(
-            &self,
-            _input: &FinalizePublishInputPayload,
-            output: &contracts::generated::alegria::temporal::v1::FinalizePublishOutputPayload,
-        ) -> Result<
-            contracts::generated::alegria::temporal::v1::FinalizePublishOutputPayload,
-            DomainError,
-        > {
-            Ok(output.clone())
         }
     }
 
@@ -1277,6 +1249,46 @@ mod tests {
                     )
             }));
         }
+    }
+
+    #[tokio::test]
+    async fn retired_direct_publication_phases_require_astro() {
+        let repo = FakeRepo::default();
+        let request = SeoScenarioRequest {
+            scenario: SeoScenarioKind::PublishOnly,
+            mode: SeoExecutionMode::SemiAutoOperator,
+            policy: SeoRunPolicy::for_semi_auto_operator(true, false, true),
+            output_dir: "/tmp".to_string(),
+            base_url: "https://example.com".to_string(),
+            site_input: sample_site_input(),
+        };
+        let mut state = PageState::default();
+        let mut reports = Vec::new();
+        for key in [
+            SeoPhaseKey::PublishMaterialize,
+            SeoPhaseKey::RenderPreviewValidate,
+            SeoPhaseKey::FinalizePublish,
+        ] {
+            let status = run_page_phase(
+                &repo,
+                &request,
+                &Default::default(),
+                &Default::default(),
+                &[],
+                &[],
+                &[],
+                &mut state,
+                key,
+                &mut reports,
+            )
+            .await
+            .unwrap();
+            assert_eq!(status.as_deref(), Some("blocked:astro_publication_required"));
+        }
+        assert_eq!(reports.len(), 3);
+        assert!(reports
+            .iter()
+            .all(|report| report.detail.contains("publishing.preview.build@1")));
     }
 
     #[test]

@@ -1,0 +1,73 @@
+// Internal process interface, invoked only with a Rust-validated snapshot and
+// owner-staged, physically verified bytes. Never deploy from this script.
+import { build } from "astro";
+import { lstat, mkdir, copyFile, writeFile, cp, mkdtemp, rm, symlink } from "node:fs/promises";
+import { isAbsolute, join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import config from "./astro.config.mjs";
+import { loadSnapshot, releaseOrigin, releaseSitemap, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
+
+const output = process.env.ALEGRIA_ASTRO_OUTPUT;
+const staged = process.env.ALEGRIA_ASTRO_STAGED_ASSETS;
+if (!output || !staged || !isAbsolute(output) || !isAbsolute(staged)) throw new Error("Private absolute paths required");
+try {
+  await lstat(output);
+  throw new Error("Output path must be new");
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+}
+// Astro 7 requires a string publicDir. No arbitrary public directory may
+// contribute files to a candidate, even if the installed tree is modified.
+const publicDir = fileURLToPath(new URL("./private-empty-public", import.meta.url));
+try {
+  await lstat(publicDir);
+  throw new Error("Unmanaged Astro public directory is forbidden");
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+}
+const snapshot = loadSnapshot();
+validateRoutes(snapshot);
+const origin = releaseOrigin();
+const assets = new Map([...selectedAssets(snapshot).values()].map(asset => [asset.relativePath, asset]));
+for (const asset of assets.values()) {
+  const path = join(staged, asset.relativePath);
+  const stat = await lstat(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== asset.inspection.byte_length) {
+    throw new Error("Staged asset size or identity mismatch: " + asset.relativePath);
+  }
+}
+// Astro generates project-local .astro files as well as Vite caches.
+// Use a fresh project root for every build, keeping installed dependencies
+// and templates read-only. Only the small trusted source tree is copied.
+const installed = fileURLToPath(new URL(".", import.meta.url));
+const workspace = await mkdtemp(join(tmpdir(), "alegria-astro-build-"));
+const previousCwd = process.cwd();
+try {
+  await cp(join(installed, "src"), join(workspace, "src"), {recursive:true, errorOnExist:true, force:false});
+  await copyFile(join(installed, "package.json"), join(workspace, "package.json"));
+  await copyFile(join(installed, "tsconfig.json"), join(workspace, "tsconfig.json"));
+  await symlink(join(installed, "node_modules"), join(workspace, "node_modules"), "dir");
+  // Astro 7 getOutDirWithinCwd resolves its intermediate prerender
+  // directory relative to process.cwd(), independently of config.root.
+  // This process owns one build; both must refer to the private workspace.
+  process.chdir(workspace);
+  await build({...config, configFile:false, root:workspace,
+    outDir:output, cacheDir:join(workspace, "astro-cache"),
+    vite:{...config.vite, cacheDir:join(workspace, "vite-cache")}});
+} finally {
+  process.chdir(previousCwd);
+  await rm(workspace,{recursive:true,force:true});
+}
+for (const asset of assets.values()) {
+  const destination = join(output, asset.relativePath);
+  await mkdir(dirname(destination), {recursive:true});
+  await copyFile(join(staged, asset.relativePath), destination);
+}
+if (origin) {
+  await writeFile(join(output, "sitemap.xml"), releaseSitemap(snapshot, origin), {flag:"wx"});
+}
+// Both modes are private staging. The owner must independently verify and
+// admit exact release bytes before copying them into the delivery contour.
+// Never write the immutable public marker or claim CMS publication here.
+await writeFile(join(output, "_alegria-private-preview"), "private candidate; not authorized for delivery\n", {flag:"wx"});

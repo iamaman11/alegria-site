@@ -71,31 +71,13 @@ async fn main() -> Result<()> {
     let client = connect_client(&temporal_url, worker_identity, "default").await?;
 
     let pool = connect_pg(&db_url).await?;
-    // Reconcile any interrupted public release before consuming more publish
-    // activities. A crash cannot silently turn an uncommitted release into
-    // an accepted site after the worker restarts.
+    // The legacy pipeline must never publish automatically at startup or
+    // refresh public HTML in the background. Preserve unresolved journals
+    // for explicit reconciliation; the Astro owner reconciles its own sites.
     #[cfg(unix)]
-    infrastructure::adapters::sqlx_seo_cms_adapter::recover_pending_publication(&pool)
-        .await
-        .context("restore or verify interrupted static publication")?;
-    #[cfg(unix)]
-    infrastructure::adapters::sqlx_seo_cms_adapter::recover_pending_renderer_refresh(&pool)
-        .await
-        .context("restore interrupted renderer-only publication")?;
+    infrastructure::adapters::sqlx_seo_cms_adapter::require_no_pending_legacy_publication()
+        .context("unresolved legacy publication journal")?;
     let pool = Arc::new(pool);
-    // Navigation and layout refreshes reuse published CMS revisions; no
-    // editorial rerun or synthetic rebuild queue is necessary.
-    #[cfg(unix)]
-    {
-        let refresh_pool = Arc::clone(&pool);
-        tokio::spawn(
-            infrastructure::adapters::sqlx_seo_cms_adapter::run_published_navigation_refresh_loop(
-                refresh_pool,
-                db_url.clone(),
-                Arc::new(infrastructure::adapters::sqlx_seo_cms_adapter::CloudflareStaticDelivery),
-            ),
-        );
-    }
     let acts = activities::AlegriaActivities { pool };
 
     // WorkerOptions built inside workflows module to keep workflow types private

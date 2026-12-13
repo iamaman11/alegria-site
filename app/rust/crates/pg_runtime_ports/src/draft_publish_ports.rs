@@ -75,32 +75,6 @@ impl CmsReviewDecisionPort for SqlxSeoPgRepository<'_> {
 }
 
 #[async_trait]
-impl PublishArtifactRepository for SqlxSeoPgRepository<'_> {
-    fn resolve_publish_materialize_input(
-        &self,
-        input: &PublishMaterializeInputPayload,
-    ) -> PublishMaterializeInputPayload {
-        sqlx_seo_cms_adapter::resolve_publish_materialize_input(input)
-    }
-
-    async fn persist_publish_materialize_output(
-        &self,
-        input: &PublishMaterializeInputPayload,
-        output: &PublishMaterializeOutputPayload,
-    ) -> Result<PublishMaterializeOutputPayload, DomainError> {
-        sqlx_seo_cms_adapter::persist_publish_materialize_output(self.pool, input, output).await
-    }
-
-    async fn persist_finalize_publish_output(
-        &self,
-        input: &FinalizePublishInputPayload,
-        output: &FinalizePublishOutputPayload,
-    ) -> Result<FinalizePublishOutputPayload, DomainError> {
-        sqlx_seo_cms_adapter::persist_finalize_publish_output(self.pool, input, output).await
-    }
-}
-
-#[async_trait]
 impl VerifiedRulesReader for SqlxSeoPgRepository<'_> {
     async fn read_verified_rules(
         &self,

@@ -1,0 +1,8 @@
+---
+import { href, type Inline, type Snapshot } from "../lib/snapshot";
+interface Props { runs: Inline[]; snapshot: Snapshot }
+const { runs, snapshot } = Astro.props;
+---
+{runs.map(run => run.kind === "link" ? <a href={href(snapshot, run.target)}>{run.text}</a> :
+  run.kind === "strong" ? <strong>{run.text}</strong> :
+  run.kind === "emphasis" ? <em>{run.text}</em> : <Fragment>{run.text}</Fragment>)}

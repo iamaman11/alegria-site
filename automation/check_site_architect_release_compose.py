@@ -26,7 +26,6 @@ EFFECT = {
     "graph": ("graph", "graph", {"temporal-pg", "graph-data"}),
     "editorial-provider": ("editorial-provider", "editorial", {"temporal-pg", "editorial-egress"}),
     "google": ("google", "google", {"temporal-pg", "google-egress"}),
-    "publishing-admission": (None, "publishing", {"temporal-pg", "publication-egress"}),
     "publishing-runtime": (None, "publishing", {"temporal-pg", "publication-egress"}),
 }
 
@@ -103,7 +102,7 @@ def check() -> None:
     assert {row["target"]: row for row in pg["volumes"]}["/var/lib/alegria/web"]["read_only"]
     assert not {row["target"]: row for row in services["web"]["volumes"]}["/var/lib/alegria/web"].get("read_only", False)
     assert services["dataforseo"]["environment"]["ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1"] == "false"
-    assert services["publishing-admission"]["command"] == ["--publishing-owner", "postgres_store"]
+    assert "publishing-admission" not in services
     assert services["publishing-runtime"]["command"] == ["--publishing-owner", "publication_runtime"]
     assert {services[name]["environment"]["ALEGRIA_SEMANTIC_PURE_WORKER_KIND"]
             for name in ("semantic", "seo-signals", "commercial-signals")} == {

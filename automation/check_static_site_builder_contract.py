@@ -37,10 +37,8 @@ def main() -> int:
     cli = ROOT / "app/rust/services/cli_tools/src/main.rs"
     adapter = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_static_site_adapter.rs"
     builder = ROOT / "app/rust/crates/infrastructure/src/adapters/static_site_builder_adapter.rs"
-    publish_materialize = (
-        ROOT
-        / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publish_materialize.rs"
-    )
+    cms_adapter = ROOT / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter.rs"
+    astro_builder = ROOT / "app/rust/crates/infrastructure/src/adapters/astro_build_adapter.rs"
     renderer_refresh = (
         ROOT
         / "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/renderer_refresh.rs"
@@ -54,199 +52,115 @@ def main() -> int:
     cargo = ROOT / "app/rust/services/cli_tools/Cargo.toml"
     compose = ROOT / "docker-compose.yml"
 
-    for path in [cli, adapter, builder, publish_materialize, renderer_refresh, publication_release, temporal_worker, adapter_mod, cargo, compose]:
+    for path in [cli, cms_adapter, astro_builder, renderer_refresh, publication_release, temporal_worker, adapter_mod, cargo, compose]:
         if not path.exists():
             failures.append(f"missing required file: {path.relative_to(ROOT)}")
 
     if not failures:
-        failures += require(adapter_mod, "pub mod sqlx_static_site_adapter;", "adapter registration")
-        renderer_cargo = ROOT / "app/rust/crates/infrastructure/Cargo.toml"
-        failures += require(
-            renderer_cargo, "pulldown-cmark", "canonical markdown rendering dependency"
-        )
+        for retired in (adapter, builder):
+            if retired.exists():
+                failures.append(f"retired renderer source: {retired.relative_to(ROOT)}")
+        for retired in ("pub mod sqlx_static_site_adapter;", "pub mod static_site_builder_adapter;"):
+            failures += forbid(adapter_mod, retired, "retired renderer registration")
+        failures += forbid(ROOT / "app/rust/crates/infrastructure/Cargo.toml",
+                           "pulldown-cmark", "retired renderer dependency")
         failures += forbid(cargo, "pulldown-cmark", "duplicate CLI markdown dependency")
-        failures += require(cli, "BuildStaticSite", "CLI command")
+        failures += forbid(cli, "BuildStaticSite", "retired standalone build command")
         cli_static = ROOT / "app/rust/services/cli_tools/src/cli/static_site.rs"
-        failures += require(
+        failures += forbid(
             cli_static,
             "static_site_builder_adapter::build_static_site(",
-            "CLI delegates to canonical builder",
+            "standalone CLI renderer bypass",
+        )
+        failures += require(
+            cli, "standalone_static_build_command_is_removed",
+            "CLI cutover regression",
         )
         failures += forbid(cli_static, "fn build_static_artifacts(", "duplicate CLI builder")
         failures += forbid(cli_static, "fn render_page(", "duplicate CLI HTML renderer")
+        failures += forbid(cms_adapter, "publish_materialize.rs", "retired CMS renderer")
+        if (cms_adapter.parent / "sqlx_seo_cms_adapter/publish_materialize.rs").exists():
+            failures.append("retired CMS materialization source must be absent")
         for needle, label in [
-            ("build_static_artifacts", "static artifact builder"),
-            ("sitemap.xml", "sitemap artifact"),
-            ("robots.txt", "robots artifact"),
-            ("render_breadcrumbs", "breadcrumb renderer"),
-            ("BreadcrumbList", "breadcrumb JSON-LD"),
-            ("FAQPage", "FAQ JSON-LD"),
-            ("alegria-static-manifest.json", "build manifest"),
-            ("no approved or published CMS pages", "empty publish guard"),
+            ('root.join(format!("astro-private-{dispatch}"))', "isolated dispatch work"),
+            ("private_dir(work)?", "private work directory creation"),
+            (".mode(0o700)", "private staging permissions"),
+            (".create_new(true)", "no overwrite of private files"),
+            ('output_path: work.join("output")', "private output root"),
+            ('SELECT pipeline.read_astro_snapshot_v1($1,$2,$3,$4)', "exact database snapshot"),
+            ("request.matches(&snapshot, tenant)", "scope and revision binding"),
+            ('.env("ALEGRIA_ASTRO_OUTPUT", &paths.output_path)', "builder output confinement"),
+            ("verify_private_candidate(work, tenant, candidate)?", "exact candidate verification"),
         ]:
-            failures += require(builder, needle, label)
+            failures += require(astro_builder, needle, label)
+        for needle in ["build_static_site_incremental(", "static_site_builder_adapter::build_static_site("]:
+            failures += forbid(astro_builder, needle, "legacy renderer fallback")
 
-        adapter_text = adapter.read_text(encoding="utf-8")
-        public_marker = "pub async fn load_static_site_snapshot"
-        candidate_marker = "pub async fn load_static_site_candidate_snapshot"
-        if public_marker not in adapter_text or candidate_marker not in adapter_text:
-            failures.append("static adapter must define separate public and candidate snapshot loaders")
-        else:
-            public_start = adapter_text.index(public_marker)
-            candidate_start = adapter_text.index(candidate_marker)
-            public_text = adapter_text[public_start:candidate_start]
-            candidate_text = adapter_text[candidate_start:]
-            if "revision_status = 'published'" not in public_text:
-                failures.append("public snapshot must select only published revisions")
-            if "revision_status = 'approved'" in public_text:
-                failures.append("approved revision leaked into public snapshot query")
-            if "r.revision_id = p.current_revision_id" not in public_text:
-                failures.append(
-                    "public snapshot must resolve the explicitly committed published revision"
-                )
-            if "r.revision_id = p.current_revision_id" not in candidate_text:
-                failures.append(
-                    "candidate dependencies must use explicitly committed published revisions"
-                )
-            if "ORDER BY published_revision.updated_at" in adapter_text:
-                failures.append("public revision must never be inferred from a mutable timestamp")
-            # The private native selector may read a review_required row only
-            # after exact current CMS receipt validation under transaction locks.
-            native_start = candidate_text.find("pub(super) async fn load_native_publishing_snapshot(")
-            native_end = candidate_text.find("async fn load_candidate_snapshot(", max(native_start, 0))
-            native_text = candidate_text[native_start:native_end] if 0 <= native_start < native_end else ""
-            selector = "SELECT pipeline.select_cms_approved_revision_v1($1,$2,$3,$4)"
-            native_state = "CandidateRevisionState::NativeReviewed"
-            if (
-                selector not in native_text
-                or native_state not in native_text
-                or native_text.index(selector) >= native_text.index(native_state)
-                or "if &selected != approved" not in native_text
-                or ".fetch_one(&mut **tx)" not in native_text
-                or candidate_text.count(native_state) != 1
-            ):
-                failures.append("native candidate read must follow exact current CMS selection")
-            if "CandidateRevisionState::LegacyApproved" not in candidate_text[:native_start]:
-                failures.append("legacy candidate read must retain approved-only state")
-            for needle in [
-                "target_page_node_key",
-                "target_revision_id",
-                "r.revision_status = $3",
-                ".bind(state.as_str())",
-                'Self::LegacyApproved => "approved"',
-                'Self::NativeReviewed => "review_required"',
-                "published_dependencies",
-            ]:
-                if needle not in candidate_text:
-                    failures.append(f"candidate snapshot missing `{needle}`")
-
-        failures += require(adapter, "r.required_link_payload", "revision-owned public link source")
-        failures += forbid(adapter, "site.link_recommendations", "mutable planning links in public release")
-        failures += require(builder, "build_static_site_candidate_incremental", "candidate builder")
-        failures += require(
-            builder,
-            "load_static_site_candidate_snapshot",
-            "candidate snapshot consumption",
-        )
-        failures += require(
-            publish_materialize,
-            "build_static_site_candidate_incremental",
-            "publish materialization candidate build",
-        )
-        failures += require(
-            publish_materialize,
-            '"public_snapshot_fallback_allowed": false',
-            "candidate/public fail-closed separation",
-        )
-        failures += require(
-            publish_materialize,
-            '"candidate_isolated_from_public_output": true',
-            "candidate/public filesystem isolation",
-        )
-        failures += require(
-            publish_materialize,
-            'std::env::var("SEO_STATIC_RELEASE_ROOT")',
-            "candidate release root",
-        )
-        failures += require(
-            publish_materialize,
-            'join(".alegria-static-releases")',
-            "default sibling release root",
-        )
-        failures += require(
-            publish_materialize,
-            "candidate_output_dir == public_output_dir",
-            "candidate/public path equality guard",
-        )
-        failures += forbid(
-            publish_materialize,
-            "build_static_site_incremental(",
-            "public incremental builder in candidate materialization",
-        )
-        failures += forbid(
-            publish_materialize,
-            "static_site_builder_adapter::build_static_site(",
-            "public full-build fallback in candidate materialization",
-        )
-
-        for needle, label in [
-            ("fn safe_markdown_destination(", "Markdown URL allowlist"),
-            ("fn sanitize_markdown_event(", "Markdown event sanitizer"),
-            (
-                "Event::Html(_) | Event::InlineHtml(_) => None",
-                "raw Markdown HTML removal",
-            ),
-            ("dest_url: safe_destination(dest_url)", "link/image destination sanitization"),
-            ("fn json_for_script(", "JSON-LD script-safe serializer"),
-            ('.replace(\'<\', "\\\\u003c")', "JSON-LD less-than escaping"),
-            (
-                "markdown_renderer_drops_raw_html_and_neutralizes_dangerous_urls",
-                "renderer security regression test",
-            ),
-            (
-                "json_ld_serialization_cannot_close_script_element",
-                "JSON-LD script-breakout regression test",
-            ),
+        for retired in [
+            "fn prepare_native_publishing_rollback_in_tx(",
+            "fn rollback_native_publishing_release(",
+            "fn reconcile_native_rollback_journal_in_tx(",
         ]:
-            failures += require(builder, needle, label)
+            failures += forbid(publication_release, retired, "retired native rollback executor")
+        failures += require(publication_release,
+            "retired_page_journal_is_not_a_site_journal", "retired journal fail-closed")
+        for retired in ("fn deliver_native_publishing_release(", "fn materialize_publishing_candidate(",
+                        "fn verify_and_finalize_native_publishing_release(", "fn record_native_publishing_admission_in_tx("):
+            failures += forbid(publication_release, retired, "retired page publication")
+        astro = ROOT / "infra/cloudflare/seo-static/astro"
+        for needle in ("pageStructuredData", "BreadcrumbList", "FAQPage", "Unsafe external link", "Foreign page"):
+            failures += require(astro / "src/lib/snapshot.ts", needle, "typed Astro projection")
+        for needle in ("CI_ASTRO_STRUCTURED_DATA=PASS", "CI_ASTRO_ROUTE_RENDER=PASS", "CI_ASTRO_RELEASE_BYTES=PASS"):
+            failures += require(astro / "test/build.mjs", needle, "Astro regression")
+
+        for retired in ["pub async fn recover_pending_publication", "struct PublicationActivation", "fn restore_public_release(", "CloudflareDeploymentMode::Legacy", "fn promote_and_verify_public_release"]:
+            failures += forbid(publication_release, retired, "retired global publication and rollback")
+        if (cms_adapter.parent / "sqlx_seo_cms_adapter/finalize_publish.rs").exists():
+            failures.append("retired global finalizer must be absent")
+        failures += forbid(cms_adapter, "finalize_publish.rs", "retired global finalizer registration")
 
         failures += require(compose, "/dev/tcp/127.0.0.1/6333", "Qdrant healthcheck")
 
         for needle, label in [
-            ("STATIC_SITE_BUILDER_VERSION", "versioned renderer"),
-            ("alegria_static_site_builder@5", "updated public navigation and revision-owned links"),
-        ]:
-            failures += require(builder, needle, label)
-        for needle, label in [
-            ("published_renderer_files", "published-only release manifest"),
-            ("recover_pending_renderer_refresh", "crash-safe renderer recovery"),
-            ("pg_advisory_xact_lock", "shared atomic publication lock"),
-            ("create_immutable_release", "immutable renderer release"),
-            ("delivery.deploy", "public release upload via production delivery port"),
-            ("delivery.verify", "public HTTPS readback via delivery port"),
-            ("PublicationActivation", "automatic rollback"),
-            ("keep_published_content_provenance", "original approval provenance retention"),
-            ('manifest["publication_run_id"]', "originating Temporal workflow identity"),
-            ('manifest["publication_revision_id"]', "originating published revision identity"),
-            ("pub async fn run_published_navigation_refresh_loop", "navigation refresh loop owner"),
-            ("refresh_published_renderer_if_stale_with_delivery(&pool", "navigation refresh invokes real publication"),
-            ("NAVIGATION_NOTIFY_CHANNEL", "navigation change notification listener"),
+            ("pub fn require_no_pending_legacy_publication", "read-only legacy journal guard"),
+            ("std::fs::symlink_metadata(&path)", "pending journal detection without mutation"),
+            ("legacy_startup_refuses_both_pending_journals_without_modifying_them", "journal preservation regression"),
         ]:
             failures += require(renderer_refresh, needle, label)
         for needle, label in [
-            ("impl PublicReleaseDelivery for CloudflareStaticDelivery", "native production delivery binding"),
             ("deploy_cloudflare_static_release", "native Cloudflare publishing"),
             ("impl PublicReleaseDelivery for NativeCloudflareStaticDelivery", "independent Publishing upload binding"),
-            ("CloudflareDeploymentMode::UploadOnly", "native upload without implicit readback or rollback"),
+            ('command.arg("--upload-only").env("SEO_STATIC_BASE_URL", origin)', "native upload without implicit readback or rollback"),
             ("verify_live_release", "public HTTPS verification"),
         ]:
             failures += require(publication_release, needle, label)
-        for needle, label in [
-            ("recover_pending_renderer_refresh", "worker startup publication recovery"),
-            ("run_published_navigation_refresh_loop(", "automatic renderer refresh invocation"),
-            ("tokio::spawn(", "automatic renderer refresh background execution"),
+        failures += require(
+            temporal_worker, "require_no_pending_legacy_publication()",
+            "legacy startup preserves unresolved journals",
+        )
+        for needle in [
+            "recover_pending_publication(",
+            "recover_pending_renderer_refresh(",
+            "run_published_navigation_refresh_loop(",
+            "refresh_published_renderer_if_stale_with_delivery(",
         ]:
-            failures += require(temporal_worker, needle, label)
+            failures += forbid(temporal_worker, needle, "legacy automatic publication")
+        for needle in [
+            "pub async fn run_published_navigation_refresh_loop",
+            "pub async fn recover_pending_renderer_refresh",
+            "pub async fn refresh_published_renderer_if_stale_with_delivery",
+            "fn published_renderer_files(",
+            "fn keep_published_content_provenance(",
+        ]:
+            failures += forbid(renderer_refresh, needle, "retired renderer implementation")
+        guard_text = renderer_refresh.read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
+        for needle in [
+            "delivery.deploy", "remove_file(", "restore_public_release(",
+            "std::fs::write(", "create_immutable_release(", "swap_public_release(",
+        ]:
+            if needle in guard_text:
+                failures.append(f"legacy startup guard must be read-only: {needle}")
+
 
     if failures:
         print("STATIC_SITE_BUILDER_CONTRACT: FAILED")

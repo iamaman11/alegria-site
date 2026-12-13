@@ -1181,36 +1181,16 @@ impl AlegriaActivities {
         _ctx: ActivityContext,
         input: PublishMaterializeInputPayload,
     ) -> Result<PublishMaterializeOutputPayload, ActivityError> {
-        let run_id = input.run_id.clone();
-        // v2 resolves runtime settings before validation; do not replay cached v1 failures.
-        self.execute_step(&run_id, "publish_materialize", 2, &input, || async {
-            let repo = SqlxSeoRuntimeRepository::new(&self.pool);
-            let persisted =
-                seo_application::review_publish::run_publish_materialize(&repo, &input).await?;
-            let manifest_json = persisted
-                .publish_artifact
-                .as_ref()
-                .map(|artifact| artifact.manifest_json.as_str())
-                .unwrap_or("");
-            let build_scope = if manifest_json.contains("\"build_scope\":\"site\"")
-                || manifest_json.contains("\"build_scope\": \"site\"")
-            {
-                "site"
-            } else {
-                "page"
-            };
-            let outcome = if persisted.materialization_status.contains("failed") {
-                "failed"
-            } else {
-                "built"
-            };
-            crate::metrics::global()
-                .publish_build_scope_total
-                .with_label_values(&[build_scope, outcome])
-                .inc();
-            Ok(persisted)
-        })
-        .await
+        // Keep the historical SDK Activity name for History replay only.
+        // An executing legacy request must never build another release.
+        tracing::warn!(run_id = %input.run_id, "legacy publication materialization retired");
+        crate::metrics::global()
+            .publish_build_scope_total
+            .with_label_values(&["page", "failed"])
+            .inc();
+        Err(Self::into_activity_error(
+            "validation failure: legacy publication removed; use publishing.preview.build@1",
+        ))
     }
 
     #[allow(dead_code)]
@@ -1250,14 +1230,12 @@ impl AlegriaActivities {
         _ctx: ActivityContext,
         input: FinalizePublishInputPayload,
     ) -> Result<FinalizePublishOutputPayload, ActivityError> {
-        let run_id = input.run_id.clone();
-        // v3 reconciles an externally verified pending first release; never
-        // reuse the v2 blocked receipt after deploying the recovery fix.
-        self.execute_step(&run_id, "finalize_publish", 3, &input, || async {
-            let repo = SqlxSeoRuntimeRepository::new(&self.pool);
-            seo_application::review_publish::run_finalize_publish(&repo, &input).await
-        })
-        .await
+        // Reject before opening a transaction, reading files, or calling a
+        // provider. Only the native Astro owner can deliver/finalize a site.
+        tracing::warn!(run_id = %input.run_id, "legacy publication finalization retired");
+        Err(Self::into_activity_error(
+            "validation failure: legacy publication removed; use publishing.release.verify_astro@1",
+        ))
     }
     #[activity]
     pub async fn test_step_prepare(

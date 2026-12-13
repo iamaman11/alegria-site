@@ -385,7 +385,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 80)
+                             for _, _, _, count in rows), 77)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -715,7 +715,7 @@ class ImpactFixtures(unittest.TestCase):
                     [(suite, filter_, count) for suite, _, filter_, count in
                      e2e_shard_commands_for_report(report)["vector"]],
                 )
-        self.assertIn(("publishing_a17", "publishing_a17_", 2),
+        self.assertIn(("publishing_a17", "publishing_a17_", 1),
                       E2E_SHARD_RUNS["pg_app_delivery"])
 
     def test_real_qdrant_owner_discovers_each_native_projection_test_exactly_once(self) -> None:
@@ -810,7 +810,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_81_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_78_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -826,7 +826,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 56
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 53
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25

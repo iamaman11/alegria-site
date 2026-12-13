@@ -149,18 +149,29 @@ pub struct PageRouteReceiptV1 {
 }
 
 impl PageRouteReceiptV1 {
+    /// Validate persisted route identity without requiring its historical request.
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        self.page.validate(tenant)?;
+        if !self.plan.valid()
+            || self.dispatch_key.len() != 64
+            || !self
+                .dispatch_key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+
     pub fn validate_for(&self, request: &PageRouteCommitV1, dispatch: &str) -> Result<(), Failure> {
+        self.validate(&request.page.tenant_id)?;
         if self.page != request.page
-            || !self.plan.valid()
             || request.expected_route_revision.checked_add(1) != Some(self.plan.revision)
             || self.plan.public_path != request.expected_public_path
             || self.plan.content_revision != request.expected_content_revision
             || self.plan.action != request.action
             || self.dispatch_key != dispatch
-            || dispatch.len() != 64
-            || !dispatch
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(Failure::ReceiptInvalid);
         }

@@ -5,13 +5,11 @@ use contracts::generated::alegria::temporal::v1::{
     CrawlSourcesInputPayload, CrawlSourcesOutputPayload, DraftAssembleInputPayload,
     DraftAssembleOutputPayload, DraftNormalizeInputPayload, DraftNormalizeOutputPayload,
     DraftQaInputPayload, DraftQaOutputPayload, EditorialDraftGenerateInputPayload,
-    EditorialDraftGenerateOutputPayload, FinalizePublishInputPayload,
-    GlobalSiteReconcileInputPayload, GlobalSiteReconcileOutputPayload, IaBuildInputPayload,
-    IaBuildOutputPayload, LinkRecommendInputPayload, LinkRecommendOutputPayload,
-    OpportunityBuildInputPayload, OpportunityBuildOutputPayload, PublishMaterializeInputPayload,
-    PublishMaterializeOutputPayload, RawKnowledgeIngestionInputPayload,
-    RawKnowledgeIngestionOutputPayload, RenderPreviewValidateInputPayload,
-    RenderPreviewValidateOutputPayload, SeoSiteBuildInputPayload, SerpIngestInputPayload,
+    EditorialDraftGenerateOutputPayload, GlobalSiteReconcileInputPayload,
+    GlobalSiteReconcileOutputPayload, IaBuildInputPayload, IaBuildOutputPayload,
+    LinkRecommendInputPayload, LinkRecommendOutputPayload, OpportunityBuildInputPayload,
+    OpportunityBuildOutputPayload, RawKnowledgeIngestionInputPayload,
+    RawKnowledgeIngestionOutputPayload, SeoSiteBuildInputPayload, SerpIngestInputPayload,
     SerpIngestOutputPayload, SerpNormalizeInputPayload, SerpNormalizeOutputPayload,
 };
 use primitives::errors::DomainError;
@@ -19,7 +17,7 @@ use seo_domain::rebuild::RebuildDetectRequest;
 use seo_ports::{
     CmsReviewPort, CrawlIngestRepository, DraftRepository, EditorialGenerationPort,
     GraphCapabilityPort, GraphReasoningPort, PlanningRepository, ProjectionStatusRepository,
-    PublishArtifactRepository, RebuildRepository, SectionTemplateRepository,
+    RebuildRepository, SectionTemplateRepository,
     SemanticLinkSearchPort, SerpIngestRepository, SerpSearchPort, SourceContextSearchPort,
     VerifiedSupportBundleRequest, VerifiedSupportRepository,
 };
@@ -98,9 +96,6 @@ struct PageState {
     draft: Option<DraftNormalizeOutputPayload>,
     qa: Option<DraftQaOutputPayload>,
     cms_requested: Option<CmsPublishOutputPayload>,
-    cms_approved: Option<CmsPublishOutputPayload>,
-    materialized: Option<PublishMaterializeOutputPayload>,
-    render_validation: Option<RenderPreviewValidateOutputPayload>,
 }
 
 fn phase_report(

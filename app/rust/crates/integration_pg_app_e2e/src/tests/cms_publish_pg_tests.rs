@@ -6,7 +6,7 @@ async fn cms_revision_publish_keeps_verified_links_structured_without_duplicate_
         CmsPublishInputPayload, CmsPublishOutputPayload,
     };
     use infrastructure::adapters::{
-        sqlx_seo_adapter, sqlx_seo_cms_adapter, static_site_builder_adapter,
+        sqlx_seo_adapter, sqlx_seo_cms_adapter,
     };
     use seo_ports::{CmsReviewDecisionRequest, HumanReviewDecision};
 
@@ -295,125 +295,14 @@ async fn cms_revision_publish_keeps_verified_links_structured_without_duplicate_
     assert_eq!(links.as_array().unwrap().len(), 1);
     assert_eq!(links[0]["target_page_key"], parent_page);
     assert_eq!(links[0]["canonical_url_path"], parent_path);
-
-    // Public HTML is built from the EXACT approved CMS revision and scoped
-    // persisted navigation. The planner's mutable link graph must not append
-    // a second related-pages section or expose internal target page keys.
-    sqlx::query("UPDATE site.site_scopes SET market='global' WHERE scope_signature=$1")
-        .bind(&scope)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx_seo_adapter::persist_scope_navigation_from_active_pages(pool, &scope)
-        .await
-        .unwrap();
-    let static_dir = std::env::temp_dir().join(format!("cms-approved-static-{marker}"));
-    let preview = static_site_builder_adapter::build_static_site_candidate_incremental(
-        pool,
-        &static_dir,
-        "https://example.test",
-        &tourist_page,
-        &approved.revision_id,
-    )
-    .await
-    .unwrap();
-    let public_html = &preview.previews[0].rendered_html;
-    // Verify the generated release *on disk*. A preview-only assertion could
-    // pass even if the candidate directory omitted its public HTML files.
-    let published_child_html = std::fs::read_to_string(
-        static_dir.join(tourist_path.trim_matches('/')).join("index.html"),
-    )
-    .unwrap();
-    assert_eq!(&published_child_html, public_html);
-    assert!(
-        static_dir.join(parent_path.trim_matches('/')).join("index.html").is_file(),
-        "candidate release omitted its already published dependency"
-    );
-    let release_manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(static_dir.join("alegria-static-manifest.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(release_manifest["page_count"], 2);
-    assert!(release_manifest["pages"].as_array().unwrap().iter().any(|page| {
-        page["page_node_key"] == tourist_page && page["revision_id"] == approved.revision_id
-    }));
-    assert_eq!(public_html.matches("<section class=\"related\">").count(), 1);
-    assert!(public_html.contains(&format!(
-        "href=\"{}\"",
-        parent_path.trim_end_matches('/')
-    )));
-    assert!(!public_html.contains(&parent_page), "internal page ID leaked into public HTML");
-    assert!(!public_html.contains(&future_child), "unpublished target leaked into public HTML");
-    assert!(
-        !public_html.contains(&future_path),
-        "a planned but unpublished page became a public menu entry"
-    );
-    assert_eq!((preview.previews[0].required_link_count, preview.previews[0].rendered_link_count), (1, 1));
-
-    // Reconciliation can change candidate links after approval; it cannot
-    // rewrite a revision's exact authored/published destination manifest.
-    sqlx::query(
-        "UPDATE site.link_recommendations SET status='expired' \
-         WHERE source_page_key=$1 AND target_page_key=$2",
-    )
-    .bind(&tourist_page)
-    .bind(&parent_page)
-    .execute(pool)
-    .await
-    .unwrap();
-    let after_graph_change =
-        static_site_builder_adapter::build_static_site_candidate_incremental(
-            pool,
-            &static_dir,
-            "https://example.test",
-            &tourist_page,
-            &approved.revision_id,
-        )
-        .await
-        .unwrap();
-    assert!(after_graph_change.previews[0]
-        .rendered_html
-        .contains(&format!("href=\"{}\"", parent_path.trim_end_matches('/'))));
-    assert_eq!(
-        std::fs::read_to_string(
-            static_dir.join(tourist_path.trim_matches('/')).join("index.html")
-        )
-        .unwrap(),
-        published_child_html,
-        "mutable link recommendations must not rewrite approved public HTML"
-    );
-    // Conversely, once an approved target is absent from the exact release,
-    // silently filtering it out would let the site drop a mandatory link.
-    sqlx::query(
-        "UPDATE site.cms_pages SET current_revision_id=NULL WHERE page_node_key=$1",
-    )
-    .bind(&parent_page)
-    .execute(pool)
-    .await
-    .unwrap();
-    let missing_target = static_site_builder_adapter::build_static_site_candidate_incremental(
-        pool,
-        &static_dir,
-        "https://example.test",
-        &tourist_page,
-        &approved.revision_id,
-    )
-    .await;
-    assert!(missing_target.is_err(), "approved link to missing release target must block");
-    assert_eq!(
-        std::fs::read_to_string(
-            static_dir.join(tourist_path.trim_matches('/')).join("index.html")
-        )
-        .unwrap(),
-        published_child_html,
-        "failed candidate build must leave the last materialized HTML untouched"
-    );
-    sqlx::query("UPDATE site.cms_pages SET current_revision_id=$2 WHERE page_node_key=$1")
-        .bind(&parent_page)
-        .bind(&parent_revision)
-        .execute(pool)
-        .await
-        .unwrap();
+    // Planning suggestions are mutable; the approved revision is not.
+    sqlx::query("UPDATE site.link_recommendations SET status='expired'
+         WHERE source_page_key=$1 AND target_page_key=$2")
+        .bind(&tourist_page).bind(&parent_page).execute(pool).await.unwrap();
+    let pinned: serde_json::Value = sqlx::query_scalar(
+        "SELECT required_link_payload FROM site.cms_page_revisions WHERE revision_id=$1")
+        .bind(&approved.revision_id).fetch_one(pool).await.unwrap();
+    assert_eq!(pinned, links);
 
     // A published root/hub can receive a new review candidate when its only
     // outgoing required recommendation points to a future, unpublished child.

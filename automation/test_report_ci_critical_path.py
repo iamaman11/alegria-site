@@ -233,6 +233,8 @@ class CriticalPathEvidence(unittest.TestCase):
     def test_real_after_compiler_chain_and_no_false_sla(self) -> None:
         result = analyze(RUN, JOBS, NOW)
         self.assertEqual(result["observed_event_to_current_step_seconds"], 271.0)
+        self.assertEqual(result["event_to_impact_start_seconds"], 1.0)
+        self.assertEqual(result["impact_job_seconds"], 11.0)
         self.assertFalse(result["event_to_green_180_confirmed"])
         self.assertEqual(len(result["measured_paths"]), 1)
         path = result["measured_paths"][0]
@@ -248,7 +250,7 @@ class CriticalPathEvidence(unittest.TestCase):
 
     def test_pg_shards_measure_actual_independent_compiler_dependencies(self) -> None:
         producers = (
-            "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-pg-harness",
+            "verify", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-e2e-pg-harness",
             "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries",
         )
         jobs = [JOBS[0]] + [

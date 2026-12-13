@@ -1,0 +1,15 @@
+---
+import { mediaFile, type Media, type Snapshot } from "../lib/snapshot";
+interface Props { media: Media; snapshot: Snapshot }
+const { media, snapshot } = Astro.props;
+const file = mediaFile(snapshot, media);
+const src = "/" + file.relativePath;
+const size = file.inspection.dimensions;
+const image = ["png","jpeg","gif","webp","avif"].includes(file.inspection.format);
+---
+<figure>
+  {image ? <img src={src} alt={media.decorative ? "" : media.alt}
+    width={size?.width} height={size?.height} loading="lazy" decoding="async" /> :
+    <a href={src}>{media.alt || media.caption || "Media file"}</a>}
+  {media.caption && <figcaption>{media.caption}</figcaption>}
+</figure>
