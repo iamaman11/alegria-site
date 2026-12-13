@@ -146,6 +146,26 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         routes.register(contract,route).unwrap();
     }
     combined["entries"].as_array_mut().unwrap().extend(monitoring_entries.iter().cloned());
+    // Install the independently compiled pure owner in the same catalogue.
+    let seo_bin=parent_bin.with_file_name("temporal_seo_steps_pure");
+    let seo_export=Command::new(&seo_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(seo_export.status.success(),"SEO Steps catalog export failed: {}",String::from_utf8_lossy(&seo_export.stderr));
+    let seo_document:serde_json::Value=serde_json::from_slice(&seo_export.stdout).unwrap();
+    let seo_entries=seo_document["entries"].as_array().unwrap();
+    let mut compare_op=None;
+    for entry in seo_entries {
+        let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        if contract.reference.id.as_str()=="monitoring.series.compare_pages" {
+            assert!(compare_op.replace(contract.reference.clone()).is_none());
+        }
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract,route).unwrap();
+    }
+    let compare_op=compare_op.expect("installed monitoring page comparison");
+    combined["entries"].as_array_mut().unwrap().extend(seo_entries.iter().cloned());
     let pg = PostgresHarness::start().await.unwrap();
     for (name,migration) in [
         ("20261125_0017_qdrant_mixed_owner_v2.sql",include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql")),
@@ -544,6 +564,12 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let _parent=ChildGuard {child:Command::new(&parent_bin)
         .env("ALLOW_OPERATION_DAG_V2_WITH_OWNER_VALIDATION","true")
         .env("TEMPORAL_ORCHESTRATOR_TASK_QUEUE",OPERATION_DAG_PARENT_QUEUE_V2)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").spawn().unwrap()};
+    let _seo=ChildGuard {child:Command::new(&seo_bin)
+        .env("ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1","true")
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
@@ -1828,11 +1854,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             {"id":"read2","operation":query_op,"inputs":{"input":{"kind":"literal","value":q2}},"after":["read1"]}
         ]});
         let native_bin=parent_bin.with_file_name("temporal_orchestrator_native_policy");
-        let native_command=|| {
+        let native_command=|request_id:Uuid| {
             let mut command=Command::new(&native_bin);
             command.env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE","true")
                 .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID",tenant)
-                .env("SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID",run_id.to_string())
+                .env("SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID",request_id.to_string())
                 .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT","ci-cms-editor")
                 .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT",context)
                 .env("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE",&files.policy_dsn)
@@ -1842,18 +1868,18 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .env_remove("DATABASE_URL");
             command
         };
-        let start=|| {
-            let mut child=native_command().arg("--start-pure-recipe")
+        let start=|request_id:Uuid,recipe:&Value| {
+            let mut child=native_command(request_id).arg("--start-pure-recipe")
                 .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped()).spawn().unwrap();
-            child.stdin.take().unwrap().write_all(&serde_json::to_vec(&recipe).unwrap()).unwrap();
+            child.stdin.take().unwrap().write_all(&serde_json::to_vec(recipe).unwrap()).unwrap();
             child.wait_with_output().unwrap()
         };
-        let started=start();
+        let started=start(run_id,&recipe);
         assert!(started.status.success(),"native monitoring DAG Start failed: {}",String::from_utf8_lossy(&started.stderr));
         let reply:Value=serde_json::from_slice(&started.stdout).unwrap();
         assert_eq!(reply["status"],"accepted");
-        let repeated=start();
+        let repeated=start(run_id,&recipe);
         assert!(!repeated.status.success());
         assert!(String::from_utf8_lossy(&repeated.stderr).contains("request_already_recorded"));
         let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
@@ -1915,12 +1941,63 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(14,2,0,0));
-        let observed=native_command().arg("--read-pure-run").output().unwrap();
+        let observed=native_command(run_id).arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
         assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
         assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
         eprintln!("CI_NATIVE_MONITORING_DAG=PASS repeated_write_read exact_node_receipt no_approval_no_grant");
+
+        // A new native Start composes actual persisted pages, not JSON
+        // manufactured by this fixture. Both inputs must be Produced.
+        let query_window=|start,end|json!({"scope":scope,"identity":identity,
+            "start_utc_seconds":start,"end_utc_seconds":end,
+            "page":{"limit":10,"after_utc_seconds":null}});
+        let baseline=query_window(100,140);
+        let current=query_window(140,200);
+        let comparison_recipe=json!({"steps":[
+            {"id":"baseline","operation":query_op,"inputs":{"input":{"kind":"literal","value":baseline}},"after":[]},
+            {"id":"current","operation":query_op,"inputs":{"input":{"kind":"literal","value":current}},"after":[]},
+            {"id":"compare","operation":compare_op,"inputs":{
+                "baseline":{"kind":"produced","step":"baseline","port":"output"},
+                "current":{"kind":"produced","step":"current","port":"output"}},"after":[]}
+        ]});
+        let comparison_id=Uuid::new_v4();
+        let started=start(comparison_id,&comparison_recipe);
+        assert!(started.status.success(),"native monitoring comparison Start failed: {}",String::from_utf8_lossy(&started.stderr));
+        let reply:Value=serde_json::from_slice(&started.stdout).unwrap();
+        assert_eq!(reply["status"],"accepted");
+        let parent=operation_dag_parent_workflow_id_v2(&comparison_id.to_string());
+        assert_eq!(reply["parent_workflow_id"],parent);
+        let handle=client.get_workflow_handle::<UntypedWorkflow>(parent);
+        let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap();
+        let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        assert_eq!(receipt.order.len(),3);
+        assert_eq!(receipt.order.last().unwrap().as_str(),"compare");
+        for (id,input,value) in [("baseline",baseline,5.0),("current",current,6.0)] {
+            let artifact=operation_protocol::ArtifactId::from(format!("produced:{id}:output").as_str());
+            let page:MonitoringObservationPageV1=serde_json::from_slice(&receipt.artifacts[&artifact].payload).unwrap();
+            let request:MonitoringQueryRequestV1=serde_json::from_value(input).unwrap();
+            page.validate_for(&request).unwrap();
+            assert_eq!(page.next_after_utc_seconds,None);
+            assert_eq!(page.observations.len(),1);
+            assert_eq!(page.observations[0].measurement.sample.value,value);
+            assert_eq!(receipt.produced_evidence[&artifact].producer.as_str(),id);
+        }
+        let assessment:Value=serde_json::from_slice(&receipt.artifacts[&"produced:compare:output".into()].payload).unwrap();
+        assert_eq!(assessment["assessment"]["baseline"]["sample_mean"],5.0);
+        assert_eq!(assessment["assessment"]["current"]["sample_mean"],6.0);
+        assert_eq!(assessment["assessment"]["absolute_change"],1.0);
+        assert_eq!(assessment["assessment"]["relative_change_ratio"],0.2);
+        assert_eq!(assessment["row_basis"],"caller_supplied");
+        assert_eq!(assessment["comparison_kind"],"observed_sample_means");
+        let observed=native_command(comparison_id).arg("--read-pure-run").output().unwrap();
+        assert!(observed.status.success(),"native comparison History read failed: {}",String::from_utf8_lossy(&observed.stderr));
+        let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
+        assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
+        assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
+        eprintln!("CI_NATIVE_MONITORING_PAGE_COMPOSITION=PASS postgres_query_two_produced_ports_history_verified");
     }
     for role in [monitoring_writer,monitoring_reader] {
         assert!(sqlx::query("SELECT * FROM monitoring.series_observations_v1").fetch_all(&pool_for(role)).await.is_err());
