@@ -360,7 +360,9 @@ impl OwnerPureOperation for AuditTechnicalQuality {
                     .and_then(|href| base.as_ref()?.join(href).ok())
                     .and_then(|url| web_url(url.as_str()).ok())
             });
-            let valid_target = resolved.as_ref().is_some_and(|url| url.fragment().is_none());
+            let valid_target = resolved
+                .as_ref()
+                .is_some_and(|url| url.fragment().is_none());
             invalid_language |= !valid_language;
             invalid_relation |= !alternate_relation;
             invalid_target |= !valid_target;
@@ -387,7 +389,10 @@ impl OwnerPureOperation for AuditTechnicalQuality {
             (duplicate_language, Issue::DuplicateHreflangLanguage),
             (invalid_target, Issue::InvalidHreflangTarget),
             (relative_target, Issue::RelativeHreflangTarget),
-            (has_language && !has_self, Issue::MissingHreflangSelfReference),
+            (
+                has_language && !has_self,
+                Issue::MissingHreflangSelfReference,
+            ),
         ] {
             if present {
                 issues.push(issue);
