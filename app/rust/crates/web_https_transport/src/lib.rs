@@ -57,6 +57,56 @@ pub fn capture_admitted_public_page_v1(
     capture_checked(request, operator, &mut native)
 }
 
+/// Exact PDF bytes from the same authorized HTTPS transport as HTML.
+/// This is a transport result, not a durable archive or source receipt.
+#[derive(Debug)]
+pub struct NativePdfCaptureV1 {
+    pub checked_transport: WebFetchTransportResultV1,
+    pub pdf_bytes: Vec<u8>,
+    pub robots_by_url: BTreeMap<String, RobotsResponseEvidenceV1>,
+}
+
+fn validate_pdf_body(
+    status: u16,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<(), RuntimeWebFetchError> {
+    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    // Reject partial content, HTML error pages, and mislabeled binary data.
+    // The acquisition owner separately verifies and parses the full PDF.
+    if status != 200
+        || !mime.eq_ignore_ascii_case("application/pdf")
+        || !bytes.starts_with(b"%PDF-")
+    {
+        return Err(RuntimeWebFetchError::NotResourceSuccess);
+    }
+    Ok(())
+}
+
+/// Fetch a PDF only after the same independent tenant/host/byte/time
+/// admission as a public HTML page. Reuse the guarded binary GET and its
+/// DNS, TLS, robots, redirect, digest and streaming checks.
+pub fn capture_admitted_public_pdf_v1(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+) -> Result<NativePdfCaptureV1, RuntimeWebFetchError> {
+    let mut native =
+        NativeHttpsTransportV1::new(Duration::from_secs(u64::from(request.timeout_seconds)));
+    native.total_body_budget = Some(u64::from(request.max_response_bytes));
+    let checked_transport = drive_owner_browser_resource_v1(request, operator, &mut native)?;
+    let (pdf_bytes, robots_by_url) = finish_capture(&mut native, &checked_transport)?;
+    validate_pdf_body(
+        checked_transport.status_code,
+        &checked_transport.content_type,
+        &pdf_bytes,
+    )?;
+    Ok(NativePdfCaptureV1 {
+        checked_transport,
+        pdf_bytes,
+        robots_by_url,
+    })
+}
+
 /// Real admitted GET probe; no caller-supplied transport and no body archive.
 /// All policy and peer verification remains in the same guarded loop.
 pub fn observe_admitted_availability_v1(
@@ -804,6 +854,27 @@ fn robots_prefix_pattern_matches_v1(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn public_pdf_requires_exact_media_type_signature_and_complete_status() {
+        let pdf = b"%PDF-1.7\n";
+        assert!(validate_pdf_body(200, "application/pdf", pdf).is_ok());
+        assert!(validate_pdf_body(200, "Application/PDF; charset=binary", pdf).is_ok());
+        for (status, mime, body) in [
+            (206, "application/pdf", pdf.as_slice()),
+            (204, "application/pdf", pdf.as_slice()),
+            (404, "application/pdf", pdf.as_slice()),
+            (200, "application/octet-stream", pdf.as_slice()),
+            (200, "text/html", pdf.as_slice()),
+            (200, "application/pdf", b"<html>not a PDF</html>".as_slice()),
+            (200, "application/pdf", b"".as_slice()),
+        ] {
+            assert_eq!(
+                validate_pdf_body(status, mime, body),
+                Err(RuntimeWebFetchError::NotResourceSuccess)
+            );
+        }
+    }
+
     #[test]
     fn browser_resource_session_denies_private_target_before_dns_and_fails_closed() {
         let request = WebFetchRequestV1 {
