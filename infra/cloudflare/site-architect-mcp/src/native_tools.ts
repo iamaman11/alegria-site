@@ -57,22 +57,25 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));
 
   server.registerTool("site_architect_execute_dag", {
-    description: "Compose 1-64 independent operations through Temporal. Bind outputs to compatible input ports using {kind:'produced',step,port}; provide only business inputs as literals. Do not copy intermediate artifacts into the chat or implement owner-to-owner calls. For graph analysis, prepare the required site/topic/knowledge/page inventory, materialize it, and bind its revision to the chosen analysis in one DAG when needed; reuse an exact existing revision for independent analysis. This is an example, not a mandatory recipe. Installed policy is automatic for supported effects. Use get_run with the stable request UUID.",
+    description: "Compose 1-64 independent operations through Temporal. Bind outputs to compatible input ports using {kind:'produced',step,port}; provide only business inputs as literals. Do not copy intermediate artifacts into the chat or implement owner-to-owner calls. For graph analysis, prepare the required site/topic/knowledge/page inventory, materialize it, and bind its revision to the chosen analysis in one DAG when needed; reuse an exact existing revision for independent analysis. This is an example, not a mandatory recipe. Installed policy is automatic for supported effects. Optional schedule creates a native Temporal Schedule with caller-defined timing; every firing is a fresh ordinary policy-bound run. Inspect with get_run target=schedule using the same stable request UUID.",
     inputSchema: nativePayloadSchemas.execute_dag.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
-  }, async ({ request_id, steps }) => invoke("execute_dag", request_id, { steps }));
+  }, async ({ request_id, steps, schedule }) => invoke("execute_dag", request_id,
+    { steps, ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. Never starts or retries.",
+    description: "Read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. Never starts or retries.",
     inputSchema: nativePayloadSchemas.get_run.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id }) => invoke("get_run", request_id, {}));
+  }, async ({ request_id, target }) => invoke("get_run", request_id,
+    target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_cancel_run", {
-    description: "Request cooperative cancellation of the exact native Temporal run. No arbitrary termination or OS command; independently inspect get_run after any uncertain result.",
+    description: "Request cooperative cancellation of the exact native Temporal run. With target=schedule, pause future firings while preserving schedule history; already started runs are not canceled. No arbitrary termination or OS command; independently inspect get_run after any uncertain result.",
     inputSchema: nativePayloadSchemas.cancel_run.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async ({ request_id }) => invoke("cancel_run", request_id, {}));
+  }, async ({ request_id, target }) => invoke("cancel_run", request_id,
+    target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_diagnostics", {
     description: "Read native operator/Temporal/catalog readiness and bounded correlation diagnostics; never disclose credentials or infrastructure commands.",

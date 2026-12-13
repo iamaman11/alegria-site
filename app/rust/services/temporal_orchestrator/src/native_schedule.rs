@@ -16,7 +16,7 @@ use operation_protocol::{
     },
     InlinePureRecipe, DAG_MAX_INPUT_BYTES,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use temporalio_client::{
     schedules::{
         CreateScheduleOptions, ScheduleAction, ScheduleDescription, ScheduleDescriptionAction,
@@ -82,7 +82,7 @@ fn spec(timing: &ScheduleTimingV1) -> Result<ScheduleSpec> {
         } => {
             let every = Duration::from_secs(u64::try_from(*every_seconds)?);
             let phase = Duration::from_secs(u64::try_from(
-                first_at_utc_seconds % every_seconds,
+                *first_at_utc_seconds % *every_seconds,
             )?);
             ScheduleSpec::builder()
                 .intervals(vec![ScheduleIntervalSpec::new(every, Some(phase))])
@@ -130,7 +130,7 @@ fn decode_definition(bytes: &[u8]) -> Result<SignedScheduleV1> {
         "schedule payload exceeds input budget"
     );
     let value = operation_protocol::decode_unique_schema_json(bytes)?;
-    Ok(serde_json::from_value(value)?)
+    Ok(SignedScheduleV1::deserialize(value)?)
 }
 
 fn verify_definition(
@@ -248,7 +248,7 @@ pub(super) async fn observe(
     let id = schedule_id(tenant, request, policy)?;
     let description = timeout(
         Duration::from_secs(15),
-        client.get_schedule_handle(&id).describe(Default::default()),
+        client.get_schedule_handle(id.clone()).describe(Default::default()),
     )
     .await??;
     let signed = read_definition(&description, &id, tenant, request, policy, key)?;
@@ -295,7 +295,7 @@ pub(super) async fn create(
         .spec(spec)
         .trigger_immediately(false)
         .build();
-    timeout(Duration::from_secs(15), client.create_schedule(&id, options)).await??;
+    timeout(Duration::from_secs(15), client.create_schedule(id.clone(), options)).await??;
     let observed = observe(client, tenant, request, policy, key).await?;
     ensure!(observed.step_count == step_count, "schedule readback differs");
     Ok(observed)
@@ -313,7 +313,7 @@ pub(super) async fn pause(
         timeout(
             Duration::from_secs(15),
             client
-                .get_schedule_handle(&observed.schedule_id)
+                .get_schedule_handle(observed.schedule_id.clone())
                 .pause(Some("Canceled by authenticated site architect"), Default::default()),
         )
         .await??;
@@ -354,7 +354,7 @@ async fn attest_firing(
     let id = schedule_id(tenant, &request, &activities.policy)?;
     let description = timeout(
         Duration::from_secs(15),
-        activities.client.get_schedule_handle(&id).describe(Default::default()),
+        activities.client.get_schedule_handle(id.clone()).describe(Default::default()),
     )
     .await??;
     let installed = read_definition(
@@ -481,7 +481,10 @@ impl AlegriaScheduledRecipeV1Workflow {
 pub(super) async fn run_worker(policy: NativePolicy, key: [u8; 32]) -> Result<()> {
     let config = direct_pure::installed_temporal_config()?;
     let client = config.connect().await?;
-    let runtime = Runtime::from_current_tokio(RuntimeOptions::builder().build()?)?;
+    let options = RuntimeOptions::builder()
+        .build()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let runtime = Runtime::from_current_tokio(options)?;
     let mut options = WorkerOptions::new(QUEUE)
         .register_activities(ScheduleActivities {
             client: client.clone(),

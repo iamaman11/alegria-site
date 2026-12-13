@@ -66,9 +66,9 @@ export const nativePayloadSchemas = {
   validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional(),
     schedule: scheduleTimingSchema.optional() }),
   execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
-  execute_dag: pureRecipeSchema,
-  get_run: emptyPayload,
-  cancel_run: emptyPayload,
+  execute_dag: pureRecipeSchema.extend({ schedule: scheduleTimingSchema.optional() }),
+  get_run: z.strictObject({ target: z.literal("schedule").optional() }),
+  cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
   compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
     .refine((value) => value.first_request_id !== value.second_request_id, "run identities must differ"),
@@ -131,6 +131,38 @@ const declarationSchema = z.object({
 function sameOperation(a: z.infer<typeof operationRefSchema>, b: z.infer<typeof operationRefSchema>) {
   return a.id === b.id && a.revision === b.revision;
 }
+const scheduleObservationSchema = z.strictObject({
+  kind: z.literal("schedule"), request_id: nativeRequestIdSchema,
+  schedule_id: z.string().regex(/^alegria-schedule-v1-[0-9a-f]{64}-[0-9a-f-]{36}$/),
+  timing: scheduleTimingSchema, step_count: z.number().int().min(1).max(64),
+  paused: z.boolean(), action_count: z.number().int().nonnegative(),
+  overlap_skipped: z.number().int().nonnegative(), missed_catchup_window: z.number().int().nonnegative(),
+  future_action_times_utc_seconds: z.array(utcSecond).max(100),
+  recent_occurrences: z.array(z.strictObject({
+    request_id: nativeRequestIdSchema, launcher_workflow_id: z.string().min(1).max(512),
+    nominal_utc_seconds: utcSecond,
+  })).max(10),
+});
+
+function matchesScheduleObservation(result: unknown, requestId: string) {
+  const parsed = scheduleObservationSchema.safeParse(result);
+  if (!parsed.success || parsed.data.request_id !== requestId
+    || !parsed.data.schedule_id.endsWith("-" + requestId)) return null;
+  const nominal = (time: number) => {
+    const t = parsed.data.timing;
+    if (t.kind === "once") return time === t.at_utc_seconds;
+    if (t.kind === "interval") return time >= t.first_at_utc_seconds
+      && (t.last_at_utc_seconds == null || time <= t.last_at_utc_seconds)
+      && (time - t.first_at_utc_seconds) % t.every_seconds === 0;
+    return time >= t.not_before_utc_seconds
+      && (t.not_after_utc_seconds == null || time <= t.not_after_utc_seconds);
+  };
+  if (!parsed.data.future_action_times_utc_seconds.every(nominal)
+    || !parsed.data.recent_occurrences.every(o => nominal(o.nominal_utc_seconds))
+    || new Set(parsed.data.recent_occurrences.map(o => o.request_id)).size !== parsed.data.recent_occurrences.length) return null;
+  return parsed.data;
+}
+
 const acceptedResultSchema = z.strictObject({
   status: z.literal("accepted"), request_id: nativeRequestIdSchema,
   step_count: z.number().int().min(1).max(64),
@@ -239,6 +271,14 @@ function nativeResultMatchesAction(
     }
     case "execute":
     case "execute_dag": {
+      if (action === "execute_dag" && payload.schedule !== undefined) {
+        const observed = matchesScheduleObservation(result, requestId);
+        const timing = scheduleTimingSchema.safeParse(payload.schedule);
+        return observed !== null && timing.success && Array.isArray(payload.steps)
+          && observed.step_count === payload.steps.length
+          && canonicalBoundedJson(canonicalTiming(observed.timing), 4096)
+            === canonicalBoundedJson(canonicalTiming(timing.data), 4096);
+      }
       const parsed = acceptedResultSchema.safeParse(result);
       return parsed.success && parsed.data.request_id === requestId
         && parsed.data.run_kind === "execution"
@@ -246,6 +286,7 @@ function nativeResultMatchesAction(
           : Array.isArray(payload.steps) ? payload.steps.length : -1);
     }
     case "get_run": {
+      if (payload.target === "schedule") return matchesScheduleObservation(result, requestId) !== null;
       const parsed = observedRunResultSchema.safeParse(result);
       if (!parsed.success || parsed.data.request_id !== requestId) return false;
       const completed = parsed.data.status === "completed_history_observed_owner_unverified";
@@ -262,6 +303,7 @@ function nativeResultMatchesAction(
               === parsed.data.validation_children_started));
     }
     case "cancel_run": {
+      if (payload.target === "schedule") return matchesScheduleObservation(result, requestId)?.paused === true;
       const parsed = z.object({ request_id: nativeRequestIdSchema,
         status: z.literal("cancel_requested"), cancellation_observed: z.literal(false) }).safeParse(result);
       return parsed.success && parsed.data.request_id === requestId;

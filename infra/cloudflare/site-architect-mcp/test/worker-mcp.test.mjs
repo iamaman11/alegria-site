@@ -49,6 +49,11 @@ export default {
           const descriptor = { schema_id: artifact.id, revision: 1, format: "json_schema2020_12",
             json_schema: { type: "object" } };
           const base = { schema_revision: 1, action, request_id };
+          const scheduleView = (timing, paused = false) => ({
+            kind: "schedule", request_id, schedule_id: "alegria-schedule-v1-" + fingerprint + "-" + request_id,
+            timing, step_count: 1, paused, action_count: 0, overlap_skipped: 0, missed_catchup_window: 0,
+            future_action_times_utc_seconds: paused ? [] : [1800000000], recent_occurrences: [],
+          });
           let status = "available";
           let result;
           switch (action) {
@@ -85,12 +90,20 @@ export default {
             case "execute":
             case "execute_dag":
               status = "accepted";
+              if (action === "execute_dag" && payload.schedule !== undefined && mode !== "false_schedule_start") {
+                result = scheduleView(payload.schedule);
+                break;
+              }
               result = { status, request_id, step_count: action === "execute" ? 1 : payload.steps.length,
                 run_kind: "execution",
                 parent_workflow_id: "parent-" + request_id, parent_workflow_run_id: "server-run" };
               break;
             case "get_run":
               status = "observed";
+              if (payload.target === "schedule") {
+                result = scheduleView({ kind: "once", at_utc_seconds: 1800000000 });
+                break;
+              }
               result = { request_id, parent_workflow_id: "parent-" + request_id,
                 parent_workflow_run_id: "server-run", history_event_count: 7,
                 validation_children_started: 1, execution_children_started: 0, execution_children_initiated: 0,
@@ -103,6 +116,10 @@ export default {
               break;
             case "cancel_run":
               status = "cancel_requested";
+              if (payload.target === "schedule") {
+                result = scheduleView({ kind: "once", at_utc_seconds: 1800000000 }, mode !== "false_schedule_pause");
+                break;
+              }
               result = { status, request_id, cancellation_observed: false };
               break;
             case "diagnostics":
@@ -272,6 +289,21 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         assert.equal(refused.isError, true);
         assert.equal(refused.structuredContent.result.code, "native_reply_unattested");
       }
+      const scheduled = await call("execute_dag", { request_id, steps,
+        schedule: { kind: "once", at_utc_seconds: 1800000000 } }, "native");
+      assert.notEqual(scheduled.isError, true, JSON.stringify(scheduled));
+      assert.equal(scheduled.structuredContent.result.result.kind, "schedule");
+      const scheduleRead = await call("get_run", { request_id, target: "schedule" }, "native");
+      assert.notEqual(scheduleRead.isError, true, JSON.stringify(scheduleRead));
+      assert.equal(scheduleRead.structuredContent.result.result.paused, false);
+      const schedulePaused = await call("cancel_run", { request_id, target: "schedule" }, "native");
+      assert.notEqual(schedulePaused.isError, true, JSON.stringify(schedulePaused));
+      assert.equal(schedulePaused.structuredContent.result.result.paused, true);
+      const falseStart = await call("execute_dag", { request_id, steps,
+        schedule: { kind: "once", at_utc_seconds: 1800000000 } }, "false_schedule_start");
+      assert.equal(falseStart.isError, true);
+      const falsePause = await call("cancel_run", { request_id, target: "schedule" }, "false_schedule_pause");
+      assert.equal(falsePause.isError, true);
       const large = await call("execute", {
         request_id, operation, input: { section_id: "large", raw_text: "Ж".repeat(128 * 1024) },
       }, "large_input");

@@ -1747,3 +1747,20 @@ does not silently rewrite report dates. Actual Temporal Schedule lifecycle,
 server-attested firing identity and automatic Start are not exposed by this
 protocol slice. Keep the existing nine MCP tools; schedule creation, read and
 cancellation must be execution-control modes, not new per-provider tools.
+
+The native runtime now has a candidate Schedule adapter: `execute_dag` with
+an explicit `schedule` creates a native Temporal Schedule, `get_run` with
+`target: "schedule"` reads its status and recent occurrence request IDs,
+and `cancel_run` with the same target pauses future firings (preserves history,
+does not cancel started runs). The already installed native command process
+hosts the internal schedule Workflow/Activity poller when its policy is
+configured. Definitions are sealed with a domain-separated MAC using the
+installed native key and bound to the tenant, context and principal. A firing
+is matched to its actual Temporal Schedule action and Start History; the
+server-assigned launcher Run ID is the ordinary business request UUID. The
+current catalog and installed Start policy are evaluated per firing. No
+provider is called by the Schedule adapter itself. No schedules are installed
+by default. Schedule update/resume and real server acceptance are still open.
+The launcher uses the existing bounded parent-result observer; an ambiguous
+or failed result does not trigger a new Start. A Schedule's overlap behavior
+is not proof that all underlying business effects are terminal.
