@@ -170,15 +170,14 @@ fn provider_task(bytes: &[u8], cap: usize) -> Result<Value> {
     Ok(tasks[0].clone())
 }
 
-fn task_data_matches_query(
-    data: &Value,
-    input: &DataForSeoGoogleOrganicSearchInputV2,
-) -> bool {
+fn task_data_matches_query(data: &Value, input: &DataForSeoGoogleOrganicSearchInputV2) -> bool {
     data["keyword"].as_str() == Some(input.keyword.as_str())
         && data["language_code"].as_str() == Some(input.language_code.as_str())
         && data["location_code"].as_i64() == Some(input.location_code)
         && data["depth"].as_u64() == Some(u64::from(input.depth))
-        && input.target.matches_echo(data["device"].as_str(), data["os"].as_str())
+        && input
+            .target
+            .matches_echo(data["device"].as_str(), data["os"].as_str())
 }
 
 pub(super) fn parse_post_receipt(
