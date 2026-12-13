@@ -224,6 +224,13 @@ fn view(
         .into_iter()
         .map(seconds)
         .collect::<Result<Vec<_>>>()?;
+    for &nominal in &future_action_times_utc_seconds {
+        signed
+            .definition
+            .recipe
+            .timing
+            .validate_nominal_time(nominal)?;
+    }
     let definition = signed.definition;
     Ok(ScheduleObservation {
         kind: "schedule",
@@ -247,6 +254,17 @@ pub(super) async fn observe(
     policy: &NativePolicy,
     key: &[u8; 32],
 ) -> Result<ScheduleObservation> {
+    observe_expected(client, tenant, request, policy, key, None).await
+}
+
+async fn observe_expected(
+    client: &Client,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+    expected_signature: Option<&str>,
+) -> Result<ScheduleObservation> {
     let id = schedule_id(tenant, request, policy)?;
     let description = timeout(
         Duration::from_secs(15),
@@ -256,7 +274,16 @@ pub(super) async fn observe(
     )
     .await??;
     let signed = read_definition(&description, &id, tenant, request, policy, key)?;
+    require_expected_signature(&signed, expected_signature)?;
     view(id, signed, &description)
+}
+
+fn require_expected_signature(observed: &SignedScheduleV1, expected: Option<&str>) -> Result<()> {
+    ensure!(
+        expected.is_none_or(|expected| expected == observed.signature_hex.as_str()),
+        "schedule definition readback differs"
+    );
+    Ok(())
 }
 
 pub(super) async fn create(
@@ -304,9 +331,17 @@ pub(super) async fn create(
         client.create_schedule(id.clone(), options),
     )
     .await??;
-    let observed = observe(client, tenant, request, policy, key).await?;
+    let observed = observe_expected(
+        client,
+        tenant,
+        request,
+        policy,
+        key,
+        Some(&signed.signature_hex),
+    )
+    .await?;
     ensure!(
-        observed.step_count == step_count,
+        observed.step_count == step_count && !observed.paused,
         "schedule readback differs"
     );
     Ok(observed)
@@ -565,6 +600,36 @@ pub(super) async fn run_worker(policy: NativePolicy, key: [u8; 32]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_requires_the_exact_signed_definition() {
+        let definition = InstalledScheduleV1 {
+            request_id: "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a".into(),
+            tenant_id: "tenant".into(),
+            context_key: "site".into(),
+            principal_id: "subject".into(),
+            recipe: ScheduledRecipeV1 {
+                timing: ScheduleTimingV1::Once {
+                    at_utc_seconds: 1_800_000_001,
+                },
+                recipe: InlinePureRecipe { steps: vec![] },
+            },
+        };
+        let expected = definition.clone().seal(&[7; 32]).unwrap();
+        let mut changed = definition;
+        changed.recipe.timing = ScheduleTimingV1::Once {
+            at_utc_seconds: 1_800_000_002,
+        };
+        let other = changed.seal(&[7; 32]).unwrap();
+        assert!(other.verify(&[7; 32]).is_ok());
+        assert_eq!(
+            expected.definition.recipe.recipe.steps.len(),
+            other.definition.recipe.recipe.steps.len()
+        );
+        assert!(require_expected_signature(&expected, Some(&expected.signature_hex)).is_ok());
+        assert!(require_expected_signature(&other, Some(&expected.signature_hex)).is_err());
+        assert!(require_expected_signature(&other, None).is_ok());
+    }
 
     #[test]
     fn caller_interval_is_anchored_to_the_first_instant() {
