@@ -1,13 +1,16 @@
 //! Deterministic comparison of explicitly provided monitoring time series.
 //! No network, database, inferred samples, or claim of provider authenticity.
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use editorial_core::owner_pure_operations::pure_contract;
 use operation_protocol::{Operation, OperationContract, OwnerPureOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use planning_contracts::monitoring::valid_observation_window;
+use planning_contracts::monitoring::{
+    valid_observation_window, MonitoringEvidenceBasisV1, MonitoringObservationPageV1,
+    MonitoringProviderSourceV1, QueryMonitoringObservationsV1,
+};
 pub use planning_contracts::monitoring::{
     MonitoringMetricV1, MonitoringSampleV1, MonitoringSeriesIdentityV1,
 };
@@ -40,6 +43,11 @@ pub enum MonitoringSeriesFailureV1 {
     InvalidSample,
     DuplicateOrUnorderedTimestamp,
     NumericResultUnavailable,
+    InvalidPage,
+    IncompletePage,
+    IncompatibleScope,
+    IncompatibleEvidence,
+    IncompatibleReportPeriod,
 }
 
 impl fmt::Display for MonitoringSeriesFailureV1 {
@@ -54,6 +62,8 @@ impl std::error::Error for MonitoringSeriesFailureV1 {}
 #[serde(rename_all = "snake_case")]
 pub enum MonitoringComparisonBasisV1 {
     CallerSuppliedObservedSamples,
+    /// A descriptive comparison of page samples; source authority is separate.
+    ObservationPageSamples,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -175,6 +185,173 @@ impl OwnerPureOperation for CompareMonitoringSeries {
     }
 }
 
+/// Independent typed composition of two complete query results. The owner
+/// verifies native History for Produced ports, not this pure calculation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringPageCompareInputV1 {
+    pub baseline: MonitoringObservationPageV1,
+    pub current: MonitoringObservationPageV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitoringPageComparisonKindV1 {
+    ObservedSampleMeans,
+    DistinctProviderPeriods,
+    SameCalendarMonthEstimateRevisions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringPageAssessmentV1 {
+    pub assessment: MonitoringSeriesAssessmentV1,
+    /// Basis carried by the rows, not a pure-operation source attestation.
+    pub row_basis: MonitoringEvidenceBasisV1,
+    pub comparison_kind: MonitoringPageComparisonKindV1,
+}
+
+pub struct CompareMonitoringPages;
+
+impl Operation for CompareMonitoringPages {
+    type Input = MonitoringPageCompareInputV1;
+    type Output = MonitoringPageAssessmentV1;
+    type Failure = MonitoringSeriesFailureV1;
+
+    fn contract() -> OperationContract {
+        let mut contract = pure_contract(
+            "monitoring.series.compare_pages",
+            "monitoring.observations.page",
+            "monitoring.series.page_assessment",
+        );
+        let schema = QueryMonitoringObservationsV1::contract().outputs
+            [&operation_protocol::PortId::from("output")]
+            .clone();
+        contract.inputs = BTreeMap::from([
+            ("baseline".into(), schema.clone()),
+            ("current".into(), schema),
+        ]);
+        contract
+    }
+}
+
+pub fn validate_complete_page(
+    page: &MonitoringObservationPageV1,
+) -> Result<MonitoringEvidenceBasisV1, Failure> {
+    page.validate_for(&page.request)
+        .map_err(|_| Failure::InvalidPage)?;
+    if page.request.page.after_utc_seconds.is_some() || page.next_after_utc_seconds.is_some() {
+        return Err(Failure::IncompletePage);
+    }
+    let basis = page
+        .observations
+        .first()
+        .ok_or(Failure::NoSamples)?
+        .evidence_basis;
+    if page
+        .observations
+        .iter()
+        .any(|row| row.evidence_basis != basis)
+    {
+        return Err(Failure::IncompatibleEvidence);
+    }
+    Ok(basis)
+}
+
+fn report_period(page: &MonitoringObservationPageV1) -> Result<(&str, &str), Failure> {
+    // Averaging repeated or overlapping provider reports is not equivalent
+    // to the provider aggregate of the combined period.
+    if page.observations.len() != 1 {
+        return Err(Failure::IncompatibleReportPeriod);
+    }
+    match &page.observations[0].measurement.provider_source {
+        Some(MonitoringProviderSourceV1::GoogleCrux {
+            collection_start_date,
+            collection_end_date,
+            ..
+        }) => Ok((collection_start_date, collection_end_date)),
+        Some(
+            MonitoringProviderSourceV1::GoogleSearchConsole { period, .. }
+            | MonitoringProviderSourceV1::GoogleAnalytics { period, .. },
+        ) => Ok((&period.start_date, &period.end_date)),
+        _ => Err(Failure::IncompatibleEvidence),
+    }
+}
+
+impl OwnerPureOperation for CompareMonitoringPages {
+    fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        let baseline = validate_complete_page(&input.baseline)?;
+        let current = validate_complete_page(&input.current)?;
+        if input.baseline.request.scope != input.current.request.scope {
+            return Err(Failure::IncompatibleScope);
+        }
+        if input.baseline.request.identity != input.current.request.identity {
+            return Err(Failure::IncompatibleSeries);
+        }
+        if baseline != current {
+            return Err(Failure::IncompatibleEvidence);
+        }
+        let comparison_kind = match baseline {
+            MonitoringEvidenceBasisV1::ConfirmedGoogleCrux
+            | MonitoringEvidenceBasisV1::ConfirmedGoogleSearchConsole
+            | MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics => {
+                let (b_start, b_end) = report_period(&input.baseline)?;
+                let (c_start, c_end) = report_period(&input.current)?;
+                if b_end >= c_start
+                    || planning_contracts::monitoring::calendar_period_days(b_start, b_end)
+                        != planning_contracts::monitoring::calendar_period_days(c_start, c_end)
+                {
+                    return Err(Failure::IncompatibleReportPeriod);
+                }
+                MonitoringPageComparisonKindV1::DistinctProviderPeriods
+            }
+            MonitoringEvidenceBasisV1::ConfirmedDataForSeoDemand => {
+                // A calendar month is part of the series identity. Different
+                // retrieval times of one month are estimate revisions.
+                if input.baseline.observations.len() != 1 || input.current.observations.len() != 1 {
+                    return Err(Failure::IncompatibleReportPeriod);
+                }
+                let month = |page: &MonitoringObservationPageV1| match &page.observations[0]
+                    .measurement
+                    .provider_source
+                {
+                    Some(MonitoringProviderSourceV1::DataForSeoDemand { year, month, .. }) => {
+                        Some((*year, *month))
+                    }
+                    _ => None,
+                };
+                if month(&input.baseline).is_none()
+                    || month(&input.baseline) != month(&input.current)
+                {
+                    return Err(Failure::IncompatibleReportPeriod);
+                }
+                MonitoringPageComparisonKindV1::SameCalendarMonthEstimateRevisions
+            }
+            _ => MonitoringPageComparisonKindV1::ObservedSampleMeans,
+        };
+        let window = |page: &MonitoringObservationPageV1| MonitoringSeriesWindowV1 {
+            identity: page.request.identity.clone(),
+            start_utc_seconds: page.request.start_utc_seconds,
+            end_utc_seconds: page.request.end_utc_seconds,
+            samples: page
+                .observations
+                .iter()
+                .map(|row| row.measurement.sample.clone())
+                .collect(),
+        };
+        let mut assessment = CompareMonitoringSeries::evaluate(&MonitoringSeriesCompareInputV1 {
+            baseline: window(&input.baseline),
+            current: window(&input.current),
+        })?;
+        assessment.evidence_basis = MonitoringComparisonBasisV1::ObservationPageSamples;
+        Ok(MonitoringPageAssessmentV1 {
+            assessment,
+            row_basis: baseline,
+            comparison_kind,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +388,106 @@ mod tests {
                 }],
             },
         }
+    }
+
+    fn pages() -> MonitoringPageCompareInputV1 {
+        use planning_contracts::monitoring::{
+            MonitoringMeasurementV1, MonitoringPageRequestV1, MonitoringQueryRequestV1,
+            MonitoringStoredObservationV1,
+        };
+        let page = |window: MonitoringSeriesWindowV1| MonitoringObservationPageV1 {
+            request: MonitoringQueryRequestV1 {
+                scope: serde_json::from_str(r#"{"tenant_id":"tenant","context_key":"site"}"#)
+                    .unwrap(),
+                identity: window.identity,
+                start_utc_seconds: window.start_utc_seconds,
+                end_utc_seconds: window.end_utc_seconds,
+                page: MonitoringPageRequestV1 {
+                    after_utc_seconds: None,
+                    limit: 10,
+                },
+            },
+            observed_at_utc_seconds: 400,
+            observations: window
+                .samples
+                .into_iter()
+                .map(|sample| MonitoringStoredObservationV1 {
+                    measurement: MonitoringMeasurementV1 {
+                        sample,
+                        declared_source_reference: None,
+                        provider_source: None,
+                    },
+                    evidence_basis: MonitoringEvidenceBasisV1::CallerSupplied,
+                    stored_at_utc_seconds: 350,
+                    first_dispatch_key: "a".repeat(64),
+                })
+                .collect(),
+            next_after_utc_seconds: None,
+        };
+        let input = input();
+        MonitoringPageCompareInputV1 {
+            baseline: page(input.baseline),
+            current: page(input.current),
+        }
+    }
+
+    #[test]
+    fn compares_complete_pages_and_rejects_partial_or_foreign_pages() {
+        let mut input = pages();
+        let result = CompareMonitoringPages::evaluate(&input).unwrap();
+        assert_eq!(result.assessment.absolute_change, 150.0);
+        assert_eq!(result.row_basis, MonitoringEvidenceBasisV1::CallerSupplied);
+        input.current.request.scope.context_key = "foreign".into();
+        assert_eq!(
+            CompareMonitoringPages::evaluate(&input),
+            Err(Failure::IncompatibleScope)
+        );
+        input = pages();
+        input.current.request.page.after_utc_seconds = Some(205);
+        assert_eq!(
+            CompareMonitoringPages::evaluate(&input),
+            Err(Failure::IncompletePage)
+        );
+    }
+
+    #[test]
+    fn compares_only_nonoverlapping_equal_provider_periods() {
+        let mut input = pages();
+        for (page, start, end) in [
+            (&mut input.baseline, "2026-10-01", "2026-10-28"),
+            (&mut input.current, "2026-10-15", "2026-11-11"),
+        ] {
+            page.request.identity.metric = MonitoringMetricV1::CruxLcpMs;
+            page.request.identity.segment = "crux:p75:url:phone".into();
+            page.observations.truncate(1);
+            let row = &mut page.observations[0];
+            row.evidence_basis = MonitoringEvidenceBasisV1::ConfirmedGoogleCrux;
+            row.measurement.provider_source = Some(MonitoringProviderSourceV1::GoogleCrux {
+                run_id: "00000000-0000-0000-0000-000000000001".into(),
+                dispatch_key: "b".repeat(64),
+                output_hash: "c".repeat(64),
+                collection_start_date: start.into(),
+                collection_end_date: end.into(),
+            });
+        }
+        assert_eq!(
+            CompareMonitoringPages::evaluate(&input),
+            Err(Failure::IncompatibleReportPeriod)
+        );
+        if let Some(MonitoringProviderSourceV1::GoogleCrux {
+            collection_start_date,
+            collection_end_date,
+            ..
+        }) = &mut input.current.observations[0].measurement.provider_source
+        {
+            *collection_start_date = "2026-11-01".into();
+            *collection_end_date = "2026-11-28".into();
+        }
+        let result = CompareMonitoringPages::evaluate(&input).unwrap();
+        assert_eq!(
+            result.comparison_kind,
+            MonitoringPageComparisonKindV1::DistinctProviderPeriods
+        );
     }
 
     #[test]

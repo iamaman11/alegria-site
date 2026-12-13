@@ -1666,3 +1666,26 @@ still needs measurement. Cross-month comparison, automatic typed
 projection, positive native provider composition, and external paid
 acceptance remain unproven. CPC and competition remain available in the
 original typed archive, not in this monthly-count series.
+
+### Monitoring: compare complete query pages
+
+The existing pure SEO owner exposes `monitoring.series.compare_pages@1`
+with two typed ports (`baseline` and `current`), each accepting the exact
+`monitoring.observations.page@1` emitted by the existing PostgreSQL query.
+Use two Produced edges in the same native DAG to avoid copying samples
+into a new request. Both edges require the exact query operation/output
+and independent server History attestation before comparison. Two external
+pages are also accepted as an independent operation, but only with
+caller-supplied rows; mixed bindings and externally asserted provider
+confirmation are refused. The pure result describes row basis, not
+independent provider authenticity or causation.
+
+Both pages must be complete, nonempty, same tenant/context and same series
+identity with homogeneous equal evidence basis. Retrieval windows must
+not overlap. For Google calendar-period reports, require one sample per
+page and disjoint equal-length reporting periods; repeated CrUX rolling
+reports or repeated overlapping aggregate reports cannot be averaged as
+independent data. Same-month DataForSEO demand comparisons represent
+estimate revisions, not cross-month demand growth. The existing raw
+sample comparison remains available for explicitly caller-supplied values.
+There is no new service, storage, MCP command or orchestration runtime.

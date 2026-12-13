@@ -106,6 +106,16 @@ pub struct MonitoringReportPeriodV1 {
     pub end_date: String,
 }
 
+/// Inclusive duration of valid provider calendar dates, never UTC seconds.
+pub fn calendar_period_days(start: &str, end: &str) -> Option<i64> {
+    if !valid_calendar_date(start) || !valid_calendar_date(end) || start > end {
+        return None;
+    }
+    let start = chrono::NaiveDate::parse_from_str(start, "%Y-%m-%d").ok()?;
+    let end = chrono::NaiveDate::parse_from_str(end, "%Y-%m-%d").ok()?;
+    Some((end - start).num_days() + 1)
+}
+
 impl MonitoringReportPeriodV1 {
     fn valid(&self) -> bool {
         valid_calendar_date(&self.start_date)

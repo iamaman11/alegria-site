@@ -20,10 +20,12 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::operation_owner_schema_json::{
-    execute_cms_decision_check_ports, execute_publishing_pure_ports, execute_seo_steps_pure,
-    execute_site_author_ports, execute_site_reconcile_ports, seo_steps_owner_schemas,
-    validate_seo_steps_pure_input, validate_site_author_ports,
+    execute_cms_decision_check_ports, execute_monitoring_page_ports, execute_publishing_pure_ports,
+    execute_seo_steps_pure, execute_site_author_ports, execute_site_reconcile_ports,
+    seo_steps_owner_schemas, validate_monitoring_page_ports, validate_seo_steps_pure_input,
+    validate_site_author_ports,
 };
+use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::owner_pure_operations::{
     owner_pure_contracts, BuildSeoOpportunities, CheckCmsReviewDecision, PrepareOpportunityInput,
 };
@@ -64,6 +66,7 @@ fn supports_produced(operation: &OperationRef) -> bool {
     operation == &PrepareOpportunityInput::contract().reference
         || operation == &BuildSeoOpportunities::contract().reference
         || operation == &AuthorSitePlan::contract().reference
+        || operation == &CompareMonitoringPages::contract().reference
 }
 
 fn publishing_pure_owner(operation: &OperationRef) -> bool {
@@ -75,6 +78,7 @@ fn exact_multi_port_owner(operation: &OperationRef) -> bool {
     operation == &ReconcileSite::contract().reference
         || operation == &AuthorSitePlan::contract().reference
         || operation == &CheckCmsReviewDecision::contract().reference
+        || operation == &CompareMonitoringPages::contract().reference
         || publishing_pure_owner(operation)
 }
 
@@ -125,6 +129,14 @@ fn verify_owner_validation_with_produced(
             .iter()
             .map(|(port, artifact)| (port.clone(), artifact.payload.clone()))
             .collect();
+        if request.operation == CompareMonitoringPages::contract().reference {
+            ensure!(
+                request.produced_input_ports.is_empty() || request.produced_input_ports.len() == 2,
+                "monitoring comparison requires two Produced or two external pages"
+            );
+            return validate_monitoring_page_ports(&inputs, &request.scope.tenant_id)
+                .map_err(|error| anyhow::anyhow!("invalid monitoring page input: {error:?}"));
+        }
         if request.operation == AuthorSitePlan::contract().reference {
             validate_site_author_ports(&inputs)
                 .map_err(|error| anyhow::anyhow!("invalid typed authoring input: {error:?}"))?;
@@ -183,6 +195,26 @@ fn checked_invocation(
             && invocation.command_bytes == b"{}",
         "SEO steps owner refuses foreign scope, owner or settings"
     );
+    if checked.operation == CompareMonitoringPages::contract().reference {
+        let produced_count = invocation
+            .bound_inputs
+            .values()
+            .filter(|bound| matches!(&bound.source, ArtifactBinding::Produced { .. }))
+            .count();
+        ensure!(
+            produced_count == 0 || produced_count == 2,
+            "monitoring comparison requires two Produced or two external pages"
+        );
+        if produced_count == 0 {
+            let inputs = invocation
+                .bound_inputs
+                .iter()
+                .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
+                .collect();
+            validate_monitoring_page_ports(&inputs, &checked.scope.tenant_id)
+                .map_err(|error| anyhow::anyhow!("invalid external monitoring pages: {error:?}"))?;
+        }
+    }
     Ok((catalog, installed))
 }
 
@@ -198,7 +230,12 @@ fn execute_checked(
             .iter()
             .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
             .collect();
-        if checked.operation == AuthorSitePlan::contract().reference {
+        if checked.operation == CompareMonitoringPages::contract().reference {
+            (
+                "output",
+                execute_monitoring_page_ports(&inputs, &checked.scope.tenant_id),
+            )
+        } else if checked.operation == AuthorSitePlan::contract().reference {
             ("changes", execute_site_author_ports(&inputs))
         } else if checked.operation == CheckCmsReviewDecision::contract().reference {
             ("decision", execute_cms_decision_check_ports(&inputs))
@@ -394,14 +431,45 @@ impl SeoStepsHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        temporal_owner_history::attest_owner_invocation(
-            &self.client,
-            &self.namespace,
-            invocation,
-            &execution,
-            catalog,
-        )
-        .await
+        if invocation.checked_dispatch.operation == CompareMonitoringPages::contract().reference {
+            let query = OperationRef {
+                id: "monitoring.observations.query".into(),
+                revision: 1,
+            };
+            let baseline = PortId::from("baseline");
+            let current = PortId::from("current");
+            let output = PortId::from("output");
+            temporal_owner_history::attest_owner_invocation_with_producers(
+                &self.client,
+                &self.namespace,
+                invocation,
+                &execution,
+                catalog,
+                &[
+                    temporal_owner_history::RequiredProducer {
+                        consumer_port: &baseline,
+                        operation: &query,
+                        output_port: &output,
+                    },
+                    temporal_owner_history::RequiredProducer {
+                        consumer_port: &current,
+                        operation: &query,
+                        output_port: &output,
+                    },
+                ],
+            )
+            .await
+            .map(|_| ())
+        } else {
+            temporal_owner_history::attest_owner_invocation(
+                &self.client,
+                &self.namespace,
+                invocation,
+                &execution,
+                catalog,
+            )
+            .await
+        }
     }
 }
 

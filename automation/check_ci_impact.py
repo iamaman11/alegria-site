@@ -1007,6 +1007,7 @@ class ImpactFixtures(unittest.TestCase):
             "INTEGRATION_WEB_OWNER_BIN": "temporal_web_fetch",
             "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
             "INTEGRATION_GOOGLE_OWNER_BIN": "gsc_sync",
+            "INTEGRATION_DATAFORSEO_EFFECT_WORKER_BIN": "temporal_dataforseo",
         })
         self.assertIn("temporal_worker", SUITE_OWNERS["pg_effect_v3"]["prepare"])
         self.assertEqual(SUITE_OWNERS["pg_effect_v3"]["stage_binaries"], {
