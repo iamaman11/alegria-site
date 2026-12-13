@@ -1437,4 +1437,199 @@ pub mod research_wire {
             backlinks_spam_score: report.backlinks_spam_score,
         })
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::{json, Value};
+
+        fn scope() -> RunScope {
+            RunScope {
+                tenant_id: "tenant-a".into(),
+                run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+            }
+        }
+
+        fn competitors() -> CompetitorDomainsRequestV1 {
+            CompetitorDomainsRequestV1 {
+                schema_revision: SCHEMA_REVISION,
+                scope: scope(),
+                domain: "example.com".into(),
+                location_code: 2840,
+                language_code: "en".into(),
+                item_types: vec![CompetitorItemTypeV1::Organic, CompetitorItemTypeV1::Paid],
+                limit: 10,
+                offset: 0,
+                max_rank_group: 100,
+                exclude_top_domains: false,
+                max_cost_usd_micros: 100_000,
+            }
+        }
+
+        fn backlinks() -> BacklinksSummaryRequestV1 {
+            BacklinksSummaryRequestV1 {
+                schema_revision: SCHEMA_REVISION,
+                scope: scope(),
+                target: BacklinkTargetV1::Page("https://example.com/page".into()),
+                include_subdomains: false,
+                include_indirect_links: true,
+                exclude_internal_backlinks: true,
+                status: BacklinkStatusV1::Live,
+                rank_scale: BacklinkRankScaleV1::OneHundred,
+                max_cost_usd_micros: 100_000,
+            }
+        }
+
+        fn response(path: &str, request: &[u8], report: Value) -> Value {
+            let post: Vec<Value> = serde_json::from_slice(request).unwrap();
+            json!({
+                "status_code": 20000,
+                "tasks": [{
+                    "id": "123e4567-e89b-42d3-a456-426614174001",
+                    "status_code": 20000,
+                    "cost": 0.02,
+                    "result_count": 1,
+                    "path": path.split('/').collect::<Vec<_>>(),
+                    "data": post[0],
+                    "result": [report]
+                }]
+            })
+        }
+
+        #[test]
+        fn research_live_codecs_bind_exact_request() {
+            let input = competitors();
+            let post = competitors_post_bytes(&input, &scope()).unwrap();
+            let mut raw = response(
+                COMPETITORS_PATH,
+                &post,
+                json!({
+                    "se_type": "google",
+                    "target": "example.com",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "total_count": 2,
+                    "items_count": 1,
+                    "items": [{
+                        "se_type": "google",
+                        "domain": "other.example",
+                        "intersections": 12,
+                        "avg_position": 4.5,
+                        "full_domain_metrics": {
+                            "organic": {"count": 42, "etv": 15.5},
+                            "paid": null
+                        }
+                    }]
+                }),
+            );
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            let decoded = decode_competitors(&bytes, &input, &scope()).unwrap();
+            assert_eq!(decoded.total_count, 2);
+            assert_eq!(decoded.domains[0].intersecting_keywords, 12);
+            assert_eq!(decoded.domains[0].average_intersection_position, Some(4.5));
+            assert_eq!(decoded.domains[0].paid, None);
+            assert_eq!(decoded.evidence.provider_reported_cost_usd_micros, 20_000);
+            assert_eq!(
+                decoded.evidence.provider_response_hash,
+                blake3::hash(&bytes).to_hex().to_string()
+            );
+            for (field, value) in [
+                ("location_code", json!(1)),
+                ("limit", json!(11)),
+                ("tag", json!("foreign")),
+                ("item_types", json!(["paid", "organic"])),
+            ] {
+                let mut forged = raw.clone();
+                forged["tasks"][0]["data"][field] = value;
+                assert!(decode_competitors(
+                    &serde_json::to_vec(&forged).unwrap(),
+                    &input,
+                    &scope()
+                )
+                .is_err());
+            }
+            raw["tasks"][0]["result"][0]["items_count"] = json!(2);
+            assert!(decode_competitors(
+                &serde_json::to_vec(&raw).unwrap(),
+                &input,
+                &scope()
+            )
+            .is_err());
+        }
+
+        #[test]
+        fn backlink_missing_data_is_not_zero_and_budget_is_fenced() {
+            let input = backlinks();
+            let post = backlinks_post_bytes(&input, &scope()).unwrap();
+            let raw = response(
+                BACKLINKS_PATH,
+                &post,
+                json!({
+                    "target": "https://example.com/page",
+                    "rank": 70,
+                    "backlinks": 0,
+                    "referring_domains": null,
+                    "broken_backlinks": 0
+                }),
+            );
+            let decoded =
+                decode_backlinks(&serde_json::to_vec(&raw).unwrap(), &input, &scope())
+                    .unwrap();
+            assert_eq!(decoded.rank, Some(70));
+            assert_eq!(decoded.backlinks, Some(0));
+            assert_eq!(decoded.referring_domains, None);
+            for (field, value) in [
+                ("rank", json!(101)),
+                ("backlinks_spam_score", json!(101)),
+                ("target", json!("example.com")),
+            ] {
+                let mut forged = raw.clone();
+                forged["tasks"][0]["result"][0][field] = value;
+                assert!(decode_backlinks(
+                    &serde_json::to_vec(&forged).unwrap(),
+                    &input,
+                    &scope()
+                )
+                .is_err());
+            }
+            let mut over_budget = raw.clone();
+            over_budget["tasks"][0]["cost"] = json!(0.11);
+            assert!(decode_backlinks(
+                &serde_json::to_vec(&over_budget).unwrap(),
+                &input,
+                &scope()
+            )
+            .is_err());
+            let mut wrong_path = raw;
+            wrong_path["tasks"][0]["path"] = json!(["v3", "backlinks", "other", "live"]);
+            assert!(decode_backlinks(
+                &serde_json::to_vec(&wrong_path).unwrap(),
+                &input,
+                &scope()
+            )
+            .is_err());
+        }
+
+        #[test]
+        fn invalid_scope_target_and_selection_are_rejected_before_encoding() {
+            let mut input = competitors();
+            let mut foreign = scope();
+            foreign.tenant_id = "tenant-b".into();
+            assert!(competitors_post_bytes(&input, &foreign).is_err());
+            input.item_types.push(CompetitorItemTypeV1::Organic);
+            assert!(competitors_post_bytes(&input, &scope()).is_err());
+            input = competitors();
+            input.domain = "https://example.com/".into();
+            assert!(competitors_post_bytes(&input, &scope()).is_err());
+            let mut input = backlinks();
+            input.include_subdomains = true;
+            assert!(backlinks_post_bytes(&input, &scope()).is_err());
+            input = backlinks();
+            input.target = BacklinkTargetV1::Page("https://user@example.com/page".into());
+            assert!(backlinks_post_bytes(&input, &scope()).is_err());
+            input = backlinks();
+            input.max_cost_usd_micros = 0;
+            assert!(backlinks_post_bytes(&input, &scope()).is_err());
+        }
+    }
 }
