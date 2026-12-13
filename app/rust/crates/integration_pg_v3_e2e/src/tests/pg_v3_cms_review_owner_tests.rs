@@ -249,6 +249,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0008_monitoring_dataforseo_demand_receipt.sql",include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
         ("20261213_0009_monitoring_dataforseo_demand_series.sql",include_str!("../../../../../db/migrations/20261213_0009_monitoring_dataforseo_demand_series.sql")),
         ("20261213_0010_web_installed_policy.sql",include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql")),
+        ("20261213_0011_monitoring_dataforseo_projection.sql",include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));

@@ -24,6 +24,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("shared demand ledger", include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
         ("monitoring rank receipt", include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
         ("monitoring paid receipt and demand projection", include_str!("../../../../../db/migrations/20261213_0008_monitoring_dataforseo_demand_receipt.sql")),
+        ("monitoring receipt-derived request", include_str!("../../../../../db/migrations/20261213_0011_monitoring_dataforseo_projection.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -489,6 +490,16 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     bad["provider_source"]["provider_response_hash"]=serde_json::json!("a".repeat(64));
     assert!(rank(&tenant,&context,"https://example.org/",segment,bad)
         .fetch_one(&pg.pool).await.is_err());
+    let project_rank=|t:&str,c:&str,subject:&str|sqlx::query_scalar::<_,serde_json::Value>(
+        "SELECT pipeline.monitoring_dataforseo_serp_project_v1($1,$2,$3,$4,$5)")
+        .bind(t.to_owned()).bind(c.to_owned()).bind(subject.to_owned()).bind(run_id).bind(&dispatch_key);
+    let derived=project_rank(&tenant,&context,"https://example.org/").fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(derived,serde_json::json!({"scope":{"tenant_id":tenant,"context_key":context},
+        "identity":{"subject":"https://example.org/","segment":segment,"metric":"data_for_seo_organic_rank"},
+        "measurements":[rank_row]}));
+    assert!(project_rank(&tenant,&context,"https://absent.example/").fetch_one(&pg.pool).await.is_err());
+    assert!(project_rank(&tenant,"foreign-context","https://example.org/").fetch_one(&pg.pool).await.is_err());
+    assert!(project_rank(&tenant,&context,"https://example.org/").fetch_one(&worker_pg).await.is_err());
     eprintln!("CI_PG_DATAFORSEO_MONITORING_ORGANIC_RANK=PASS sql_fixture rank_group scope query depth timestamp hash no_absent_rank");
 
     // Independent second run with exactly one external discovery. No paid
@@ -789,10 +800,19 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
                 sqlx::query_scalar::<_,String>(sql).bind(checked_tenant.to_owned()).bind(checked_context.to_owned())
                     .bind(keyword.to_owned()).bind(segment.to_owned()).bind("data_for_seo_monthly_searches").bind(row)
             };
+            let project_month=|t:&str,c:&str,keyword:&str,month:i32|sqlx::query_scalar::<_,serde_json::Value>(
+                "SELECT pipeline.monitoring_dataforseo_demand_project_v1($1,$2,$3,$4,$5,$6,$7)")
+                .bind(t.to_owned()).bind(c.to_owned()).bind(keyword.to_owned()).bind(run_id)
+                .bind(&dispatch_key).bind(2025_i32).bind(month);
             for (month,value) in [(1,0),(2,120)] {
                 let segment=format!("dataforseo:demand:2840:en:partners=false:2025-{month:02}");
                 assert_eq!(projection(&tenant,&context,"sql fixture",&segment,row(month,value))
                     .fetch_one(&pg.pool).await.unwrap(),"confirmed_data_for_seo_demand");
+                let derived=project_month(&tenant,&context,"sql fixture",i32::from(month))
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(derived,serde_json::json!({"scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"sql fixture","segment":segment,"metric":"data_for_seo_monthly_searches"},
+                    "measurements":[row(month,value)]}));
                 assert!(projection(&tenant,&context,"sql fixture",&segment,row(month,999))
                     .fetch_one(&pg.pool).await.is_err(),"aggregate search_volume is not a monthly count");
             }
@@ -801,6 +821,12 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
                 assert!(projection(&tenant,&context,"sql fixture",&segment,row(month,0))
                     .fetch_one(&pg.pool).await.is_err(),"missing month is not zero");
             }
+            for month in [3,4,13] {
+                assert!(project_month(&tenant,&context,"sql fixture",month).fetch_one(&pg.pool).await.is_err());
+            }
+            assert!(project_month(&tenant,&context,"absent",1).fetch_one(&pg.pool).await.is_err());
+            assert!(project_month(&tenant,"foreign-context","sql fixture",1).fetch_one(&pg.pool).await.is_err());
+            assert!(project_month(&tenant,&context,"sql fixture",1).fetch_one(&worker_pg).await.is_err());
             let segment="dataforseo:demand:2840:en:partners=false:2025-01";
             for (t,c,k,seg) in [
                 ("other-tenant",context.as_str(),"sql fixture",segment),
