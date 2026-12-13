@@ -409,7 +409,15 @@ fn decode(
         return Err(Failure::WireInvalid.into());
     }
     let entry = registration(operation).ok_or(Failure::WireInvalid)?;
-    (entry.decode)(bytes, tenant)
+    let request = (entry.decode)(bytes, tenant)?;
+    // The authored-text route must not claim a receipt-backed PDF identity.
+    // Reject this at ValidateOnly as well as at the PostgreSQL boundary.
+    if let Request::ImportSource(input) = &request {
+        if input.origin_reference.starts_with("media-pdf:") {
+            return Err(Failure::AdmissionDenied.into());
+        }
+    }
+    Ok(request)
 }
 
 pub(crate) fn validate_preflight(
@@ -1073,6 +1081,34 @@ mod tests {
         ] {
             assert_eq!(supplied_pdf_parse_failure(error), Failure::InvalidInput);
         }
+    }
+
+    #[test]
+    fn authored_source_preflight_refuses_reserved_pdf_identity() {
+        let operation = ImportAuthoredSource::contract().reference;
+        let mut input = serde_json::json!({
+            "scope": {
+                "tenant_id": "tenant",
+                "site_key": "catalog",
+                "topic_key": "furniture"
+            },
+            "origin": "supplied_document",
+            "origin_reference": "customer document",
+            "permission": "internal_research",
+            "observed_at_utc_seconds": 123,
+            "text": "Customer supplied text"
+        });
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(matches!(
+            decode(&operation, &bytes, "tenant"),
+            Ok(Request::ImportSource(_))
+        ));
+        input["origin_reference"] = serde_json::json!("media-pdf:forged");
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(matches!(
+            decode(&operation, &bytes, "tenant"),
+            Err(InvocationFailure::Storage(Failure::AdmissionDenied))
+        ));
     }
 
     #[test]
