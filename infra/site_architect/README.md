@@ -1531,3 +1531,37 @@ provider-specific metric and resource/period checks differ. The exact
 original report is retained in the Google ledger. Normalized/redirected
 targets are not silently combined. The controlled SQL upstream fixtures
 are not live provider acceptance.
+
+### Monitoring: Search Console and GA4 reported aggregates
+
+The same persist/query operations accept `google_search_console` and
+`google_analytics` source locators containing the exact source run ID,
+dispatch key, output hash and inclusive `period.start_date` /
+`period.end_date`. For GA4, also provide `coverage` with the exact
+`time_zone`, `sampled`, `subject_to_thresholding` and
+`data_loss_from_other_row` fields of the typed observation. Null means
+unknown, not false. The retrieval UTC instant (whole seconds) is the
+sample time; calendar periods stay separate. No midnight conversion.
+
+Search Console subject is the canonical property ID (`sc-domain:example.org`
+or the exact URL-prefix property), and segment is
+`gsc:total:<search_type>:<observed_aggregation>:days=<inclusive-days>`.
+Only unfiltered, ungrouped final reports with one aggregate row and zero
+pagination offset qualify; no client-side summation of query/page rows.
+The supported metrics are clicks, impressions, CTR ratio and position.
+Zero observed counts are valid; no row is not zero, and CTR/position
+without impressions are undefined.
+
+GA4 subject is `ga4:<property_id>`; segment is
+`ga4:total:<time_zone>:days=<inclusive-days>:sampled=<true|false|unknown>:thresholded=<true|false|unknown>:other=<true|false|unknown>`.
+Only a single ungrouped total row at offset zero qualifies; metric
+headers and exact integer cells must match the request. The users
+metric is explicitly `totalUsers`, not activeUsers. Counts outside
+the safe integer range of the existing numeric contract are refused.
+Known sampling/thresholding/data loss is preserved and separated from
+false or unknown; an authenticated receipt is not a completeness claim.
+
+Original provider reports (including grouped/paginated reports) remain
+available from the existing owner. Projection of arbitrary row/dimension
+series, independent reporting-period comparisons, automatic composition,
+site-revision linkage and live provider acceptance are separate work.

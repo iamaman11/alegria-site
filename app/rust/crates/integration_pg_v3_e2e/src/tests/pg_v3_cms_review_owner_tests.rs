@@ -177,6 +177,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0001_google_installed_policy.sql",include_str!("../../../../../db/migrations/20261213_0001_google_installed_policy.sql")),
         ("20261213_0002_monitoring_probe_evidence.sql",include_str!("../../../../../db/migrations/20261213_0002_monitoring_probe_evidence.sql")),
         ("20261213_0003_monitoring_google_evidence.sql",include_str!("../../../../../db/migrations/20261213_0003_monitoring_google_evidence.sql")),
+        ("20261213_0004_monitoring_google_reports.sql",include_str!("../../../../../db/migrations/20261213_0004_monitoring_google_reports.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -708,9 +709,92 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .bind("crux_lcp_ms").bind(&crux_row).fetch_one(&pg.pool).await.is_err());
     }
 
+    let (gsc_run,gsc_dispatch,gsc_hash)=google_receipt_fixture(
+        google_contracts::SearchPerformanceV1::contract(),
+        br#"{"property":{"kind":"domain","domain":"fixture-gsc.example"},"dates":{"start_date":"2026-10-01","end_date":"2026-10-07"},"search_type":"web","dimensions":[],"filters":[],"aggregation":"auto","data_state":"final","start_row":0,"row_limit":10}"#,
+        serde_json::json!({"kind":"domain","domain":"fixture-gsc.example"}),
+        br#"{"responseAggregationType":"byProperty","rows":[{"clicks":0,"impressions":10,"ctr":0,"position":3.5}]}"#,
+        "2026-12-07T00:00:02Z").await;
+    let (ga_run,ga_dispatch,ga_hash)=google_receipt_fixture(
+        google_contracts::AnalyticsReportV1::contract(),
+        br#"{"property_id":"456","dates":{"start_date":"2026-10-01","end_date":"2026-10-07"},"dimensions":[],"metrics":["totalUsers","sessions"],"offset":0,"limit":10}"#,
+        serde_json::json!("456"),
+        br#"{"metricHeaders":[{"name":"totalUsers","type":"TYPE_INTEGER"},{"name":"sessions","type":"TYPE_INTEGER"}],"rows":[{"metricValues":[{"value":"42"},{"value":"73"}]}],"rowCount":1,"metadata":{"timeZone":"Europe/Warsaw","subjectToThresholding":false,"samplingMetadatas":[{"samplesReadCount":"10","samplingSpaceSize":"20"}]}}"#,
+        "2026-12-07T00:00:03Z").await;
+    let gsc_locator=serde_json::json!({"kind":"google_search_console","run_id":gsc_run,
+        "dispatch_key":gsc_dispatch,"output_hash":gsc_hash,
+        "period":{"start_date":"2026-10-01","end_date":"2026-10-07"}});
+    let ga_locator=serde_json::json!({"kind":"google_analytics","run_id":ga_run,
+        "dispatch_key":ga_dispatch,"output_hash":ga_hash,
+        "period":{"start_date":"2026-10-01","end_date":"2026-10-07"},
+        "coverage":{"time_zone":"Europe/Warsaw","sampled":true,
+            "subject_to_thresholding":false,"data_loss_from_other_row":null}});
+    let gsc_row=serde_json::json!({"sample":{"observed_at_utc_seconds":speed_time+2,"value":0},
+        "declared_source_reference":null,"provider_source":gsc_locator});
+    let ga_row=serde_json::json!({"sample":{"observed_at_utc_seconds":speed_time+3,"value":42},
+        "declared_source_reference":null,"provider_source":ga_locator});
+    let gsc_subject="sc-domain:fixture-gsc.example";
+    let gsc_segment="gsc:total:web:by_property:days=7";
+    let ga_subject="ga4:456";
+    let ga_segment="ga4:total:Europe/Warsaw:days=7:sampled=true:thresholded=false:other=unknown";
+    // Exercise every metric projection at the SQL boundary; only the
+    // representative persist/query cases below require separate Temporal runs.
+    for (subject,segment,metric,value,row,basis) in [
+        (gsc_subject,gsc_segment,"search_console_clicks",0.0,&gsc_row,"confirmed_google_search_console"),
+        (gsc_subject,gsc_segment,"search_console_impressions",10.0,&gsc_row,"confirmed_google_search_console"),
+        (gsc_subject,gsc_segment,"search_console_ctr_ratio",0.0,&gsc_row,"confirmed_google_search_console"),
+        (gsc_subject,gsc_segment,"search_console_position",3.5,&gsc_row,"confirmed_google_search_console"),
+        (ga_subject,ga_segment,"analytics_users",42.0,&ga_row,"confirmed_google_analytics"),
+        (ga_subject,ga_segment,"analytics_sessions",73.0,&ga_row,"confirmed_google_analytics"),
+    ] {
+        let mut sample=row.clone();
+        sample["sample"]["value"]=serde_json::json!(value);
+        let actual:String=sqlx::query_scalar(basis_sql).bind(tenant).bind(context)
+            .bind(subject).bind(segment).bind(metric).bind(&sample).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(actual,basis);
+        sample["sample"]["value"]=serde_json::json!(value+1.0);
+        assert!(sqlx::query_scalar::<_,String>(basis_sql).bind(tenant).bind(context)
+            .bind(subject).bind(segment).bind(metric).bind(&sample).fetch_one(&pg.pool).await.is_err());
+    }
+    for (subject,segment,metric,row) in [
+        (gsc_subject,"gsc:total:web:by_page:days=7","search_console_clicks",&gsc_row),
+        (gsc_subject,"gsc:total:web:by_property:days=1","search_console_clicks",&gsc_row),
+        (ga_subject,"ga4:total:Europe/Warsaw:days=7:sampled=false:thresholded=false:other=unknown","analytics_users",&ga_row),
+        (ga_subject,"ga4:total:Europe/Warsaw:days=7:sampled=true:thresholded=false:other=false","analytics_users",&ga_row),
+    ] {
+        assert!(sqlx::query_scalar::<_,String>(basis_sql).bind(tenant).bind(context)
+            .bind(subject).bind(segment).bind(metric).bind(row).fetch_one(&pg.pool).await.is_err());
+    }
+    let (empty_run,empty_dispatch,empty_hash)=google_receipt_fixture(
+        google_contracts::SearchPerformanceV1::contract(),
+        br#"{"property":{"kind":"domain","domain":"empty-gsc.example"},"dates":{"start_date":"2026-10-01","end_date":"2026-10-07"},"search_type":"web","dimensions":[],"filters":[],"aggregation":"auto","data_state":"final","start_row":0,"row_limit":10}"#,
+        serde_json::json!({"kind":"domain","domain":"empty-gsc.example"}),
+        br#"{"responseAggregationType":"byProperty","rows":[]}"#,
+        "2026-12-07T00:00:02Z").await;
+    let mut empty_row=gsc_row.clone();
+    empty_row["provider_source"]["run_id"]=serde_json::json!(empty_run);
+    empty_row["provider_source"]["dispatch_key"]=serde_json::json!(empty_dispatch);
+    empty_row["provider_source"]["output_hash"]=serde_json::json!(empty_hash);
+    assert!(sqlx::query_scalar::<_,String>(basis_sql).bind(tenant).bind(context)
+        .bind("sc-domain:empty-gsc.example").bind(gsc_segment).bind("search_console_clicks")
+        .bind(&empty_row).fetch_one(&pg.pool).await.is_err());
+    let (grouped_run,grouped_dispatch,grouped_hash)=google_receipt_fixture(
+        google_contracts::AnalyticsReportV1::contract(),
+        br#"{"property_id":"457","dates":{"start_date":"2026-10-01","end_date":"2026-10-07"},"dimensions":["date"],"metrics":["totalUsers","sessions"],"offset":0,"limit":10}"#,
+        serde_json::json!("457"),
+        br#"{"dimensionHeaders":[{"name":"date"}],"metricHeaders":[{"name":"totalUsers","type":"TYPE_INTEGER"},{"name":"sessions","type":"TYPE_INTEGER"}],"rows":[{"dimensionValues":[{"value":"20261001"}],"metricValues":[{"value":"42"},{"value":"73"}]}],"rowCount":1,"metadata":{"timeZone":"Europe/Warsaw","subjectToThresholding":false,"samplingMetadatas":[{"samplesReadCount":"10","samplingSpaceSize":"20"}]}}"#,
+        "2026-12-07T00:00:03Z").await;
+    let mut grouped_row=ga_row.clone();
+    grouped_row["provider_source"]["run_id"]=serde_json::json!(grouped_run);
+    grouped_row["provider_source"]["dispatch_key"]=serde_json::json!(grouped_dispatch);
+    grouped_row["provider_source"]["output_hash"]=serde_json::json!(grouped_hash);
+    assert!(sqlx::query_scalar::<_,String>(basis_sql).bind(tenant).bind(context)
+        .bind("ga4:457").bind(ga_segment).bind("analytics_users")
+        .bind(&grouped_row).fetch_one(&pg.pool).await.is_err());
+
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..61) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..67) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -730,11 +814,41 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(policy.rows_affected(),1);
         }
         let granted = !matches!(case,7|21|39|41|42);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=60).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=66).contains(&case);
         let installed=google || monitoring;
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            61..=64=>{
+                let gsc=matches!(case,61|63);
+                let mut row=if gsc {gsc_row.clone()} else {ga_row.clone()};
+                if case==63 {
+                    row["provider_source"]["period"]["end_date"]=serde_json::json!("2026-10-06");
+                }
+                if case==64 {
+                    row["provider_source"]["coverage"]["sampled"]=serde_json::json!(false);
+                }
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":if gsc {gsc_subject} else {ga_subject},
+                        "segment":if gsc {gsc_segment} else {ga_segment},
+                        "metric":if gsc {"search_console_clicks"} else {"analytics_users"}},
+                    "measurements":[row]
+                });
+                (PersistMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
+            65|66=>{
+                let gsc=case==65;
+                let input=serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":if gsc {gsc_subject} else {ga_subject},
+                        "segment":if gsc {gsc_segment} else {ga_segment},
+                        "metric":if gsc {"search_console_clicks"} else {"analytics_users"}},
+                    "start_utc_seconds":speed_time,"end_utc_seconds":speed_time+4,
+                    "page":{"limit":10,"after_utc_seconds":null}
+                });
+                (QueryMonitoringObservationsV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
             55..=59=>{
                 let mut row=crux_row.clone();
                 if case==56 { row["sample"]["value"]=serde_json::json!(0.042); }
@@ -1084,7 +1198,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
         }
-        if matches!(case,46|47|51|52|53|57|58|59) {
+        if matches!(case,46|47|51|52|53|57|58|59|63|64) {
             assert!(result.is_err());
             assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.evidence_invalid"));
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
@@ -1104,6 +1218,25 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                61|62=>{
+                    let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.newly_inserted,1);
+                    assert_eq!(value.observations.len(),1);
+                    let row=&value.observations[0];
+                    let gsc=case==61;
+                    assert_eq!(row.evidence_basis,if gsc {MonitoringEvidenceBasisV1::ConfirmedGoogleSearchConsole} else {MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics});
+                    assert_eq!(row.measurement.sample.value,if gsc {0.0} else {42.0});
+                    assert_eq!(&serde_json::to_value(&row.measurement).unwrap()["provider_source"],if gsc {&gsc_locator} else {&ga_locator});
+                },
+                65|66=>{
+                    let value:MonitoringObservationPageV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    assert_eq!(value.observations.len(),1);
+                    let row=&value.observations[0];
+                    let gsc=case==65;
+                    assert_eq!(row.evidence_basis,if gsc {MonitoringEvidenceBasisV1::ConfirmedGoogleSearchConsole} else {MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics});
+                    assert_eq!(row.measurement.sample.value,if gsc {0.0} else {42.0});
+                    assert_eq!(&serde_json::to_value(&row.measurement).unwrap()["provider_source"],if gsc {&gsc_locator} else {&ga_locator});
+                },
                 55|56=>{
                     let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.newly_inserted,1);
@@ -1363,7 +1496,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "SELECT (SELECT count(*) FROM monitoring.series_observations_v1),
             (SELECT count(*) FROM monitoring.observation_write_receipts_v1)")
         .fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(monitoring_counts,(8,8));
+    assert_eq!(monitoring_counts,(10,10));
+    eprintln!("CI_TEMPORAL_MONITORING_GOOGLE_REPORT_PROJECTION=PASS sql_fixture all_six_metrics period zero no_data coverage grouped_refusal readback");
     eprintln!("CI_TEMPORAL_MONITORING_CRUX_RECEIPT_PROJECTION=PASS sql_fixture p75 period target device missing metric readback");
     eprintln!("CI_TEMPORAL_MONITORING_PAGESPEED_RECEIPT_PROJECTION=PASS sql_fixture zero null score segment scope readback");
     eprintln!("CI_TEMPORAL_MONITORING_PROBE_RECEIPT_PROJECTION=PASS sql_fixture non_success latency readback forged_value_hash_scope_denied");
@@ -1481,7 +1615,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(counts,(10,2,0,0));
+        assert_eq!(counts,(12,2,0,0));
         let observed=native_command().arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native monitoring History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();

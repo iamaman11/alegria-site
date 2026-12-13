@@ -92,6 +92,43 @@ impl MonitoringSeriesIdentityV1 {
     }
 }
 
+/// Inclusive provider calendar dates, separate from the retrieval UTC instant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringReportPeriodV1 {
+    pub start_date: String,
+    pub end_date: String,
+}
+
+impl MonitoringReportPeriodV1 {
+    fn valid(&self) -> bool {
+        valid_calendar_date(&self.start_date)
+            && valid_calendar_date(&self.end_date)
+            && self.start_date <= self.end_date
+    }
+}
+
+/// Preserve provider metadata exactly. None means unknown, not false.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringAnalyticsCoverageV1 {
+    pub time_zone: String,
+    pub sampled: Option<bool>,
+    pub subject_to_thresholding: Option<bool>,
+    pub data_loss_from_other_row: Option<bool>,
+}
+
+impl MonitoringAnalyticsCoverageV1 {
+    fn valid(&self) -> bool {
+        valid_label(&self.time_zone)
+            && self.time_zone.len() <= 128
+            && self
+                .time_zone
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
+    }
+}
+
 /// A locator is a request to verify an immutable owner receipt, not a claim
 /// of authenticity. PostgreSQL resolves it in the same tenant and context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -115,6 +152,19 @@ pub enum MonitoringProviderSourceV1 {
         output_hash: String,
         collection_start_date: String,
         collection_end_date: String,
+    },
+    GoogleSearchConsole {
+        run_id: String,
+        dispatch_key: String,
+        output_hash: String,
+        period: MonitoringReportPeriodV1,
+    },
+    GoogleAnalytics {
+        run_id: String,
+        dispatch_key: String,
+        output_hash: String,
+        period: MonitoringReportPeriodV1,
+        coverage: MonitoringAnalyticsCoverageV1,
     },
 }
 
@@ -191,6 +241,46 @@ impl MonitoringProviderSourceV1 {
                             | MonitoringMetricV1::CruxCls
                     )
             }
+            Self::GoogleSearchConsole {
+                run_id,
+                dispatch_key,
+                output_hash,
+                period,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(output_hash)
+                    && period.valid()
+                    && identity.segment.starts_with("gsc:total:")
+                    && matches!(
+                        identity.metric,
+                        MonitoringMetricV1::SearchConsoleClicks
+                            | MonitoringMetricV1::SearchConsoleImpressions
+                            | MonitoringMetricV1::SearchConsoleCtrRatio
+                            | MonitoringMetricV1::SearchConsolePosition
+                    )
+            }
+            Self::GoogleAnalytics {
+                run_id,
+                dispatch_key,
+                output_hash,
+                period,
+                coverage,
+            } => {
+                valid_label(run_id)
+                    && run_id.len() == 36
+                    && hash(dispatch_key)
+                    && hash(output_hash)
+                    && period.valid()
+                    && coverage.valid()
+                    && identity.subject.starts_with("ga4:")
+                    && identity.segment.starts_with("ga4:total:")
+                    && matches!(
+                        identity.metric,
+                        MonitoringMetricV1::AnalyticsSessions | MonitoringMetricV1::AnalyticsUsers
+                    )
+            }
         }
     }
 
@@ -199,6 +289,10 @@ impl MonitoringProviderSourceV1 {
             Self::HttpProbe { .. } => MonitoringEvidenceBasisV1::ConfirmedHttpProbe,
             Self::GooglePageSpeed { .. } => MonitoringEvidenceBasisV1::ConfirmedGooglePageSpeed,
             Self::GoogleCrux { .. } => MonitoringEvidenceBasisV1::ConfirmedGoogleCrux,
+            Self::GoogleSearchConsole { .. } => {
+                MonitoringEvidenceBasisV1::ConfirmedGoogleSearchConsole
+            }
+            Self::GoogleAnalytics { .. } => MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics,
         }
     }
 }
@@ -245,6 +339,10 @@ pub enum MonitoringEvidenceBasisV1 {
     ConfirmedGooglePageSpeed,
     /// Field p75 with the provider collection dates preserved in the locator.
     ConfirmedGoogleCrux,
+    /// Exact provider-reported final aggregate; not a claim of exhaustive coverage.
+    ConfirmedGoogleSearchConsole,
+    /// Exact provider-reported total with explicit coverage metadata.
+    ConfirmedGoogleAnalytics,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -644,6 +742,48 @@ mod tests {
         }
         input.measurements[0].provider_source = Some(source("2026-10-01", "2026-10-28"));
         input.identity.segment = "lighthouse:mobile:13.0.0:locale=".into();
+        assert!(input.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn google_report_locators_preserve_calendar_period_and_coverage() {
+        let mut input = request();
+        input.identity.segment = "gsc:total:web:by_property:days=7".into();
+        let period = MonitoringReportPeriodV1 {
+            start_date: "2026-10-01".into(),
+            end_date: "2026-10-07".into(),
+        };
+        let row = &mut input.measurements[0];
+        row.provider_source = Some(MonitoringProviderSourceV1::GoogleSearchConsole {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            output_hash: "b".repeat(64),
+            period: period.clone(),
+        });
+        assert!(input.validate("tenant").is_ok());
+        input.identity.subject = "ga4:123".into();
+        input.identity.segment =
+            "ga4:total:Europe/Warsaw:days=7:sampled=unknown:thresholded=false:other=unknown".into();
+        input.identity.metric = MonitoringMetricV1::AnalyticsUsers;
+        input.measurements[0].sample.value = 42.0;
+        input.measurements[0].provider_source = Some(MonitoringProviderSourceV1::GoogleAnalytics {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            output_hash: "b".repeat(64),
+            period,
+            coverage: MonitoringAnalyticsCoverageV1 {
+                time_zone: "Europe/Warsaw".into(),
+                sampled: None,
+                subject_to_thresholding: Some(false),
+                data_loss_from_other_row: None,
+            },
+        });
+        assert!(input.validate("tenant").is_ok());
+        assert_eq!(
+            input.measurements[0].expected_evidence_basis(),
+            MonitoringEvidenceBasisV1::ConfirmedGoogleAnalytics
+        );
+        input.identity.metric = MonitoringMetricV1::SearchConsoleClicks;
         assert!(input.validate("tenant").is_err());
     }
 
