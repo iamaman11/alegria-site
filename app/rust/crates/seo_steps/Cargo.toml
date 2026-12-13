@@ -23,3 +23,5 @@ scraper = { workspace = true }
 url = { workspace = true }
 sha2 = "0.11.1"
 web_fetch_contracts = { path = "../web_fetch_contracts" }
+google_contracts = { path = "../google_contracts" }
+chrono = { workspace = true }

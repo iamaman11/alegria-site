@@ -95,7 +95,7 @@ fn pure_operations_have_real_strict_owner_dto_schema_bounds() {
     assert_eq!(projection.inputs.len(), 2);
     assert_eq!(projection.outputs.len(), 1);
     assert!(projection.effects.is_empty());
-    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 23);
+    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 25);
 }
 
 #[test]

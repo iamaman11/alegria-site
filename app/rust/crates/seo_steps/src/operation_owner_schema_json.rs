@@ -23,7 +23,10 @@ use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
     SubmitManualEditorialDraftInputV1,
 };
-use crate::monitoring_projection::{HttpProbeProjectionSelectionV1, ProjectHttpProbe};
+use crate::monitoring_projection::{
+    CruxProjectionSelectionV1, HttpProbeProjectionSelectionV1, PageSpeedProjectionSelectionV1,
+    ProjectCrux, ProjectHttpProbe, ProjectPageSpeed,
+};
 use crate::monitoring_series::{
     validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
     MonitoringPageAssessmentV1, MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
@@ -43,6 +46,7 @@ use planning_contracts::monitoring::{
     MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
     MonitoringPersistRequestV1,
 };
+use google_contracts::{CruxObservationV1, PageSpeedObservationV1};
 use web_fetch_contracts::availability::AvailabilityObservationV1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,8 +556,9 @@ pub fn execute_monitoring_page_ports(
     serialize_output(&output)
 }
 
-fn http_probe_projection_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = ProjectHttpProbe::contract();
+fn projection_schema<O: Operation, S: schemars::JsonSchema, I: schemars::JsonSchema>(
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    let contract = O::contract();
     OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
         operation: contract.reference.clone(),
@@ -562,14 +567,14 @@ fn http_probe_projection_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerS
         inputs: BTreeMap::from([
             (
                 "selection".into(),
-                descriptor::<HttpProbeProjectionSelectionV1>(
+                descriptor::<S>(
                     &contract.inputs[&PortId::from("selection")],
                     WireRole::DeserializeInput,
                 )?,
             ),
             (
                 "observation".into(),
-                descriptor::<AvailabilityObservationV1>(
+                descriptor::<I>(
                     &contract.inputs[&PortId::from("observation")],
                     WireRole::DeserializeInput,
                 )?,
@@ -691,7 +696,9 @@ pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
         monitoring_page_schema()?,
-        http_probe_projection_schema()?,
+        projection_schema::<ProjectHttpProbe, HttpProbeProjectionSelectionV1, AvailabilityObservationV1>()?,
+        projection_schema::<ProjectPageSpeed, PageSpeedProjectionSelectionV1, PageSpeedObservationV1>()?,
+        projection_schema::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>()?,
         owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
             &ArtifactSchema {
                 id: ArtifactTypeId::from("monitoring.series.compare_failure"),
@@ -1010,12 +1017,14 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 23);
+        assert_eq!(schemas.len(), 25);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
                 CompareMonitoringPages::contract(),
                 ProjectHttpProbe::contract(),
+                ProjectPageSpeed::contract(),
+                ProjectCrux::contract(),
                 AuditTechnicalQuality::contract(),
                 AuditBrowserQuality::contract(),
                 ValidateDesignSiteSpec::contract(),

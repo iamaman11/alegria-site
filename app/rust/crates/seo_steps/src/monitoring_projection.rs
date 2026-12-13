@@ -2,11 +2,17 @@
 //! monitoring persistence contract. A locator is not provider authority:
 //! the PostgreSQL owner must still verify the immutable Web receipt.
 use editorial_core::owner_pure_operations::pure_contract;
+use google_contracts::{
+    CruxFormFactorV1, CruxMetricV1, CruxMetricsV1, CruxObservationV1, CruxTargetV1, GoogleInputV1,
+    LighthouseCategoryV1, PageSpeedAuditV1, PageSpeedObservationV1, PageSpeedStrategyV1,
+    ProviderEvidenceV1, ProviderSourceV1,
+};
 use operation_protocol::{
-    decode_unique_schema_json, Operation, OperationContract, PortId, DAG_MAX_INPUT_BYTES,
+    decode_unique_schema_json, owner_content_hash, Operation, OperationContract, OperationRef,
+    PortId, DAG_MAX_INPUT_BYTES,
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use web_fetch_contracts::availability::{
@@ -68,6 +74,328 @@ impl Operation for ProjectHttpProbe {
         )]);
         contract
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageSpeedProjectionMetricV1 {
+    Performance,
+    Accessibility,
+    Seo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PageSpeedProjectionSelectionV1 {
+    pub scope: ObservationScopeV1,
+    pub metric: PageSpeedProjectionMetricV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PageSpeedProjectionInputV1 {
+    pub selection: PageSpeedProjectionSelectionV1,
+    pub observation: PageSpeedObservationV1,
+}
+
+pub struct ProjectPageSpeed;
+
+impl Operation for ProjectPageSpeed {
+    type Input = PageSpeedProjectionInputV1;
+    type Output = MonitoringPersistRequestV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = ProjectHttpProbe::contract();
+        contract.reference.id = "monitoring.projection.page_speed".into();
+        contract.inputs.get_mut(&PortId::from("selection")).unwrap().id =
+            "monitoring.projection.page_speed_selection".into();
+        contract.inputs.insert(
+            "observation".into(),
+            PageSpeedAuditV1::contract().outputs[&PortId::from("output")].clone(),
+        );
+        contract
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CruxProjectionMetricV1 {
+    LcpMs,
+    InpMs,
+    Cls,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CruxProjectionSelectionV1 {
+    pub scope: ObservationScopeV1,
+    pub metric: CruxProjectionMetricV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CruxProjectionInputV1 {
+    pub selection: CruxProjectionSelectionV1,
+    pub observation: CruxObservationV1,
+}
+
+pub struct ProjectCrux;
+
+impl Operation for ProjectCrux {
+    type Input = CruxProjectionInputV1;
+    type Output = MonitoringPersistRequestV1;
+    type Failure = Failure;
+
+    fn contract() -> OperationContract {
+        let mut contract = ProjectHttpProbe::contract();
+        contract.reference.id = "monitoring.projection.crux".into();
+        contract.inputs.get_mut(&PortId::from("selection")).unwrap().id =
+            "monitoring.projection.crux_selection".into();
+        contract.inputs.insert(
+            "observation".into(),
+            CruxMetricsV1::contract().outputs[&PortId::from("output")].clone(),
+        );
+        contract
+    }
+}
+
+pub fn projection_producer(operation: &OperationRef) -> Option<OperationRef> {
+    if operation == &ProjectHttpProbe::contract().reference {
+        Some(ObserveAvailabilityV1::contract().reference)
+    } else if operation == &ProjectPageSpeed::contract().reference {
+        Some(PageSpeedAuditV1::contract().reference)
+    } else if operation == &ProjectCrux::contract().reference {
+        Some(CruxMetricsV1::contract().reference)
+    } else {
+        None
+    }
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Failure> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(Failure::InvalidInput);
+    }
+    let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
+    T::deserialize(value).map_err(|_| Failure::WireInvalid)
+}
+
+pub fn validate_projection_selection(
+    operation: &OperationRef,
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<(), Failure> {
+    let scope = if operation == &ProjectHttpProbe::contract().reference {
+        decode::<HttpProbeProjectionSelectionV1>(bytes)?.scope
+    } else if operation == &ProjectPageSpeed::contract().reference {
+        decode::<PageSpeedProjectionSelectionV1>(bytes)?.scope
+    } else if operation == &ProjectCrux::contract().reference {
+        decode::<CruxProjectionSelectionV1>(bytes)?.scope
+    } else {
+        return Err(Failure::InvalidInput);
+    };
+    if !scope.valid_for(tenant) {
+        return Err(Failure::AdmissionDenied);
+    }
+    Ok(())
+}
+
+pub fn execute_projection(
+    operation: &OperationRef,
+    selection: &[u8],
+    tenant: &str,
+    source: &HttpProbeSourceIdentityV1,
+    observation: &[u8],
+) -> Result<MonitoringPersistRequestV1, Failure> {
+    validate_projection_selection(operation, selection, tenant)?;
+    if operation == &ProjectHttpProbe::contract().reference {
+        project_http_probe(&decode(selection)?, source, observation)
+    } else if operation == &ProjectPageSpeed::contract().reference {
+        project_page_speed(&decode(selection)?, source, observation)
+    } else if operation == &ProjectCrux::contract().reference {
+        project_crux(&decode(selection)?, source, observation)
+    } else {
+        Err(Failure::InvalidInput)
+    }
+}
+
+fn google_time(
+    evidence: &ProviderEvidenceV1,
+    source: &HttpProbeSourceIdentityV1,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, Failure> {
+    if !source.valid()
+        || evidence.source != ProviderSourceV1::GoogleResponse
+        || !(200..300).contains(&evidence.http_status)
+        || [&evidence.input_hash, &evidence.response_hash]
+            .iter()
+            .any(|hash| hash.len() != 64 || !hash.bytes().all(lowercase_hex))
+    {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let time = chrono::DateTime::parse_from_rfc3339(&evidence.observed_at_utc)
+        .map_err(|_| Failure::EvidenceInvalid)?;
+    if time.offset().local_minus_utc() != 0 || time.timestamp() <= 0 {
+        return Err(Failure::EvidenceInvalid);
+    }
+    Ok(time)
+}
+
+fn google_measurement(
+    scope: &ObservationScopeV1,
+    identity: MonitoringSeriesIdentityV1,
+    time: i64,
+    value: f64,
+    provider: MonitoringProviderSourceV1,
+) -> Result<MonitoringPersistRequestV1, Failure> {
+    let request = MonitoringPersistRequestV1 {
+        scope: scope.clone(),
+        identity,
+        measurements: vec![MonitoringMeasurementV1 {
+            sample: MonitoringSampleV1 {
+                observed_at_utc_seconds: time,
+                value,
+            },
+            declared_source_reference: None,
+            provider_source: Some(provider),
+        }],
+    };
+    request.validate(&scope.tenant_id)?;
+    Ok(request)
+}
+
+pub fn project_page_speed(
+    selection: &PageSpeedProjectionSelectionV1,
+    source: &HttpProbeSourceIdentityV1,
+    bytes: &[u8],
+) -> Result<MonitoringPersistRequestV1, Failure> {
+    let obs: PageSpeedObservationV1 = decode(bytes)?;
+    obs.request.validate().map_err(|_| Failure::EvidenceInvalid)?;
+    let observed = google_time(&obs.evidence, source)?;
+    let fetched = chrono::DateTime::parse_from_rfc3339(&obs.fetch_time)
+        .map_err(|_| Failure::EvidenceInvalid)?;
+    let locale = obs.request.locale.as_deref().unwrap_or("");
+    if obs.final_url != obs.request.url
+        || fetched.timestamp() <= 0
+        || fetched > observed
+        || obs.lighthouse_version.is_empty()
+        || obs.lighthouse_version.len() > 64
+        || !obs.lighthouse_version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        || locale.len() > 32
+        || !locale.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let (category, metric) = match selection.metric {
+        PageSpeedProjectionMetricV1::Performance => (
+            LighthouseCategoryV1::Performance,
+            MonitoringMetricV1::LighthousePerformanceRatio,
+        ),
+        PageSpeedProjectionMetricV1::Accessibility => (
+            LighthouseCategoryV1::Accessibility,
+            MonitoringMetricV1::LighthouseAccessibilityRatio,
+        ),
+        PageSpeedProjectionMetricV1::Seo => (
+            LighthouseCategoryV1::Seo,
+            MonitoringMetricV1::LighthouseSeoRatio,
+        ),
+    };
+    if !obs.request.categories.contains(&category) {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let mut rows = obs.categories.iter().filter(|row| row.category == category);
+    let value = rows.next().and_then(|row| row.score).ok_or(Failure::EvidenceInvalid)?;
+    if rows.next().is_some() || !(0.0..=1.0).contains(&value) {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let strategy = match obs.request.strategy {
+        PageSpeedStrategyV1::Mobile => "mobile",
+        PageSpeedStrategyV1::Desktop => "desktop",
+    };
+    google_measurement(
+        &selection.scope,
+        MonitoringSeriesIdentityV1 {
+            subject: obs.request.url.clone(),
+            segment: format!("lighthouse:{strategy}:{}:locale={locale}", obs.lighthouse_version),
+            metric,
+        },
+        fetched.timestamp(),
+        value,
+        MonitoringProviderSourceV1::GooglePageSpeed {
+            run_id: source.run_id.clone(),
+            dispatch_key: source.dispatch_key.clone(),
+            output_hash: owner_content_hash(bytes),
+        },
+    )
+}
+
+pub fn project_crux(
+    selection: &CruxProjectionSelectionV1,
+    source: &HttpProbeSourceIdentityV1,
+    bytes: &[u8],
+) -> Result<MonitoringPersistRequestV1, Failure> {
+    let obs: CruxObservationV1 = decode(bytes)?;
+    obs.request.validate().map_err(|_| Failure::EvidenceInvalid)?;
+    let observed = google_time(&obs.evidence, source)?;
+    if obs.request.target != obs.observed_target {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let (kind, subject) = match &obs.request.target {
+        CruxTargetV1::Url { url } => ("url", url.clone()),
+        CruxTargetV1::Origin { origin } => ("origin", origin.clone()),
+    };
+    let form = match obs.request.form_factor {
+        None => "all",
+        Some(CruxFormFactorV1::Phone) => "phone",
+        Some(CruxFormFactorV1::Desktop) => "desktop",
+        Some(CruxFormFactorV1::Tablet) => "tablet",
+    };
+    let (provider_metric, metric) = match selection.metric {
+        CruxProjectionMetricV1::LcpMs => (
+            CruxMetricV1::LargestContentfulPaint,
+            MonitoringMetricV1::CruxLcpMs,
+        ),
+        CruxProjectionMetricV1::InpMs => (
+            CruxMetricV1::InteractionToNextPaint,
+            MonitoringMetricV1::CruxInpMs,
+        ),
+        CruxProjectionMetricV1::Cls => (
+            CruxMetricV1::CumulativeLayoutShift,
+            MonitoringMetricV1::CruxCls,
+        ),
+    };
+    if !obs.request.metrics.contains(&provider_metric) {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let mut rows = obs.metrics.iter().filter(|row| row.metric == provider_metric);
+    let raw = rows.next().and_then(|row| row.p75.as_deref()).ok_or(Failure::EvidenceInvalid)?;
+    let decimal = raw.split('.').collect::<Vec<_>>();
+    if raw.len() > 64 || decimal.len() > 2
+        || decimal.iter().any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+        || rows.next().is_some()
+    {
+        return Err(Failure::EvidenceInvalid);
+    }
+    let value: f64 = raw.parse().map_err(|_| Failure::EvidenceInvalid)?;
+    if !value.is_finite() || (selection.metric != CruxProjectionMetricV1::Cls && value.fract() != 0.0) {
+        return Err(Failure::EvidenceInvalid);
+    }
+    google_measurement(
+        &selection.scope,
+        MonitoringSeriesIdentityV1 {
+            subject,
+            segment: format!("crux:p75:{kind}:{form}"),
+            metric,
+        },
+        observed.timestamp(),
+        value,
+        MonitoringProviderSourceV1::GoogleCrux {
+            run_id: source.run_id.clone(),
+            dispatch_key: source.dispatch_key.clone(),
+            output_hash: owner_content_hash(bytes),
+            collection_start_date: obs.collection_period.start_date,
+            collection_end_date: obs.collection_period.end_date,
+        },
+    )
 }
 
 pub fn decode_http_probe_selection(

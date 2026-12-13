@@ -20,7 +20,8 @@ use operation_protocol::{
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::monitoring_projection::{
-    decode_http_probe_selection, project_http_probe, HttpProbeSourceIdentityV1, ProjectHttpProbe,
+    execute_projection, projection_producer, validate_projection_selection, HttpProbeSourceIdentityV1,
+    ProjectCrux, ProjectHttpProbe, ProjectPageSpeed,
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
@@ -70,7 +71,7 @@ fn supports_produced(operation: &OperationRef) -> bool {
         || operation == &BuildSeoOpportunities::contract().reference
         || operation == &AuthorSitePlan::contract().reference
         || operation == &CompareMonitoringPages::contract().reference
-        || operation == &ProjectHttpProbe::contract().reference
+        || projection_producer(operation).is_some()
 }
 
 fn publishing_pure_owner(operation: &OperationRef) -> bool {
@@ -83,7 +84,7 @@ fn exact_multi_port_owner(operation: &OperationRef) -> bool {
         || operation == &AuthorSitePlan::contract().reference
         || operation == &CheckCmsReviewDecision::contract().reference
         || operation == &CompareMonitoringPages::contract().reference
-        || operation == &ProjectHttpProbe::contract().reference
+        || projection_producer(operation).is_some()
         || publishing_pure_owner(operation)
 }
 
@@ -123,7 +124,7 @@ fn verify_owner_validation_with_produced(
             "SEO Produced validation is outside the installed owner route or parent"
         );
     }
-    if request.operation == ProjectHttpProbe::contract().reference {
+    if projection_producer(&request.operation).is_some() {
         ensure!(
             request.produced_input_ports.len() == 1
                 && request
@@ -136,7 +137,7 @@ fn verify_owner_validation_with_produced(
             .external_inputs
             .get(&PortId::from("selection"))
             .context("HTTP probe projection selection missing")?;
-        decode_http_probe_selection(&selection.payload, &request.scope.tenant_id)?;
+        validate_projection_selection(&request.operation, &selection.payload, &request.scope.tenant_id)?;
         return Ok(());
     }
     if exact_multi_port_owner(&request.operation) {
@@ -216,7 +217,7 @@ fn checked_invocation(
             && invocation.command_bytes == b"{}",
         "SEO steps owner refuses foreign scope, owner or settings"
     );
-    if checked.operation == ProjectHttpProbe::contract().reference {
+    if projection_producer(&checked.operation).is_some() {
         let selection = invocation
             .bound_inputs
             .get(&PortId::from("selection"))
@@ -231,7 +232,7 @@ fn checked_invocation(
                 && observation.produced_evidence.is_some(),
             "HTTP probe projection requires exact Produced observation"
         );
-        decode_http_probe_selection(&selection.artifact.payload, &checked.scope.tenant_id)?;
+        validate_projection_selection(&checked.operation, &selection.artifact.payload, &checked.scope.tenant_id)?;
     }
     if checked.operation == CompareMonitoringPages::contract().reference {
         let produced_count = invocation
@@ -262,8 +263,7 @@ fn execute_checked(
     installed: &OperationContract,
 ) -> Result<OwnerResultV1> {
     let checked = &invocation.checked_dispatch;
-    let (output_port, output_bytes) = if checked.operation == ProjectHttpProbe::contract().reference
-    {
+    let (output_port, output_bytes) = if projection_producer(&checked.operation).is_some() {
         let selection = &invocation.bound_inputs[&PortId::from("selection")];
         let observation = &invocation.bound_inputs[&PortId::from("observation")];
         let evidence = observation
@@ -274,9 +274,13 @@ fn execute_checked(
             run_id: observation.artifact.scope.run_id.clone(),
             dispatch_key: evidence.dispatch_execution_key.clone(),
         };
-        let selection =
-            decode_http_probe_selection(&selection.artifact.payload, &checked.scope.tenant_id)?;
-        let output = project_http_probe(&selection, &source, &observation.artifact.payload)?;
+        let output = execute_projection(
+            &checked.operation,
+            &selection.artifact.payload,
+            &checked.scope.tenant_id,
+            &source,
+            &observation.artifact.payload,
+        )?;
         ("output", Ok(serde_json::to_vec(&output)?))
     } else if exact_multi_port_owner(&checked.operation) {
         let inputs = invocation
@@ -489,11 +493,7 @@ impl SeoStepsHistoryActivities {
                 .clone()
                 .context("Child Run ID missing")?,
         };
-        if invocation.checked_dispatch.operation == ProjectHttpProbe::contract().reference {
-            let operation = OperationRef {
-                id: "monitoring.availability.observe".into(),
-                revision: 1,
-            };
+        if let Some(operation) = projection_producer(&invocation.checked_dispatch.operation) {
             let observation = PortId::from("observation");
             let output = PortId::from("output");
             temporal_owner_history::attest_owner_invocation_with_producers(
@@ -1101,13 +1101,15 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 7);
+        assert_eq!(entries.len(), sample_operations().len() + 9);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),
             DetectPublishingRebuildImpact::contract(),
             CompareMonitoringPages::contract(),
             ProjectHttpProbe::contract(),
+            ProjectPageSpeed::contract(),
+            ProjectCrux::contract(),
         ] {
             assert_eq!(
                 installed.catalog().contract(&contract.reference),
