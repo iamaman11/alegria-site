@@ -81,6 +81,15 @@ impl GoogleResult {
         {
             return Err(Failure::InvalidResponse);
         }
+        match &result {
+            Self::SearchPerformance(value) => {
+                validate_performance_rows(&value.request, value.aggregation, &value.rows)?;
+            }
+            Self::AnalyticsReport(value) => {
+                validate_analytics_rows(&value.request, value.row_count, &value.rows)?;
+            }
+            _ => {}
+        }
         result.encode()?;
         Ok(result)
     }
@@ -142,6 +151,60 @@ struct PerformanceMetadata {
     first_incomplete_hour: Option<String>,
 }
 
+// Provider dates are calendar dates in the provider's reporting timezone.
+// Do not reinterpret them as UTC observations.
+fn date_in_range(value: &str, format: &str, range: &DateRangeV1) -> bool {
+    let Ok(date) = NaiveDate::parse_from_str(value, format) else {
+        return false;
+    };
+    if date.format(format).to_string() != value {
+        return false;
+    }
+    let Ok(start) = NaiveDate::parse_from_str(&range.start_date, "%Y-%m-%d") else {
+        return false;
+    };
+    let Ok(end) = NaiveDate::parse_from_str(&range.end_date, "%Y-%m-%d") else {
+        return false;
+    };
+    (start..=end).contains(&date)
+}
+
+fn validate_performance_rows(
+    request: &SearchPerformanceRequestV1,
+    observed_aggregation: SearchAggregationV1,
+    rows: &[SearchPerformanceRowV1],
+) -> Result<(), Failure> {
+    if rows.len() > request.row_limit as usize
+        || (request.aggregation != SearchAggregationV1::Auto
+            && observed_aggregation != request.aggregation)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let mut keys = BTreeSet::new();
+    for row in rows {
+        if row.keys.len() != request.dimensions.len()
+            || !keys.insert(&row.keys)
+            || [row.clicks, row.impressions, row.position]
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+            || !score(Some(row.ctr))
+            || row.clicks > row.impressions
+            || request
+                .dimensions
+                .iter()
+                .zip(&row.keys)
+                .any(|(dimension, value)| match dimension {
+                    SearchDimensionV1::Date => !date_in_range(value, "%Y-%m-%d", &request.dates),
+                    SearchDimensionV1::Page => request.property.contains_url(value).is_err(),
+                    _ => false,
+                })
+        {
+            return Err(Failure::InvalidResponse);
+        }
+    }
+    Ok(())
+}
+
 fn performance(
     request: SearchPerformanceRequestV1,
     evidence: ProviderEvidenceV1,
@@ -157,33 +220,18 @@ fn performance(
     .into_iter()
     .find(|value| aggregation(*value) == wire.response_aggregation_type)
     .ok_or(Failure::InvalidResponse)?;
-    if wire.rows.len() > request.row_limit as usize
-        || (request.aggregation != SearchAggregationV1::Auto
-            && observed_aggregation != request.aggregation)
-    {
-        return Err(Failure::InvalidResponse);
-    }
-    let mut keys = BTreeSet::new();
-    let mut rows = Vec::new();
-    for row in wire.rows {
-        if row.keys.len() != request.dimensions.len()
-            || !keys.insert(row.keys.clone())
-            || [row.clicks, row.impressions, row.position]
-                .iter()
-                .any(|value| !value.is_finite() || *value < 0.0)
-            || !score(Some(row.ctr))
-            || row.clicks > row.impressions
-        {
-            return Err(Failure::InvalidResponse);
-        }
-        rows.push(SearchPerformanceRowV1 {
+    let rows = wire
+        .rows
+        .into_iter()
+        .map(|row| SearchPerformanceRowV1 {
             keys: row.keys,
             clicks: row.clicks,
             impressions: row.impressions,
             ctr: row.ctr,
             position: row.position,
-        });
-    }
+        })
+        .collect::<Vec<_>>();
+    validate_performance_rows(&request, observed_aggregation, &rows)?;
     let (first_incomplete_date, first_incomplete_hour) = wire
         .metadata
         .map(|value| (value.first_incomplete_date, value.first_incomplete_hour))
@@ -454,6 +502,39 @@ struct SamplingMetadata {
     sampling_space_size: String,
 }
 
+fn validate_analytics_rows(
+    request: &AnalyticsReportRequestV1,
+    row_count: u64,
+    rows: &[AnalyticsRowV1],
+) -> Result<(), Failure> {
+    if rows.len() > request.limit as usize
+        || (!rows.is_empty() && request.offset.saturating_add(rows.len() as u64) > row_count)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let mut keys = BTreeSet::new();
+    for row in rows {
+        if row.dimensions.len() != request.dimensions.len()
+            || row.metrics.len() != request.metrics.len()
+            || !keys.insert(&row.dimensions)
+            || row
+                .metrics
+                .iter()
+                .any(|value| !value.parse::<f64>().is_ok_and(f64::is_finite))
+            || request
+                .dimensions
+                .iter()
+                .zip(&row.dimensions)
+                .any(|(dimension, value)| {
+                    dimension.0 == "date" && !date_in_range(value, "%Y%m%d", &request.dates)
+                })
+        {
+            return Err(Failure::InvalidResponse);
+        }
+    }
+    Ok(())
+}
+
 fn analytics(
     request: AnalyticsReportRequestV1,
     evidence: ProviderEvidenceV1,
@@ -470,23 +551,11 @@ fn analytics(
             .iter()
             .map(|h| &h.name)
             .eq(request.metrics.iter().map(|m| &m.0))
-        || wire.rows.len() > request.limit as usize
-        || (!wire.rows.is_empty()
-            && request.offset.saturating_add(wire.rows.len() as u64) > wire.row_count)
     {
         return Err(Failure::InvalidResponse);
     }
     let mut rows = Vec::new();
     for row in wire.rows {
-        if row.dimension_values.len() != request.dimensions.len()
-            || row.metric_values.len() != request.metrics.len()
-            || row
-                .metric_values
-                .iter()
-                .any(|cell| !cell.value.parse::<f64>().is_ok_and(f64::is_finite))
-        {
-            return Err(Failure::InvalidResponse);
-        }
         rows.push(AnalyticsRowV1 {
             dimensions: row
                 .dimension_values
@@ -500,6 +569,7 @@ fn analytics(
                 .collect(),
         });
     }
+    validate_analytics_rows(&request, wire.row_count, &rows)?;
     let metadata = wire.metadata;
     let sampled = metadata
         .as_ref()
@@ -1002,6 +1072,54 @@ mod tests {
     }
 
     #[test]
+    fn search_performance_rejects_foreign_pages_and_out_of_period_dates() {
+        let command = GoogleCommand::SearchPerformance(SearchPerformanceRequestV1 {
+            property: property(),
+            dates: dates(),
+            search_type: SearchTypeV1::Web,
+            dimensions: vec![SearchDimensionV1::Date, SearchDimensionV1::Page],
+            filters: vec![],
+            aggregation: SearchAggregationV1::ByPage,
+            data_state: SearchDataStateV1::Final,
+            start_row: 0,
+            row_limit: 10,
+        });
+        let raw = br#"{"responseAggregationType":"byPage","rows":[{"keys":["2026-10-28","https://www.example.org/page"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.5}]}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::SearchPerformance(mut value) = result else {
+            panic!("wrong result");
+        };
+        let operation = command.contract().reference;
+        let input = command.canonical_input().unwrap();
+        for bad_date in ["2026-09-30", "2026-10-29", "2026-10-1"] {
+            value.rows[0].keys[0] = bad_date.into();
+            let payload = serde_json::to_vec(&value).unwrap();
+            assert!(matches!(
+                GoogleResult::decode_observation(&operation, &input, &payload),
+                Err(Failure::InvalidResponse)
+            ));
+        }
+        value.rows[0].keys[0] = "2026-10-28".into();
+        value.rows[0].keys[1] = "https://example.org.other.test/page".into();
+        let payload = serde_json::to_vec(&value).unwrap();
+        assert!(matches!(
+            GoogleResult::decode_observation(&operation, &input, &payload),
+            Err(Failure::InvalidResponse)
+        ));
+        let invalid = br#"{"responseAggregationType":"byPage","rows":[{"keys":["2026-10-28","https://other.test/page"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.5}]}"#;
+        assert!(matches!(
+            decode_fixture(command.clone(), 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+        let empty = br#"{"responseAggregationType":"byPage"}"#;
+        let GoogleResult::SearchPerformance(value) = decode_fixture(command, 200, empty).unwrap()
+        else {
+            panic!("wrong result");
+        };
+        assert!(value.rows.is_empty());
+    }
+
+    #[test]
     fn url_inspection_preserves_missing_subreports_and_rejects_empty_result() {
         let command = GoogleCommand::InspectUrl(InspectUrlRequestV1 {
             property: property(),
@@ -1065,6 +1183,38 @@ mod tests {
         assert_eq!(value.subject_to_thresholding, Some(true));
         assert_eq!(value.sampled, Some(true));
         let invalid = br#"{"dimensionHeaders":[{"name":"country"}],"metricHeaders":[{"name":"totalRevenue","type":"TYPE_CURRENCY"}],"rowCount":0}"#;
+        assert!(matches!(
+            decode_fixture(command, 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn analytics_rejects_duplicate_dimensions_and_out_of_period_dates() {
+        let command = GoogleCommand::AnalyticsReport(AnalyticsReportRequestV1 {
+            property_id: "123".into(),
+            dates: dates(),
+            dimensions: vec![AnalyticsDimensionV1("date".into())],
+            metrics: vec![AnalyticsMetricV1("sessions".into())],
+            offset: 0,
+            limit: 10,
+        });
+        let raw = br#"{"dimensionHeaders":[{"name":"date"}],"metricHeaders":[{"name":"sessions","type":"TYPE_INTEGER"}],"rows":[{"dimensionValues":[{"value":"20261001"}],"metricValues":[{"value":"0"}]}],"rowCount":1}"#;
+        let result = decode_fixture(command.clone(), 200, raw).unwrap();
+        let GoogleResult::AnalyticsReport(mut value) = result else {
+            panic!("wrong result");
+        };
+        assert_eq!(value.rows[0].metrics, vec!["0".to_owned()]);
+        let operation = command.contract().reference;
+        let input = command.canonical_input().unwrap();
+        value.rows.push(value.rows[0].clone());
+        value.row_count = 2;
+        let payload = serde_json::to_vec(&value).unwrap();
+        assert!(matches!(
+            GoogleResult::decode_observation(&operation, &input, &payload),
+            Err(Failure::InvalidResponse)
+        ));
+        let invalid = br#"{"dimensionHeaders":[{"name":"date"}],"metricHeaders":[{"name":"sessions","type":"TYPE_INTEGER"}],"rows":[{"dimensionValues":[{"value":"20261029"}],"metricValues":[{"value":"5"}]}],"rowCount":1}"#;
         assert!(matches!(
             decode_fixture(command, 200, invalid),
             Err(Failure::InvalidResponse)
