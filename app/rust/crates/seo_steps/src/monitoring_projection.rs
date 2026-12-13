@@ -96,6 +96,13 @@ pub struct HttpProbeSourceIdentityV1 {
     pub dispatch_key: String,
 }
 
+fn receipt_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn lowercase_hex(byte: u8) -> bool {
     byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
 }
@@ -171,7 +178,7 @@ pub fn project_http_probe(
             provider_source: Some(MonitoringProviderSourceV1::HttpProbe {
                 run_id: source.run_id.clone(),
                 dispatch_key: source.dispatch_key.clone(),
-                receipt_sha256: format!("{:x}", Sha256::digest(observation_bytes)),
+                receipt_sha256: receipt_sha256(observation_bytes),
             }),
         }],
     };
@@ -227,6 +234,14 @@ mod tests {
     }
 
     #[test]
+    fn receipt_digest_is_canonical_sha256_hex() {
+        assert_eq!(
+            receipt_sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
     fn derives_availability_latency_and_exact_receipt_hash() {
         let (mut selection, source, mut observation) = fixture();
         let bytes = serde_json::to_vec_pretty(&observation).unwrap();
@@ -240,7 +255,7 @@ mod tests {
             Some(MonitoringProviderSourceV1::HttpProbe {
                 run_id: source.run_id.clone(),
                 dispatch_key: source.dispatch_key.clone(),
-                receipt_sha256: format!("{:x}", Sha256::digest(&bytes)),
+                receipt_sha256: receipt_sha256(&bytes),
             })
         );
         selection.metric = HttpProbeMetricV1::LatencyMs;

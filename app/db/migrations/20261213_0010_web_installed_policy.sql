@@ -131,11 +131,11 @@ BEGIN
     END IF;
     PERFORM pipeline.require_site_architect_policy_start_v1(
         p_run,p_parent_run,p_parent,b.context_key,v_effect);
-    SELECT * INTO policy FROM pipeline.web_owner_policies_v1
-        WHERE role_name=session_user AND tenant_id=p_tenant AND context_key=b.context_key
-        AND operation_id=p_operation
-        AND expires_at>clock_timestamp()+make_interval(secs=>max_total_seconds)
-        AND b.expires_at>clock_timestamp()+make_interval(secs=>max_total_seconds)
+    SELECT p.* INTO policy FROM pipeline.web_owner_policies_v1 p
+        WHERE p.role_name=session_user AND p.tenant_id=p_tenant AND p.context_key=b.context_key
+        AND p.operation_id=p_operation
+        AND p.expires_at>clock_timestamp()+make_interval(secs=>p.max_total_seconds)
+        AND b.expires_at>clock_timestamp()+make_interval(secs=>p.max_total_seconds)
         FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Web egress policy denied' USING ERRCODE='AV001'; END IF;
     INSERT INTO pipeline.web_owner_attempts_v1

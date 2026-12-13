@@ -57,6 +57,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     for contract in &contracts {
         let entry=entries.iter().find(|e|e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
         assert_eq!(entry["owner_schema"],serde_json::to_value(&schemas[&contract.reference]).unwrap());
+        assert_eq!(entry["native_effect_admission"],"local_policy_v1");
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
         assert_eq!(route.build_id,build);
         routes.insert(contract.reference.clone(),route);
@@ -87,7 +88,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql"),
         include_str!("../../../../../db/migrations/20261204_0003_raw_source_capture_read.sql"),
         include_str!("../../../../../db/migrations/20261207_0002_monitoring_web_availability.sql"),
+        include_str!("../../../../../db/migrations/20261208_0001_installed_execution_policy.sql"),
         include_str!("../../../../../db/migrations/20261208_0004_authored_source_snapshots.sql"),
+        include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -266,13 +269,17 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     // and no successful network result is synthesized for Temporal.
     let business=format!("web_business_{marker}");
     let governance=format!("web_governance_{marker}");
+    let start_role=format!("web_start_{marker}");
     let registration_reader=format!("raw_reader_{marker}");
     let context=format!("ci-web-context-{marker}");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {business} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {governance} LOGIN NOINHERIT PASSWORD '{password}';
          CREATE ROLE {registration_reader} LOGIN NOINHERIT PASSWORD '{password}';
-         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{registration_reader};
+         CREATE ROLE {start_role} LOGIN NOINHERIT PASSWORD '{password}';
+         GRANT USAGE ON SCHEMA pipeline TO {business},{governance},{registration_reader},{start_role};
+         GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea)
+            TO {start_role};
          GRANT EXECUTE ON FUNCTION pipeline.read_raw_source_capture_v1(uuid,text,text,text,bytea,bytea),
             pipeline.record_raw_source_registration_v1(uuid,text,text,text,text,text,bytea,bytea,bigint)
             TO {registration_reader};
@@ -283,7 +290,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
          GRANT INSERT ON pipeline.operation_dag_run_governance_v2 TO {governance};
          GRANT SELECT ON pipeline.operation_dag_business_runs_v1 TO {governance};"
     ))).execute(&pg.pool).await.unwrap();
-    for issuer in [&business,&governance,&registration_reader] {
+    for issuer in [&business,&governance,&registration_reader,&start_role] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(issuer).bind(&tenant).execute(&pg.pool).await.unwrap();
     }
@@ -295,6 +302,12 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         .bind(&context).bind(&tenant).execute(&pg.pool).await.unwrap();
     let dsn=|name:&str|pg.database_url.replacen("postgres://postgres:postgres_password@",
         &format!("postgres://{name}:{password}@"),1);
+    sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+        (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+        VALUES($1::name,$2,$3,'ci-web',1,ARRAY['web.public_page.fetch_and_persist','web.site.crawl_and_persist',
+            'monitoring.availability.probe'],524288,4,600)")
+        .bind(&start_role).bind(&context).bind(&tenant).execute(&pg.pool).await.unwrap();
+    let start_pool=sqlx::PgPool::connect(&dsn(&start_role)).await.unwrap();
     let business_pool=sqlx::PgPool::connect(&dsn(&business)).await.unwrap();
     let governance_pool=sqlx::PgPool::connect(&dsn(&governance)).await.unwrap();
     let owner_pool=sqlx::PgPool::connect(&owner_dsn).await.unwrap();
@@ -330,7 +343,6 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     for run in sql_fixtures {
         let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
         let operation=run.plan.nodes[0].operation.id.as_str();
-        let parent_id=operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id);
         let parent_run=Uuid::new_v4().to_string();
         let child_run=Uuid::new_v4().to_string();
         let dispatch=operation_protocol::owner_content_hash(child_run.as_bytes());
@@ -338,19 +350,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let source=&run.admitted.values().next().unwrap().payload;
         let parent_hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
             .bind(&parent_bytes).fetch_one(&pg.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
-            .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str()).bind(&parent_id)
-            .execute(&business_pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '10 minutes')")
-            .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
-            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
-            .bind(run.plan.hash.as_str()).bind(&parent_hash)
-            .execute(&governance_pool).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(&context).bind("ci-web").bind(&parent_bytes)
+            .fetch_one(&start_pool).await.unwrap());
 
         type Decision=(String,Option<Uuid>,Option<Vec<u8>>,Option<String>);
         let begin=|source:&[u8], child:&str| {
@@ -360,17 +362,17 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                 .bind(parent_run.clone()).bind(child.to_owned()).bind(dispatch.clone())
                 .bind(parent_bytes.clone()).bind(source.to_vec())
         };
-        // Governance alone is insufficient: exact operator policy is
-        // independently required before the one-time permit exists.
+        // Installed Start alone is insufficient: exact site egress policy
+        // is independently required before the one-time permit exists.
         assert!(begin(source,&child_run).fetch_one(&owner_pool).await.is_err());
         let pages:i16=if operation=="web.site.crawl" {2} else {1};
         let depth:i16=if pages==1 {0} else {1};
         sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
-            (role_name,tenant_id,operation_id,allowed_hosts,max_response_bytes,max_redirects,
+            (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,
              timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
-            VALUES($1::name,$2,$3,ARRAY['example.org'],1024,1,5,$4,$5,2048,10,
+            VALUES($1::name,$2,$3,$4,ARRAY['example.org'],1024,1,5,$5,$6,2048,10,
                 clock_timestamp()+interval '10 minutes')")
-            .bind(&role).bind(&tenant).bind(operation).bind(pages).bind(depth)
+            .bind(&role).bind(&tenant).bind(&context).bind(operation).bind(pages).bind(depth)
             .execute(&pg.pool).await.unwrap();
         assert!(begin(b"changed input",&child_run).fetch_one(&owner_pool).await.is_err());
         let first=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
@@ -436,8 +438,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(confirm(nonce,b"conflict".to_vec()).fetch_one(&owner_pool).await.is_err());
         // Revocation prevents new policy claims, but cannot change a
         // previously committed receipt or grant a second send permit.
-        sqlx::query("DELETE FROM pipeline.web_owner_policies_v1 WHERE role_name=$1::name AND operation_id=$2")
-            .bind(&role).bind(operation).execute(&pg.pool).await.unwrap();
+        sqlx::query("DELETE FROM pipeline.web_owner_policies_v1 WHERE role_name=$1::name AND context_key=$2 AND operation_id=$3")
+            .bind(&role).bind(&context).bind(operation).execute(&pg.pool).await.unwrap();
         let confirmed=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
         assert_eq!(confirmed,("confirmed".into(),None,Some(fixture.clone()),Some(sha.clone())));
         let policy_host:String=sqlx::query_scalar("SELECT policy_snapshot->'allowed_hosts'->>0
@@ -805,20 +807,19 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     let web_contract=WebPublicPageFetchV1::contract();
     let crawl_contract=WebSiteCrawlV1::contract();
     let availability_contract=ObserveAvailabilityV1::contract();
-    // The SQL fixture above already created these exact policy identities.
-    // Reprovision their budgets as DBA; do not INSERT duplicate primary keys.
-    // Previously issued attempt policy snapshots remain immutable.
-    let updated=sqlx::query("UPDATE pipeline.web_owner_policies_v1
-        SET allowed_hosts=ARRAY['example.org'],max_response_bytes=65536,
-          max_redirects=1,timeout_seconds=15,
-          max_pages=CASE WHEN operation_id='web.site.crawl' THEN 2 ELSE 1 END,
-          max_depth=CASE WHEN operation_id='web.site.crawl' THEN 1 ELSE 0 END,
-          max_total_bytes=CASE WHEN operation_id='web.site.crawl' THEN 131072 ELSE 65536 END,
-          max_total_seconds=30,expires_at=clock_timestamp()+interval '10 minutes'
-        WHERE role_name=$1::name AND tenant_id=$2
-          AND operation_id IN ('web.public_page.fetch','web.site.crawl','monitoring.availability.observe')")
-        .bind(&role).bind(&tenant).execute(&pg.pool).await.unwrap();
-    assert_eq!(updated.rows_affected(),3);
+    // The SQL denial fixture revoked its policies. Explicitly provision
+    // fresh context-bound policies for the real HTTPS acceptance.
+    for contract in [&web_contract,&crawl_contract,&availability_contract] {
+        let crawl=contract.reference==crawl_contract.reference;
+        sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+            (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,
+             timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+            VALUES($1::name,$2,$3,$4,ARRAY['example.org'],65536,1,15,$5,$6,$7,30,
+                clock_timestamp()+interval '10 minutes')")
+            .bind(&role).bind(&tenant).bind(&context).bind(contract.reference.id.as_str())
+            .bind(if crawl {2_i16} else {1_i16}).bind(if crawl {1_i16} else {0_i16})
+            .bind(if crawl {131072_i32} else {65536_i32}).execute(&pg.pool).await.unwrap();
+    }
 
     let execute_admitted=async |contract:OperationContract,route:PinnedOwnerRouteV1,
         source_bytes:Vec<u8>| -> (Uuid,OperationDagReceiptV1,String,Vec<u8>) {
@@ -855,11 +856,18 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                 contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
             })]),pinned_routes:vec![route],
         };
-        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
-            .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str())
-            .bind(&parent_id).execute(&business_pool).await.unwrap();
+        let registration=contract.reference==raw_contract.reference;
+        if registration {
+            sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+                (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+                VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+                .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str())
+                .bind(&parent_id).execute(&business_pool).await.unwrap();
+        } else {
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&run).unwrap())
+                .fetch_one(&start_pool).await.unwrap());
+        }
         let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&parent_id).build())
@@ -872,15 +880,17 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
         }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
         assert_eq!(actual,serde_json::to_vec(&run).unwrap());
-        let hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(&actual).fetch_one(&pg.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-            .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
-            .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
-            .bind(run.plan.hash.as_str()).bind(&hash).execute(&governance_pool).await.unwrap();
+        if registration {
+            let hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+                .bind(&actual).fetch_one(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+                (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+                 parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
+                .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
+                .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+                .bind(run.plan.hash.as_str()).bind(&hash).execute(&governance_pool).await.unwrap();
+        }
         let result=timeout(Duration::from_secs(90),
             parent.get_result(WorkflowGetResultOptions::default()))
             .await.expect("live native operation timeout")
@@ -897,7 +907,6 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert_eq!(children.len(),2);
         let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
         fs::write(&files.history,validation_history).unwrap();
-        let registration=contract.reference==raw_contract.reference;
         let mut replay=Command::new(if registration {&pg_worker_bin} else {&worker_bin});
         replay.arg(if registration {"--replay-owner-history"} else {"--replay-history"});
         let result=replay.arg(&files.history)
