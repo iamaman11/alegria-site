@@ -738,7 +738,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
         assert_eq!(document["entries"].as_array().unwrap().len(), count);
         document
     };
-    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3", 3);
+    let mut document = export(&dataforseo_bin, "--export-trusted-catalog-v3", 5);
     let serp_document = export(&pg_bin, "--export-serp-snapshot-catalog", 1);
     let source = &document["entries"][0];
     assert_eq!(
@@ -747,11 +747,16 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     );
     assert_eq!(source["route"], serde_json::to_value(&success.pinned_routes[0]).unwrap());
     use dataforseo_contracts::demand::{DiscoverKeywordIdeasV1, QueryKeywordMetricsV1};
+    use dataforseo_contracts::research::{DiscoverCompetitorDomainsV1, ReadBacklinksSummaryV1};
     for (index, contract, schema) in [
         (1, DiscoverKeywordIdeasV1::contract(),
          dataforseo_contracts::demand::keyword_ideas_schema_v3().unwrap()),
         (2, QueryKeywordMetricsV1::contract(),
          dataforseo_contracts::demand::keyword_metrics_schema_v3().unwrap()),
+        (3, DiscoverCompetitorDomainsV1::contract(),
+         dataforseo_contracts::research::competitor_domains_schema_v3().unwrap()),
+        (4, ReadBacklinksSummaryV1::contract(),
+         dataforseo_contracts::research::backlinks_summary_schema_v3().unwrap()),
     ] {
         let entry = &document["entries"][index];
         assert_eq!(entry["contract"], serde_json::to_value(contract).unwrap());
@@ -762,8 +767,11 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     let catalog = SiteArchitectV2CiRootCatalog::new();
     catalog.install(&document);
     let installed = trusted_owner_catalog::load_trusted_owner_bundle(&catalog.0).unwrap();
-    for contract in [DiscoverKeywordIdeasV1::contract(), QueryKeywordMetricsV1::contract()] {
+    for contract in [DiscoverKeywordIdeasV1::contract(), QueryKeywordMetricsV1::contract(),
+        DiscoverCompetitorDomainsV1::contract(), ReadBacklinksSummaryV1::contract()] {
         assert_eq!(installed.routes.catalog().contract(&contract.reference), Some(&contract));
+        assert_eq!(installed.native_start_mode(&contract.reference),
+            Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy));
     }
     let persist_contract = dataforseo_contracts::PersistSerpSnapshotV2::contract();
     assert_eq!(installed.routes.catalog().contract(&persist_contract.reference), Some(&persist_contract));
