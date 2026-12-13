@@ -294,3 +294,226 @@ pub fn project_analytics(
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use google_contracts::{
+        AnalyticsMetricHeaderV1, AnalyticsMetricV1, AnalyticsReportRequestV1, AnalyticsRowV1,
+        DateRangeV1, ProviderEvidenceV1, ProviderSourceV1, SearchDimensionV1,
+        SearchPerformanceRequestV1, SearchPerformanceRowV1, SearchPropertyV1,
+    };
+
+    fn source() -> MonitoringProjectionSourceIdentityV1 {
+        MonitoringProjectionSourceIdentityV1 {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+        }
+    }
+
+    fn scope() -> ObservationScopeV1 {
+        ObservationScopeV1 {
+            tenant_id: "tenant-a".into(),
+            context_key: "site-a".into(),
+        }
+    }
+
+    fn dates() -> DateRangeV1 {
+        DateRangeV1 {
+            start_date: "2026-11-01".into(),
+            end_date: "2026-11-30".into(),
+        }
+    }
+
+    fn evidence() -> ProviderEvidenceV1 {
+        ProviderEvidenceV1 {
+            input_hash: "b".repeat(64),
+            response_hash: "c".repeat(64),
+            observed_at_utc: "2026-12-13T10:00:00Z".into(),
+            http_status: 200,
+            source: ProviderSourceV1::GoogleResponse,
+        }
+    }
+
+    #[test]
+    fn search_console_preserves_report_totals_and_period() {
+        let mut obs = SearchPerformanceObservationV1 {
+            request: SearchPerformanceRequestV1 {
+                property: SearchPropertyV1::Domain {
+                    domain: "example.org".into(),
+                },
+                dates: dates(),
+                search_type: SearchTypeV1::Web,
+                dimensions: vec![],
+                filters: vec![],
+                aggregation: SearchAggregationV1::Auto,
+                data_state: SearchDataStateV1::Final,
+                start_row: 0,
+                row_limit: 10,
+            },
+            evidence: evidence(),
+            aggregation: SearchAggregationV1::ByProperty,
+            first_incomplete_date: None,
+            first_incomplete_hour: None,
+            rows: vec![SearchPerformanceRowV1 {
+                keys: vec![],
+                clicks: 20.0,
+                impressions: 100.0,
+                ctr: 0.2,
+                position: 5.5,
+            }],
+        };
+        let source = source();
+        let bytes = serde_json::to_vec(&obs).unwrap();
+        for (metric, expected) in [
+            (SearchConsoleProjectionMetricV1::Clicks, 20.0),
+            (SearchConsoleProjectionMetricV1::Impressions, 100.0),
+            (SearchConsoleProjectionMetricV1::CtrRatio, 0.2),
+            (SearchConsoleProjectionMetricV1::Position, 5.5),
+        ] {
+            let selection = SearchConsoleProjectionSelectionV1 {
+                scope: scope(),
+                metric,
+            };
+            let output = project_search_console(&selection, &source, &bytes).unwrap();
+            assert_eq!(output.identity.subject, "sc-domain:example.org");
+            assert_eq!(output.identity.segment, "gsc:total:web:by_property:days=30");
+            assert_eq!(output.measurements[0].sample.value, expected);
+            assert_eq!(
+                output.measurements[0].provider_source,
+                Some(MonitoringProviderSourceV1::GoogleSearchConsole {
+                    run_id: source.run_id.clone(),
+                    dispatch_key: source.dispatch_key.clone(),
+                    output_hash: owner_content_hash(&bytes),
+                    period: MonitoringReportPeriodV1 {
+                        start_date: "2026-11-01".into(),
+                        end_date: "2026-11-30".into(),
+                    },
+                })
+            );
+        }
+        let mut selection = SearchConsoleProjectionSelectionV1 {
+            scope: scope(),
+            metric: SearchConsoleProjectionMetricV1::Clicks,
+        };
+        obs.rows[0].clicks = 0.0;
+        obs.rows[0].impressions = 0.0;
+        let zero = serde_json::to_vec(&obs).unwrap();
+        assert_eq!(
+            project_search_console(&selection, &source, &zero)
+                .unwrap()
+                .measurements[0]
+                .sample
+                .value,
+            0.0
+        );
+        selection.metric = SearchConsoleProjectionMetricV1::CtrRatio;
+        assert!(project_search_console(&selection, &source, &zero).is_err());
+        selection.metric = SearchConsoleProjectionMetricV1::Position;
+        assert!(project_search_console(&selection, &source, &zero).is_err());
+        selection.metric = SearchConsoleProjectionMetricV1::Clicks;
+        obs.rows.clear();
+        let empty = serde_json::to_vec(&obs).unwrap();
+        assert!(project_search_console(&selection, &source, &empty).is_err());
+        obs.rows.push(SearchPerformanceRowV1 {
+            keys: vec!["page".into()],
+            clicks: 0.0,
+            impressions: 1.0,
+            ctr: 0.0,
+            position: 1.0,
+        });
+        obs.request.dimensions.push(SearchDimensionV1::Page);
+        let grouped = serde_json::to_vec(&obs).unwrap();
+        assert!(project_search_console(&selection, &source, &grouped).is_err());
+    }
+
+    #[test]
+    fn analytics_preserves_coverage_and_rejects_noncanonical_counts() {
+        let metrics = vec![
+            AnalyticsMetricV1("sessions".into()),
+            AnalyticsMetricV1("totalUsers".into()),
+        ];
+        let mut obs = AnalyticsReportObservationV1 {
+            request: AnalyticsReportRequestV1 {
+                property_id: "123".into(),
+                dates: dates(),
+                dimensions: vec![],
+                metrics: metrics.clone(),
+                offset: 0,
+                limit: 10,
+            },
+            evidence: evidence(),
+            dimension_headers: vec![],
+            metric_headers: metrics
+                .into_iter()
+                .map(|name| AnalyticsMetricHeaderV1 {
+                    name,
+                    metric_type: "TYPE_INTEGER".into(),
+                })
+                .collect(),
+            rows: vec![AnalyticsRowV1 {
+                dimensions: vec![],
+                metrics: vec!["42".into(), "0".into()],
+            }],
+            row_count: 1,
+            subject_to_thresholding: Some(false),
+            data_loss_from_other_row: None,
+            sampled: Some(true),
+            currency_code: None,
+            time_zone: Some("Europe/Warsaw".into()),
+        };
+        let source = source();
+        let bytes = serde_json::to_vec(&obs).unwrap();
+        for (metric, expected) in [
+            (AnalyticsProjectionMetricV1::Sessions, 42.0),
+            (AnalyticsProjectionMetricV1::Users, 0.0),
+        ] {
+            let selection = AnalyticsProjectionSelectionV1 {
+                scope: scope(),
+                metric,
+            };
+            let output = project_analytics(&selection, &source, &bytes).unwrap();
+            assert_eq!(output.identity.subject, "ga4:123");
+            assert_eq!(
+                output.identity.segment,
+                "ga4:total:Europe/Warsaw:days=30:sampled=true:thresholded=false:other=unknown"
+            );
+            assert_eq!(output.measurements[0].sample.value, expected);
+            assert_eq!(
+                output.measurements[0].provider_source,
+                Some(MonitoringProviderSourceV1::GoogleAnalytics {
+                    run_id: source.run_id.clone(),
+                    dispatch_key: source.dispatch_key.clone(),
+                    output_hash: owner_content_hash(&bytes),
+                    period: MonitoringReportPeriodV1 {
+                        start_date: "2026-11-01".into(),
+                        end_date: "2026-11-30".into(),
+                    },
+                    coverage: MonitoringAnalyticsCoverageV1 {
+                        time_zone: "Europe/Warsaw".into(),
+                        sampled: Some(true),
+                        subject_to_thresholding: Some(false),
+                        data_loss_from_other_row: None,
+                    },
+                })
+            );
+        }
+        let selection = AnalyticsProjectionSelectionV1 {
+            scope: scope(),
+            metric: AnalyticsProjectionMetricV1::Sessions,
+        };
+        for invalid in ["", "-1", "01", "1.5", "9007199254740992"] {
+            obs.rows[0].metrics[0] = invalid.into();
+            let bytes = serde_json::to_vec(&obs).unwrap();
+            assert!(project_analytics(&selection, &source, &bytes).is_err());
+        }
+        obs.rows[0].metrics[0] = "42".into();
+        obs.metric_headers.swap(0, 1);
+        let swapped = serde_json::to_vec(&obs).unwrap();
+        assert!(project_analytics(&selection, &source, &swapped).is_err());
+        obs.metric_headers.swap(0, 1);
+        obs.request.offset = 1;
+        let paginated = serde_json::to_vec(&obs).unwrap();
+        assert!(project_analytics(&selection, &source, &paginated).is_err());
+    }
+}

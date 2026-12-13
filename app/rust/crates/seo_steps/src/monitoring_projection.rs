@@ -4,8 +4,10 @@
 mod reports;
 
 pub use reports::{
-    project_analytics, project_search_console, AnalyticsProjectionSelectionV1, ProjectAnalytics,
-    ProjectSearchConsole, SearchConsoleProjectionSelectionV1,
+    project_analytics, project_search_console, AnalyticsProjectionInputV1,
+    AnalyticsProjectionMetricV1, AnalyticsProjectionSelectionV1, ProjectAnalytics,
+    ProjectSearchConsole, SearchConsoleProjectionInputV1, SearchConsoleProjectionMetricV1,
+    SearchConsoleProjectionSelectionV1,
 };
 
 use editorial_core::owner_pure_operations::pure_contract;
