@@ -73,8 +73,7 @@ fn has_noindex_directive(value: &str) -> bool {
                     && agent
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-                    && (contains_token(directives, "noindex")
-                        || contains_token(directives, "none"))
+                    && (contains_token(directives, "noindex") || contains_token(directives, "none"))
             })
     })
 }
