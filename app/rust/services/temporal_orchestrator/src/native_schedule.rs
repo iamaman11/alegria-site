@@ -10,13 +10,12 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use futures_util::StreamExt;
 use operation_protocol::{
-    owner_content_hash,
+    operation_dag_parent_workflow_id_v2, owner_content_hash,
     scheduled_recipe::{
         InstalledScheduleV1, ScheduleTimingV1, ScheduledRecipeV1, SignedScheduleV1,
     },
-    operation_dag_parent_workflow_id_v2, InlinePureRecipe, OperationDagReceiptV1,
-    OperationDagRunV6, DAG_MAX_INPUT_BYTES, OPERATION_DAG_PARENT_QUEUE_V2,
-    OPERATION_DAG_PARENT_TYPE_V2,
+    InlinePureRecipe, OperationDagReceiptV1, OperationDagRunV6, DAG_MAX_INPUT_BYTES,
+    OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
@@ -28,15 +27,16 @@ use temporalio_client::{
 };
 use temporalio_common::{
     data_converters::{PayloadConverter, RawValue},
-    protos::temporal::api::history::v1::history_event::Attributes, WorkflowDefinition,
+    protos::temporal::api::history::v1::history_event::Attributes,
+    WorkflowDefinition,
 };
 use temporalio_macros::{activities, workflow, workflow_methods};
 use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     runtime::RuntimeOptions,
-    ActivityOptions, ApplicationFailure, ChildWorkflowOptions, ParentClosePolicy, Runtime,
-    Worker, WorkerOptions, WorkflowContext, WorkflowContextView, WorkflowIdReusePolicy,
-    WorkflowResult, WorkflowTermination,
+    ActivityOptions, ApplicationFailure, ChildWorkflowOptions, ParentClosePolicy, Runtime, Worker,
+    WorkerOptions, WorkflowContext, WorkflowContextView, WorkflowIdReusePolicy, WorkflowResult,
+    WorkflowTermination,
 };
 use tokio::time::timeout;
 
@@ -614,7 +614,9 @@ impl AlegriaScheduledRecipeV1Workflow {
         let parent_workflow_run_id = child.run_id.clone();
         let receipt = child.result().await.map_err(workflow_failure)?;
         if receipt.plan_hash != plan_hash || parent_workflow_run_id.is_empty() {
-            return Err(workflow_failure("scheduled DAG completion identity differs"));
+            return Err(workflow_failure(
+                "scheduled DAG completion identity differs",
+            ));
         }
         Ok(ScheduledStartReceipt {
             schedule_request_id,
