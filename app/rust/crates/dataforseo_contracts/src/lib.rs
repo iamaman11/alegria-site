@@ -102,6 +102,8 @@ pub enum DataForSeoPaidFailureV1 {
     AdmissionDenied,
     #[error("dataforseo.paid.budget_denied")]
     BudgetDenied,
+    #[error("dataforseo.paid.provider_unavailable")]
+    ProviderUnavailable,
     #[error("dataforseo.paid.outcome_unknown")]
     OutcomeUnknown,
     #[error("dataforseo.paid.task_pending")]

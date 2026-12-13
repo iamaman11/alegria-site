@@ -411,10 +411,10 @@ PG_V4_PARENT_CHILD_PREPARE = (
     "cargo", "build", "--locked",
     "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
     "-p", "temporal_acquisition_pure", "-p", "temporal_editorial_provider", "-p", "temporal_web_fetch",
-    "-p", "temporal_knowledge_vector", "-p", "temporal_graph_owner", "-p", "temporal_worker", "-p", "gsc_sync",
+    "-p", "temporal_knowledge_vector", "-p", "temporal_graph_owner", "-p", "temporal_worker", "-p", "gsc_sync", "-p", "temporal_dataforseo",
     "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     "--bin", "temporal_acquisition_pure", "--bin", "temporal_editorial_provider", "--bin", "temporal_web_fetch",
-    "--bin", "temporal_knowledge_vector", "--bin", "temporal_graph_owner", "--bin", "temporal_worker", "--bin", "gsc_sync",
+    "--bin", "temporal_knowledge_vector", "--bin", "temporal_graph_owner", "--bin", "temporal_worker", "--bin", "gsc_sync", "--bin", "temporal_dataforseo",
     "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
 )
 QDRANT_V7_PARENT_CHILD_PREPARE = (
@@ -531,6 +531,7 @@ PG_V4_PARENT_CHILD_RUNTIME_BINARIES = {
     # from the existing worker binary; the scoped runner must stage it too.
     "INTEGRATION_PUBLISHING_OWNER_BIN": "temporal_worker",
     "INTEGRATION_GOOGLE_OWNER_BIN": "gsc_sync",
+    "INTEGRATION_DATAFORSEO_EFFECT_WORKER_BIN": "temporal_dataforseo",
 }
 
 # A13 reads only admissible, unscoped verified facts from disposable PostgreSQL
@@ -1349,6 +1350,8 @@ SUITE_OWNERS = {
             "app/rust/services/temporal_pg_effects/",
             "app/rust/services/temporal_editorial_provider/",
             "app/rust/services/gsc_sync/",
+            "app/rust/services/temporal_dataforseo/",
+            "app/rust/crates/dataforseo_contracts/",
             "app/rust/crates/google_contracts/",
             "app/rust/services/temporal_knowledge_vector/",
             "app/rust/services/temporal_graph_owner/",
@@ -1369,7 +1372,7 @@ SUITE_OWNERS = {
             "temporal_pg_effects", "temporal_orchestrator", "seo_application",
             "truth_domain", "postgres_store", "operation_protocol", "editorial_core", "editorial_domain",
             "temporal_editorial_provider", "http_client", "temporal_web_fetch", "web_fetch_contracts", "web_https_transport",
-            "gsc_sync", "google_contracts",
+            "gsc_sync", "google_contracts", "temporal_dataforseo", "dataforseo_contracts",
             "temporal_knowledge_vector", "temporal_graph_owner", "knowledge_vector_core", "media_asset_store", "media_asset_contracts", "voyage_api",
         },
         # The PostgreSQL-only fenced Activity owner must remain tested even

@@ -2421,6 +2421,15 @@ jobs:
           python3 automation/rust_ci_artifacts.py install \
             --kind google_owner --source-sha "$GITHUB_SHA" \
             --directory "$RUNNER_TEMP/rust-ci-bundles/google_owner"
+      - uses: actions/download-artifact@v7
+        with:
+          name: rust-e2e-dataforseo-effects-${{ github.sha }}
+          path: ${{ runner.temp }}/rust-ci-bundles/dataforseo_effects
+      - name: Authenticate exact independent DataForSEO executable
+        run: |
+          python3 automation/rust_ci_artifacts.py install \
+            --kind dataforseo_effects --source-sha "$GITHUB_SHA" \
+            --directory "$RUNNER_TEMP/rust-ci-bundles/dataforseo_effects"
       - name: Authenticate exact independent Web executable
         run: |
           python3 automation/rust_ci_artifacts.py install \

@@ -158,6 +158,7 @@ services:
       <<: *context
       ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2: "true"
       ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1: "false"
+      ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE: "false"
       DATAFORSEO_OWNER_DATABASE_URL_FILE: /run/alegria/dataforseo/owner.dsn
       DATAFORSEO_PAID_CREDENTIALS_FILE: /run/alegria/dataforseo/provider.json
   knowledge-vector:

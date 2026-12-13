@@ -1124,6 +1124,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             paid_command
                     .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
                     .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2", "true")
+                    .env("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE", "true")
                     .env(
                         "DATAFORSEO_OWNER_DATABASE_URL_FILE",
                         &paid_roles.worker_secret,
@@ -1441,7 +1442,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                         .bind_untyped(client.clone());
                     let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                     let file=secret("dataforseo-demand-paid-history",std::str::from_utf8(&history).unwrap());
-                    let result=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    let result=Command::new(&dataforseo_bin).arg("--replay-fixture-history").arg(&file)
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
                         .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
@@ -1505,7 +1506,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                         .bind_untyped(client.clone());
                     let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                     let file=secret("dataforseo-paid-child-history",std::str::from_utf8(&history).unwrap());
-                    let result=Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    let result=Command::new(&dataforseo_bin).arg("--replay-fixture-history").arg(&file)
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
                         .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
@@ -1593,7 +1594,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     let history = handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
                         .to_json().await.unwrap();
                     let file = secret("dataforseo-demand-denied-history", std::str::from_utf8(&history).unwrap());
-                    let result = Command::new(&dataforseo_bin).arg("--replay-history").arg(&file)
+                    let result = Command::new(&dataforseo_bin).arg("--replay-fixture-history").arg(&file)
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
                         .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")

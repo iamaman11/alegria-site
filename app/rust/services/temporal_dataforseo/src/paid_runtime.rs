@@ -27,7 +27,7 @@ const MAX_LEDGER_RECEIPT_BYTES: usize = 524288;
 
 pub(super) use dataforseo_contracts::DataForSeoPaidFailureV1 as PaidFailure;
 
-fn paid_failure_from_sql(error: sqlx::Error) -> PaidFailure {
+pub(super) fn paid_failure_from_sql(error: sqlx::Error) -> PaidFailure {
     match &error {
         sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001") => {
             PaidFailure::AdmissionDenied

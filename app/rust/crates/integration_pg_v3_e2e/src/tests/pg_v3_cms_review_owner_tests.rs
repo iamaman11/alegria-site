@@ -112,6 +112,25 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         routes.register(contract.clone(),route).unwrap();
     }
     combined["entries"].as_array_mut().unwrap().extend(google_entries.iter().cloned());
+    let paid_bin=PathBuf::from(env::var_os("INTEGRATION_DATAFORSEO_EFFECT_WORKER_BIN")
+        .expect("exact-source DataForSEO owner binary must be supplied by CI"));
+    let paid_export=Command::new(&paid_bin).arg("--export-trusted-catalog-v3")
+        .env("WORKER_BUILD_ID",&build).output().unwrap();
+    assert!(paid_export.status.success(),"DataForSEO catalog export failed");
+    let paid_document:serde_json::Value=serde_json::from_slice(&paid_export.stdout).unwrap();
+    let paid_entries=paid_document["entries"].as_array().unwrap();
+    assert_eq!(paid_entries.len(),3);
+    let mut paid_contracts=BTreeMap::new();
+    for entry in paid_entries {
+        assert_eq!(entry["native_effect_admission"],"local_policy_v1");
+        let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        catalog.register_contract(contract.clone()).unwrap();
+        routes.register(contract.clone(),route).unwrap();
+        paid_contracts.insert(contract.reference.id.as_str().to_string(),contract);
+    }
+    combined["entries"].as_array_mut().unwrap().extend(paid_entries.iter().cloned());
     let monitoring_export=Command::new(&worker_bin).arg("--export-monitoring-catalog")
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(monitoring_export.status.success());
@@ -153,11 +172,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261203_0011_web_owner_effect_fence.sql",include_str!("../../../../../db/migrations/20261203_0011_web_owner_effect_fence.sql")),
         ("20261204_0008_native_site_plan_commit.sql",include_str!("../../../../../db/migrations/20261204_0008_native_site_plan_commit.sql")),
         ("20261204_0010_knowledge_vector_at_most_once.sql",include_str!("../../../../../db/migrations/20261204_0010_knowledge_vector_at_most_once.sql")),
+        ("20261204_0011_dataforseo_paid_evidence_readback.sql",include_str!("../../../../../db/migrations/20261204_0011_dataforseo_paid_evidence_readback.sql")),
         ("20261204_0012_dataforseo_exact_query_start.sql",include_str!("../../../../../db/migrations/20261204_0012_dataforseo_exact_query_start.sql")),
         ("20261204_0013_native_cms_review_transactions.sql",include_str!("../../../../../db/migrations/20261204_0013_native_cms_review_transactions.sql")),
         ("20261204_0014_native_cms_exact_admission.sql",include_str!("../../../../../db/migrations/20261204_0014_native_cms_exact_admission.sql")),
         ("20261204_0015_native_publishing_admission.sql",include_str!("../../../../../db/migrations/20261204_0015_native_publishing_admission.sql")),
         ("20261204_0016_native_publishing_owner.sql",include_str!("../../../../../db/migrations/20261204_0016_native_publishing_owner.sql")),
+        ("20261206_0001_dataforseo_demand_shared_ledger.sql",include_str!("../../../../../db/migrations/20261206_0001_dataforseo_demand_shared_ledger.sql")),
+        ("20261206_0002_dataforseo_demand_exact_start.sql",include_str!("../../../../../db/migrations/20261206_0002_dataforseo_demand_exact_start.sql")),
         ("20261206_0003_native_site_knowledge_observations.sql",include_str!("../../../../../db/migrations/20261206_0003_native_site_knowledge_observations.sql")),
         ("20261206_0004_site_knowledge_exact_start.sql",include_str!("../../../../../db/migrations/20261206_0004_site_knowledge_exact_start.sql")),
         ("20261206_0005_native_media_owner.sql",include_str!("../../../../../db/migrations/20261206_0005_native_media_owner.sql")),
@@ -253,7 +275,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
          GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
               pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {probe_writer};
          GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text),
-              pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint) TO {paid_worker};
+              pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint),
+              pipeline.record_dataforseo_paid_task_v2(uuid,bytea,text,text,bytea,bigint),
+              pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text),
+              pipeline.confirm_dataforseo_paid_owner_v2(uuid,bytea,text,text,bytea,bytea,bytea,bigint) TO {paid_worker};
          GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
@@ -474,11 +499,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         "postgres://postgres:postgres_password@",
         &format!("postgres://{writer}:{password}@"),1,
     );
-    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf,publishing_dsn:PathBuf,monitoring_writer_dsn:PathBuf,monitoring_reader_dsn:PathBuf,policy_dsn:PathBuf,release_root:PathBuf}
+    struct Files {catalog:PathBuf,dsn:PathBuf,source:PathBuf,history:PathBuf,publishing_dsn:PathBuf,monitoring_writer_dsn:PathBuf,monitoring_reader_dsn:PathBuf,policy_dsn:PathBuf,paid_dsn:PathBuf,release_root:PathBuf}
     impl Drop for Files {
         fn drop(&mut self) {
             let _=Command::new("sudo").args(["rm","-f","--"]).arg(&self.catalog).status();
-            for path in [&self.dsn,&self.source,&self.history,&self.publishing_dsn,&self.monitoring_writer_dsn,&self.monitoring_reader_dsn,&self.policy_dsn] { let _=fs::remove_file(path); }
+            for path in [&self.dsn,&self.source,&self.history,&self.publishing_dsn,&self.monitoring_writer_dsn,&self.monitoring_reader_dsn,&self.policy_dsn,&self.paid_dsn] { let _=fs::remove_file(path); }
             let _=fs::remove_dir_all(&self.release_root);
         }
     }
@@ -491,6 +516,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         monitoring_writer_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-write-{marker}.dsn")),
         monitoring_reader_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-read-{marker}.dsn")),
         policy_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-monitoring-policy-{marker}.dsn")),
+        paid_dsn:PathBuf::from(env::var_os("HOME").unwrap()).join(format!(".ci-dataforseo-paid-{marker}.dsn")),
         release_root:env::temp_dir().join(format!("ci-publishing-{marker}")),
     };
     fs::create_dir(&files.release_root).unwrap();
@@ -505,7 +531,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     );
     fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
         .open(&files.publishing_dsn).unwrap().write_all(publishing_url.as_bytes()).unwrap();
-    for (role,file) in [(monitoring_writer,&files.monitoring_writer_dsn),(monitoring_reader,&files.monitoring_reader_dsn),(policy_start,&files.policy_dsn)] {
+    for (role,file) in [(monitoring_writer,&files.monitoring_writer_dsn),(monitoring_reader,&files.monitoring_reader_dsn),(policy_start,&files.policy_dsn),(paid_worker,&files.paid_dsn)] {
         let url=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{role}:{password}@"),1);
         fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
@@ -561,6 +587,19 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").env_remove("GSC_ACCESS_TOKEN").env_remove("GSC_WRITE_ACCESS_TOKEN")
         .env_remove("GA4_ACCESS_TOKEN").env_remove("PAGESPEED_API_KEY").env_remove("CRUX_API_KEY")
+        .spawn().unwrap()};
+    // Production worker, deliberately no tariff or credentials.
+    let _paid=ChildGuard {child:Command::new(&paid_bin)
+        .env("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2","true")
+        .env_remove("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1")
+        .env_remove("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE")
+        .env("DATAFORSEO_OWNER_DATABASE_URL_FILE",&files.paid_dsn)
+        .env("DATAFORSEO_OWNER_TENANT_ID",tenant)
+        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+        .env("WORKER_BUILD_ID",&build)
+        .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATABASE_URL").env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
+        .env_remove("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")
         .spawn().unwrap()};
     let client=connect_client(&temporal.temporal_url,format!("ci-cms-review-{marker}"),&temporal.namespace)
         .await.unwrap();
@@ -922,7 +961,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..70) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..75) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -941,12 +980,42 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
             assert_eq!(policy.rows_affected(),1);
         }
-        let granted = !matches!(case,7|21|39|41|42);
+        let granted = !matches!(case,7|21|39|41|42|70);
         let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
         let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case);
-        let installed=google || monitoring;
+        let paid=(70..=74).contains(&case);
+        let installed=google || monitoring || paid;
+        let run_id=Uuid::new_v4();
+        if case==74 {
+            sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1
+                SET revision=revision+1,dataforseo_max_day_cost_usd_micros=20000
+                WHERE start_role=$1::name AND context_key=$2")
+                .bind(policy_start).bind(context).execute(&pg.pool).await.unwrap();
+        }
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            70..=74=>{
+                let operation=match case {
+                    72=>"dataforseo.keyword_ideas.discover",
+                    73=>"dataforseo.keyword_metrics.query",
+                    _=>"dataforseo.google_organic.search",
+                };
+                let contract=paid_contracts[operation].clone();
+                let scope=serde_json::json!({"tenant_id":tenant,"run_id":run_id.to_string()});
+                let command=if matches!(case,72|73) {
+                    let mut value=serde_json::json!({"schema_revision":1,"target":{"scope":scope,
+                        "location_code":2840,"language_code":"en","search_partners":false,
+                        "period":{"from":{"year":2026,"month":10},"through":{"year":2026,"month":10}},
+                        "max_cost_usd_micros":10000}});
+                    value[if case==72 {"seed_keywords"} else {"keywords"}]=serde_json::json!(["fixture kitchen"]);
+                    value
+                } else {
+                    serde_json::json!({"schema_revision":1,"scope":scope,"keyword":"fixture kitchen",
+                        "location_code":2840,"language_code":"en","depth":10,"max_cost_usd_micros":if case==74 {1000} else {10000}})
+                };
+                let port=contract.inputs.keys().next().unwrap().clone();
+                (contract,BTreeMap::from([(port,serde_json::to_vec(&command).unwrap())]))
+            },
             67|68=>{
                 // A manually supplied rank is never promoted to paid evidence.
                 let mut row=serde_json::json!({"sample":{"observed_at_utc_seconds":speed_time+4,"value":1},
@@ -1174,7 +1243,6 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             sqlx::query("UPDATE site.cms_page_revisions SET required_link_payload='[{\"changed\":true}]' WHERE revision_id='native-cms-revision'")
                 .execute(&pg.pool).await.unwrap();
         }
-        let run_id=Uuid::new_v4();
         let run_scope=RunScope{tenant_id:tenant.into(),run_id:run_id.to_string()};
         let output_port=contract.outputs.keys().next().unwrap().clone();
         let plan=ExecutionPlan{
@@ -1205,7 +1273,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             })).collect(),
             owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
                 operation:contract.reference.clone(),owner:contract.owner.clone(),
-                contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+                contract_hash:contract.fingerprint().unwrap(),
+                command_bytes:if paid {inputs.values().next().unwrap().clone()} else {b"{}".to_vec()},
             })]),
             pinned_routes:routes.trusted_snapshot_for([&contract.reference]).unwrap(),plan,
         };
@@ -1302,6 +1371,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         } else if publishing {
             "execute_publishing_owner_v1".to_string()
         } else if monitoring { "execute_monitoring_owner_v1".to_string() }
+        else if paid { "materialize_installed_paid_v1".to_string() }
         else { "execute_cms_review_owner_v1".to_string() }]);
         if matches!(case,22|23|27) {
             let history_text=std::str::from_utf8(&history).unwrap();
@@ -1332,6 +1402,21 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0),"missing credentials cannot reserve or send");
         }
+        if paid {
+            assert!(result.is_err(),"paid provider must refuse before any POST");
+            let expected=match case {70=>"dataforseo.paid.admission_denied",74=>"dataforseo.paid.provider_unavailable",_=>"dataforseo.paid.budget_denied"};
+            assert!(std::str::from_utf8(&history).unwrap().contains(expected),
+                "DataForSEO native case {case} did not reach expected typed failure {expected}");
+            let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1),
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 at
+                    JOIN pipeline.dataforseo_paid_owner_admissions_v2 a USING(admission_id) WHERE a.run_id=$1),
+                (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(if case==74 {1} else {0},0,0,0));
+            eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_NO_SEND=PASS case={case} failure={expected}");
+        }
         if monitoring {
             let counts:(i64,i64)=sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
@@ -1360,7 +1445,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(count,0);
         }
         let mut replay_histories=vec![history];
-        if succeeds || publishing || google || monitoring {
+        if succeeds || publishing || google || monitoring || paid {
             let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
             replay_histories.insert(0,validation_history);
         }
@@ -1607,21 +1692,23 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         }
         for history in replay_histories {
         fs::write(&files.history,history).unwrap();
-        let mut replay_command=Command::new(if google {&google_bin} else if publishing {&publishing_bin} else {&worker_bin});
-        if google { replay_command.arg("--replay-history"); }
+        let mut replay_command=Command::new(if google {&google_bin} else if paid {&paid_bin} else if publishing {&publishing_bin} else {&worker_bin});
+        if google || paid { replay_command.arg("--replay-history"); }
         else if publishing {
             replay_command.args(["--publishing-owner","--replay-history",contract.owner.as_str()]);
         } else { replay_command.arg("--replay-owner-history"); }
         let replay=replay_command.arg(&files.history)
             .env_remove("PG_CMS_REVIEW_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
             .env_remove("PUBLISHING_AUTHORITY_DATABASE_URL_FILE").env_remove("DATABASE_URL")
-            .env_remove("GOOGLE_OWNER_DATABASE_URL")
+            .env_remove("GOOGLE_OWNER_DATABASE_URL").env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
             .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE")
             .env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
             .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
         assert!(replay.status.success(),"native SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains(if google {
             "CI_TEMPORAL_GOOGLE_OWNER_REPLAY=PASS"
+        } else if paid {
+            "CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS"
         } else if publishing {
             "CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"
         } else { "CI_TEMPORAL_PG_OWNER_REPLAY=PASS" }));
@@ -1633,7 +1720,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 eprintln!("CI_TEMPORAL_GOOGLE_ADMITTED_NO_CREDENTIAL_NO_SEND_BOTH_REPLAYS=PASS operation={}",contract.reference.id.as_str());
             }
         }
-        if succeeds || publishing || google || monitoring {
+        if succeeds || publishing || google || monitoring || paid {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
         }
         if succeeds && matches!(case,35|36) {

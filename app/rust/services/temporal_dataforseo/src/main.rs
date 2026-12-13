@@ -395,6 +395,42 @@ impl AlegriaOwnerOperationV1Workflow {
     }
 }
 
+/// Production registers only this implementation of the native owner type.
+#[workflow]
+struct InstalledDataForSeoWorkflow {
+    invocation: OwnerInvocationV1,
+}
+
+#[workflow_methods]
+impl InstalledDataForSeoWorkflow {
+    #[init]
+    fn new(_ctx: &WorkflowContextView, invocation: OwnerInvocationV1) -> Self {
+        Self { invocation }
+    }
+
+    #[run(name = "AlegriaOwnerOperationV1Workflow")]
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
+        let invocation = ctx.state(|state| state.invocation.clone());
+        let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        if demand {
+            DemandTaskRequest::from_invocation(&invocation).map_err(demand_validation_failure)?;
+        } else {
+            verify_dataforseo_owner_invocation(&invocation).map_err(validation_failure)?;
+        }
+        Ok(ctx
+            .start_activity(
+                DataForSeoActivities::materialize_installed_paid_v1,
+                invocation,
+                if demand {
+                    demand_activity_options()
+                } else {
+                    paid_activity_options(true)
+                },
+            )
+            .await?)
+    }
+}
+
 /// Clearly distinct from a provider receipt. No consumer hypothesis may
 /// count this fixture as evidence, even if its typed bytes are structurally
 /// valid. The same output works through the generic DAG output port.
@@ -603,9 +639,17 @@ async fn stub_task_get(
     Ok((bytes, hits))
 }
 
+struct InstalledAuthority {
+    client: Client,
+    namespace: String,
+    build_id: String,
+    runtime: tokio::sync::OnceCell<PaidRuntime>,
+}
+
 struct DataForSeoActivities {
     pool: Arc<PgPool>,
     paid: Option<PaidRuntime>,
+    installed: Option<InstalledAuthority>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -706,16 +750,84 @@ impl DataForSeoActivities {
     }
 }
 
+fn paid_activity_error(demand: bool, error: PaidFailure) -> ActivityError {
+    let message = if demand {
+        let failure = DemandFailureV1::Paid(error);
+        format!(
+            "{} {}",
+            failure,
+            serde_json::to_string(&failure).expect("closed Demand failure DTO")
+        )
+    } else {
+        typed_failure_message(error.into())
+    };
+    if error.retryable() {
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
+    } else {
+        non_retryable(message)
+    }
+}
+
 #[activities]
 impl DataForSeoActivities {
+    #[activity]
+    async fn materialize_installed_paid_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        invocation: OwnerInvocationV1,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        let authority = self
+            .installed
+            .as_ref()
+            .ok_or_else(|| non_retryable("installed paid Activity forbidden on fixture owner"))?;
+        let demand = is_demand_operation(&invocation.checked_dispatch.operation);
+        let (child_id, child_run) = checked_activity_identity(&ctx, &invocation, OwnerMode::Paid)
+            .map_err(|_| paid_activity_error(demand, PaidFailure::AdmissionDenied))?;
+        let admission = operator::admit_installed(
+            &authority.client,
+            &authority.namespace,
+            &authority.build_id,
+            &self.pool,
+            &invocation,
+            child_id,
+            child_run,
+        )
+        .await
+        .map_err(|error| {
+            match error.downcast::<sqlx::Error>() {
+                Ok(sql) => paid_activity_error(demand, paid_runtime::paid_failure_from_sql(sql)),
+                Err(error) => {
+                    eprintln!("DataForSEO exact History admission denied: {error:#}");
+                    paid_activity_error(demand, PaidFailure::AdmissionDenied)
+                }
+            }
+        })?;
+        // Never load provider credentials before the exact policy and spend
+        // gate. Missing configuration is a typed failure, not a fake result.
+        let paid = authority
+            .runtime
+            .get_or_try_init(|| async { build_paid_runtime(&self.pool) })
+            .await
+            .map_err(|error| {
+                eprintln!("DataForSEO provider configuration unavailable: {error:#}");
+                paid_activity_error(demand, PaidFailure::ProviderUnavailable)
+            })?;
+        let result = if demand {
+            paid.execute_demand(admission, &invocation).await
+        } else {
+            paid.execute(admission, &invocation).await
+        };
+        result.map_err(|error| paid_activity_error(demand, error))
+    }
+
     #[activity]
     async fn check_paid_operator_admission_v2(
         self: Arc<Self>,
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<bool, ActivityError> {
-        if self.paid.is_none() {
-            return Err(non_retryable("paid Activity forbidden on fixture owner"));
+        if self.paid.is_none() || self.installed.is_some() {
+            return Err(non_retryable("legacy paid admission is fixture-only"));
         }
         self.admitted_id(&ctx, &invocation, OwnerMode::Paid)
             .await
@@ -729,6 +841,9 @@ impl DataForSeoActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
+        if self.installed.is_some() {
+            return Err(non_retryable("legacy paid Activity is fixture-only"));
+        }
         let paid = self
             .paid
             .as_ref()
@@ -746,23 +861,7 @@ impl DataForSeoActivities {
         } else {
             paid.execute(admission, &invocation).await
         };
-        result.map_err(|error| {
-            let message = if demand {
-                let failure = DemandFailureV1::Paid(error);
-                format!(
-                    "{} {}",
-                    failure,
-                    serde_json::to_string(&failure).expect("closed Demand failure DTO")
-                )
-            } else {
-                typed_failure_message(error.into())
-            };
-            if error.retryable() {
-                ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
-            } else {
-                non_retryable(message)
-            }
-        })
+        result.map_err(|error| paid_activity_error(demand, error))
     }
 
     #[activity]
@@ -772,7 +871,7 @@ impl DataForSeoActivities {
         invocation: OwnerInvocationV1,
     ) -> Result<bool, ActivityError> {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if self.paid.is_some() {
+        if self.paid.is_some() || self.installed.is_some() {
             return Err(non_retryable("fixture Activity forbidden on paid owner"));
         }
         self.admitted_id(&ctx, &invocation, OwnerMode::Stub)
@@ -787,7 +886,7 @@ impl DataForSeoActivities {
         ctx: ActivityContext,
         invocation: OwnerInvocationV1,
     ) -> Result<OwnerResultV1, ActivityError> {
-        if self.paid.is_some() {
+        if self.paid.is_some() || self.installed.is_some() {
             return Err(non_retryable("fixture Activity forbidden on paid owner"));
         }
         let admission = self
@@ -996,7 +1095,7 @@ async fn assert_isolated_worker_role(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
+async fn assert_isolated_paid_worker_role(pool: &PgPool, installed: bool) -> Result<()> {
     let tenant = std::env::var("DATAFORSEO_OWNER_TENANT_ID")?;
     let row = sqlx::query(
         "SELECT session_user=current_user AND r.rolcanlogin AND NOT r.rolinherit
@@ -1007,6 +1106,8 @@ async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
                 pipeline.current_session_tenant_v1() AS tenant,
                 has_function_privilege(session_user,
                     'pipeline.lookup_dataforseo_paid_owner_admission_v2(text,uuid,text,text,text,text,text,text,text,text,text,bigint)','EXECUTE') AS lookup_allowed,
+                coalesce(has_function_privilege(session_user,to_regprocedure(
+                    'pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text)'),'EXECUTE'),false) AS installed_allowed,
                 has_function_privilege(session_user,
                     'pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint)','EXECUTE') AS begin_allowed,
                 has_function_privilege(session_user,
@@ -1022,7 +1123,8 @@ async fn assert_isolated_paid_worker_role(pool: &PgPool) -> Result<()> {
     ensure!(
         row.try_get::<bool, _>("isolated")?
             && row.try_get::<Option<String>, _>("tenant")?.as_deref() == Some(tenant.as_str())
-            && row.try_get::<bool, _>("lookup_allowed")?
+            && row.try_get::<bool, _>("lookup_allowed")? != installed
+            && row.try_get::<bool, _>("installed_allowed")? == installed
             && row.try_get::<bool, _>("begin_allowed")?
             && row.try_get::<bool, _>("record_allowed")?
             && row.try_get::<bool, _>("read_allowed")?
@@ -1118,11 +1220,52 @@ fn demand_settings() -> Result<Option<DemandSettings>> {
     }
 }
 
+fn build_paid_runtime(pool: &PgPool) -> Result<PaidRuntime> {
+    let ceiling: u64 =
+        std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
+    ensure!(
+        ceiling > 0 && ceiling <= dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS,
+        "paid DataForSEO requires trusted positive Standard tariff ceiling"
+    );
+    let provider = LiveDataForSeoHttp::new(LiveCredentials::from_operator_file_env()?)?;
+    Ok(PaidRuntime::new(
+        pool.clone(),
+        provider,
+        StandardTariff {
+            normal_page_ceiling_usd_micros: ceiling,
+        },
+        demand_settings()?,
+    ))
+}
+
 async fn run_worker() -> Result<()> {
     let mode = OwnerMode::from_flags(
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1").as_deref() == Ok("true"),
         std::env::var("ALEGRIA_ENABLE_DATAFORSEO_PAID_OWNER_V2").as_deref() == Ok("true"),
     )?;
+    let legacy_fixture = std::env::var("ALEGRIA_DATAFORSEO_LOCAL_LEGACY_ACCEPTANCE")
+        .as_deref()
+        == Ok("true");
+    let endpoint = std::env::var("TEMPORAL_URL")?;
+    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
+    ensure!(
+        !endpoint.is_empty() && !namespace.is_empty(),
+        "explicit Temporal context required"
+    );
+    if legacy_fixture {
+        ensure!(
+            mode == OwnerMode::Paid && Url::parse(&endpoint)?.host_str() == Some("127.0.0.1"),
+            "legacy paid acceptance requires isolated local test Temporal"
+        );
+    }
+    let installed = mode == OwnerMode::Paid && !legacy_fixture;
+    let build_id = if installed {
+        let build = std::env::var("WORKER_BUILD_ID")?;
+        verify_installed_catalog(&build)?;
+        Some(build)
+    } else {
+        None
+    };
     let pool = PgPool::connect(&database_secret_file()?).await?;
     let paid = match mode {
         OwnerMode::Stub => {
@@ -1131,22 +1274,12 @@ async fn run_worker() -> Result<()> {
             None
         }
         OwnerMode::Paid => {
-            assert_isolated_paid_worker_role(&pool).await?;
-            let ceiling: u64 =
-                std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
-            ensure!(
-                ceiling > 0 && ceiling <= dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS,
-                "paid DataForSEO requires trusted positive Standard tariff ceiling"
-            );
-            let provider = LiveDataForSeoHttp::new(LiveCredentials::from_operator_file_env()?)?;
-            Some(PaidRuntime::new(
-                pool.clone(),
-                provider,
-                StandardTariff {
-                    normal_page_ceiling_usd_micros: ceiling,
-                },
-                demand_settings()?,
-            ))
+            assert_isolated_paid_worker_role(&pool, installed).await?;
+            if installed {
+                None
+            } else {
+                Some(build_paid_runtime(&pool)?)
+            }
         }
     };
     let runtime = Runtime::from_current_tokio(
@@ -1154,22 +1287,26 @@ async fn run_worker() -> Result<()> {
             .build()
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
-    let endpoint = std::env::var("TEMPORAL_URL")?;
-    let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
-    ensure!(
-        !endpoint.is_empty() && !namespace.is_empty(),
-        "explicit Temporal context required"
-    );
     let client = connect_client(&endpoint, &namespace).await?;
     let mut command_options = WorkerOptions::new(DATAFORSEO_OWNER_QUEUE_V1).build();
     command_options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
-    command_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    if installed {
+        command_options.register_workflow::<InstalledDataForSeoWorkflow>()?;
+    } else {
+        command_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    }
     let mut command = Worker::new(&runtime, client.clone(), command_options)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let activities = WorkerOptions::new(mode.activity_queue())
         .register_activities(DataForSeoActivities {
             pool: Arc::new(pool),
             paid,
+            installed: build_id.map(|build_id| InstalledAuthority {
+                client: client.clone(),
+                namespace,
+                build_id,
+                runtime: tokio::sync::OnceCell::new(),
+            }),
         })
         .build();
     let mut effect =
@@ -1178,7 +1315,7 @@ async fn run_worker() -> Result<()> {
     Ok(())
 }
 
-async fn replay_history(path: &Path) -> Result<()> {
+async fn replay_history(path: &Path, installed: bool) -> Result<()> {
     let history = WorkflowHistory::from_json(&std::fs::read(path)?)
         .map_err(|error| anyhow::anyhow!("invalid DataForSEO owner History: {error}"))?;
     let mut options = WorkflowReplayerOptions::new()
@@ -1186,7 +1323,11 @@ async fn replay_history(path: &Path) -> Result<()> {
         .task_queue(DATAFORSEO_OWNER_QUEUE_V1.to_owned())
         .build();
     options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
-    options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    if installed {
+        options.register_workflow::<InstalledDataForSeoWorkflow>()?;
+    } else {
+        options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+    }
     WorkflowReplayer::new(options)
         .map_err(|error| anyhow::anyhow!("{error}"))?
         .replay_workflow(history)
@@ -1236,12 +1377,39 @@ fn export_catalog(build: &str) -> Result<String> {
             "route": route,
             "parameter_schema": parameters,
             "owner_schema": owner_schema,
+            "native_effect_admission": "local_policy_v1",
         }));
     }
     Ok(serde_json::to_string(&json!({
         "schema_revision": 3,
         "entries": entries,
     }))?)
+}
+
+fn verify_installed_catalog(build: &str) -> Result<()> {
+    let path = std::env::var("TEMPORAL_OPERATION_DAG_CATALOG_PATH")?;
+    let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
+    let expected: Value = serde_json::from_str(&export_catalog(build)?)?;
+    for entry in expected["entries"]
+        .as_array()
+        .context("DataForSEO compiled catalog entries missing")?
+    {
+        let contract: operation_protocol::OperationContract =
+            serde_json::from_value(entry["contract"].clone())?;
+        let route: operation_protocol::PinnedOwnerRouteV1 =
+            serde_json::from_value(entry["route"].clone())?;
+        let schema: operation_protocol::PinnedOwnerOperationSchemaV3 =
+            serde_json::from_value(entry["owner_schema"].clone())?;
+        ensure!(
+            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+                && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route]
+                && bundle.native_start_mode(&contract.reference)
+                    == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+            "installed DataForSEO owner route mismatch"
+        );
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
+    }
+    Ok(())
 }
 
 /// Operator-local typed result readback. The SQL function independently
@@ -1290,6 +1458,7 @@ async fn main() -> Result<()> {
         }
         ensure!(
             arg == "--replay-history"
+                || arg == "--replay-fixture-history"
                 || arg == "--issue-stub-admission"
                 || arg == "--issue-paid-admission"
                 || arg == "--read-demand-result",
@@ -1308,7 +1477,7 @@ async fn main() -> Result<()> {
             operator::issue_paid_from_file(Path::new(&file)).await?;
             println!("CI_TEMPORAL_DATAFORSEO_PAID_OPERATOR_ISSUED=PASS");
         } else {
-            replay_history(Path::new(&file)).await?;
+            replay_history(Path::new(&file), arg == "--replay-history").await?;
             println!("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS");
         }
         return Ok(());
@@ -1356,6 +1525,16 @@ mod tests {
             );
         }
         String::from_utf8(request).expect("fixture HTTP request is UTF-8")
+    }
+
+    #[test]
+    fn installed_catalog_declares_all_three_paid_operations() {
+        let catalog: Value = serde_json::from_str(&export_catalog(&"a".repeat(40)).unwrap()).unwrap();
+        let entries = catalog["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries
+            .iter()
+            .all(|entry| entry["native_effect_admission"] == "local_policy_v1"));
     }
 
     #[tokio::test]

@@ -1584,14 +1584,13 @@ SERP discovery evidence, not proof of page contents or a site's
 Search Console average position. No new provider charge is made by
 the projection; manually supplied measurements remain caller_supplied.
 
-The paid owner still requires its existing exact one-use admission
-and budget fence. Its conversion to installed policy (with independent
-spend ceilings) and demand/keyword-series projection are separate
-unfinished work. SQL-only paid ledger fixtures and native monitoring
-refusal/readback tests do not establish live paid acceptance or an
-automatically composed provider-to-monitoring DAG.
+The production paid owner uses installed execution policy and its
+existing budget fence. Demand/keyword-series projection remains unfinished.
+SQL-only paid ledger fixtures and native monitoring refusal/readback tests
+do not establish live paid acceptance or an automatically composed
+provider-to-monitoring DAG.
 
-### DataForSEO installed spending boundary (SQL foundation)
+### DataForSEO installed spending and automatic execution
 
 The existing `site_architect_execution_policies_v1` has two additional
 administrator-owned limits, expressed in integer USD micros:
@@ -1605,8 +1604,7 @@ requires the exact installed Start, exact parent and child History
 payloads, child Started event identity, and typed external query.
 It creates an immutable admission in the existing paid ledger without
 a one-use grant. It is not callable by the Start principal or through
-public SQL; only the isolated paid owner may be explicitly granted
-EXECUTE when the native History adapter is completed.
+public SQL; only the isolated paid owner may be granted EXECUTE.
 
 The first POST fence rechecks the active policy and locks the
 tenant/context before counting the existing immutable attempts.
@@ -1619,8 +1617,26 @@ ceiling refusal. This is a conservative reservation limit, not a
 claim that provider billing equals the cap or occurs at a specific
 UTC instant. Multi-context account-wide spend limits are not provided.
 
-**Source slice only:** existing paid worker/catalog are not switched
-to automatic installed-policy mode yet. Native server-History
-attestation, automatic admission and removal of the old manual
-paid Signal path must be completed together before advertising the
-capability. The SQL-only fixture does not perform a paid POST.
+The production worker automatically attests the exact Temporal parent
+and Child histories and the complete ValidateOnly wave before admission.
+All three native catalog entries advertise installed policy. The release
+profile never registers the old signal-driven workflow. It requires the
+root-owned exact-source catalog and an independent function-only tenant
+login. Grant only the following paid capabilities (no direct table access
+and no legacy admission lookup):
+
+- `pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text)`
+- `pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint)`
+- `pipeline.record_dataforseo_paid_task_v2(uuid,bytea,text,text,bytea,bigint)`
+- `pipeline.read_dataforseo_paid_evidence_v2(uuid,bytea,text)`
+- `pipeline.confirm_dataforseo_paid_owner_v2(uuid,bytea,text,text,bytea,bytea,bytea,bigint)`
+
+Provider configuration is loaded only after admission. Missing or invalid
+configuration produces `dataforseo.paid.provider_unavailable` without
+reserving a first attempt. Installed histories replay with `--replay-history`.
+The historical local-only acceptance fixture still explicitly selects its
+old independent grant path and uses `--replay-fixture-history`; this is not
+a release fallback. The new native negative tests exercise all three
+operations without credentials, exhausted budget, absent Start and valid
+admission with no provider configuration, including both History replays.
+No live paid POST or billing is claimed.
