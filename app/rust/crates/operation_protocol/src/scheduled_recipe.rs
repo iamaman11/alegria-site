@@ -86,9 +86,9 @@ impl ScheduleTimingV1 {
                     && !cron.chars().any(char::is_control)
                     && !time_zone.is_empty()
                     && time_zone.len() <= 128
-                    && time_zone.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || b"/_+-".contains(&b)
-                    })
+                    && time_zone
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
                     && valid_window(*not_before_utc_seconds, *not_after_utc_seconds)
             }
         };

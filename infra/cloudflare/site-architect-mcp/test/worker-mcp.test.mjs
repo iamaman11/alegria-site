@@ -74,6 +74,12 @@ export default {
                 required_effects: [], effect_policy: "not_required",
                 step_count: payload.steps.length, plan_hash: fingerprint, owner_dto_validated: false,
                 owner_validation: "not_performed", execution_started: false, domain_outcome: "not_evaluated" };
+              if (payload.schedule !== undefined) result.schedule_validation = {
+                timing: mode === "false_schedule_timing"
+                  ? { kind: "once", at_utc_seconds: 1800000001 } : payload.schedule,
+                validation_level: "timing_shape_and_window_only", temporal_calendar_validation: "not_performed",
+                schedule_created: mode === "false_schedule_created", occurrence_authorized: false,
+              };
               if (mode === "false_validation") result.owner_dto_validated = true;
               break;
             case "execute":
@@ -252,6 +258,19 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
           }]);
         }
         if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
+      }
+      const schedule = { kind: "interval", first_at_utc_seconds: 1800000000,
+        every_seconds: 37, last_at_utc_seconds: 1800000074 };
+      const checkedSchedule = await call("validate", { steps, schedule }, "native");
+      assert.notEqual(checkedSchedule.isError, true, JSON.stringify(checkedSchedule));
+      assert.deepEqual(checkedSchedule.structuredContent.result.result.schedule_validation, {
+        timing: schedule, validation_level: "timing_shape_and_window_only",
+        temporal_calendar_validation: "not_performed", schedule_created: false, occurrence_authorized: false,
+      });
+      for (const mode of ["false_schedule_timing", "false_schedule_created"]) {
+        const refused = await call("validate", { steps, schedule }, mode);
+        assert.equal(refused.isError, true);
+        assert.equal(refused.structuredContent.result.code, "native_reply_unattested");
       }
       const large = await call("execute", {
         request_id, operation, input: { section_id: "large", raw_text: "Ж".repeat(128 * 1024) },

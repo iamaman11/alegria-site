@@ -39,14 +39,16 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async ({ operation }) => invoke("get_operation", newReadId(), { operation }));
 
   server.registerTool("site_architect_validate", {
-    description: "Validate installed plan structure and declared effects (default), or start pure owner-only validation with mode=owners and a caller-generated request UUID. Owner validation runs only ValidateOnly Children; Produced inputs remain deferred. Read the report with get_run. Never executes business operations.",
+    description: "Validate installed plan structure and declared effects (default), or start pure owner-only validation with mode=owners and a caller-generated request UUID. Owner validation runs only ValidateOnly Children; Produced inputs remain deferred. Read the report with get_run. Optional schedule supplies caller-selected once, interval, or calendar timing for structural validation only; no schedule is created and calendar matching is not yet attested. Never executes business operations.",
     inputSchema: nativePayloadSchemas.validate.extend({ request_id: nativeRequestIdSchema.optional() })
       .refine(args => args.mode !== "owners" || args.request_id !== undefined,
-        "owner validation requires a stable request UUID"),
+        "owner validation requires a stable request UUID")
+      .refine(args => args.mode !== "owners" || args.schedule === undefined,
+        "schedule timing is only supported with structural validation"),
     outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
-  }, async ({ steps, mode, request_id }) => invoke("validate", request_id ?? newReadId(),
-    mode === undefined ? { steps } : { steps, mode }));
+  }, async ({ steps, mode, schedule, request_id }) => invoke("validate", request_id ?? newReadId(),
+    { steps, ...(mode === undefined ? {} : { mode }), ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_execute", {
     description: "Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; multiple inputs are keyed by port name. Installed policy is automatic for supported effects. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",

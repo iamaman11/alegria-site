@@ -22,6 +22,7 @@ use operation_protocol::{
         verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
         NATIVE_MCP_MAX_REPLY_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
     },
+    scheduled_recipe::ScheduleTimingV1,
     OperationRef,
 };
 use serde::{Deserialize, Serialize};
@@ -165,6 +166,20 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
+    let timing = match payload.as_object_mut().expect("checked object").remove("schedule") {
+        None => None,
+        Some(value) => {
+            if command.action != Validate
+                || payload.get("mode").is_some_and(|mode| mode != "structure")
+            {
+                return invalid();
+            }
+            match serde_json::from_value::<ScheduleTimingV1>(value) {
+                Ok(timing) if timing.validate().is_ok() => Some(timing),
+                _ => return invalid(),
+            }
+        }
+    };
     let request_id = match RequestId::parse(&command.request_id) {
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
@@ -230,7 +245,30 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
                     };
                     if command.action == Validate && mode == ValidationMode::Structure {
                         return match application.validate_structure(&request_id, &request) {
-                            Ok(result) => Reply::result(command, Status::StructurallyValid, result),
+                            Ok(result) => {
+                                if let Some(timing) = timing {
+                                    let mut result = match serde_json::to_value(result) {
+                                        Ok(result) => result,
+                                        Err(_) => {
+                                            return Reply::error(
+                                                command,
+                                                Status::Unavailable,
+                                                "result_serialization_failed",
+                                            );
+                                        }
+                                    };
+                                    result["schedule_validation"] = json!({
+                                        "timing": timing,
+                                        "validation_level": "timing_shape_and_window_only",
+                                        "temporal_calendar_validation": "not_performed",
+                                        "schedule_created": false,
+                                        "occurrence_authorized": false,
+                                    });
+                                    Reply::result(command, Status::StructurallyValid, result)
+                                } else {
+                                    Reply::result(command, Status::StructurallyValid, result)
+                                }
+                            }
                             Err(error) => Reply::application(command, error),
                         };
                     }
@@ -489,6 +527,31 @@ mod tests {
             let wire = serde_json::to_value(result).unwrap();
             assert!(wire.get("result").is_none());
             assert_eq!(wire["code"], "invalid_payload");
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduling_cannot_smuggle_a_start_or_owner_validation() {
+        for (action, payload) in [
+            (
+                NativeMcpAction::ExecuteDag,
+                r#"{"steps":[],"schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            ),
+            (
+                NativeMcpAction::Validate,
+                r#"{"steps":[],"mode":"owners","schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
+            ),
+            (
+                NativeMcpAction::Validate,
+                r#"{"steps":[],"schedule":{"kind":"interval","first_at_utc_seconds":1800000000,"every_seconds":0}}"#,
+            ),
+            (
+                NativeMcpAction::Validate,
+                r#"{"steps":[],"schedule":{"kind":"once","at_utc_seconds":1800000000,"tenant":"foreign"}}"#,
+            ),
+        ] {
+            let result = dispatch(&command(action, payload), None).await;
+            assert_eq!(result.status, Status::Invalid);
         }
     }
 

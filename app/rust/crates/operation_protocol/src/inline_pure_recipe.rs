@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn schedule_firings_compile_distinct_runs_without_granting_execution() {
-        use crate::scheduled_recipe::{ScheduledRecipeV1, ScheduleTimingV1};
+        use crate::scheduled_recipe::{ScheduleTimingV1, ScheduledRecipeV1};
 
         let installed = installed();
         let definition = ScheduledRecipeV1 {

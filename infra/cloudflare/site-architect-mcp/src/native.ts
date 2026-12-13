@@ -35,6 +35,26 @@ export const nativeActionSchema = z.enum([
 ]);
 export type NativeAction = z.infer<typeof nativeActionSchema>;
 
+const utcSecond = z.number().int().min(1).max(253_402_300_799);
+export const scheduleTimingSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("once"), at_utc_seconds: utcSecond }),
+  z.strictObject({ kind: z.literal("interval"), first_at_utc_seconds: utcSecond,
+    every_seconds: utcSecond, last_at_utc_seconds: utcSecond.nullable().optional() }),
+  z.strictObject({ kind: z.literal("calendar"), cron: z.string().min(1).max(512),
+    time_zone: z.string().min(1).max(128).regex(/^[A-Za-z0-9/_+-]+$/),
+    not_before_utc_seconds: utcSecond, not_after_utc_seconds: utcSecond.nullable().optional() }),
+]).refine(timing => timing.kind === "once" || (timing.kind === "interval"
+  ? timing.last_at_utc_seconds == null || timing.last_at_utc_seconds >= timing.first_at_utc_seconds
+  : timing.cron.trim() === timing.cron && !/[\x00-\x1f\x7f]/.test(timing.cron)
+    && (timing.not_after_utc_seconds == null || timing.not_after_utc_seconds >= timing.not_before_utc_seconds)),
+  "invalid schedule window or calendar expression");
+
+function canonicalTiming(timing: z.infer<typeof scheduleTimingSchema>): Record<string, unknown> {
+  if (timing.kind === "interval") return { ...timing, last_at_utc_seconds: timing.last_at_utc_seconds ?? null };
+  if (timing.kind === "calendar") return { ...timing, not_after_utc_seconds: timing.not_after_utc_seconds ?? null };
+  return timing;
+}
+
 const emptyPayload = z.strictObject({});
 const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json());
 
@@ -43,7 +63,8 @@ const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json(
 export const nativePayloadSchemas = {
   list_operations: emptyPayload,
   get_operation: z.strictObject({ operation: operationRefSchema }),
-  validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional() }),
+  validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional(),
+    schedule: scheduleTimingSchema.optional() }),
   execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
   execute_dag: pureRecipeSchema,
   get_run: emptyPayload,
@@ -186,6 +207,7 @@ function nativeResultMatchesAction(
     }
     case "validate": {
       if (payload.mode === "owners") {
+        if (payload.schedule !== undefined) return false;
         const accepted = acceptedResultSchema.safeParse(result);
         return accepted.success && accepted.data.request_id === requestId
           && accepted.data.run_kind === "owner_validation"
@@ -199,6 +221,18 @@ function nativeResultMatchesAction(
         owner_dto_validated: z.literal(false), owner_validation: z.literal("not_performed"),
         execution_started: z.literal(false), domain_outcome: z.literal("not_evaluated"),
       }).safeParse(result);
+      if (payload.schedule !== undefined) {
+        const requested = scheduleTimingSchema.safeParse(payload.schedule);
+        const observed = z.strictObject({
+          timing: scheduleTimingSchema,
+          validation_level: z.literal("timing_shape_and_window_only"),
+          temporal_calendar_validation: z.literal("not_performed"),
+          schedule_created: z.literal(false), occurrence_authorized: z.literal(false),
+        }).safeParse(result.schedule_validation);
+        if (!requested.success || !observed.success
+          || canonicalBoundedJson(canonicalTiming(requested.data), 4096)
+            !== canonicalBoundedJson(canonicalTiming(observed.data.timing), 4096)) return false;
+      } else if (result.schedule_validation !== undefined) return false;
       return parsed.success && Array.isArray(payload.steps) && parsed.data.step_count === payload.steps.length
         && new Set(parsed.data.required_effects).size === parsed.data.required_effects.length
         && parsed.data.effect_policy === (parsed.data.required_effects.length === 0 ? "not_required" : "not_evaluated");
@@ -341,7 +375,9 @@ export async function sealNativeCommand(
     throw new Error("untrusted native command signing inputs");
   }
   const parsedPayload = nativePayloadSchemas[action].safeParse(payload);
-  if (!parsedPayload.success) throw new Error("invalid native action payload");
+  if (!parsedPayload.success || (action === "validate" && payload.mode === "owners" && payload.schedule !== undefined)) {
+    throw new Error("invalid native action payload");
+  }
   const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
   const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
