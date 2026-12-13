@@ -1211,8 +1211,7 @@ pub mod research_wire {
         scope: &RunScope,
     ) -> Result<Vec<u8>, ResearchFailureV1> {
         input.validate(scope)?;
-        serde_json::to_vec(&[CompetitorQuery::from(input)])
-            .map_err(|_| ResearchFailureV1::Encoding)
+        serde_json::to_vec(&[CompetitorQuery::from(input)]).map_err(|_| ResearchFailureV1::Encoding)
     }
 
     pub fn backlinks_post_bytes(
@@ -1220,8 +1219,7 @@ pub mod research_wire {
         scope: &RunScope,
     ) -> Result<Vec<u8>, ResearchFailureV1> {
         input.validate(scope)?;
-        serde_json::to_vec(&[BacklinksQuery::from(input)])
-            .map_err(|_| ResearchFailureV1::Encoding)
+        serde_json::to_vec(&[BacklinksQuery::from(input)]).map_err(|_| ResearchFailureV1::Encoding)
     }
 
     #[derive(Deserialize)]
@@ -1257,8 +1255,7 @@ pub mod research_wire {
         if bytes.is_empty() || bytes.len() > MAX_RESPONSE_BYTES {
             return Err(invalid);
         }
-        let mut envelope: Envelope<Q, R> =
-            serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        let mut envelope: Envelope<Q, R> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
         if envelope.status_code != 20000 || envelope.tasks.len() != 1 {
             return Err(invalid);
         }
@@ -1274,8 +1271,7 @@ pub mod research_wire {
         {
             return Err(invalid);
         }
-        let input_bytes =
-            serde_json::to_vec(input).map_err(|_| ResearchFailureV1::Encoding)?;
+        let input_bytes = serde_json::to_vec(input).map_err(|_| ResearchFailureV1::Encoding)?;
         Ok((
             ResearchEvidenceV1 {
                 provider_task_id: task.id,
@@ -1324,7 +1320,10 @@ pub mod research_wire {
     ) -> Result<Option<SearchExposureV1>, ResearchFailureV1> {
         metric
             .map(|metric| {
-                if metric.etv.is_some_and(|value| !value.is_finite() || value < 0.0) {
+                if metric
+                    .etv
+                    .is_some_and(|value| !value.is_finite() || value < 0.0)
+                {
                     return Err(ResearchFailureV1::Evidence);
                 }
                 Ok(SearchExposureV1 {
@@ -1356,7 +1355,8 @@ pub mod research_wire {
             || report.language_code != input.language_code
             || rows.len() != report.items_count as usize
             || report.items_count > input.limit
-            || u64::from(report.items_count) > report.total_count.saturating_sub(u64::from(input.offset))
+            || u64::from(report.items_count)
+                > report.total_count.saturating_sub(u64::from(input.offset))
         {
             return Err(invalid);
         }
@@ -1366,9 +1366,9 @@ pub mod research_wire {
             if row.se_type != "google"
                 || !valid_domain(&row.domain)
                 || !seen.insert(row.domain.clone())
-                || row.avg_position.is_some_and(|value| {
-                    !value.is_finite() || !(1.0..=100.0).contains(&value)
-                })
+                || row
+                    .avg_position
+                    .is_some_and(|value| !value.is_finite() || !(1.0..=100.0).contains(&value))
             {
                 return Err(invalid);
             }
@@ -1419,7 +1419,9 @@ pub mod research_wire {
             input.max_cost_usd_micros,
         )?;
         if report.target != input.target.provider_value()
-            || report.rank.is_some_and(|rank| rank > input.rank_scale.maximum())
+            || report
+                .rank
+                .is_some_and(|rank| rank > input.rank_scale.maximum())
             || report.backlinks_spam_score.is_some_and(|score| score > 100)
         {
             return Err(ResearchFailureV1::Evidence);
@@ -1549,12 +1551,9 @@ pub mod research_wire {
                 .is_err());
             }
             raw["tasks"][0]["result"][0]["items_count"] = json!(2);
-            assert!(decode_competitors(
-                &serde_json::to_vec(&raw).unwrap(),
-                &input,
-                &scope()
-            )
-            .is_err());
+            assert!(
+                decode_competitors(&serde_json::to_vec(&raw).unwrap(), &input, &scope()).is_err()
+            );
         }
 
         #[test]
@@ -1573,8 +1572,7 @@ pub mod research_wire {
                 }),
             );
             let decoded =
-                decode_backlinks(&serde_json::to_vec(&raw).unwrap(), &input, &scope())
-                    .unwrap();
+                decode_backlinks(&serde_json::to_vec(&raw).unwrap(), &input, &scope()).unwrap();
             assert_eq!(decoded.rank, Some(70));
             assert_eq!(decoded.backlinks, Some(0));
             assert_eq!(decoded.referring_domains, None);
@@ -1585,29 +1583,23 @@ pub mod research_wire {
             ] {
                 let mut forged = raw.clone();
                 forged["tasks"][0]["result"][0][field] = value;
-                assert!(decode_backlinks(
-                    &serde_json::to_vec(&forged).unwrap(),
-                    &input,
-                    &scope()
-                )
-                .is_err());
+                assert!(
+                    decode_backlinks(&serde_json::to_vec(&forged).unwrap(), &input, &scope())
+                        .is_err()
+                );
             }
             let mut over_budget = raw.clone();
             over_budget["tasks"][0]["cost"] = json!(0.11);
-            assert!(decode_backlinks(
-                &serde_json::to_vec(&over_budget).unwrap(),
-                &input,
-                &scope()
-            )
-            .is_err());
+            assert!(
+                decode_backlinks(&serde_json::to_vec(&over_budget).unwrap(), &input, &scope())
+                    .is_err()
+            );
             let mut wrong_path = raw;
             wrong_path["tasks"][0]["path"] = json!(["v3", "backlinks", "other", "live"]);
-            assert!(decode_backlinks(
-                &serde_json::to_vec(&wrong_path).unwrap(),
-                &input,
-                &scope()
-            )
-            .is_err());
+            assert!(
+                decode_backlinks(&serde_json::to_vec(&wrong_path).unwrap(), &input, &scope())
+                    .is_err()
+            );
         }
 
         #[test]
