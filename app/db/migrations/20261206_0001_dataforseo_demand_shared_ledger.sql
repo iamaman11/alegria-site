@@ -406,7 +406,7 @@ CREATE OR REPLACE FUNCTION pipeline.persist_serp_snapshot_v1(
     p_run UUID,p_instance TEXT,p_tenant TEXT,p_parent_run TEXT,
     p_parent BYTEA,p_discovery BYTEA)
 RETURNS TABLE(snapshot_id UUID,source_run_id UUID,source_dispatch_key TEXT,
-    source_admission_id UUID,query TEXT,provider_task_id TEXT,
+    source_admission_id UUID,query TEXT,provider_task_id TEXT,device TEXT,os TEXT,
     discovery_sha256 TEXT,organic_result_count INTEGER)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
@@ -440,7 +440,11 @@ BEGIN
     v_discovery:=convert_from(p_discovery,'UTF8')::jsonb;
     v_hash:=encode(public.digest(p_discovery,'sha256'),'hex');
     IF v_discovery->>'source_status' IS DISTINCT FROM 'serp_discovery_only'
-       OR v_discovery->>'schema_revision' IS DISTINCT FROM '1'
+       OR v_discovery->>'schema_revision' IS DISTINCT FROM '2'
+       OR jsonb_typeof(v_discovery->'target') IS DISTINCT FROM 'object'
+       OR (SELECT count(*) FROM jsonb_object_keys(v_discovery->'target'))<>2
+       OR NOT ((v_discovery#>>'{target,device}'='desktop' AND v_discovery#>>'{target,os}' IN ('windows','macos'))
+            OR (v_discovery#>>'{target,device}'='mobile' AND v_discovery#>>'{target,os}' IN ('android','ios')))
        OR jsonb_typeof(v_discovery->'organic_results') IS DISTINCT FROM 'array'
     THEN RAISE EXCEPTION 'SERP discovery fixture or malformed result denied' USING ERRCODE='AV001'; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('operation-dag-business|'||p_run::text,0));
@@ -467,14 +471,14 @@ BEGIN
         WHERE n->>'instance'=p_instance;
     v_artifact:=v_node #>> '{inputs,discovery,artifact}';
     IF v_artifact IS NULL
-       OR v_node->'operation' IS DISTINCT FROM '{"id":"seo.serp_snapshot.persist","revision":1}'::jsonb
+       OR v_node->'operation' IS DISTINCT FROM '{"id":"seo.serp_snapshot.persist","revision":2}'::jsonb
        OR v_node->'permitted_effects' IS DISTINCT FROM '["postgres.serp_snapshot.persist"]'::jsonb
        OR v_node->'inputs' IS DISTINCT FROM jsonb_build_object('discovery',
             jsonb_build_object('source','external','artifact',v_artifact))
        OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'postgres_store'
        OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"dataforseo.google_organic.discovery","revision":1}'::jsonb
+       OR v_parent->'admitted'->v_artifact->'schema' IS DISTINCT FROM '{"id":"dataforseo.google_organic.discovery","revision":2}'::jsonb
        OR v_parent->'admitted'->v_artifact->'scope' IS DISTINCT FROM v_parent #> '{plan,scope}'
        OR v_parent->'admitted'->v_artifact->'payload' IS DISTINCT FROM to_jsonb(ARRAY(
           SELECT get_byte(p_discovery,i) FROM generate_series(0,octet_length(p_discovery)-1) i))
@@ -500,7 +504,12 @@ BEGIN
     v_command:=convert_from(c.command_bytes,'UTF8')::jsonb;
     IF v_command #>> '{scope,tenant_id}' IS DISTINCT FROM p_tenant
        OR v_command #>> '{scope,run_id}' IS DISTINCT FROM c.run_id::text
+       OR v_command->>'schema_revision' IS DISTINCT FROM '2'
        OR coalesce(btrim(v_command->>'keyword'),'')=''
+       OR jsonb_typeof(v_command->'target') IS DISTINCT FROM 'object'
+       OR (SELECT count(*) FROM jsonb_object_keys(v_command->'target'))<>2
+       OR v_command#>>'{target,device}' IS DISTINCT FROM v_discovery#>>'{target,device}'
+       OR v_command#>>'{target,os}' IS DISTINCT FROM v_discovery#>>'{target,os}'
        OR v_discovery->>'provider_task_id' IS DISTINCT FROM c.provider_task_id
        OR v_discovery->>'provider_reported_cost_usd_micros' IS DISTINCT FROM c.actual_cost_usd_micros::text
     THEN RAISE EXCEPTION 'SERP confirmed source command mismatch' USING ERRCODE='AV001'; END IF;
@@ -510,20 +519,22 @@ BEGIN
            OR prior.context_key<>g.context_key OR prior.parent_run<>p_parent_run
            OR prior.source_admission_id<>c.admission_id OR prior.discovery_sha256<>v_hash
            OR prior.job_id<>v_job
+           OR prior.device IS DISTINCT FROM v_command#>>'{target,device}'
+           OR prior.os IS DISTINCT FROM v_command#>>'{target,os}'
         THEN RAISE EXCEPTION 'SERP snapshot replay mismatch' USING ERRCODE='AV001'; END IF;
         v_id:=prior.snapshot_id;
     ELSE
         INSERT INTO pipeline.serp_snapshot_receipts_v1(
             run_id,raw_run_id,instance_id,tenant_id,context_key,parent_run,
-            source_admission_id,source_dispatch_key,discovery_sha256,job_id)
+            source_admission_id,source_dispatch_key,device,os,discovery_sha256,job_id)
         VALUES(p_run,p_run::text,p_instance,p_tenant,g.context_key,p_parent_run,
-            c.admission_id,c.dispatch_execution_key,v_hash,v_job)
+            c.admission_id,c.dispatch_execution_key,v_command#>>'{target,device}',v_command#>>'{target,os}',v_hash,v_job)
         RETURNING pipeline.serp_snapshot_receipts_v1.snapshot_id INTO v_id;
         INSERT INTO serp.raw_snapshots(run_id,job_id,query,recorded_at,raw_result)
         VALUES(p_run::text,v_job,v_command->>'keyword',c.committed_at,v_discovery);
     END IF;
     RETURN QUERY SELECT v_id,c.run_id,c.dispatch_execution_key,c.admission_id,
-        v_command->>'keyword',c.provider_task_id,v_hash,
+        v_command->>'keyword',c.provider_task_id,v_command#>>'{target,device}',v_command#>>'{target,os}',v_hash,
         jsonb_array_length(v_discovery->'organic_results');
 END;
 $$;
