@@ -730,7 +730,7 @@ async fn verify_native_mcp_http(
         .stdout(Stdio::piped())
         .spawn().expect("native schedule HTTP operator");
     let stdout = child.stdout.take().unwrap();
-    let _schedule_guard = ChildGuard(Some(child));
+    let mut _schedule_guard = ChildGuard(Some(child));
     let line = timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move || {
         let mut line = String::new();
         std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
