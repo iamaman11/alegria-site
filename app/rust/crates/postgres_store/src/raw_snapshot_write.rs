@@ -26,6 +26,63 @@ pub enum RawSnapshotTime<'a> {
     CapturedUnixMillis(u64),
 }
 
+/// The original PDF remains in the immutable capture archive. The owner
+/// must verify its receipt and archive before supplying this reference.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct RawPdfArchiveRef<'a> {
+    pub snapshot_key: &'a str,
+    pub evidence_key: &'a str,
+    pub content_hash: &'a str,
+    pub body_bytes: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum RawSnapshotBody<'a> {
+    Html(&'a str),
+    Pdf(RawPdfArchiveRef<'a>),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StoredContent<'a, C> {
+    Html(&'a C),
+    Pdf {
+        extraction: &'a C,
+        archive: RawPdfArchiveRef<'a>,
+    },
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+impl RawPdfArchiveRef<'_> {
+    fn valid(self) -> bool {
+        let Some((directory, filename)) = self.snapshot_key.rsplit_once('/') else {
+            return false;
+        };
+        let Some(tenant_hash) = directory.strip_prefix("web-page-snapshots-v1/") else {
+            return false;
+        };
+        let Some(evidence) = self
+            .evidence_key
+            .strip_prefix(directory)
+            .and_then(|value| value.strip_prefix('/'))
+            .and_then(|value| value.strip_suffix(".evidence.json"))
+        else {
+            return false;
+        };
+        digest(tenant_hash)
+            && digest(self.content_hash)
+            && digest(evidence)
+            && filename.strip_suffix(".pdf") == Some(self.content_hash)
+            && (1..=2 * 1024 * 1024).contains(&self.body_bytes)
+    }
+}
+
 /// JSONB storage projections are typed serialization inputs; the database
 /// adapter has no arbitrary JSON business interface.
 pub struct RawSnapshotWrite<'a, R, O, C> {
@@ -44,7 +101,7 @@ pub struct RawSnapshotWrite<'a, R, O, C> {
     pub canonical: &'a str,
     pub word_count: usize,
     pub content: &'a C,
-    pub raw_html: &'a str,
+    pub body: RawSnapshotBody<'a>,
     pub sections: &'a [RawSectionWrite<'a>],
 }
 
@@ -78,8 +135,38 @@ where
         i16::try_from(input.status_code).map_err(|_| invalid("invalid raw HTTP status"))?;
     let word_count =
         i32::try_from(input.word_count).map_err(|_| invalid("raw word count exceeds i32"))?;
-    let body_bytes =
-        i32::try_from(input.raw_html.len()).map_err(|_| invalid("raw HTML exceeds i32"))?;
+    let (raw_html, body_bytes, content_hash, content) = match input.body {
+        RawSnapshotBody::Html(html) => (
+            Some(html),
+            Some(i32::try_from(html.len()).map_err(|_| invalid("raw HTML exceeds i32"))?),
+            content_hash_v1(html),
+            StoredContent::Html(input.content),
+        ),
+        RawSnapshotBody::Pdf(archive) => {
+            let mime = input
+                .content_type
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim();
+            if !archive.valid()
+                || status != 200
+                || !mime.eq_ignore_ascii_case("application/pdf")
+                || input.sections.is_empty()
+            {
+                return Err(invalid("invalid archived PDF snapshot"));
+            }
+            (
+                None,
+                None,
+                archive.content_hash.to_owned(),
+                StoredContent::Pdf {
+                    extraction: input.content,
+                    archive,
+                },
+            )
+        }
+    };
     for section in input.sections {
         if i16::try_from(section.heading_level).is_err()
             || i32::try_from(section.section_order).is_err()
@@ -100,7 +187,6 @@ where
         ),
         _ => return Err(invalid("invalid capture timestamp")),
     };
-    let content_hash = content_hash_v1(input.raw_html);
     let page_id: i64 = sqlx::query_scalar(
         "INSERT INTO raw.pages
          (url, domain, dtype, status_code, content_type, crawled_at, snapshot_at, final_url, redirect_chain, robots_trace,
@@ -125,8 +211,8 @@ where
     .bind(input.meta_desc)
     .bind(input.canonical)
     .bind(word_count)
-    .bind(Json(input.content))
-    .bind(input.raw_html)
+    .bind(Json(content))
+    .bind(raw_html)
     .bind(body_bytes)
     .bind(&content_hash)
     .bind(utc)
@@ -161,4 +247,45 @@ where
         section_ids,
         content_hash,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_archive_reference_cannot_escape_tenant_or_content_address() {
+        let tenant = "a".repeat(64);
+        let hash = "b".repeat(64);
+        let directory = format!("web-page-snapshots-v1/{tenant}");
+        let snapshot = format!("{directory}/{hash}.pdf");
+        let evidence = format!("{directory}/{}.evidence.json", "c".repeat(64));
+        let valid = RawPdfArchiveRef {
+            snapshot_key: &snapshot,
+            evidence_key: &evidence,
+            content_hash: &hash,
+            body_bytes: 4096,
+        };
+        assert!(valid.valid());
+        for invalid in [
+            RawPdfArchiveRef {
+                snapshot_key: "../original.pdf",
+                ..valid
+            },
+            RawPdfArchiveRef {
+                evidence_key: "web-page-snapshots-v1/foreign/evidence.json",
+                ..valid
+            },
+            RawPdfArchiveRef {
+                content_hash: &tenant,
+                ..valid
+            },
+            RawPdfArchiveRef {
+                body_bytes: 0,
+                ..valid
+            },
+        ] {
+            assert!(!invalid.valid());
+        }
+    }
 }

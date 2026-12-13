@@ -367,7 +367,7 @@ pub async fn save_crawled_html(
             canonical: &meta.canonical,
             word_count: meta.word_count,
             content: &content,
-            raw_html,
+            body: postgres_store::raw_snapshot_write::RawSnapshotBody::Html(raw_html),
             sections: &section_rows,
         },
     )

@@ -17,7 +17,8 @@ use operation_protocol::{
 };
 use postgres_store::{
     raw_snapshot_write::{
-        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotTime, RawSnapshotWrite,
+        insert_raw_snapshot_in_tx, RawSectionWrite, RawSnapshotBody, RawSnapshotTime,
+        RawSnapshotWrite,
     },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
@@ -587,7 +588,7 @@ impl RawSourceOwner {
                     canonical: &prepared.canonical,
                     word_count: prepared.word_count,
                     content: &content,
-                    raw_html: html,
+                    body: RawSnapshotBody::Html(html),
                     sections: &sections,
                 },
             )
