@@ -235,8 +235,17 @@ pub struct CompetitorDomainV1 {
     pub domain: String,
     pub intersecting_keywords: u64,
     pub average_intersection_position: Option<f64>,
+    pub full_domain_metrics: Option<CompetitorMetricsV1>,
+    pub intersection_metrics: Option<CompetitorMetricsV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompetitorMetricsV1 {
     pub organic: Option<SearchExposureV1>,
     pub paid: Option<SearchExposureV1>,
+    pub featured_snippet: Option<SearchExposureV1>,
+    pub local_pack: Option<SearchExposureV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

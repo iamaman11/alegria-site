@@ -10,6 +10,7 @@ use std::{path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
+use dataforseo_contracts::research_wire::{ResearchTaskRequest, MAX_RESPONSE_BYTES};
 use dataforseo_contracts::{
     validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV2,
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
@@ -548,6 +549,35 @@ impl LiveDataForSeoHttp {
         );
         let path = request.get_path(&receipt)?;
         self.get_bytes(&path, MAX_DEMAND_RAW_BYTES).await
+    }
+
+    /// Same pinned, non-retrying HTTP boundary as SERP and Demand.
+    /// The caller must first commit the existing SQL paid claim.
+    pub(super) async fn post_research_once(
+        &self,
+        request: &ResearchTaskRequest,
+        quote: u64,
+    ) -> Result<PostedTask> {
+        let body = request.prepare(request.scope(), quote)?;
+        let raw_bytes = self
+            .post_bytes(
+                request.post_path(),
+                body,
+                MAX_RESPONSE_BYTES,
+                Duration::from_secs(90),
+            )
+            .await?;
+        let output = request.decode(&raw_bytes, request.scope())?;
+        let evidence = output.evidence();
+        ensure!(
+            evidence.provider_reported_cost_usd_micros <= quote,
+            "DataForSEO research charge exceeds verified tariff quote"
+        );
+        Ok(PostedTask {
+            task_id: evidence.provider_task_id.to_string(),
+            raw_bytes,
+            reported_cost_usd_micros: evidence.provider_reported_cost_usd_micros,
+        })
     }
 
     async fn post_bytes(

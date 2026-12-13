@@ -1148,7 +1148,83 @@ pub mod research_wire {
 
     pub const COMPETITORS_PATH: &str = "v3/dataforseo_labs/google/competitors_domain/live";
     pub const BACKLINKS_PATH: &str = "v3/backlinks/summary/live";
-    const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+    pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+    /// A single sealed Live request; no arbitrary endpoint or raw request body.
+    #[derive(Debug, Clone)]
+    pub enum ResearchTaskRequest {
+        Competitors(CompetitorDomainsRequestV1),
+        Backlinks(BacklinksSummaryRequestV1),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ResearchOutput {
+        Competitors(CompetitorDomainsEvidenceV1),
+        Backlinks(BacklinksSummaryEvidenceV1),
+    }
+
+    impl ResearchOutput {
+        pub fn evidence(&self) -> &ResearchEvidenceV1 {
+            match self {
+                Self::Competitors(output) => &output.evidence,
+                Self::Backlinks(output) => &output.evidence,
+            }
+        }
+    }
+
+    impl ResearchTaskRequest {
+        pub fn scope(&self) -> &RunScope {
+            match self {
+                Self::Competitors(input) => &input.scope,
+                Self::Backlinks(input) => &input.scope,
+            }
+        }
+
+        pub fn max_cost_usd_micros(&self) -> u64 {
+            match self {
+                Self::Competitors(input) => input.max_cost_usd_micros,
+                Self::Backlinks(input) => input.max_cost_usd_micros,
+            }
+        }
+
+        pub fn post_path(&self) -> &'static str {
+            match self {
+                Self::Competitors(_) => COMPETITORS_PATH,
+                Self::Backlinks(_) => BACKLINKS_PATH,
+            }
+        }
+
+        /// The ceiling comes from operator-owned verified endpoint pricing,
+        /// not the caller's spend cap or any previous receipt.
+        pub fn prepare(
+            &self,
+            scope: &RunScope,
+            quote: u64,
+        ) -> Result<Vec<u8>, ResearchFailureV1> {
+            if quote == 0 || quote > self.max_cost_usd_micros() {
+                return Err(ResearchFailureV1::Budget);
+            }
+            match self {
+                Self::Competitors(input) => competitors_post_bytes(input, scope),
+                Self::Backlinks(input) => backlinks_post_bytes(input, scope),
+            }
+        }
+
+        pub fn decode(
+            &self,
+            bytes: &[u8],
+            scope: &RunScope,
+        ) -> Result<ResearchOutput, ResearchFailureV1> {
+            match self {
+                Self::Competitors(input) => {
+                    decode_competitors(bytes, input, scope).map(ResearchOutput::Competitors)
+                }
+                Self::Backlinks(input) => {
+                    decode_backlinks(bytes, input, scope).map(ResearchOutput::Backlinks)
+                }
+            }
+        }
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct CompetitorQuery {
@@ -1301,12 +1377,15 @@ pub mod research_wire {
         intersections: u64,
         avg_position: Option<f64>,
         full_domain_metrics: Option<Exposure>,
+        metrics: Option<Exposure>,
     }
 
     #[derive(Deserialize)]
     struct Exposure {
         organic: Option<ExposureMetric>,
         paid: Option<ExposureMetric>,
+        featured_snippet: Option<ExposureMetric>,
+        local_pack: Option<ExposureMetric>,
     }
 
     #[derive(Deserialize)]
@@ -1329,6 +1408,21 @@ pub mod research_wire {
                 Ok(SearchExposureV1 {
                     keyword_count: metric.count,
                     estimated_traffic_volume: metric.etv,
+                })
+            })
+            .transpose()
+    }
+
+    fn metrics(
+        value: Option<Exposure>,
+    ) -> Result<Option<CompetitorMetricsV1>, ResearchFailureV1> {
+        value
+            .map(|value| {
+                Ok(CompetitorMetricsV1 {
+                    organic: exposure(value.organic)?,
+                    paid: exposure(value.paid)?,
+                    featured_snippet: exposure(value.featured_snippet)?,
+                    local_pack: exposure(value.local_pack)?,
                 })
             })
             .transpose()
@@ -1372,16 +1466,12 @@ pub mod research_wire {
             {
                 return Err(invalid);
             }
-            let (organic, paid) = match row.full_domain_metrics {
-                Some(metrics) => (exposure(metrics.organic)?, exposure(metrics.paid)?),
-                None => (None, None),
-            };
             domains.push(CompetitorDomainV1 {
                 domain: row.domain,
                 intersecting_keywords: row.intersections,
                 average_intersection_position: row.avg_position,
-                organic,
-                paid,
+                full_domain_metrics: metrics(row.full_domain_metrics)?,
+                intersection_metrics: metrics(row.metrics)?,
             });
         }
         Ok(CompetitorDomainsEvidenceV1 {
@@ -1501,7 +1591,11 @@ pub mod research_wire {
         #[test]
         fn research_live_codecs_bind_exact_request() {
             let input = competitors();
-            let post = competitors_post_bytes(&input, &scope()).unwrap();
+            let request = ResearchTaskRequest::Competitors(input.clone());
+            assert!(request.prepare(&scope(), 0).is_err());
+            assert!(request.prepare(&scope(), 100_001).is_err());
+            let post = request.prepare(&scope(), 100_000).unwrap();
+            assert_eq!(request.post_path(), COMPETITORS_PATH);
             let mut raw = response(
                 COMPETITORS_PATH,
                 &post,
@@ -1520,6 +1614,10 @@ pub mod research_wire {
                         "full_domain_metrics": {
                             "organic": {"count": 42, "etv": 15.5},
                             "paid": null
+                        },
+                        "metrics": {
+                            "organic": {"count": 12, "etv": 2.5},
+                            "featured_snippet": {"count": 3, "etv": 1.0}
                         }
                     }]
                 }),
@@ -1529,7 +1627,15 @@ pub mod research_wire {
             assert_eq!(decoded.total_count, 2);
             assert_eq!(decoded.domains[0].intersecting_keywords, 12);
             assert_eq!(decoded.domains[0].average_intersection_position, Some(4.5));
-            assert_eq!(decoded.domains[0].paid, None);
+            let full = decoded.domains[0].full_domain_metrics.as_ref().unwrap();
+            let overlap = decoded.domains[0].intersection_metrics.as_ref().unwrap();
+            assert_eq!(full.organic.as_ref().unwrap().keyword_count, Some(42));
+            assert_eq!(full.paid, None);
+            assert_eq!(overlap.organic.as_ref().unwrap().keyword_count, Some(12));
+            assert_eq!(
+                overlap.featured_snippet.as_ref().unwrap().keyword_count,
+                Some(3)
+            );
             assert_eq!(decoded.evidence.provider_reported_cost_usd_micros, 20_000);
             assert_eq!(
                 decoded.evidence.provider_response_hash,
