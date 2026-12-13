@@ -620,7 +620,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(read(locator_bytes.clone(),&tenant).fetch_one(&owner_pool).await.is_err());
 
         use postgres_store::raw_snapshot_write::{
-            insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime,
+            insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime,RawSnapshotBody,
         };
         let register_child_run=Uuid::new_v4().to_string();
         let register_dispatch=operation_protocol::owner_content_hash(register_child_run.as_bytes());
@@ -657,7 +657,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             status_code:200,content_type:"text/html",final_url:fixture_final_url,
             redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
             title:"Fee",meta_desc:"",canonical:"",word_count:5,content:&trace,
-            raw_html:html,sections:&sections,
+            body:RawSnapshotBody::Html(html),sections:&sections,
         };
         // Correct bytes and source identity cannot authorize a fabricated
         // observation timestamp. Verify both capture formats independently.

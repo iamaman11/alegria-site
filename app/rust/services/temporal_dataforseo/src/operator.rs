@@ -485,7 +485,7 @@ async fn prove_all_validations(
         );
         accepted.verify_success(&typed)?;
         if node.operation
-            == dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract().reference
+            == dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract().reference
             || is_demand_operation(&node.operation)
         {
             let independently_checked = validate_owner_request(&typed)?;

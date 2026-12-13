@@ -6026,7 +6026,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 // snapshot bytes are NOT successful HTTPS or Temporal History.
                 use web_fetch_contracts::{WebFetchRequestV1,WebPageSnapshotV1,WebPublicPageFetchV1};
                 use source_section_contracts::raw_source_registration::{RawSourceCaptureV1,RegisterRawSourceV1};
-                use postgres_store::raw_snapshot_write::{insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime};
+                use postgres_store::raw_snapshot_write::{insert_raw_snapshot_in_tx,RawSnapshotWrite,RawSectionWrite,RawSnapshotTime,RawSnapshotBody};
                 let mut source_routes=TrustedRouteCatalog::default();
                 for contract in [WebPublicPageFetchV1::contract(),RegisterRawSourceV1::contract()] {
                     let route=PinnedOwnerRouteV1 {
@@ -6139,7 +6139,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         status_code:200,content_type:"text/html",final_url:&snapshot.final_url,
                         redirect_chain:&redirect_chain,robots_trace:&trace,source_observation:&observation,
                         title:"City",meta_desc:"",canonical:"",word_count:3,content:&trace,
-                        raw_html:html,sections:&sections,
+                        body:RawSnapshotBody::Html(html),sections:&sections,
                     };
                     let mut tx=raw_owner_pg.begin().await.unwrap();
                     assert!(record(None).fetch_optional(&mut *tx).await.unwrap().is_none());
