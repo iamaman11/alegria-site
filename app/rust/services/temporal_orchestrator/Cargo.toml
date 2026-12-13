@@ -31,6 +31,7 @@ trusted_owner_catalog = { path = "../../crates/trusted_owner_catalog" }
 qdrant_contracts = { path = "../../crates/qdrant_contracts", optional = true } # frozen V1 only
 serde = { workspace = true }
 sqlx = { workspace = true, optional = true }
+futures = { workspace = true }
 futures-util = "0.3"
 anyhow = { workspace = true }
 serde_json = { workspace = true }

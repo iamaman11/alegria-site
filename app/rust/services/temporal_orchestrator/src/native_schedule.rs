@@ -528,7 +528,8 @@ async fn attest_firing(
         .bind_untyped(activities.client.clone());
     let started = timeout(Duration::from_secs(15), async {
         let mut history = handle.fetch_history(WorkflowFetchHistoryOptions::builder().build());
-        history.next().await.context("launcher History empty")?
+        let event = history.next().await.context("launcher History empty")??;
+        Ok::<_, anyhow::Error>(event)
     })
     .await??;
     let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = started.attributes

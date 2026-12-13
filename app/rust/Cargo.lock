@@ -5765,6 +5765,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "futures",
  "futures-util",
  "hex",
  "operation_protocol",
