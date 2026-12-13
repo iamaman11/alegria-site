@@ -566,7 +566,10 @@ fn observe_child_failures(
 fn completed_archive_child(
     events: &[HistoryEvent],
     step: &OperationInstanceId,
-) -> Result<(TemporalExecutionIdentityV4, operation_protocol::OwnerResultV1)> {
+) -> Result<(
+    TemporalExecutionIdentityV4,
+    operation_protocol::OwnerResultV1,
+)> {
     let mut selected = None;
     for event in events {
         let Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(init)) =
@@ -574,18 +577,30 @@ fn completed_archive_child(
         else {
             continue;
         };
-        if !init.workflow_type.as_ref().is_some_and(|kind| kind.name == OWNER_OPERATION_CHILD_TYPE_V1) {
+        if !init
+            .workflow_type
+            .as_ref()
+            .is_some_and(|kind| kind.name == OWNER_OPERATION_CHILD_TYPE_V1)
+        {
             continue;
         }
         let invocation: OwnerInvocationV1 =
             decode_validation_payload(init.input.as_ref(), MAX_HISTORY_BYTES)?;
         if &invocation.checked_dispatch.instance == step {
-            ensure!(selected.is_none(), "archive step has duplicate Child initiation");
             ensure!(
-                init.workflow_id == owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key),
+                selected.is_none(),
+                "archive step has duplicate Child initiation"
+            );
+            ensure!(
+                init.workflow_id
+                    == owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key),
                 "archive Child workflow identity differs from invocation"
             );
-            selected = Some((event.event_id, init.workflow_id.clone(), invocation.checked_dispatch.execution_key));
+            selected = Some((
+                event.event_id,
+                init.workflow_id.clone(),
+                invocation.checked_dispatch.execution_key,
+            ));
         }
     }
     let (init_id, workflow_id, dispatch) = selected.context("archive step not initiated")?;
@@ -596,10 +611,15 @@ fn completed_archive_child(
             Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(child))
                 if child.initiated_event_id == init_id =>
             {
-                let execution = child.workflow_execution.as_ref().context("missing archive Child execution")?;
+                let execution = child
+                    .workflow_execution
+                    .as_ref()
+                    .context("missing archive Child execution")?;
                 ensure!(
-                    started.is_none() && event.event_id > init_id
-                        && execution.workflow_id == workflow_id && !execution.run_id.is_empty(),
+                    started.is_none()
+                        && event.event_id > init_id
+                        && execution.workflow_id == workflow_id
+                        && !execution.run_id.is_empty(),
                     "archive Child start identity mismatch"
                 );
                 started = Some((event.event_id, execution.clone()));
@@ -607,20 +627,29 @@ fn completed_archive_child(
             Some(Attributes::ChildWorkflowExecutionCompletedEventAttributes(child))
                 if child.initiated_event_id == init_id =>
             {
-                let (started_id, execution) = started.as_ref().context("archive Child completion without start")?;
+                let (started_id, execution) = started
+                    .as_ref()
+                    .context("archive Child completion without start")?;
                 ensure!(
-                    completed.is_none() && event.event_id > *started_id
+                    completed.is_none()
+                        && event.event_id > *started_id
                         && child.started_event_id == *started_id
                         && child.workflow_execution.as_ref() == Some(execution),
                     "archive Child completion identity mismatch"
                 );
                 let result: operation_protocol::OwnerResultV1 =
                     decode_validation_payload(child.result.as_ref(), MAX_NATIVE_RECEIPT_BYTES)?;
-                ensure!(result.dispatch_execution_key == dispatch, "archive Child result dispatch mismatch");
-                completed = Some((TemporalExecutionIdentityV4 {
-                    workflow_id: execution.workflow_id.clone(),
-                    run_id: execution.run_id.clone(),
-                }, result));
+                ensure!(
+                    result.dispatch_execution_key == dispatch,
+                    "archive Child result dispatch mismatch"
+                );
+                completed = Some((
+                    TemporalExecutionIdentityV4 {
+                        workflow_id: execution.workflow_id.clone(),
+                        run_id: execution.run_id.clone(),
+                    },
+                    result,
+                ));
             }
             _ => {}
         }
@@ -671,7 +700,11 @@ async fn read_parent_history(
     request_id: &str,
     tenant: &str,
     policy: Option<&NativePolicy>,
-) -> Result<(TemporalExecutionIdentityV4, OperationDagRunV6, Vec<HistoryEvent>)> {
+) -> Result<(
+    TemporalExecutionIdentityV4,
+    OperationDagRunV6,
+    Vec<HistoryEvent>,
+)> {
     let workflow_id = operation_dag_parent_workflow_id_v2(request_id);
     let handle = client.get_workflow_handle::<UntypedWorkflow>(workflow_id.clone());
     let description = timeout(
@@ -724,10 +757,14 @@ async fn read_parent_history(
             .verify_start(request_id, bytes)
             .await?;
     }
-    Ok((TemporalExecutionIdentityV4 {
-        workflow_id,
-        run_id: server_run_id,
-    }, run, events))
+    Ok((
+        TemporalExecutionIdentityV4 {
+            workflow_id,
+            run_id: server_run_id,
+        },
+        run,
+        events,
+    ))
 }
 
 pub(crate) async fn observe(
@@ -737,10 +774,13 @@ pub(crate) async fn observe(
     tenant: &str,
     policy: Option<&NativePolicy>,
 ) -> Result<PureRunObservation> {
-    let (parent, run, events) = read_parent_history(client, config, request_id, tenant, policy).await?;
+    let (parent, run, events) =
+        read_parent_history(client, config, request_id, tenant, policy).await?;
     let workflow_id = parent.workflow_id;
     let server_run_id = parent.run_id;
-    let started = events.first().context("native parent Start History not observed")?;
+    let started = events
+        .first()
+        .context("native parent Start History not observed")?;
     let validation_only = matches!(
         &started.attributes,
         Some(Attributes::WorkflowExecutionStartedEventAttributes(start))
@@ -1132,12 +1172,21 @@ mod tests {
         let workflow_id = owner_child_workflow_id_v2(&dispatch);
         let invocation = OwnerInvocationV1 {
             schema_revision: operation_protocol::OWNER_INVOCATION_SCHEMA_REVISION,
-            parent: TemporalExecutionIdentityV4 { workflow_id: "parent".into(), run_id: "parent-run".into() },
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: "parent".into(),
+                run_id: "parent-run".into(),
+            },
             checked_dispatch: CheckedDispatch {
                 plan_hash: PlanHash("plan".into()),
-                scope: RunScope { tenant_id: "tenant".into(), run_id: "run".into() },
+                scope: RunScope {
+                    tenant_id: "tenant".into(),
+                    run_id: "run".into(),
+                },
                 instance: step.clone(),
-                operation: OperationRef { id: "fixture.paid".into(), revision: 1 },
+                operation: OperationRef {
+                    id: "fixture.paid".into(),
+                    revision: 1,
+                },
                 owner: "fixture".into(),
                 effects: BTreeSet::new(),
                 idempotency: IdempotencyPolicy::AtMostOnce,
@@ -1147,20 +1196,32 @@ mod tests {
             command_bytes: b"{}".to_vec(),
             bound_inputs: BTreeMap::new(),
         };
-        let payload = |data: Vec<u8>| Some(Payloads {
-            payloads: vec![Payload { data, ..Default::default() }],
-        });
-        let execution = WorkflowExecution { workflow_id: workflow_id.clone(), run_id: "exact-child-run".into() };
+        let payload = |data: Vec<u8>| {
+            Some(Payloads {
+                payloads: vec![Payload {
+                    data,
+                    ..Default::default()
+                }],
+            })
+        };
+        let execution = WorkflowExecution {
+            workflow_id: workflow_id.clone(),
+            run_id: "exact-child-run".into(),
+        };
         let init = HistoryEvent {
             event_id: 2,
-            attributes: Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
-                StartChildWorkflowExecutionInitiatedEventAttributes {
-                    workflow_id,
-                    workflow_type: Some(WorkflowType { name: OWNER_OPERATION_CHILD_TYPE_V1.into() }),
-                    input: payload(serde_json::to_vec(&invocation).unwrap()),
-                    ..Default::default()
-                },
-            )),
+            attributes: Some(
+                Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(
+                    StartChildWorkflowExecutionInitiatedEventAttributes {
+                        workflow_id,
+                        workflow_type: Some(WorkflowType {
+                            name: OWNER_OPERATION_CHILD_TYPE_V1.into(),
+                        }),
+                        input: payload(serde_json::to_vec(&invocation).unwrap()),
+                        ..Default::default()
+                    },
+                ),
+            ),
             ..Default::default()
         };
         let started = HistoryEvent {
@@ -1207,7 +1268,11 @@ mod tests {
         assert!(completed_archive_child(&events[..2], &step).is_err());
         assert!(completed_archive_child(&events, &"other".into()).is_err());
         assert!(completed_archive_child(&[init.clone(), completed.clone()], &step).is_err());
-        assert!(completed_archive_child(&[init.clone(), started.clone(), completed.clone(), completed], &step).is_err());
+        assert!(completed_archive_child(
+            &[init.clone(), started.clone(), completed.clone(), completed],
+            &step
+        )
+        .is_err());
         assert!(completed_archive_child(&[init.clone(), init, started], &step).is_err());
     }
 

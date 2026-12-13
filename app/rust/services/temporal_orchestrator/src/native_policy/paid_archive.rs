@@ -81,21 +81,20 @@ impl NativePolicy {
             offset: selection.offset,
             limit: selection.limit,
         };
-        let (archive, archived_request) = if checked.operation
-            == DiscoverCompetitorDomainsV1::contract().reference
-        {
-            ensure!(
-                page.limit <= dataforseo_contracts::research::MAX_COMPETITOR_READ_PAGE_ROWS,
-                "competitor page exceeds bounded read limit"
-            );
-            let request = ResearchTaskRequest::from_invocation(invocation)?;
-            let archive = request.competitor_archive_from_owner_result(result)?;
-            (archive, ArchivedRequest::Competitors(request))
-        } else {
-            let request = DemandTaskRequest::from_invocation(invocation)?;
-            let archive = request.archive_from_owner_result(&checked.execution_key, result)?;
-            (archive, ArchivedRequest::Demand(request))
-        };
+        let (archive, archived_request) =
+            if checked.operation == DiscoverCompetitorDomainsV1::contract().reference {
+                ensure!(
+                    page.limit <= dataforseo_contracts::research::MAX_COMPETITOR_READ_PAGE_ROWS,
+                    "competitor page exceeds bounded read limit"
+                );
+                let request = ResearchTaskRequest::from_invocation(invocation)?;
+                let archive = request.competitor_archive_from_owner_result(result)?;
+                (archive, ArchivedRequest::Competitors(request))
+            } else {
+                let request = DemandTaskRequest::from_invocation(invocation)?;
+                let archive = request.archive_from_owner_result(&checked.execution_key, result)?;
+                (archive, ArchivedRequest::Demand(request))
+            };
         ensure!(
             !archive.admission_id.is_nil()
                 && archive.dispatch_execution_key == checked.execution_key,
@@ -167,4 +166,3 @@ impl NativePolicy {
         Ok(response)
     }
 }
-
