@@ -996,6 +996,70 @@ mod tests {
     }
 
     #[test]
+    fn revision_association_requires_direct_provider_sample_and_exact_page() {
+        let mut input = request();
+        input.identity.metric = MonitoringMetricV1::HttpProbeAvailability;
+        input.identity.segment = "https_probe".into();
+        input.measurements[0].sample.value = 1.0;
+        input.measurements[0].provider_source = Some(MonitoringProviderSourceV1::HttpProbe {
+            run_id: "00000000-0000-0000-0000-000000000001".into(),
+            dispatch_key: "a".repeat(64),
+            receipt_sha256: "b".repeat(64),
+        });
+        let request = MonitoringRevisionRequestV1 {
+            scope: input.scope,
+            identity: input.identity,
+            observed_at_utc_seconds: 100,
+        };
+        let association = MonitoringRevisionAssociationV1::Associated {
+            origin: "https://example.test".into(),
+            canonical_url_path: "/".into(),
+            page_node_key: "page".into(),
+            revision_id: "revision".into(),
+            delivery_key: "c".repeat(64),
+            verification_key: "d".repeat(64),
+            candidate_hash: "e".repeat(64),
+            html_sha256: "f".repeat(64),
+            confirmed_from_utc_seconds: 90,
+        };
+        let mut result = MonitoringRevisionObservationV1 {
+            request: request.clone(),
+            observation: MonitoringStoredObservationV1 {
+                measurement: input.measurements.remove(0),
+                evidence_basis: MonitoringEvidenceBasisV1::ConfirmedHttpProbe,
+                stored_at_utc_seconds: 200,
+                first_dispatch_key: "a".repeat(64),
+            },
+            association: association.clone(),
+        };
+        assert!(result.validate_for(&request).is_ok());
+        if let MonitoringRevisionAssociationV1::Associated {
+            canonical_url_path, ..
+        } = &mut result.association
+        {
+            *canonical_url_path = "/other".into();
+        }
+        assert!(result.validate_for(&request).is_err());
+        result.association = association.clone();
+        if let MonitoringRevisionAssociationV1::Associated {
+            confirmed_from_utc_seconds,
+            ..
+        } = &mut result.association
+        {
+            *confirmed_from_utc_seconds = 101;
+        }
+        assert!(result.validate_for(&request).is_err());
+        result.association = MonitoringRevisionAssociationV1::UncertainTransition;
+        assert!(result.validate_for(&request).is_ok());
+        result.observation.measurement.provider_source = None;
+        result.observation.evidence_basis = MonitoringEvidenceBasisV1::CallerSupplied;
+        result.association = association;
+        assert!(result.validate_for(&request).is_err());
+        result.association = MonitoringRevisionAssociationV1::UnconfirmedObservation;
+        assert!(result.validate_for(&request).is_ok());
+    }
+
+    #[test]
     fn exact_scope_and_metric_rules_for_storage() {
         let mut input = request();
         assert!(input.validate("tenant").is_ok());

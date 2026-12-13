@@ -2064,8 +2064,15 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
         let revision_op=planning_contracts::monitoring::ResolveMonitoringRevisionV1::contract().reference;
         let revision_request=json!({"scope":scope,"identity":first_request.identity,"observed_at_utc_seconds":130});
-        let revision_recipe=json!({"steps":[{"id":"revision","operation":revision_op,
-            "inputs":{"input":{"kind":"literal","value":revision_request}},"after":[]}]});
+        let probe_revision=json!({"scope":scope,"identity":{"subject":"https://example.org/",
+            "segment":"https_probe","metric":"http_probe_availability"},"observed_at_utc_seconds":100});
+        let aggregate_revision=json!({"scope":scope,"identity":{"subject":gsc_subject,
+            "segment":gsc_segment,"metric":"search_console_clicks"},"observed_at_utc_seconds":speed_time+2});
+        let revision_recipe=json!({"steps":[
+            {"id":"revision","operation":revision_op,"inputs":{"input":{"kind":"literal","value":revision_request}},"after":[]},
+            {"id":"probe_revision","operation":revision_op,"inputs":{"input":{"kind":"literal","value":probe_revision}},"after":[]},
+            {"id":"aggregate_revision","operation":revision_op,"inputs":{"input":{"kind":"literal","value":aggregate_revision}},"after":[]}
+        ]});
         let revision_run=Uuid::new_v4();
         let started=start(revision_run,&revision_recipe);
         assert!(started.status.success(),"revision association Start failed: {}",String::from_utf8_lossy(&started.stderr));
@@ -2079,7 +2086,23 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         association.validate_for(&request).unwrap();
         assert_eq!(association.observation,write1.observations[0]);
         assert_eq!(association.association,planning_contracts::monitoring::MonitoringRevisionAssociationV1::UnconfirmedObservation);
-        eprintln!("CI_NATIVE_MONITORING_REVISION_UNCONFIRMED=PASS no_false_publication_link");
+        for (id,input,expected) in [
+            ("probe_revision",probe_revision,planning_contracts::monitoring::MonitoringRevisionAssociationV1::NoConfirmedRelease),
+            ("aggregate_revision",aggregate_revision,planning_contracts::monitoring::MonitoringRevisionAssociationV1::NotPageInstant)
+        ] {
+            let artifact=operation_protocol::ArtifactId::from(format!("produced:{id}:output").as_str());
+            let output:planning_contracts::monitoring::MonitoringRevisionObservationV1=
+                serde_json::from_slice(&receipt.artifacts[&artifact].payload).unwrap();
+            let request:planning_contracts::monitoring::MonitoringRevisionRequestV1=
+                serde_json::from_value(input).unwrap();
+            output.validate_for(&request).unwrap();
+            assert_eq!(output.association,expected);
+        }
+        let private_call="SELECT pipeline.monitoring_revision_at_v1($1,$2,$3,$4,$5)";
+        assert!(sqlx::query_scalar::<_,Value>(private_call).bind(tenant).bind(context)
+            .bind("https://example.org/").bind(100_i64).bind("confirmed_http_probe")
+            .fetch_one(&pool_for(monitoring_reader)).await.is_err());
+        eprintln!("CI_NATIVE_MONITORING_REVISION_REFUSALS=PASS unconfirmed no_release aggregate private_helper_denied");
 
         // One real HTTPS observation supplies both monitoring metrics.
         // Mandatory CI never assumes public egress or fabricates a positive

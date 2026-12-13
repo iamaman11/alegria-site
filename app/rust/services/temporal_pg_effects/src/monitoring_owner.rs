@@ -18,7 +18,8 @@ use planning_contracts::monitoring::{
 };
 use postgres_store::{
     monitoring_observations::{
-        persist, project_dataforseo, project_dataforseo_fresh, query, resolve_revision, MonitoringRun,
+        persist, project_dataforseo, project_dataforseo_fresh, query, resolve_revision,
+        MonitoringRun,
     },
     truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
 };
@@ -37,7 +38,8 @@ const PROJECT_ID: &str = "monitoring.projection.dataforseo_receipt";
 const REVISION_ID: &str = "monitoring.revision.resolve";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
-    (operation.revision == 1 && matches!(
+    (operation.revision == 1
+        && matches!(
             operation.id.as_str(),
             PERSIST_ID | QUERY_ID | PROJECT_ID | REVISION_ID
         ))
