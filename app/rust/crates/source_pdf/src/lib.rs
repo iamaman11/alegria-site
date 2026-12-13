@@ -91,7 +91,27 @@ pub fn parse_pdf_sections_v1(
 pub fn parse_verified_archived_pdf_v1(
     input: &web_capture_archive::VerifiedArchivedPdfV1,
 ) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {
-    parse_pdf_bytes(input.pdf())
+    parse_original_pdf_v1(input.pdf(), &input.snapshot().content_hash)
+}
+
+/// Parse bounded original bytes from an independent immutable store.
+/// Digest verification alone does not establish source authority.
+pub const MAX_ORIGINAL_PDF_BYTES_V1: usize = 2 * 1024 * 1024;
+
+pub fn parse_original_pdf_v1(
+    bytes: &[u8],
+    content_hash: &str,
+) -> Result<DocumentSectionsV1, PdfParseFailureV1> {
+    if bytes.is_empty() || bytes.len() > MAX_ORIGINAL_PDF_BYTES_V1 {
+        return Err(PdfParseFailureV1::InputTooLarge);
+    }
+    if primitives::hash::blake3_hex(bytes) != content_hash {
+        return Err(PdfParseFailureV1::InvalidDigest);
+    }
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(PdfParseFailureV1::InvalidDocument);
+    }
+    parse_pdf_bytes(bytes)
 }
 
 fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {

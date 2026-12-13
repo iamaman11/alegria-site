@@ -57,19 +57,18 @@ mod tests {
         builder.create(root.join(&directory)).unwrap();
         fs::write(root.join(&snapshot_key), bytes).unwrap();
         fs::write(root.join(&evidence_key), &evidence_bytes).unwrap();
-        let snapshot = serde_json::from_value(serde_json::json!({
-            "tenant_id": tenant,
-            "snapshot_key": snapshot_key,
-            "evidence_key": evidence_key,
-            "source_url": url,
-            "final_url": url,
-            "content_hash": digest,
-            "captured_at_utc": "2026-12-13T00:00:00Z",
-            "body_bytes": bytes.len(),
-            "robots_evidence_hash": blake3_hex(&serde_json::to_vec(&evidence.robots_by_url).unwrap()),
-            "redirect_chain_hash": blake3_hex(&serde_json::to_vec(&evidence.visited_urls).unwrap()),
-        }))
-        .unwrap();
+        let snapshot = web_fetch_contracts::WebPdfSnapshotV1 {
+            tenant_id: tenant.into(),
+            snapshot_key: snapshot_key.clone(),
+            evidence_key: evidence_key.clone(),
+            source_url: url.into(),
+            final_url: url.into(),
+            content_hash: digest.clone(),
+            captured_at_utc: "2026-12-13T00:00:00Z".into(),
+            body_bytes: bytes.len().try_into().unwrap(),
+            robots_evidence_hash: blake3_hex(&serde_json::to_vec(&evidence.robots_by_url).unwrap()),
+            redirect_chain_hash: blake3_hex(&serde_json::to_vec(&evidence.visited_urls).unwrap()),
+        };
         let archive = read_archived_pdf_v1(&root, &snapshot).unwrap();
         let mut locator = RawSourceCaptureV1 {
             context_key: "context".into(),

@@ -3,6 +3,8 @@
 pub mod crawl_policy;
 pub mod html_sections;
 pub mod html_sections_json;
+#[cfg(any(unix, windows))]
+pub mod media_pdf;
 pub mod operation_owner_schema_json;
 pub mod operations;
 pub mod pdf_parser;
