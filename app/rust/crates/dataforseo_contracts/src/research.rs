@@ -283,7 +283,12 @@ pub struct BacklinksSummaryEvidenceV1 {
 pub struct DiscoverCompetitorDomainsV1;
 pub struct ReadBacklinksSummaryV1;
 
-fn research_contract(id: &str, input: &str, output: &str, effect: &str) -> crate::OperationContract {
+fn research_contract(
+    id: &str,
+    input: &str,
+    output: &str,
+    effect: &str,
+) -> crate::OperationContract {
     use crate::*;
     OperationContract {
         reference: OperationRef {

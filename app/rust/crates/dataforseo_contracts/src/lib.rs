@@ -1192,23 +1192,18 @@ pub mod research_wire {
     }
 
     impl ResearchTaskRequest {
-        pub fn from_invocation(
-            invocation: &OwnerInvocationV1,
-        ) -> Result<Self, ResearchFailureV1> {
+        pub fn from_invocation(invocation: &OwnerInvocationV1) -> Result<Self, ResearchFailureV1> {
             let dispatch = &invocation.checked_dispatch;
             let invalid = ResearchFailureV1::InvalidOwnerInvocation;
             if dispatch.operation == DiscoverCompetitorDomainsV1::contract().reference {
-                let input = decode_owner_invocation::<DiscoverCompetitorDomainsV1>(
-                    invocation, "input",
-                )
-                .map_err(|_| invalid)?;
+                let input =
+                    decode_owner_invocation::<DiscoverCompetitorDomainsV1>(invocation, "input")
+                        .map_err(|_| invalid)?;
                 input.validate(&dispatch.scope)?;
                 Ok(Self::Competitors(input))
             } else if dispatch.operation == ReadBacklinksSummaryV1::contract().reference {
-                let input = decode_owner_invocation::<ReadBacklinksSummaryV1>(
-                    invocation, "input",
-                )
-                .map_err(|_| invalid)?;
+                let input = decode_owner_invocation::<ReadBacklinksSummaryV1>(invocation, "input")
+                    .map_err(|_| invalid)?;
                 input.validate(&dispatch.scope)?;
                 Ok(Self::Backlinks(input))
             } else {
