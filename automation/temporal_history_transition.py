@@ -68,6 +68,9 @@ WORKFLOW_TYPES = (
     "AlegriaOperationDagV2Workflow",
     "AlegriaOwnerValidationParentV1Workflow",
     "AlegriaOwnerValidateV1Workflow",
+    # Native scheduled launcher; inventoried before any live acceptance.
+    # No replay route is claimed until the native replay entrypoint exists.
+    "AlegriaScheduledRecipeV1Workflow",
 )
 # Historical name retained for compatibility with the local safety tests.
 LEGACY_TYPES = WORKFLOW_TYPES
