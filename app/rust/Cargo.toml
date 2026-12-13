@@ -4,6 +4,7 @@ members = [
   "crates/source_section_contracts",
   "crates/source_html",
   "crates/source_pdf",
+  "crates/source_office",
   "crates/truth_domain",
   "crates/primitives",
   "crates/contracts",

@@ -1,0 +1,11 @@
+[package]
+name = "source_office"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+media_asset_contracts = { path = "../media_asset_contracts" }
+media_asset_store = { path = "../media_asset_store" }
+source_section_contracts = { path = "../source_section_contracts" }
+roxmltree = "=0.21.1"
+zip = { version = "=9.8.1", default-features = false, features = ["deflate"] }

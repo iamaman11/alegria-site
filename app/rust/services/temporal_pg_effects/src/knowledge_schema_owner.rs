@@ -25,11 +25,13 @@ use postgres_store::{
     knowledge_schema_store::{
         commit, commit_candidate, commit_dictionary, commit_research_question,
         commit_source_policy, commit_verified_knowledge, import_authored_source,
-        persist_supplied_pdf_in_tx, prepare_source_embeddings, prepare_source_rerank,
+        persist_supplied_office_in_tx, persist_supplied_pdf_in_tx, prepare_source_embeddings,
+        prepare_source_rerank,
         query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
         read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_matrix,
         read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
-        record_source_fragment_decision, resolve_supplied_pdf_in_tx, review_source_search,
+        record_source_fragment_decision, resolve_supplied_office_in_tx, resolve_supplied_pdf_in_tx,
+        review_source_search,
         search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
@@ -46,7 +48,7 @@ use temporalio_sdk::{
     ApplicationFailure,
 };
 use truth_domain::authored_source::{
-    AuthoredSourceReceiptV1, ImportAuthoredSource, ImportSuppliedPdf,
+    AuthoredSourceReceiptV1, ImportAuthoredSource, ImportSuppliedOffice, ImportSuppliedPdf,
 };
 use truth_domain::knowledge_candidate_store::{
     AssessKnowledgeAdmissibility, CommitKnowledgeCandidate, CommitVerifiedKnowledge,
@@ -250,6 +252,8 @@ knowledge_operations! {
         "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)";
     ImportPdf: ImportSuppliedPdf, Writer,
         "pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)";
+    ImportOffice: ImportSuppliedOffice, Writer,
+        "pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)";
     ReadSource: ReadSourceCatalog, Reader,
         "pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)";
     PrepareSourceEmbeddings: PrepareSourceEmbeddings, Reader,
@@ -783,6 +787,54 @@ impl KnowledgeSchemaOwner {
                     .map_err(|_| terminal(Failure::OutcomeUnknown))?;
                 Ok(result)
             }
+            Request::ImportOffice(input) => {
+                let root = std::env::var_os("SEO_STATIC_RELEASE_ROOT")
+                    .map(std::path::PathBuf::from)
+                    .filter(|root| root.is_absolute())
+                    .ok_or_else(|| terminal(Failure::OwnerNotInstalled))?;
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?;
+                let original =
+                    resolve_supplied_office_in_tx(&mut tx, &input, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                let tenant = run.tenant_id.to_owned();
+                let material = tokio::task::spawn_blocking(move || {
+                    let site = editorial_core::media_library::MediaSiteV1 {
+                        tenant_id: tenant.clone(),
+                        site_key: input.scope.site_key.clone(),
+                    };
+                    let sections = source_office::prepare_media_office_v1(
+                        &root,
+                        &site,
+                        &original.manifest,
+                        input.format,
+                    )
+                    .map_err(supplied_office_failure)?;
+                    input.prepare_material(&tenant, &original, &sections)
+                })
+                .await
+                .map_err(|_| activity_failure(Failure::PersistenceUnavailable))?
+                .map_err(activity_failure)?;
+                let expected = AuthoredSourceReceiptV1 {
+                    source: material.summary(),
+                    dispatch_key: checked.execution_key.clone(),
+                };
+                let result = self.result(invocation, &expected)?;
+                let stored =
+                    persist_supplied_office_in_tx(&mut tx, &material, &run, &checked.execution_key)
+                        .await
+                        .map_err(activity_failure)?;
+                if stored != expected {
+                    return Err(terminal(Failure::ReceiptInvalid));
+                }
+                tx.commit()
+                    .await
+                    .map_err(|_| terminal(Failure::OutcomeUnknown))?;
+                Ok(result)
+            }
             Request::ReadSource(input) => {
                 let output = read_source_catalog(pool, &input, run)
                     .await
@@ -953,6 +1005,18 @@ impl KnowledgeSchemaOwner {
                 OwnerPayloadResultError::Integrity(_) => Failure::ReceiptInvalid,
             })
         })
+    }
+}
+
+fn supplied_office_failure(error: source_office::OfficeFailureV1) -> Failure {
+    use source_office::OfficeFailureV1 as Office;
+
+    match error {
+        Office::ResourceLimit => Failure::ResultTooLarge,
+        Office::InvalidIdentity | Office::Storage(_) => Failure::ReceiptInvalid,
+        Office::InvalidPackage | Office::UnsupportedContent | Office::InvalidXml => {
+            Failure::InvalidInput
+        }
     }
 }
 

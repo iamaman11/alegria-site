@@ -781,6 +781,13 @@
       ]
     },
     {
+      "id": "KN-SRC-03c",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.supplied_office.import@1"
+      ]
+    },
+    {
       "id": "KN-SRC-06",
       "decision": "KEEP",
       "operations": [
@@ -1308,7 +1315,8 @@
     "publishing.release.verify_astro@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "dataforseo.competitor_domains.discover@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
-    "dataforseo.backlinks_summary.read@1": "app/rust/crates/dataforseo_contracts/src/research.rs"
+    "dataforseo.backlinks_summary.read@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
+    "evidence.supplied_office.import@1": "app/rust/crates/truth_domain/src/authored_source.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {

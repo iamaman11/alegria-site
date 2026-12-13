@@ -4574,6 +4574,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "runtime_composition"
 version = "0.1.0"
 dependencies = [
@@ -5263,6 +5272,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "source_office"
+version = "0.1.0"
+dependencies = [
+ "media_asset_contracts",
+ "media_asset_store",
+ "roxmltree",
+ "source_section_contracts",
+ "zip",
+]
+
+[[package]]
 name = "source_pdf"
 version = "0.1.0"
 dependencies = [
@@ -5844,6 +5864,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "source_html",
+ "source_office",
  "source_pdf",
  "source_section_contracts",
  "sqlx",
