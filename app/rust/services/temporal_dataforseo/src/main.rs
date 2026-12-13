@@ -142,9 +142,9 @@ impl CheckedRequest {
         {
             Ok(Self::Serp(verify_dataforseo_owner_invocation(invocation)?))
         } else if is_research_operation(&invocation.checked_dispatch.operation) {
-            Ok(Self::Research(Box::new(ResearchTaskRequest::from_invocation(
-                invocation,
-            )?)))
+            Ok(Self::Research(Box::new(
+                ResearchTaskRequest::from_invocation(invocation)?,
+            )))
         } else {
             Ok(Self::Demand(Box::new(DemandTaskRequest::from_invocation(
                 invocation,
@@ -456,7 +456,8 @@ impl InstalledDataForSeoWorkflow {
         if demand {
             DemandTaskRequest::from_invocation(&invocation).map_err(demand_validation_failure)?;
         } else if research {
-            ResearchTaskRequest::from_invocation(&invocation).map_err(research_validation_failure)?;
+            ResearchTaskRequest::from_invocation(&invocation)
+                .map_err(research_validation_failure)?;
         } else {
             verify_dataforseo_owner_invocation(&invocation).map_err(validation_failure)?;
         }
@@ -851,7 +852,9 @@ impl DataForSeoActivities {
         )
         .await
         .map_err(|error| match error.downcast::<sqlx::Error>() {
-            Ok(sql) => paid_activity_error(demand, research, paid_runtime::paid_failure_from_sql(sql)),
+            Ok(sql) => {
+                paid_activity_error(demand, research, paid_runtime::paid_failure_from_sql(sql))
+            }
             Err(error) => {
                 eprintln!("DataForSEO exact History admission denied: {error:#}");
                 paid_activity_error(demand, research, PaidFailure::AdmissionDenied)

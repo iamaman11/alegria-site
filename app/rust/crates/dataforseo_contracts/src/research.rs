@@ -3,8 +3,7 @@
 
 use crate::{
     valid_language_code, valid_request_scope, Operation, OperationContract, RunScope,
-    MAX_REQUEST_COST_USD_MICROS,
-    SCHEMA_REVISION,
+    MAX_REQUEST_COST_USD_MICROS, SCHEMA_REVISION,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
