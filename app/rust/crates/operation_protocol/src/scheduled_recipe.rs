@@ -3,7 +3,9 @@
 //! grant. The native runtime must create/read the Temporal Schedule, attest
 //! each firing and use the normal installed policy before starting effects.
 
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use thiserror::Error;
 
 use crate::{
@@ -156,9 +158,118 @@ impl ScheduledRecipeV1 {
     }
 }
 
+/// Installation-owned identity of a saved recipe. Signing this record
+/// authenticates the user's scheduling intent, not permission to execute
+/// its future effects. Every occurrence must pass current Start policy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledScheduleV1 {
+    pub request_id: String,
+    pub tenant_id: String,
+    pub context_key: String,
+    pub principal_id: String,
+    pub recipe: ScheduledRecipeV1,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedScheduleV1 {
+    pub definition: InstalledScheduleV1,
+    pub signature_hex: String,
+}
+
+impl InstalledScheduleV1 {
+    fn valid(&self) -> bool {
+        uuid::Uuid::parse_str(&self.request_id).is_ok_and(|id| {
+            id.get_version() == Some(uuid::Version::Random)
+                && id.to_string() == self.request_id
+        }) && crate::inline_pure_recipe::valid_scope(&self.tenant_id, &self.request_id)
+            && !self.context_key.is_empty()
+            && self.context_key.len() <= 512
+            && self.context_key.trim() == self.context_key
+            && !self.context_key.chars().any(char::is_control)
+            && !self.principal_id.is_empty()
+            && self.principal_id.len() <= 256
+            && self
+                .principal_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            && self.recipe.timing.validate().is_ok()
+    }
+
+    fn mac(&self, key: &[u8; 32]) -> Result<Hmac<Sha256>, &'static str> {
+        if !self.valid() || key == &[0; 32] {
+            return Err("invalid schedule identity");
+        }
+        let bytes = serde_json::to_vec(self).map_err(|_| "invalid schedule encoding")?;
+        if bytes.len() > crate::DAG_MAX_INPUT_BYTES {
+            return Err("schedule definition exceeds input budget");
+        }
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
+            .map_err(|_| "invalid schedule key")?;
+        mac.update(b"alegria-installed-schedule-v1\0");
+        mac.update(&bytes);
+        Ok(mac)
+    }
+
+    pub fn seal(self, key: &[u8; 32]) -> Result<SignedScheduleV1, &'static str> {
+        let signature_hex = hex::encode(self.mac(key)?.finalize().into_bytes());
+        Ok(SignedScheduleV1 {
+            definition: self,
+            signature_hex,
+        })
+    }
+}
+
+impl SignedScheduleV1 {
+    pub fn verify(&self, key: &[u8; 32]) -> Result<(), &'static str> {
+        if self.signature_hex.len() != 64
+            || !self
+                .signature_hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid schedule signature");
+        }
+        let signature = hex::decode(&self.signature_hex)
+            .map_err(|_| "invalid schedule signature")?;
+        self.definition
+            .mac(key)?
+            .verify_slice(&signature)
+            .map_err(|_| "schedule signature differs")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_schedule_signature_binds_timing_recipe_and_installation() {
+        let definition = InstalledScheduleV1 {
+            request_id: "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a".into(),
+            tenant_id: "tenant".into(),
+            context_key: "site".into(),
+            principal_id: "subject".into(),
+            recipe: ScheduledRecipeV1 {
+                timing: ScheduleTimingV1::Once {
+                    at_utc_seconds: 1_800_000_000,
+                },
+                recipe: InlinePureRecipe { steps: vec![] },
+            },
+        };
+        let signed = definition.seal(&[7; 32]).unwrap();
+        assert!(signed.verify(&[7; 32]).is_ok());
+        assert!(signed.verify(&[8; 32]).is_err());
+        let mut altered = signed.clone();
+        altered.definition.context_key = "another-site".into();
+        assert!(altered.verify(&[7; 32]).is_err());
+        let mut altered = signed;
+        altered.definition.recipe.timing = ScheduleTimingV1::Once {
+            at_utc_seconds: 1_800_000_001,
+        };
+        assert!(altered.verify(&[7; 32]).is_err());
+    }
 
     #[test]
     fn caller_selected_timing_has_no_implicit_cadence() {

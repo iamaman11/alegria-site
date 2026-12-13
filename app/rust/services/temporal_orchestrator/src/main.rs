@@ -26,6 +26,7 @@ use trusted_owner_catalog as owner_catalog;
 mod direct_pure;
 mod native_mcp;
 mod native_policy;
+mod native_schedule;
 mod pure_application;
 #[cfg(feature = "legacy-qdrant-v1")]
 mod qdrant_child_wire_json;

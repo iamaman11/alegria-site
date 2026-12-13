@@ -77,7 +77,7 @@ impl TenantId {
         Ok(Self(value.to_owned()))
     }
 
-    fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         &self.0
     }
 }

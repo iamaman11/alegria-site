@@ -1,0 +1,543 @@
+//! Native Temporal Schedule adapter in the existing authenticated command
+//! process. The default orchestrator remains provider- and SQL-free. The
+//! private Schedule worker receives only sealed definitions, attests each
+//! firing from Temporal, and calls the ordinary policy-bound execution.
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{ensure, Context, Result};
+use futures_util::StreamExt;
+use operation_protocol::{
+    owner_content_hash,
+    scheduled_recipe::{
+        InstalledScheduleV1, ScheduleTimingV1, ScheduledRecipeV1, SignedScheduleV1,
+    },
+    InlinePureRecipe, DAG_MAX_INPUT_BYTES,
+};
+use serde::Serialize;
+use temporalio_client::{
+    schedules::{
+        CreateScheduleOptions, ScheduleAction, ScheduleDescription, ScheduleDescriptionAction,
+        ScheduleIntervalSpec, ScheduleSpec,
+    },
+    Client, UntypedWorkflow, WorkflowExecutionInfo, WorkflowFetchHistoryOptions,
+};
+use temporalio_common::{
+    data_converters::{PayloadConverter, RawValue},
+    protos::temporal::api::history::v1::history_event::Attributes,
+};
+use temporalio_macros::{activities, workflow, workflow_methods};
+use temporalio_sdk::{
+    activities::{ActivityContext, ActivityError},
+    runtime::RuntimeOptions,
+    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext,
+    WorkflowContextView, WorkflowResult,
+};
+use tokio::time::timeout;
+
+use crate::{
+    direct_pure,
+    native_policy::NativePolicy,
+    pure_application::{self, PureExecution, PureRequest, RequestId, TenantId},
+};
+
+const QUEUE: &str = "alegria-native-schedule-v1";
+const WORKFLOW: &str = "AlegriaScheduledRecipeV1Workflow";
+
+fn at(seconds: i64) -> Result<SystemTime> {
+    let seconds = u64::try_from(seconds)?;
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))
+        .context("schedule timestamp out of range")
+}
+
+fn seconds(time: SystemTime) -> Result<i64> {
+    let duration = time.duration_since(UNIX_EPOCH)?;
+    ensure!(duration.subsec_nanos() == 0, "unexpected schedule jitter");
+    Ok(i64::try_from(duration.as_secs())?)
+}
+
+fn spec(timing: &ScheduleTimingV1) -> Result<ScheduleSpec> {
+    timing.validate()?;
+    Ok(match timing {
+        ScheduleTimingV1::Once { at_utc_seconds } => {
+            // A closed one-second-resolution time window contains exactly
+            // one matching instant; this is not a recurring cadence.
+            let instant = at(*at_utc_seconds)?;
+            ScheduleSpec::builder()
+                .intervals(vec![ScheduleIntervalSpec::new(
+                    Duration::from_secs(1),
+                    None,
+                )])
+                .start_time(instant)
+                .end_time(instant)
+                .build()
+        }
+        ScheduleTimingV1::Interval {
+            first_at_utc_seconds,
+            every_seconds,
+            last_at_utc_seconds,
+        } => {
+            let every = Duration::from_secs(u64::try_from(*every_seconds)?);
+            let phase = Duration::from_secs(u64::try_from(
+                first_at_utc_seconds % every_seconds,
+            )?);
+            ScheduleSpec::builder()
+                .intervals(vec![ScheduleIntervalSpec::new(every, Some(phase))])
+                .start_time(at(*first_at_utc_seconds)?)
+                .maybe_end_time(last_at_utc_seconds.map(at).transpose()?)
+                .build()
+        }
+        ScheduleTimingV1::Calendar {
+            cron,
+            time_zone,
+            not_before_utc_seconds,
+            not_after_utc_seconds,
+        } => {
+            // Timezone has a single authoritative field. Do not let a
+            // cron TZ override or @every silently change its meaning.
+            ensure!(
+                (5..=7).contains(&cron.split_ascii_whitespace().count())
+                    && !cron.contains('=')
+                    && !cron.contains('@'),
+                "calendar requires a plain five-to-seven-field cron expression"
+            );
+            ScheduleSpec::builder()
+                .cron_strings(vec![cron.clone()])
+                .timezone_name(time_zone.clone())
+                .start_time(at(*not_before_utc_seconds)?)
+                .maybe_end_time(not_after_utc_seconds.map(at).transpose()?)
+                .build()
+        }
+    })
+}
+
+fn schedule_id(tenant: &TenantId, request: &RequestId, policy: &NativePolicy) -> Result<String> {
+    let (context, principal) = policy.schedule_identity()?;
+    let scope = serde_json::to_vec(&(tenant.as_str(), context, principal))?;
+    Ok(format!(
+        "alegria-schedule-v1-{}-{}",
+        owner_content_hash(&scope),
+        request.as_str()
+    ))
+}
+
+fn decode_definition(bytes: &[u8]) -> Result<SignedScheduleV1> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= DAG_MAX_INPUT_BYTES,
+        "schedule payload exceeds input budget"
+    );
+    let value = operation_protocol::decode_unique_schema_json(bytes)?;
+    Ok(serde_json::from_value(value)?)
+}
+
+fn verify_definition(
+    signed: &SignedScheduleV1,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+) -> Result<()> {
+    signed.verify(key).map_err(anyhow::Error::msg)?;
+    let (context, principal) = policy.schedule_identity()?;
+    let definition = &signed.definition;
+    ensure!(
+        definition.request_id == request.as_str()
+            && definition.tenant_id == tenant.as_str()
+            && definition.context_key == context
+            && definition.principal_id == principal,
+        "schedule installation identity differs"
+    );
+    Ok(())
+}
+
+fn read_definition(
+    description: &ScheduleDescription,
+    id: &str,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+) -> Result<SignedScheduleV1> {
+    let ScheduleDescriptionAction::StartWorkflow(action) = description.action() else {
+        anyhow::bail!("unexpected schedule action");
+    };
+    ensure!(
+        action.workflow_type() == WORKFLOW
+            && action.task_queue() == QUEUE
+            && action.workflow_id() == id,
+        "schedule workflow route differs"
+    );
+    let args = action.raw_args().context("schedule action input missing")?;
+    let [arg] = args else {
+        anyhow::bail!("schedule action requires exactly one input");
+    };
+    let signed = decode_definition(&arg.data)?;
+    verify_definition(&signed, tenant, request, policy, key)?;
+    Ok(signed)
+}
+
+#[derive(Serialize)]
+pub(super) struct ScheduleObservation {
+    kind: &'static str,
+    request_id: String,
+    schedule_id: String,
+    timing: ScheduleTimingV1,
+    step_count: usize,
+    paused: bool,
+    action_count: i64,
+    overlap_skipped: i64,
+    missed_catchup_window: i64,
+    future_action_times_utc_seconds: Vec<i64>,
+    recent_occurrences: Vec<Occurrence>,
+}
+
+#[derive(Serialize)]
+struct Occurrence {
+    request_id: String,
+    launcher_workflow_id: String,
+    nominal_utc_seconds: i64,
+}
+
+fn view(
+    id: String,
+    signed: SignedScheduleV1,
+    description: &ScheduleDescription,
+) -> Result<ScheduleObservation> {
+    let mut recent_occurrences = Vec::new();
+    for action in description.recent_actions() {
+        let request = RequestId::parse(&action.run_id)?;
+        let nominal = seconds(action.schedule_time.context("nominal firing missing")?)?;
+        signed.definition.recipe.timing.validate_nominal_time(nominal)?;
+        recent_occurrences.push(Occurrence {
+            request_id: request.as_str().to_owned(),
+            launcher_workflow_id: action.workflow_id,
+            nominal_utc_seconds: nominal,
+        });
+    }
+    let future_action_times_utc_seconds = description
+        .future_action_times()
+        .into_iter()
+        .map(seconds)
+        .collect::<Result<Vec<_>>>()?;
+    let definition = signed.definition;
+    Ok(ScheduleObservation {
+        kind: "schedule",
+        request_id: definition.request_id,
+        schedule_id: id,
+        timing: definition.recipe.timing,
+        step_count: definition.recipe.recipe.steps.len(),
+        paused: description.paused(),
+        action_count: description.action_count(),
+        overlap_skipped: description.overlap_skipped(),
+        missed_catchup_window: description.missed_catchup_window(),
+        future_action_times_utc_seconds,
+        recent_occurrences,
+    })
+}
+
+pub(super) async fn observe(
+    client: &Client,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+) -> Result<ScheduleObservation> {
+    let id = schedule_id(tenant, request, policy)?;
+    let description = timeout(
+        Duration::from_secs(15),
+        client.get_schedule_handle(&id).describe(Default::default()),
+    )
+    .await??;
+    let signed = read_definition(&description, &id, tenant, request, policy, key)?;
+    view(id, signed, &description)
+}
+
+pub(super) async fn create(
+    client: &Client,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+    timing: ScheduleTimingV1,
+    recipe: InlinePureRecipe,
+    step_count: usize,
+) -> Result<ScheduleObservation> {
+    ensure!(recipe.steps.len() == step_count, "prepared recipe differs");
+    let spec = spec(&timing)?;
+    let (context, principal) = policy.schedule_identity()?;
+    let signed = InstalledScheduleV1 {
+        request_id: request.as_str().into(),
+        tenant_id: tenant.as_str().into(),
+        context_key: context.into(),
+        principal_id: principal.into(),
+        recipe: ScheduledRecipeV1 { timing, recipe },
+    }
+    .seal(key)
+    .map_err(anyhow::Error::msg)?;
+    ensure!(
+        serde_json::to_vec(&signed)?.len() <= DAG_MAX_INPUT_BYTES,
+        "signed schedule exceeds input budget"
+    );
+    let id = schedule_id(tenant, request, policy)?;
+    // No Start grant is created here. No immediate trigger, and no
+    // provider-specific action or task queue is accepted from a caller.
+    let action = ScheduleAction::start_workflow(
+        UntypedWorkflow::new(WORKFLOW),
+        RawValue::from_value(&signed, &PayloadConverter::serde_json()),
+        QUEUE,
+        id.clone(),
+    );
+    let options = CreateScheduleOptions::builder()
+        .action(action)
+        .spec(spec)
+        .trigger_immediately(false)
+        .build();
+    timeout(Duration::from_secs(15), client.create_schedule(&id, options)).await??;
+    let observed = observe(client, tenant, request, policy, key).await?;
+    ensure!(observed.step_count == step_count, "schedule readback differs");
+    Ok(observed)
+}
+
+pub(super) async fn pause(
+    client: &Client,
+    tenant: &TenantId,
+    request: &RequestId,
+    policy: &NativePolicy,
+    key: &[u8; 32],
+) -> Result<ScheduleObservation> {
+    let observed = observe(client, tenant, request, policy, key).await?;
+    if !observed.paused {
+        timeout(
+            Duration::from_secs(15),
+            client
+                .get_schedule_handle(&observed.schedule_id)
+                .pause(Some("Canceled by authenticated site architect"), Default::default()),
+        )
+        .await??;
+    }
+    let observed = observe(client, tenant, request, policy, key).await?;
+    ensure!(observed.paused, "schedule pause not independently observed");
+    Ok(observed)
+}
+
+struct ScheduleActivities {
+    client: Client,
+    policy: NativePolicy,
+    key: [u8; 32],
+}
+
+fn terminal(error: impl std::fmt::Display) -> ActivityError {
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        error.to_string(),
+    )))
+}
+
+async fn attest_firing(
+    activities: &ScheduleActivities,
+    ctx: &ActivityContext,
+    signed: &SignedScheduleV1,
+    tenant: &TenantId,
+) -> Result<(RequestId, i64)> {
+    let request = RequestId::parse(&signed.definition.request_id)?;
+    verify_definition(signed, tenant, &request, &activities.policy, &activities.key)?;
+    let info = ctx.info();
+    ensure!(
+        info.workflow_type.as_deref() == Some(WORKFLOW) && info.task_queue == QUEUE,
+        "scheduled activity route differs"
+    );
+    let workflow_id = info.workflow_id.as_ref().context("launcher workflow ID missing")?;
+    let run_id = info.workflow_run_id.as_ref().context("launcher server Run ID missing")?;
+    let occurrence = RequestId::parse(run_id)?;
+    let id = schedule_id(tenant, &request, &activities.policy)?;
+    let description = timeout(
+        Duration::from_secs(15),
+        activities.client.get_schedule_handle(&id).describe(Default::default()),
+    )
+    .await??;
+    let installed = read_definition(
+        &description, &id, tenant, &request, &activities.policy, &activities.key,
+    )?;
+    ensure!(
+        installed.signature_hex == signed.signature_hex,
+        "scheduled definition differs from installed action"
+    );
+    let matches = description
+        .recent_actions()
+        .into_iter()
+        .filter(|action| &action.workflow_id == workflow_id && &action.run_id == run_id)
+        .collect::<Vec<_>>();
+    let [action] = matches.as_slice() else {
+        anyhow::bail!("exact Temporal Schedule occurrence not observed");
+    };
+    let nominal = seconds(action.schedule_time.context("nominal time missing")?)?;
+    signed.definition.recipe.timing.validate_nominal_time(nominal)?;
+
+    let handle = WorkflowExecutionInfo::builder()
+        .namespace(info.namespace.clone())
+        .workflow_id(workflow_id.clone())
+        .run_id(run_id.clone())
+        .build()
+        .bind_untyped(activities.client.clone());
+    let started = timeout(Duration::from_secs(15), async {
+        let mut history = handle.fetch_history(WorkflowFetchHistoryOptions::builder().build());
+        history.next().await.context("launcher History empty")?
+    })
+    .await??;
+    let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) = started.attributes
+    else {
+        anyhow::bail!("launcher Start event missing");
+    };
+    ensure!(
+        started.event_id == 1
+            && start.workflow_type.as_ref().is_some_and(|kind| kind.name == WORKFLOW)
+            && start.task_queue.as_ref().is_some_and(|queue| queue.name == QUEUE),
+        "launcher History route differs"
+    );
+    let inputs = start.input.context("launcher Start input missing")?;
+    let [input] = inputs.payloads.as_slice() else {
+        anyhow::bail!("launcher Start requires one payload");
+    };
+    let observed = decode_definition(&input.data)?;
+    verify_definition(&observed, tenant, &request, &activities.policy, &activities.key)?;
+    ensure!(observed.signature_hex == signed.signature_hex, "launcher Start input differs");
+    Ok((occurrence, nominal))
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+struct ScheduledStartReceipt {
+    schedule_request_id: String,
+    request_id: String,
+    nominal_utc_seconds: i64,
+    parent_workflow_run_id: String,
+}
+
+#[activities]
+impl ScheduleActivities {
+    #[activity(name = "execute_scheduled_recipe_v1")]
+    async fn execute_scheduled_recipe_v1(
+        self: Arc<Self>,
+        ctx: ActivityContext,
+        signed: SignedScheduleV1,
+    ) -> Result<ScheduledStartReceipt, ActivityError> {
+        let tenant = direct_pure::installed_tenant().map_err(terminal)?;
+        // A missing recent action may be transient while the server is
+        // recording it. Retry only this read-only phase; after admission
+        // any ambiguous Start is terminal and must be inspected by ID.
+        let (occurrence, nominal) = attest_firing(&self, &ctx, &signed, &tenant)
+            .await
+            .map_err(|error| {
+                ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+                    format!("schedule_history_unverified: {error}"),
+                )))
+            })?;
+        let application = direct_pure::installed_application().map_err(terminal)?;
+        let request = PureRequest::Recipe(signed.definition.recipe.recipe);
+        let prepared = application.prepare_execution(&occurrence, &request).map_err(terminal)?;
+        let result = pure_application::execute(&self.client, &prepared, true, Some(&self.policy))
+            .await
+            .map_err(terminal)?;
+        let PureExecution::Completed { server_run_id, .. } = result else {
+            return Err(terminal("scheduled parent completion not observed"));
+        };
+        Ok(ScheduledStartReceipt {
+            schedule_request_id: signed.definition.request_id,
+            request_id: occurrence.as_str().into(),
+            nominal_utc_seconds: nominal,
+            parent_workflow_run_id: server_run_id,
+        })
+    }
+}
+
+#[workflow]
+struct AlegriaScheduledRecipeV1Workflow {
+    signed: SignedScheduleV1,
+}
+
+#[workflow_methods]
+impl AlegriaScheduledRecipeV1Workflow {
+    #[init]
+    fn new(_ctx: &WorkflowContextView, signed: SignedScheduleV1) -> Self {
+        Self { signed }
+    }
+
+    #[run]
+    async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<ScheduledStartReceipt> {
+        let signed = ctx.state(|state| state.signed.clone());
+        let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(600));
+        options.retry_policy = Some(
+            temporalio_common::RetryPolicy::builder()
+                .maximum_attempts(3)
+                .build(),
+        );
+        Ok(ctx.execute_activity(ScheduleActivities::execute_scheduled_recipe_v1, signed, options).await?)
+    }
+}
+
+/// Poll the dedicated internal queue inside the already installed native
+/// command process. No new daemon, periodic loop, or policy credential.
+pub(super) async fn run_worker(policy: NativePolicy, key: [u8; 32]) -> Result<()> {
+    let config = direct_pure::installed_temporal_config()?;
+    let client = config.connect().await?;
+    let runtime = Runtime::from_current_tokio(RuntimeOptions::builder().build()?)?;
+    let mut options = WorkerOptions::new(QUEUE)
+        .register_activities(ScheduleActivities {
+            client: client.clone(),
+            policy,
+            key,
+        })
+        .build();
+    options.register_workflow::<AlegriaScheduledRecipeV1Workflow>()?;
+    Worker::new(&runtime, client, options)
+        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .run()
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caller_interval_is_anchored_to_the_first_instant() {
+        let timing = ScheduleTimingV1::Interval {
+            first_at_utc_seconds: 1_800_000_013,
+            every_seconds: 37,
+            last_at_utc_seconds: Some(1_800_000_087),
+        };
+        let spec = spec(&timing).unwrap();
+        assert_eq!(spec.intervals.len(), 1);
+        assert_eq!(spec.intervals[0].every, Duration::from_secs(37));
+        assert_eq!(
+            spec.intervals[0].offset,
+            Some(Duration::from_secs(1_800_000_013 % 37))
+        );
+        assert_eq!(spec.start_time, Some(at(1_800_000_013).unwrap()));
+        assert_eq!(spec.end_time, Some(at(1_800_000_087).unwrap()));
+        assert!(spec.jitter.is_none());
+    }
+
+    #[test]
+    fn one_shot_has_one_bounded_instant_and_calendar_has_explicit_zone() {
+        let instant = at(1_800_000_001).unwrap();
+        let once = spec(&ScheduleTimingV1::Once {
+            at_utc_seconds: 1_800_000_001,
+        })
+        .unwrap();
+        assert_eq!(once.start_time, Some(instant));
+        assert_eq!(once.end_time, Some(instant));
+        let calendar = spec(&ScheduleTimingV1::Calendar {
+            cron: "15 9 * * MON-FRI".into(),
+            time_zone: "Europe/Warsaw".into(),
+            not_before_utc_seconds: 1_800_000_000,
+            not_after_utc_seconds: None,
+        })
+        .unwrap();
+        assert_eq!(calendar.cron_strings, vec!["15 9 * * MON-FRI"]);
+        assert_eq!(calendar.timezone_name, "Europe/Warsaw");
+        assert!(calendar.intervals.is_empty());
+    }
+}

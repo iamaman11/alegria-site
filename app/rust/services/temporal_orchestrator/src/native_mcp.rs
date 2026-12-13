@@ -18,11 +18,11 @@ use axum::{
 };
 use operation_protocol::{
     decode_unique_schema_json,
+    scheduled_recipe::ScheduleTimingV1,
     signed_native_mcp_v1::{
         verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
         NATIVE_MCP_MAX_REPLY_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
     },
-    scheduled_recipe::ScheduleTimingV1,
     OperationRef,
 };
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 use crate::{
     direct_pure,
-    native_policy::NativePolicy,
+    native_policy::NativePolicy, native_schedule,
     pure_application::{self, PureApplicationError, PureExecution, RequestId},
 };
 
@@ -158,7 +158,11 @@ struct CompareRequest {
     second_request_id: String,
 }
 
-async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePolicy>) -> Reply {
+async fn dispatch(
+    command: &SignedNativeMcpCommandV1,
+    policy: Option<&NativePolicy>,
+    key: Option<&[u8; 32]>,
+) -> Reply {
     use NativeMcpAction::*;
     let invalid = || Reply::error(command, Status::Invalid, "invalid_payload");
     let not_ready = || Reply::error(command, Status::NotReady, "installation_unavailable");
@@ -166,10 +170,14 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
-    let timing = match payload.as_object_mut().expect("checked object").remove("schedule") {
+    let timing = match payload
+        .as_object_mut()
+        .expect("checked object")
+        .remove("schedule")
+    {
         None => None,
         Some(value) => {
-            if command.action != Validate
+            if !matches!(command.action, Validate | ExecuteDag)
                 || payload.get("mode").is_some_and(|mode| mode != "structure")
             {
                 return invalid();
@@ -184,6 +192,39 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
         Ok(id) => id,
         Err(error) => return Reply::application(command, error),
     };
+    if matches!(command.action, GetRun | CancelRun)
+        && payload == json!({"target": "schedule"})
+    {
+        let (Some(policy), Some(key)) = (policy, key) else {
+            return not_ready();
+        };
+        let Ok(tenant) = direct_pure::installed_tenant() else {
+            return not_ready();
+        };
+        let Ok(config) = direct_pure::installed_temporal_config() else {
+            return not_ready();
+        };
+        let client = match config.connect().await {
+            Ok(client) => client,
+            Err(error) => return Reply::application(command, error),
+        };
+        let result = if command.action == GetRun {
+            native_schedule::observe(&client, &tenant, &request_id, policy, key).await
+        } else {
+            native_schedule::pause(&client, &tenant, &request_id, policy, key).await
+        };
+        return match result {
+            Ok(observed) => Reply::result(
+                command,
+                if command.action == GetRun { Status::Observed } else { Status::CancelRequested },
+                observed,
+            ),
+            Err(error) => {
+                tracing::warn!(error = %error, "native schedule observation/control failed");
+                Reply::error(command, Status::Unavailable, "native_application_error")
+            }
+        };
+    }
     if matches!(
         command.action,
         ListOperations | GetRun | CancelRun | Diagnostics
@@ -288,6 +329,27 @@ async fn dispatch(command: &SignedNativeMcpCommandV1, policy: Option<&NativePoli
                         Ok(client) => client,
                         Err(error) => return Reply::application(command, error),
                     };
+                    if let Some(timing) = timing {
+                        let (Some(policy), Some(key)) = (policy, key) else {
+                            return not_ready();
+                        };
+                        let Ok(tenant) = direct_pure::installed_tenant() else {
+                            return not_ready();
+                        };
+                        let pure_application::PureRequest::Recipe(recipe) = request else {
+                            return invalid();
+                        };
+                        return match native_schedule::create(
+                            &client, &tenant, &request_id, policy, key,
+                            timing, recipe, prepared.step_count(),
+                        ).await {
+                            Ok(observation) => Reply::result(command, Status::Accepted, observation),
+                            Err(error) => {
+                                tracing::warn!(error = %error, "native schedule creation outcome unconfirmed");
+                                Reply::error(command, Status::StartOutcomeUnknown, "native_application_error")
+                            }
+                        };
+                    }
                     let execution = if mode == ValidationMode::Owners {
                         pure_application::start_owner_validation(&client, &prepared).await
                     } else {
@@ -400,7 +462,7 @@ async fn handle(State(config): State<Arc<Config>>, body: Bytes) -> (StatusCode, 
             Json(json!({"error": "invalid_signed_native_command"})),
         );
     };
-    let reply = dispatch(&command, config.policy.as_ref()).await;
+    let reply = dispatch(&command, config.policy.as_ref(), Some(&config.key)).await;
     let reply = match serde_json::to_vec(&reply) {
         Ok(bytes) if bytes.len() <= MAX_REPLY_BYTES => reply,
         _ => Reply::error(
@@ -494,7 +556,16 @@ pub(super) async fn serve() -> Result<()> {
     // The operator and the native fixture observe the actual listener.
     // Listener availability is not Temporal or owner readiness evidence.
     println!("NATIVE_MCP_LISTENING={}", listener.local_addr()?);
-    axum::serve(listener, router(config)).await?;
+    if let Some(policy) = config.policy.clone() {
+        let key = config.key;
+        let server = async {
+            axum::serve(listener, router(config)).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(server, native_schedule::run_worker(policy, key))?;
+    } else {
+        axum::serve(listener, router(config)).await?;
+    }
     Ok(())
 }
 
@@ -522,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_and_authority_fields_refused_before_any_dependency() {
         for payload in [r#"{"tenant":"foreign"}"#, r#"{"x":1,"x":2}"#, "[]"] {
-            let result = dispatch(&command(NativeMcpAction::ListOperations, payload), None).await;
+            let result = dispatch(&command(NativeMcpAction::ListOperations, payload), None, None).await;
             assert_eq!(result.status, Status::Invalid);
             let wire = serde_json::to_value(result).unwrap();
             assert!(wire.get("result").is_none());
@@ -534,7 +605,7 @@ mod tests {
     async fn scheduling_cannot_smuggle_a_start_or_owner_validation() {
         for (action, payload) in [
             (
-                NativeMcpAction::ExecuteDag,
+                NativeMcpAction::Execute,
                 r#"{"steps":[],"schedule":{"kind":"once","at_utc_seconds":1800000000}}"#,
             ),
             (
@@ -550,7 +621,7 @@ mod tests {
                 r#"{"steps":[],"schedule":{"kind":"once","at_utc_seconds":1800000000,"tenant":"foreign"}}"#,
             ),
         ] {
-            let result = dispatch(&command(action, payload), None).await;
+            let result = dispatch(&command(action, payload), None, None).await;
             assert_eq!(result.status, Status::Invalid);
         }
     }
