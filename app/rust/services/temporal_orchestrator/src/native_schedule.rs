@@ -21,13 +21,16 @@ use serde::{Deserialize, Serialize};
 use temporalio_client::{
     schedules::{
         CreateScheduleOptions, ScheduleAction, ScheduleDescription, ScheduleDescriptionAction,
-        ScheduleIntervalSpec, ScheduleSpec,
+        ScheduleIntervalSpec, ScheduleOverlapPolicy, ScheduleSpec,
     },
     Client, UntypedWorkflow, WorkflowExecutionInfo, WorkflowFetchHistoryOptions,
 };
 use temporalio_common::{
     data_converters::{PayloadConverter, RawValue},
-    protos::temporal::api::history::v1::history_event::Attributes,
+    protos::temporal::api::{
+        enums::v1::ScheduleOverlapPolicy as ProtoScheduleOverlapPolicy,
+        history::v1::history_event::Attributes,
+    },
     WorkflowDefinition,
 };
 use temporalio_macros::{activities, workflow, workflow_methods};
@@ -154,6 +157,25 @@ fn verify_definition(
     Ok(())
 }
 
+// The server must retain the explicitly selected non-overlap policy.
+fn require_skip_policy(policy: Option<i32>) -> Result<()> {
+    ensure!(
+        policy == Some(ProtoScheduleOverlapPolicy::Skip as i32),
+        "schedule overlap policy differs"
+    );
+    Ok(())
+}
+
+fn verify_overlap_policy(description: &ScheduleDescription) -> Result<()> {
+    let policy = description
+        .raw()
+        .schedule
+        .as_ref()
+        .and_then(|schedule| schedule.policies.as_ref())
+        .map(|policies| policies.overlap_policy);
+    require_skip_policy(policy)
+}
+
 fn read_definition(
     description: &ScheduleDescription,
     id: &str,
@@ -278,6 +300,9 @@ async fn observe_expected(
     .await??;
     let signed = read_definition(&description, &id, tenant, request, policy, key)?;
     require_expected_signature(&signed, expected_signature)?;
+    if expected_signature.is_some() {
+        verify_overlap_policy(&description)?;
+    }
     view(id, signed, &description)
 }
 
@@ -327,6 +352,7 @@ pub(super) async fn create(
     let options = CreateScheduleOptions::builder()
         .action(action)
         .spec(spec)
+        .overlap_policy(ScheduleOverlapPolicy::Skip)
         .trigger_immediately(false)
         .build();
     timeout(
@@ -424,6 +450,7 @@ async fn attest_firing(
             .describe(Default::default()),
     )
     .await??;
+    verify_overlap_policy(&description)?;
     let installed = read_definition(
         &description,
         &id,
@@ -654,6 +681,14 @@ pub(super) async fn run_worker(policy: NativePolicy, key: [u8; 32]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_server_skip_policy_is_accepted() {
+        assert!(require_skip_policy(Some(ProtoScheduleOverlapPolicy::Skip as i32)).is_ok());
+        assert!(require_skip_policy(None).is_err());
+        assert!(require_skip_policy(Some(ProtoScheduleOverlapPolicy::Unspecified as i32)).is_err());
+        assert!(require_skip_policy(Some(ProtoScheduleOverlapPolicy::AllowAll as i32)).is_err());
+    }
 
     #[test]
     fn creation_requires_the_exact_signed_definition() {
