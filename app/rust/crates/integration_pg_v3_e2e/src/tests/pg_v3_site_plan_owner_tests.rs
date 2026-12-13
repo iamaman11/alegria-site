@@ -3909,6 +3909,89 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 eprintln!("CI_TEMPORAL_MEDIA_MATERIALIZE=PASS");
                 eprintln!("CI_TEMPORAL_MEDIA_UNGRANTED_WRITE_DENIED=PASS");
 
+                // Materialize a real supplied PDF under the same installed
+                // site policy, then import it through the knowledge owner.
+                // Neither the caller nor the fixture invents an owner receipt.
+                let pdf=include_bytes!("../../../acquisition/tests/fixtures/two_text_pages.pdf");
+                let pdf_hash=owner_content_hash(pdf);
+                let pdf_run=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&pdf_run,
+                    json!({"operation":{"id":"media.asset.materialize","revision":2},"input":{
+                        "site":media_site,"source":{"content_hash":pdf_hash,"byte_length":pdf.len(),
+                            "content":{"kind":"inline","bytes":pdf.as_slice()}}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&pdf_run));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let pdf_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                let pdf_manifest:MediaManifestV1=serde_json::from_slice(&pdf_receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(pdf_manifest.inspection.format,MediaFormatV1::Pdf);
+                assert_eq!(pdf_manifest.inspection.content_hash,pdf_hash);
+                let pdf_path=files.media_root.join(&pdf_manifest.storage_key);
+                assert_eq!(fs::read(&pdf_path).unwrap(),pdf);
+                let pdf_dispatch=pdf_receipt.produced_evidence[&"result".into()].dispatch_execution_key.clone();
+                let pdf_ref=json!({"run_id":pdf_run,"dispatch_key":pdf_dispatch});
+                let pdf_scope=json!({"tenant_id":tenant,"site_key":"ci-native-travel","topic_key":"cities"});
+                let pdf_input=json!({"scope":pdf_scope,"original":pdf_ref,
+                    "permission":"internal_research","observed_at_utc_seconds":1797177600_u64});
+                let pdf_op=json!({"id":"evidence.supplied_pdf.import","revision":1});
+                let import_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&import_id,
+                    json!({"operation":pdf_op,"input":pdf_input})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&import_id));
+                let completion=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                if let Err(error)=&completion {
+                    let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&import_id,json!({})).await;
+                    panic!("Native supplied PDF import failed: {error:?}; observation={observed}");
+                }
+                let imported:OperationDagReceiptV1=completion.unwrap().to_value(&PayloadConverter::serde_json());
+                let source:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
+                    &imported.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(source.source.origin,truth_domain::authored_source::AuthoredSourceOriginV1::SuppliedDocument);
+                assert_eq!(source.source.origin_reference,format!("media-pdf:{pdf_run}:{pdf_dispatch}:{pdf_hash}"));
+                let read_id=Uuid::new_v4().to_string();
+                let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
+                    json!({"operation":{"id":"evidence.sources.read","revision":1},"input":{"scope":pdf_scope,
+                        "selection":{"kind":"list_sections","snapshot":{"source_key":format!("authored:{}",source.source.source_key),
+                            "snapshot_ref":source.source.snapshot_key},"offset":0,"limit":16}}})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&read_id));
+                let read=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let read_receipt:OperationDagReceiptV1=read.to_value(&PayloadConverter::serde_json());
+                let result:serde_json::Value=serde_json::from_slice(&read_receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(result["kind"],"sections");
+                let serialized=result["sections"].to_string();
+                for expected in ["PDF page 1","PDF page 2","EUR 25","15 days"] {
+                    assert!(serialized.contains(expected),"missing {expected}: {serialized}");
+                }
+                let mut missing=pdf_input.clone();
+                missing["original"]["dispatch_key"]=json!("f".repeat(64));
+                let mut wrong_format=pdf_input.clone();
+                wrong_format["original"]=json!({"run_id":physical_id,"dispatch_key":single_dispatch});
+                let mut corrupted=pdf.to_vec();
+                *corrupted.last_mut().unwrap()^=1;
+                fs::write(&pdf_path,&corrupted).unwrap();
+                for refused in [missing,wrong_format,pdf_input.clone()] {
+                    let id=Uuid::new_v4().to_string();
+                    let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&id,
+                        json!({"operation":pdf_op,"input":refused})).await;
+                    assert_eq!(accepted["status"],"accepted","{accepted}");
+                    let handle=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(&id));
+                    assert!(timeout(Duration::from_secs(90),
+                        handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                    let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
+                        .bind(Uuid::parse_str(&id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                    assert_eq!(count,0);
+                }
+                fs::write(&pdf_path,pdf).unwrap();
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
+                    .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(count,1);
+                eprintln!("CI_NATIVE_SUPPLIED_PDF_IMPORT=PASS materialization native_registration catalog_read missing_receipt wrong_format tamper_denied");
+
                 let rendition_id=Uuid::new_v4().to_string();
                 let rendition_request=editorial_core::media_asset::ImageRenditionRequestV1 {
                     site:serde_json::from_value(media_site.clone()).unwrap(),

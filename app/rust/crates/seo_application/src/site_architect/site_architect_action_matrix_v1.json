@@ -754,9 +754,15 @@
     },
     {
       "id": "KN-SRC-03",
-      "decision": "SPLIT",
+      "decision": "KEEP",
       "operations": [
-        "evidence.authored_source.import@1",
+        "evidence.authored_source.import@1"
+      ]
+    },
+    {
+      "id": "KN-SRC-03b",
+      "decision": "KEEP",
+      "operations": [
         "evidence.supplied_pdf.import@1"
       ]
     },
