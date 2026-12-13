@@ -936,7 +936,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "publishing.preview.validate@1",
             "publishing.rebuild_impact.detect@1",
             "quality.browser.audit@1",
-            "quality.technical.audit@1",
+            "quality.technical.audit@2",
             "seo_steps.build_seo_opportunities@1",
             "seo_steps.extract_procedural_rules@1",
             "seo_steps.normalize_serp_queries@1",
@@ -953,7 +953,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                          len(operations) - 1)
         for operation in (
             "design.site_spec.validate@2", "quality.browser.audit@1",
-            "quality.technical.audit@1", "monitoring.series.compare@1",
+            "quality.technical.audit@2", "monitoring.series.compare@1",
             "planning.site_plan.author@1", "monitoring.series.compare_pages@1",
         ):
             incomplete = [line for line in lines if operation not in line]
