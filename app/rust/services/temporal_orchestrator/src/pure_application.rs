@@ -850,13 +850,31 @@ pub(super) async fn execute(
     await_result: bool,
     policy: Option<&NativePolicy>,
 ) -> std::result::Result<PureExecution, PureApplicationError> {
+    authorize_prepared(prepared, policy).await?;
+    start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
+}
+
+async fn authorize_prepared(
+    prepared: &PreparedRun,
+    policy: Option<&NativePolicy>,
+) -> Result<(), PureApplicationError> {
     if !prepared.0.plan.allowed_effects.is_empty() {
         policy
             .ok_or(PureApplicationError::PolicyUnavailable)?
             .authorize(&prepared.0)
             .await?;
     }
-    start_prepared(client, prepared, OPERATION_DAG_PARENT_TYPE_V2, await_result).await
+    Ok(())
+}
+
+/// A Schedule firing uses the same policy admission, but the canonical
+/// DAG is started as a durable Temporal child, not a blocking MCP call.
+pub(super) async fn authorize_scheduled(
+    prepared: PreparedRun,
+    policy: &NativePolicy,
+) -> Result<OperationDagRunV6, PureApplicationError> {
+    authorize_prepared(&prepared, Some(policy)).await?;
+    Ok(prepared.0)
 }
 
 pub(super) async fn start_owner_validation(

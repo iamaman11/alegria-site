@@ -14,7 +14,9 @@ use operation_protocol::{
     scheduled_recipe::{
         InstalledScheduleV1, ScheduleTimingV1, ScheduledRecipeV1, SignedScheduleV1,
     },
-    InlinePureRecipe, DAG_MAX_INPUT_BYTES,
+    operation_dag_parent_workflow_id_v2, InlinePureRecipe, OperationDagReceiptV1,
+    OperationDagRunV6, DAG_MAX_INPUT_BYTES, OPERATION_DAG_PARENT_QUEUE_V2,
+    OPERATION_DAG_PARENT_TYPE_V2,
 };
 use serde::{Deserialize, Serialize};
 use temporalio_client::{
@@ -26,21 +28,22 @@ use temporalio_client::{
 };
 use temporalio_common::{
     data_converters::{PayloadConverter, RawValue},
-    protos::temporal::api::history::v1::history_event::Attributes,
+    protos::temporal::api::history::v1::history_event::Attributes, WorkflowDefinition,
 };
 use temporalio_macros::{activities, workflow, workflow_methods};
 use temporalio_sdk::{
     activities::{ActivityContext, ActivityError},
     runtime::RuntimeOptions,
-    ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions, WorkflowContext,
-    WorkflowContextView, WorkflowResult,
+    ActivityOptions, ApplicationFailure, ChildWorkflowOptions, ParentClosePolicy, Runtime,
+    Worker, WorkerOptions, WorkflowContext, WorkflowContextView, WorkflowIdReusePolicy,
+    WorkflowResult, WorkflowTermination,
 };
 use tokio::time::timeout;
 
 use crate::{
     direct_pure,
     native_policy::NativePolicy,
-    pure_application::{self, PureExecution, PureRequest, RequestId, TenantId},
+    pure_application::{self, PureRequest, RequestId, TenantId},
 };
 
 const QUEUE: &str = "alegria-native-schedule-v1";
@@ -502,18 +505,42 @@ struct ScheduledStartReceipt {
     parent_workflow_run_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ScheduledAdmission {
+    nominal_utc_seconds: i64,
+    run: OperationDagRunV6,
+}
+
+#[derive(Clone, Copy)]
+struct ScheduledDagDefinition;
+
+impl WorkflowDefinition for ScheduledDagDefinition {
+    type Input = OperationDagRunV6;
+    type Output = OperationDagReceiptV1;
+
+    fn name(&self) -> &str {
+        OPERATION_DAG_PARENT_TYPE_V2
+    }
+}
+
+fn workflow_failure(error: impl std::fmt::Display) -> WorkflowTermination {
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+        std::io::Error::other(error.to_string()),
+    ))
+}
+
 #[activities]
 impl ScheduleActivities {
-    #[activity(name = "execute_scheduled_recipe_v1")]
-    async fn execute_scheduled_recipe_v1(
+    #[activity(name = "authorize_scheduled_recipe_v1")]
+    async fn authorize_scheduled_recipe_v1(
         self: Arc<Self>,
         ctx: ActivityContext,
         signed: SignedScheduleV1,
-    ) -> Result<ScheduledStartReceipt, ActivityError> {
+    ) -> Result<ScheduledAdmission, ActivityError> {
         let tenant = direct_pure::installed_tenant().map_err(terminal)?;
         // A missing recent action may be transient while the server is
-        // recording it. Retry only this read-only phase; after admission
-        // any ambiguous Start is terminal and must be inspected by ID.
+        // recording it. Retry only this read-only phase; an ambiguous
+        // policy admission is terminal and never authorizes another Start.
         let (occurrence, nominal) =
             attest_firing(&self, &ctx, &signed, &tenant)
                 .await
@@ -527,17 +554,12 @@ impl ScheduleActivities {
         let prepared = application
             .prepare_execution(&occurrence, &request)
             .map_err(terminal)?;
-        let result = pure_application::execute(&self.client, &prepared, true, Some(&self.policy))
+        let run = pure_application::authorize_scheduled(prepared, &self.policy)
             .await
             .map_err(terminal)?;
-        let PureExecution::Completed { server_run_id, .. } = result else {
-            return Err(terminal("scheduled parent completion not observed"));
-        };
-        Ok(ScheduledStartReceipt {
-            schedule_request_id: signed.definition.request_id,
-            request_id: occurrence.as_str().into(),
+        Ok(ScheduledAdmission {
             nominal_utc_seconds: nominal,
-            parent_workflow_run_id: server_run_id,
+            run,
         })
     }
 }
@@ -563,13 +585,43 @@ impl AlegriaScheduledRecipeV1Workflow {
                 .maximum_attempts(3)
                 .build(),
         );
-        Ok(ctx
+        let schedule_request_id = signed.definition.request_id.clone();
+        let admitted = ctx
             .execute_activity(
-                ScheduleActivities::execute_scheduled_recipe_v1,
+                ScheduleActivities::authorize_scheduled_recipe_v1,
                 signed,
                 options,
             )
-            .await?)
+            .await?;
+        let request_id = ctx.run_id().to_string();
+        if admitted.run.plan.scope.run_id != request_id {
+            return Err(workflow_failure("scheduled occurrence identity differs"));
+        }
+        let nominal_utc_seconds = admitted.nominal_utc_seconds;
+        let plan_hash = admitted.run.plan.hash.clone();
+        let child_options = ChildWorkflowOptions::builder()
+            .workflow_id(operation_dag_parent_workflow_id_v2(&request_id))
+            .task_queue(OPERATION_DAG_PARENT_QUEUE_V2.to_owned())
+            .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+            .parent_close_policy(ParentClosePolicy::Terminate)
+            .build();
+        // Keep the Schedule action open for the entire canonical DAG.
+        // No MCP result timeout, polling loop, second executor or new cadence.
+        let child = ctx
+            .start_child_workflow(ScheduledDagDefinition, admitted.run, child_options)
+            .await
+            .map_err(workflow_failure)?;
+        let parent_workflow_run_id = child.run_id.clone();
+        let receipt = child.result().await.map_err(workflow_failure)?;
+        if receipt.plan_hash != plan_hash || parent_workflow_run_id.is_empty() {
+            return Err(workflow_failure("scheduled DAG completion identity differs"));
+        }
+        Ok(ScheduledStartReceipt {
+            schedule_request_id,
+            request_id,
+            nominal_utc_seconds,
+            parent_workflow_run_id,
+        })
     }
 }
 
