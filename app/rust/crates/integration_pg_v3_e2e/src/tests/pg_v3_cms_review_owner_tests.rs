@@ -147,7 +147,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     }
     combined["entries"].as_array_mut().unwrap().extend(monitoring_entries.iter().cloned());
     // Install the independently compiled pure owner in the same catalogue.
-    let seo_bin=parent_bin.with_file_name("temporal_seo_steps_pure");
+    let seo_bin=PathBuf::from(env::var_os("INTEGRATION_SEO_STEPS_PURE_OWNER_BIN")
+        .expect("exact-source SEO Steps owner binary must be supplied by CI"));
     let seo_export=Command::new(&seo_bin).arg("--export-trusted-catalog-v3")
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(seo_export.status.success(),"SEO Steps catalog export failed: {}",String::from_utf8_lossy(&seo_export.stderr));

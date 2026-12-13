@@ -322,6 +322,10 @@ def suite_runtime_environment(report: dict, name: str, *, shard: str | None = No
         # operator CLI only, not a parent or provider executable.
         binaries = {"INTEGRATION_PG_EFFECT_WORKER_BIN":
                     binaries["INTEGRATION_PG_EFFECT_WORKER_BIN"]}
+    if name == "pg_effect_v3" and shard is not None and shard != "pg_effect_cms_planning":
+        # Only the CMS/monitoring shard composes the independent SEO owner.
+        binaries = {key: binary for key, binary in binaries.items()
+                    if key != "INTEGRATION_SEO_STEPS_PURE_OWNER_BIN"}
     for variable, binary in binaries.items():
         path = target / "debug" / (binary + (".exe" if os.name == "nt" else ""))
         if not path.is_file() or not os.access(path, os.X_OK):
