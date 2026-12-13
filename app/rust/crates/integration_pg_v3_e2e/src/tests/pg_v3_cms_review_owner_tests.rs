@@ -144,7 +144,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
     }
     for (projection,provider,port) in [
-        ("monitoring.projection.dataforseo_rank",dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract(),"organic_serp"),
+        ("monitoring.projection.dataforseo_rank",dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract(),"organic_serp"),
         ("monitoring.projection.dataforseo_ideas",dataforseo_contracts::demand::DiscoverKeywordIdeasV1::contract(),"output"),
         ("monitoring.projection.dataforseo_metrics",dataforseo_contracts::demand::QueryKeywordMetricsV1::contract(),"output")
     ] {

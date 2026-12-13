@@ -103,10 +103,11 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     // A concrete provider command and discovery are still fixture bytes:
     // this test exercises actual PostgreSQL, not a paid API or Temporal.
     let command=serde_json::to_vec(&serde_json::json!({
-        "schema_revision":1,
+        "schema_revision":2,
         "scope":{"tenant_id":tenant,"run_id":run_id.to_string()},
         "keyword":"visa requirements","language_code":"en",
-        "location_code":2840,"depth":10,"max_cost_usd_micros":20000,
+        "location_code":2840,"depth":10,"target":{"device":"desktop","os":"windows"},
+        "max_cost_usd_micros":20000,
     })).unwrap();
     let expected=serde_json::json!({
         "schema_revision":1,
@@ -219,7 +220,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             context_key,operation_id,operation_revision,parent_workflow_id,
             plan_hash,expected_start,limits,expires_at)
          VALUES ($1,$2,$3,$4,'user-1','policy-paid',$5,
-             $10,1,$6,$7,$8::jsonb,$9::jsonb,
+             $10,CASE WHEN $10='dataforseo.google_organic.search' THEN 2 ELSE 1 END,$6,$7,$8::jsonb,$9::jsonb,
              clock_timestamp()+interval '5 minutes')";
     sqlx::query(auth_sql)
         .bind(auth_id).bind(request_id).bind(run_id).bind(&tenant)
@@ -233,7 +234,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             context_key,operation_id,operation_revision,parent_workflow_id,
             plan_hash,expected_start,limits,expires_at)
          VALUES ($1,$2,$3,$4,'user-1','policy-paid',$5,
-             $10,1,$6,$7,$8::jsonb,$9::jsonb,
+             $10,CASE WHEN $10='dataforseo.google_organic.search' THEN 2 ELSE 1 END,$6,$7,$8::jsonb,$9::jsonb,
              clock_timestamp()+interval '4 minutes')";
     sqlx::query(grant_sql)
         .bind(auth_id).bind(request_id).bind(run_id).bind(&tenant)
@@ -289,14 +290,14 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
         .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
         .bind(&command_hash).bind(&input_hash).bind(30000_i64)
-        .bind("dataforseo.google_organic.search@1")
+        .bind("dataforseo.google_organic.search@2")
         .execute(&issuer_pg).await.is_err(),
         "one-step two-cent budget rejects a three-cent paid effect");
     // The SQL ledger now supports three actions but a SERP grant cannot be
     // relabeled as either demand operation. Test before the valid insertion.
     for operation in ["dataforseo.keyword_ideas.discover@1",
                       "dataforseo.keyword_metrics.query@1",
-                      "dataforseo.google_organic.search@2"] {
+                      "dataforseo.google_organic.search@1"] {
         assert!(sqlx::query(insert_paid)
             .bind(admission_id).bind(request_id).bind(run_id).bind(&tenant)
             .bind(&context).bind(instance).bind(&plan_hash).bind(&dispatch_key)
@@ -312,7 +313,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
         .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
         .bind(&command_hash).bind(&input_hash).bind(20000_i64)
-        .bind("dataforseo.google_organic.search@1")
+        .bind("dataforseo.google_organic.search@2")
         .execute(&issuer_pg).await.expect("paid issuer requires exact user budget and History");
     let locate=||sqlx::query_scalar::<_,Option<Uuid>>(
         "SELECT pipeline.lookup_dataforseo_paid_owner_admission_v2(
@@ -397,9 +398,9 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
      .bind("forged_other_task").bind(&post_raw).bind(10000_i64)
      .fetch_one(&worker_pg).await.is_err(),
      "posted provider task ID is immutable");
-    let result_raw=br#"{"status_code":20000,"tasks":[{"status_code":20000,"id":"paid_task_2","cost":0.005,"result":[{"items":[{"type":"organic","rank_group":1,"rank_absolute":3,"title":"Source fixture","url":"https://example.org/","description":"Discovery only"}]}]}]}"#.to_vec();
+    let result_raw=br#"{"status_code":20000,"tasks":[{"status_code":20000,"id":"paid_task_2","cost":0.005,"data":{"keyword":"visa requirements","language_code":"en","location_code":2840,"depth":10,"device":"desktop","os":"windows"},"result":[{"items":[{"type":"organic","rank_group":1,"rank_absolute":3,"title":"Source fixture","url":"https://example.org/","description":"Discovery only"}]}]}]}"#.to_vec();
     let typed=serde_json::to_vec(&serde_json::json!({
-        "schema_revision":1,"source_status":"serp_discovery_only",
+        "schema_revision":2,"target":{"device":"desktop","os":"windows"},"source_status":"serp_discovery_only",
         "provider_task_id":"paid_task_2",
         "provider_response_hash":operation_protocol::owner_content_hash(&result_raw),
         "input_hash":operation_protocol::owner_content_hash(&command),
@@ -412,7 +413,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let receipt=serde_json::to_vec(&serde_json::json!({
         "dispatch_execution_key":dispatch_key,
         "outputs":{"organic_serp":{
-            "schema":{"id":"dataforseo.google_organic.discovery","revision":1},
+            "schema":{"id":"dataforseo.google_organic.discovery","revision":2},
             "scope":{"tenant_id":tenant,"run_id":run_id.to_string()},
             "provenance":format!("dataforseo:paid-serp-discovery:{dispatch_key}"),
             "payload":typed
@@ -582,7 +583,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         },
         "admitted":{
             "search":{
-                "schema":{"id":"dataforseo.google_organic.discovery","revision":1},
+                "schema":{"id":"dataforseo.google_organic.discovery","revision":2},
                 "scope":persist_scope,"payload":typed,
             },
         },
@@ -774,7 +775,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             .bind(&parent_workflow_id).bind(&parent_run_id).bind(&child_workflow_id)
             .bind(&child_run_id).bind(&parent_sha).bind(&child_sha).bind(&command)
             .bind(&command_hash).bind(&input_hash).bind(100000_i64).bind(id);
-        assert!(admit("dataforseo.google_organic.search@1".into())
+        assert!(admit("dataforseo.google_organic.search@2".into())
             .execute(&issuer_pg).await.is_err());
         admit(operation_id.clone()).execute(&issuer_pg).await.unwrap();
         let begin=||sqlx::query_scalar::<_,String>(

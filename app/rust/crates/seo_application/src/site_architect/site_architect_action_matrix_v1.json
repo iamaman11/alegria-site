@@ -224,8 +224,8 @@
       "id": "PL-01",
       "decision": "SPLIT",
       "operations": [
-        "dataforseo.google_organic.search@1",
-        "seo.serp_snapshot.persist@1"
+        "dataforseo.google_organic.search@2",
+        "seo.serp_snapshot.persist@2"
       ]
     },
     {
@@ -559,7 +559,7 @@
       "id": "MON-12",
       "decision": "KEEP",
       "operations": [
-        "monitoring.projection.dataforseo_rank@1"
+        "monitoring.projection.dataforseo_rank@2"
       ]
     },
     {
@@ -1134,7 +1134,7 @@
     "semantic.commercial_signals@1": "app/rust/crates/seo_domain/src/extraction/signal_owner_operations.rs",
     "truth.judge_completeness@1": "app/rust/crates/truth_domain/src/operations.rs",
     "truth.detect_contradictions@1": "app/rust/crates/truth_domain/src/operations.rs",
-    "dataforseo.google_organic.search@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    "dataforseo.google_organic.search@2": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "web.public_page.fetch@1": "app/rust/crates/web_fetch_contracts/src/lib.rs",
     "seo_steps.normalize_serp_queries@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
     "seo_steps.build_seo_opportunities@1": "app/rust/crates/seo_steps/src/owner_pure_operations/search_demand.rs",
@@ -1163,7 +1163,7 @@
     "knowledge.evidence.query@1": "app/rust/crates/truth_domain/src/observation_contract.rs",
     "site.state.read@1": "app/rust/crates/planning_contracts/src/site_state.rs",
     "planning.site_reconcile@1": "app/rust/crates/planning_contracts/src/reconcile.rs",
-    "seo.serp_snapshot.persist@1": "app/rust/crates/dataforseo_contracts/src/lib.rs",
+    "seo.serp_snapshot.persist@2": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "planning.page_route.commit@1": "app/rust/crates/planning_contracts/src/page_route.rs",
     "planning.page_route.read@1": "app/rust/crates/planning_contracts/src/page_route.rs",
     "planning.site_inventory.read@1": "app/rust/crates/planning_contracts/src/site_inventory.rs",
@@ -1211,7 +1211,7 @@
     "monitoring.projection.search_console@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
     "monitoring.projection.analytics@1": "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
     "monitoring.projection.dataforseo_receipt@1": "app/rust/crates/planning_contracts/src/monitoring.rs",
-    "monitoring.projection.dataforseo_rank@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
+    "monitoring.projection.dataforseo_rank@2": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
     "monitoring.projection.dataforseo_ideas@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
     "monitoring.projection.dataforseo_metrics@1": "app/rust/services/temporal_pg_effects/src/monitoring_owner/paid_projection.rs",
     "monitoring.revision.resolve@1": "app/rust/crates/planning_contracts/src/monitoring.rs",

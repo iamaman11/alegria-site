@@ -12,9 +12,9 @@ use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
 use dataforseo_contracts::serp_target::{DesktopOs, SerpTarget};
 use dataforseo_contracts::{
-    validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
-    SCHEMA_REVISION,
+    validate_discovery_shape_only, DataForSeoGoogleOrganicSearchInputV2,
+    DataForSeoGoogleOrganicSearchOutputV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
+    SERP_SCHEMA_REVISION,
 };
 use reqwest::{Client, Url};
 use serde::Serialize;
@@ -29,7 +29,6 @@ const MAX_POST_BYTES: usize = 64 * 1024;
 const MAX_GET_BYTES: usize = 2 * 1024 * 1024;
 // The v1 query has no device dimension. Make the documented provider default
 // explicit at the existing boundary, pending the atomic v2 contract change.
-const V1_TARGET: SerpTarget = SerpTarget::Desktop(DesktopOs::Windows);
 
 /// Never derive or override this URL from a user-defined URL, proxy, recipe,
 /// environment endpoint or HTTP redirection.
@@ -176,7 +175,7 @@ fn provider_task(bytes: &[u8], cap: usize) -> Result<Value> {
 
 fn task_data_matches_query(
     data: &Value,
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     target: SerpTarget,
 ) -> bool {
     data["keyword"].as_str() == Some(input.keyword.as_str())
@@ -188,14 +187,14 @@ fn task_data_matches_query(
 
 pub(super) fn parse_post_receipt(
     bytes: &[u8],
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<PostedTask> {
-    parse_post_receipt_for_target(bytes, input, V1_TARGET)
+    parse_post_receipt_for_target(bytes, input, input.target)
 }
 
 fn parse_post_receipt_for_target(
     bytes: &[u8],
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     target: SerpTarget,
 ) -> Result<PostedTask> {
     let task = provider_task(bytes, MAX_POST_BYTES)?;
@@ -290,15 +289,15 @@ fn parse_organic_hits(value: &Value, depth: u32) -> Result<Vec<DataForSeoOrganic
 pub(super) fn parse_get_response(
     bytes: &[u8],
     task_id: &str,
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<TaskRead> {
-    parse_get_response_for_target(bytes, task_id, input, V1_TARGET)
+    parse_get_response_for_target(bytes, task_id, input, input.target)
 }
 
 fn parse_get_response_for_target(
     bytes: &[u8],
     task_id: &str,
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     target: SerpTarget,
 ) -> Result<TaskRead> {
     ensure!(valid_task_id(task_id), "invalid paid task id for task_get");
@@ -345,10 +344,10 @@ fn parse_get_response_for_target(
 }
 
 pub(super) fn validated_output(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     post: &PostedTask,
     get: &CompletedTask,
-) -> Result<DataForSeoGoogleOrganicSearchOutputV1> {
+) -> Result<DataForSeoGoogleOrganicSearchOutputV2> {
     let cost = post
         .reported_cost_usd_micros
         .checked_add(get.reported_cost_usd_micros)
@@ -357,8 +356,9 @@ pub(super) fn validated_output(
         cost <= input.max_cost_usd_micros,
         "DataForSEO total cost exceeds grant cap"
     );
-    let result = DataForSeoGoogleOrganicSearchOutputV1 {
-        schema_revision: SCHEMA_REVISION,
+    let result = DataForSeoGoogleOrganicSearchOutputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target,
         source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
         provider_task_id: post.task_id.clone(),
         provider_response_hash: blake3::hash(&get.raw_bytes).to_hex().to_string(),
@@ -393,7 +393,7 @@ struct StandardPostRequest<'a> {
 }
 
 pub(super) struct PreparedStandardPost<'a> {
-    input: &'a DataForSeoGoogleOrganicSearchInputV1,
+    input: &'a DataForSeoGoogleOrganicSearchInputV2,
     wire: StandardPostRequest<'a>,
     target: SerpTarget,
     pub maximum_quoted_cost_usd_micros: u64,
@@ -401,14 +401,14 @@ pub(super) struct PreparedStandardPost<'a> {
 
 impl<'a> PreparedStandardPost<'a> {
     pub(super) fn prepare(
-        input: &'a DataForSeoGoogleOrganicSearchInputV1,
+        input: &'a DataForSeoGoogleOrganicSearchInputV2,
         tariff: StandardTariff,
     ) -> Result<Self> {
-        Self::prepare_for_target(input, tariff, V1_TARGET)
+        Self::prepare_for_target(input, tariff, input.target)
     }
 
     fn prepare_for_target(
-        input: &'a DataForSeoGoogleOrganicSearchInputV1,
+        input: &'a DataForSeoGoogleOrganicSearchInputV2,
         tariff: StandardTariff,
         target: SerpTarget,
     ) -> Result<Self> {
@@ -528,7 +528,7 @@ impl LiveDataForSeoHttp {
     pub(super) async fn get_posted(
         &self,
         task_id: &str,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        input: &DataForSeoGoogleOrganicSearchInputV2,
     ) -> Result<TaskRead> {
         ensure!(valid_task_id(task_id), "invalid saved provider task ID");
         let bytes = self
@@ -631,9 +631,9 @@ mod tests {
     use super::*;
     use operation_protocol::RunScope;
 
-    fn query() -> DataForSeoGoogleOrganicSearchInputV1 {
-        DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+    fn query() -> DataForSeoGoogleOrganicSearchInputV2 {
+        DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: RunScope {
                 tenant_id: "tenant-a".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -642,6 +642,7 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 10,
+            target: SerpTarget::Desktop(DesktopOs::Windows),
             max_cost_usd_micros: 10_000,
         }
     }
@@ -796,8 +797,8 @@ mod tests {
             "language_code": input.language_code.clone(),
             "location_code": input.location_code,
             "depth": input.depth,
-            "device": V1_TARGET.device(),
-            "os": V1_TARGET.os(),
+            "device": input.target.device(),
+            "os": input.target.os(),
         });
         assert!(matches!(
             parse_get_response(&serde_json::to_vec(&echoed).unwrap(), task_id, &input),

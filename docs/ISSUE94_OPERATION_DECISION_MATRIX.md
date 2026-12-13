@@ -64,7 +64,7 @@ KGEN-02 (`knowledge.schema.commit@1`) и KGEN-03
 - `RawSourceCaptureV1` требует capture dispatch и source URL; доказать штатный
   импорт предоставленных пользователем файлов через существующий архив/регистрацию,
   включая извлечение из PDF и поддерживаемых офисных форматов. Не добавлять второй архив.
-- `DataForSeoGoogleOrganicSearchInputV1` не имеет device; расширить существующий
+- `DataForSeoGoogleOrganicSearchInputV2` не имеет device; расширить существующий
   SERP контракт, сохранять сопоставимые наблюдения/coverage и не дублировать поиск.
 - `VerifiedSupportResultV1` возвращает правила и поддержку в специализированном
   scope; проверить полноценный авторизованный поиск источников, фактов, правил,
@@ -563,7 +563,7 @@ Paths are repository-relative and checked by the audit script.
 Произвольная композиция должна пользоваться **тем же** проверенным DAG,
 а не новым прямым RPC к PostgreSQL, Qdrant, Neo4j или поставщику данных.
 
-Минимальные независимо выбираемые внешние действия: `dataforseo.google_organic.search@1`
+Минимальные независимо выбираемые внешние действия: `dataforseo.google_organic.search@2`
 (получить SERP по ключевому запросу) и `web.public_page.fetch@1` (скачать
 публичную HTTPS-страницу). В текущем коде есть их строго типизированные
 контракты, но **нет двух принятых живых владельцев**: DataForSEO ограничен

@@ -11,8 +11,8 @@ use dataforseo_contracts::demand::{
 };
 use dataforseo_contracts::demand_wire::{DemandRead, DemandStoredEvidence, DemandTaskRequest};
 use dataforseo_contracts::{
-    verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV1,
-    DataForSeoGoogleOrganicSearchV1, OUTPUT_PORT,
+    verify_dataforseo_owner_invocation, DataForSeoGoogleOrganicSearchInputV2,
+    DataForSeoGoogleOrganicSearchV2, OUTPUT_PORT,
 };
 use operation_protocol::{AdmittedArtifactV1, Operation, OwnerInvocationV1, OwnerResultV1, PortId};
 use sqlx::PgPool;
@@ -92,7 +92,7 @@ enum VerifiedEvidence {
 }
 
 fn result_from_provider(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     dispatch_key: &str,
     post: &PostedTask,
     complete: &CompletedTask,
@@ -110,7 +110,7 @@ fn result_from_provider(
         outputs: BTreeMap::from([(
             port.clone(),
             AdmittedArtifactV1 {
-                schema: DataForSeoGoogleOrganicSearchV1::contract().outputs[&port].clone(),
+                schema: DataForSeoGoogleOrganicSearchV2::contract().outputs[&port].clone(),
                 scope: input.scope.clone(),
                 provenance: format!("dataforseo:paid-serp-discovery:{dispatch_key}"),
                 payload: payload.clone(),
@@ -129,7 +129,7 @@ fn result_from_provider(
 }
 
 enum PaidQuery<'a> {
-    Serp(&'a DataForSeoGoogleOrganicSearchInputV1),
+    Serp(&'a DataForSeoGoogleOrganicSearchInputV2),
     Demand(&'a DemandTaskRequest),
 }
 
@@ -262,7 +262,7 @@ fn verify_paid_evidence(
 
 #[cfg(test)]
 fn verify_evidence(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     dispatch_key: &str,
     evidence: StoredEvidence,
 ) -> Result<VerifiedEvidence, PaidFailure> {
@@ -569,12 +569,14 @@ impl PaidRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dataforseo_contracts::SCHEMA_REVISION;
+    use dataforseo_contracts::{
+        SERP_SCHEMA_REVISION, serp_target::{DesktopOs, SerpTarget},
+    };
     use operation_protocol::RunScope;
 
-    fn input() -> DataForSeoGoogleOrganicSearchInputV1 {
-        DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+    fn input() -> DataForSeoGoogleOrganicSearchInputV2 {
+        DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: RunScope {
                 tenant_id: "fixture".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -583,6 +585,7 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 10,
+            target: SerpTarget::Desktop(DesktopOs::Windows),
             max_cost_usd_micros: 600,
         }
     }
@@ -626,7 +629,7 @@ mod tests {
         if ideas {
             DemandTaskRequest::ideas(
                 KeywordIdeasRequestV1 {
-                    schema_revision: SCHEMA_REVISION,
+                    schema_revision: SERP_SCHEMA_REVISION,
                     target,
                     seed_keywords: vec!["seed".into()],
                 },
@@ -636,7 +639,7 @@ mod tests {
         } else {
             DemandTaskRequest::metrics(
                 KeywordMetricsRequestV1 {
-                    schema_revision: SCHEMA_REVISION,
+                    schema_revision: SERP_SCHEMA_REVISION,
                     target,
                     keywords: vec!["one".into(), "two".into(), "missing".into()],
                 },

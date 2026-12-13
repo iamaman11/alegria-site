@@ -15,10 +15,10 @@ use dataforseo_contracts::demand_wire::{validate_demand_owner_request, DemandTas
 use dataforseo_contracts::{
     validate_dataforseo_owner_request, validate_discovery_shape_only,
     verify_dataforseo_owner_invocation, DataForSeoContractError,
-    DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchOutputV1,
-    DataForSeoGoogleOrganicSearchV1, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
+    DataForSeoGoogleOrganicSearchInputV2, DataForSeoGoogleOrganicSearchOutputV2,
+    DataForSeoGoogleOrganicSearchV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
     DATAFORSEO_ACTIVITY_QUEUE_V1, DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT, OUTPUT_PORT,
-    SCHEMA_REVISION,
+    SCHEMA_REVISION, SERP_SCHEMA_REVISION,
 };
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, AdmittedArtifactV1, Operation,
@@ -126,14 +126,14 @@ fn typed_failure_message(error: DataForSeoContractError) -> String {
 
 #[derive(Debug)]
 enum CheckedRequest {
-    Serp(DataForSeoGoogleOrganicSearchInputV1),
+    Serp(DataForSeoGoogleOrganicSearchInputV2),
     Demand(Box<DemandTaskRequest>),
 }
 
 impl CheckedRequest {
     fn decode(invocation: &OwnerInvocationV1) -> Result<Self> {
         if invocation.checked_dispatch.operation
-            == DataForSeoGoogleOrganicSearchV1::contract().reference
+            == DataForSeoGoogleOrganicSearchV2::contract().reference
         {
             Ok(Self::Serp(verify_dataforseo_owner_invocation(invocation)?))
         } else {
@@ -163,7 +163,7 @@ impl CheckedRequest {
 
     fn contract(&self) -> operation_protocol::OperationContract {
         match self {
-            Self::Serp(_) => DataForSeoGoogleOrganicSearchV1::contract(),
+            Self::Serp(_) => DataForSeoGoogleOrganicSearchV2::contract(),
             Self::Demand(request) => request.contract(),
         }
     }
@@ -436,14 +436,15 @@ impl InstalledDataForSeoWorkflow {
 /// valid. The same output works through the generic DAG output port.
 fn offline_fixture_result(
     invocation: &OwnerInvocationV1,
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     task_id: &str,
     response_bytes: &[u8],
     organic_results: Vec<DataForSeoOrganicHitV1>,
 ) -> Result<OwnerResultV1> {
-    let contract = DataForSeoGoogleOrganicSearchV1::contract();
-    let output = DataForSeoGoogleOrganicSearchOutputV1 {
-        schema_revision: SCHEMA_REVISION,
+    let contract = DataForSeoGoogleOrganicSearchV2::contract();
+    let output = DataForSeoGoogleOrganicSearchOutputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: input.target,
         source_status: DataForSeoSourceStatusV1::StubFixtureOnly,
         provider_task_id: task_id.to_owned(),
         provider_response_hash: blake3::hash(response_bytes).to_hex().to_string(),
@@ -518,7 +519,7 @@ async fn capped_stub_json(mut response: reqwest::Response, cap: usize) -> Result
     Ok(bytes)
 }
 
-async fn stub_task_post(url: &Url, input: &DataForSeoGoogleOrganicSearchInputV1) -> Result<String> {
+async fn stub_task_post(url: &Url, input: &DataForSeoGoogleOrganicSearchInputV2) -> Result<String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -531,6 +532,8 @@ async fn stub_task_post(url: &Url, input: &DataForSeoGoogleOrganicSearchInputV1)
             "language_code": input.language_code,
             "location_code": input.location_code,
             "depth": input.depth,
+            "device": input.target.device(),
+            "os": input.target.os(),
             "priority": 1,
         })])
         .send()
@@ -986,7 +989,7 @@ impl DataForSeoActivities {
         &self,
         invocation: &OwnerInvocationV1,
         admission: Uuid,
-        input: &DataForSeoGoogleOrganicSearchInputV1,
+        input: &DataForSeoGoogleOrganicSearchInputV2,
         task_id: &str,
     ) -> Result<OwnerResultV1, ActivityError> {
         let (response_bytes, hits) = stub_task_get(
@@ -1344,7 +1347,7 @@ fn export_catalog(build: &str) -> Result<String> {
     let mut entries = Vec::new();
     for (contract, owner_schema, input_port) in [
         (
-            DataForSeoGoogleOrganicSearchV1::contract(),
+            DataForSeoGoogleOrganicSearchV2::contract(),
             dataforseo_contracts::dataforseo_owner_schema_v3()?,
             INPUT_PORT,
         ),
@@ -1565,8 +1568,8 @@ mod tests {
             observed
         });
 
-        let input = DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let input = DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: operation_protocol::RunScope {
                 tenant_id: "fixture-tenant".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -1575,6 +1578,9 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 5,
+            target: dataforseo_contracts::serp_target::SerpTarget::Desktop(
+                dataforseo_contracts::serp_target::DesktopOs::Windows,
+            ),
             max_cost_usd_micros: 100_000,
         };
         let endpoint = Url::parse(&format!("http://{address}/")).unwrap();
@@ -1640,8 +1646,8 @@ mod tests {
                 .unwrap();
             request
         });
-        let input = DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let input = DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: operation_protocol::RunScope {
                 tenant_id: "fixture-tenant".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -1650,6 +1656,9 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 5,
+            target: dataforseo_contracts::serp_target::SerpTarget::Desktop(
+                dataforseo_contracts::serp_target::DesktopOs::Windows,
+            ),
             max_cost_usd_micros: 100_000,
         };
         let endpoint = Url::parse(&format!("http://{address}/")).unwrap();

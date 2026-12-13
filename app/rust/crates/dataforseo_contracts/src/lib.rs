@@ -15,6 +15,8 @@ use operation_protocol::{
     PortId, RunScope, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::serp_target::SerpTarget;
 use thiserror::Error;
 use url::Url;
 
@@ -24,13 +26,15 @@ pub mod money;
 pub mod serp_target;
 
 pub const OPERATION_ID: &str = "dataforseo.google_organic.search";
-pub const OPERATION_REVISION: u32 = 1;
+pub const OPERATION_REVISION: u32 = 2;
 pub const OWNER_ID: &str = "dataforseo";
 pub const INPUT_PORT: &str = "query";
 pub const OUTPUT_PORT: &str = "organic_serp";
 pub const INPUT_ARTIFACT_TYPE: &str = "dataforseo.google_organic.query";
 pub const OUTPUT_ARTIFACT_TYPE: &str = "dataforseo.google_organic.discovery";
 pub const PAID_EFFECT_ID: &str = "dataforseo.google_organic.paid_task_post";
+/// Google Organic SERP query/discovery schema. Keyword demand contracts remain v1.
+pub const SERP_SCHEMA_REVISION: u16 = 2;
 pub const SCHEMA_REVISION: u16 = 1;
 
 /// A deliberately low per-task ceiling until a separate operator-authorized
@@ -47,13 +51,14 @@ pub const DATAFORSEO_OPERATOR_SIGNAL_V1: &str = "operator_admission_ready_datafo
 /// Task Queue or authority fields can be supplied from the recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DataForSeoGoogleOrganicSearchInputV1 {
+pub struct DataForSeoGoogleOrganicSearchInputV2 {
     pub schema_revision: u16,
     pub scope: RunScope,
     pub keyword: String,
     pub language_code: String,
     pub location_code: i64,
     pub depth: u32,
+    pub target: SerpTarget,
     pub max_cost_usd_micros: u64,
 }
 
@@ -83,8 +88,9 @@ pub struct DataForSeoOrganicHitV1 {
 /// provider response hash is not proof of source/owner authenticity by itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DataForSeoGoogleOrganicSearchOutputV1 {
+pub struct DataForSeoGoogleOrganicSearchOutputV2 {
     pub schema_revision: u16,
+    pub target: SerpTarget,
     pub source_status: DataForSeoSourceStatusV1,
     pub provider_task_id: String,
     pub provider_response_hash: String,
@@ -162,7 +168,9 @@ pub enum DataForSeoContractError {
 /// A caller-supplied `expected_scope` is NOT an authenticated tenant token:
 /// the future owner must independently derive that scope from exact History.
 #[derive(Debug, Clone, Serialize)]
-pub struct DataForSeoParameterPreflightV1 {
+pub struct DataForSeoParameterPreflightV2 {
+    pub schema_revision: u16,
+    pub target: SerpTarget,
     pub status: &'static str,
     pub parameter_hash: String,
     pub declared_max_cost_usd_micros: u64,
@@ -171,7 +179,7 @@ pub struct DataForSeoParameterPreflightV1 {
     pub execution: &'static str,
 }
 
-pub struct DataForSeoGoogleOrganicSearchV1;
+pub struct DataForSeoGoogleOrganicSearchV2;
 
 /// Local type check only. The placeholder build-id is intentionally NOT an
 /// operator deployment credential, and cannot authorize an HTTP request.
@@ -187,7 +195,7 @@ fn typecheck_route<O: Operation>(
         contract_hash: fingerprint,
         workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
         task_queue: DATAFORSEO_OWNER_QUEUE_V1.to_owned(),
-        build_id: "dataforseo-owner-v1-local-typecheck-not-authority".to_owned(),
+        build_id: "dataforseo-owner-v2-local-typecheck-not-authority".to_owned(),
     };
     Ok((contract, route))
 }
@@ -251,8 +259,8 @@ fn decode_owner_validation<O: Operation>(
 
 pub fn verify_dataforseo_owner_invocation(
     invocation: &OwnerInvocationV1,
-) -> Result<DataForSeoGoogleOrganicSearchInputV1, DataForSeoContractError> {
-    let query = decode_owner_invocation::<DataForSeoGoogleOrganicSearchV1>(invocation, INPUT_PORT)?;
+) -> Result<DataForSeoGoogleOrganicSearchInputV2, DataForSeoContractError> {
+    let query = decode_owner_invocation::<DataForSeoGoogleOrganicSearchV2>(invocation, INPUT_PORT)?;
     validate_parameters_only(&query, &invocation.checked_dispatch.scope)?;
     Ok(query)
 }
@@ -260,15 +268,15 @@ pub fn verify_dataforseo_owner_invocation(
 pub fn validate_dataforseo_owner_request(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1, DataForSeoContractError> {
-    let query = decode_owner_validation::<DataForSeoGoogleOrganicSearchV1>(request, INPUT_PORT)?;
+    let query = decode_owner_validation::<DataForSeoGoogleOrganicSearchV2>(request, INPUT_PORT)?;
     validate_parameters_only(&query, &request.scope)?;
     OwnerValidationResultV1::accepted(request)
         .map_err(|_| DataForSeoContractError::InvalidOwnerValidation)
 }
 
-impl Operation for DataForSeoGoogleOrganicSearchV1 {
-    type Input = DataForSeoGoogleOrganicSearchInputV1;
-    type Output = DataForSeoGoogleOrganicSearchOutputV1;
+impl Operation for DataForSeoGoogleOrganicSearchV2 {
+    type Input = DataForSeoGoogleOrganicSearchInputV2;
+    type Output = DataForSeoGoogleOrganicSearchOutputV2;
     type Failure = DataForSeoContractError;
 
     fn contract() -> OperationContract {
@@ -282,14 +290,14 @@ impl Operation for DataForSeoGoogleOrganicSearchV1 {
                 PortId(INPUT_PORT.to_owned()),
                 ArtifactSchema {
                     id: ArtifactTypeId(INPUT_ARTIFACT_TYPE.to_owned()),
-                    revision: u32::from(SCHEMA_REVISION),
+                    revision: u32::from(SERP_SCHEMA_REVISION),
                 },
             )]),
             outputs: BTreeMap::from([(
                 PortId(OUTPUT_PORT.to_owned()),
                 ArtifactSchema {
                     id: ArtifactTypeId(OUTPUT_ARTIFACT_TYPE.to_owned()),
-                    revision: u32::from(SCHEMA_REVISION),
+                    revision: u32::from(SERP_SCHEMA_REVISION),
                 },
             )]),
             invalidates: BTreeSet::new(),
@@ -306,7 +314,7 @@ impl Operation for DataForSeoGoogleOrganicSearchV1 {
 pub fn dataforseo_owner_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    owner_schema_v3::<DataForSeoGoogleOrganicSearchV1>(
+    owner_schema_v3::<DataForSeoGoogleOrganicSearchV2>(
         INPUT_PORT,
         OUTPUT_PORT,
         "dataforseo.google_organic.failure",
@@ -400,10 +408,10 @@ fn valid_language_code(language: &str) -> bool {
 /// Reusable pure DTO preflight for the future owner, not owner admission.
 /// Returns only a digest and explicit pending state, never query text.
 pub fn validate_parameters_only(
-    input: &DataForSeoGoogleOrganicSearchInputV1,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
     expected_scope: &RunScope,
-) -> Result<DataForSeoParameterPreflightV1, DataForSeoContractError> {
-    if input.schema_revision != SCHEMA_REVISION {
+) -> Result<DataForSeoParameterPreflightV2, DataForSeoContractError> {
+    if input.schema_revision != SERP_SCHEMA_REVISION {
         return Err(DataForSeoContractError::Revision);
     }
     if !valid_request_scope(&input.scope, expected_scope) {
@@ -432,7 +440,9 @@ pub fn validate_parameters_only(
     }
     let parameter_bytes =
         serde_json::to_vec(input).map_err(|_| DataForSeoContractError::Encoding)?;
-    Ok(DataForSeoParameterPreflightV1 {
+    Ok(DataForSeoParameterPreflightV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
+        target: input.target,
         status: "pending_owner_admission",
         parameter_hash: blake3::hash(&parameter_bytes).to_hex().to_string(),
         declared_max_cost_usd_micros: input.max_cost_usd_micros,
@@ -446,21 +456,21 @@ pub fn validate_parameters_only(
 /// authenticate the provider task, webpage contents or real charged amount.
 /// Source URLs discovered here are NEVER authority for a crawler to fetch.
 pub fn validate_discovery_shape_only(
-    result: &DataForSeoGoogleOrganicSearchOutputV1,
-    request: &DataForSeoGoogleOrganicSearchInputV1,
+    result: &DataForSeoGoogleOrganicSearchOutputV2,
+    request: &DataForSeoGoogleOrganicSearchInputV2,
 ) -> Result<(), DataForSeoContractError> {
     let expected_hash =
         blake3::hash(&serde_json::to_vec(request).map_err(|_| DataForSeoContractError::Encoding)?)
             .to_hex()
             .to_string();
-    if result.input_hash != expected_hash {
+    if result.input_hash != expected_hash || result.target != request.target {
         return Err(DataForSeoContractError::InvalidDiscovery);
     }
     validate_discovery_bounds(result, request.depth, request.max_cost_usd_micros)
 }
 
 fn validate_discovery_bounds(
-    result: &DataForSeoGoogleOrganicSearchOutputV1,
+    result: &DataForSeoGoogleOrganicSearchOutputV2,
     depth: u32,
     max_cost: u64,
 ) -> Result<(), DataForSeoContractError> {
@@ -476,7 +486,7 @@ fn validate_discovery_bounds(
         .iter()
         .map(|hit| hit.rank)
         .collect::<BTreeSet<_>>();
-    if result.schema_revision != SCHEMA_REVISION
+    if result.schema_revision != SERP_SCHEMA_REVISION
         || !canonical_hash(&result.input_hash)
         || !canonical_hash(&result.provider_response_hash)
         || task_id.is_empty()
@@ -538,23 +548,23 @@ fn validate_discovery_bounds(
 /// Independently persist a completed, authenticated discovery. The PG owner
 /// must recover the original typed command and the immutable provider receipt
 /// from the same tenant/context; caller-provided hashes are not authority.
-pub struct PersistSerpSnapshotV1;
+pub struct PersistSerpSnapshotV2;
 
-pub const SERP_PERSIST_EFFECT_V1: &str = "postgres.serp_snapshot.persist";
+pub const SERP_PERSIST_EFFECT_V2: &str = "postgres.serp_snapshot.persist";
 pub const SERP_PERSIST_OPERATION_ID: &str = "seo.serp_snapshot.persist";
 
 /// Validate the externally authored discovery before looking up its original
 /// request. A shape check does not authenticate the result or grant a write.
 pub fn decode_serp_persist_input(
     bytes: &[u8],
-) -> Result<DataForSeoGoogleOrganicSearchOutputV1, SerpPersistFailureV1> {
-    use SerpPersistFailureV1 as F;
+) -> Result<DataForSeoGoogleOrganicSearchOutputV2, SerpPersistFailureV2> {
+    use SerpPersistFailureV2 as F;
     if bytes.len() > MAX_DISCOVERY_OUTPUT_BYTES {
         return Err(F::InvalidDiscovery);
     }
     let value =
         operation_protocol::decode_unique_schema_json(bytes).map_err(|_| F::InvalidDiscovery)?;
-    let result: DataForSeoGoogleOrganicSearchOutputV1 =
+    let result: DataForSeoGoogleOrganicSearchOutputV2 =
         serde_json::from_value(value).map_err(|_| F::InvalidDiscovery)?;
     if result.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
         return Err(F::FixtureDenied);
@@ -568,19 +578,20 @@ pub fn decode_serp_persist_input(
 
 pub fn decode_serp_original_request(
     bytes: &[u8],
-) -> Result<DataForSeoGoogleOrganicSearchInputV1, SerpPersistFailureV1> {
+) -> Result<DataForSeoGoogleOrganicSearchInputV2, SerpPersistFailureV2> {
     if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
-        return Err(SerpPersistFailureV1::InvalidDiscovery);
+        return Err(SerpPersistFailureV2::InvalidDiscovery);
     }
     let value = operation_protocol::decode_unique_schema_json(bytes)
-        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
-    serde_json::from_value(value).map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
+        .map_err(|_| SerpPersistFailureV2::InvalidDiscovery)?;
+    serde_json::from_value(value).map_err(|_| SerpPersistFailureV2::InvalidDiscovery)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SerpSnapshotV1 {
+pub struct SerpSnapshotV2 {
     pub snapshot_id: uuid::Uuid,
+    pub target: SerpTarget,
     pub source_run_id: uuid::Uuid,
     pub source_dispatch_key: String,
     pub source_admission_id: uuid::Uuid,
@@ -594,7 +605,7 @@ pub struct SerpSnapshotV1 {
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum SerpPersistFailureV1 {
+pub enum SerpPersistFailureV2 {
     #[error("SERP snapshot requires a real provider discovery, not a stub")]
     FixtureDenied,
     #[error("SERP discovery does not match the confirmed provider command")]
@@ -605,34 +616,34 @@ pub enum SerpPersistFailureV1 {
     PersistenceUnavailable,
 }
 
-impl Operation for PersistSerpSnapshotV1 {
-    type Input = DataForSeoGoogleOrganicSearchOutputV1;
-    type Output = SerpSnapshotV1;
-    type Failure = SerpPersistFailureV1;
+impl Operation for PersistSerpSnapshotV2 {
+    type Input = DataForSeoGoogleOrganicSearchOutputV2;
+    type Output = SerpSnapshotV2;
+    type Failure = SerpPersistFailureV2;
 
     fn contract() -> OperationContract {
         OperationContract {
             reference: OperationRef {
                 id: SERP_PERSIST_OPERATION_ID.into(),
-                revision: 1,
+                revision: 2,
             },
             owner: "postgres_store".into(),
             inputs: BTreeMap::from([(
                 "discovery".into(),
                 ArtifactSchema {
                     id: OUTPUT_ARTIFACT_TYPE.into(),
-                    revision: 1,
+                    revision: u32::from(SERP_SCHEMA_REVISION),
                 },
             )]),
             outputs: BTreeMap::from([(
                 "snapshot".into(),
                 ArtifactSchema {
                     id: "seo.serp_snapshot".into(),
-                    revision: 1,
+                    revision: 2,
                 },
             )]),
             invalidates: BTreeSet::new(),
-            effects: BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)]),
+            effects: BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V2)]),
             idempotency: IdempotencyPolicy::AtMostOnce,
         }
     }
@@ -641,16 +652,16 @@ impl Operation for PersistSerpSnapshotV1 {
 /// Shape and original request binding only. This function performs no
 /// persistence and does not verify the provider's durable SQL/History proof.
 pub fn validate_serp_snapshot_discovery(
-    discovery: &DataForSeoGoogleOrganicSearchOutputV1,
-    original: &DataForSeoGoogleOrganicSearchInputV1,
-) -> Result<(), SerpPersistFailureV1> {
+    discovery: &DataForSeoGoogleOrganicSearchOutputV2,
+    original: &DataForSeoGoogleOrganicSearchInputV2,
+) -> Result<(), SerpPersistFailureV2> {
     if discovery.source_status != DataForSeoSourceStatusV1::SerpDiscoveryOnly {
-        return Err(SerpPersistFailureV1::FixtureDenied);
+        return Err(SerpPersistFailureV2::FixtureDenied);
     }
     validate_parameters_only(original, &original.scope)
-        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)?;
+        .map_err(|_| SerpPersistFailureV2::InvalidDiscovery)?;
     validate_discovery_shape_only(discovery, original)
-        .map_err(|_| SerpPersistFailureV1::InvalidDiscovery)
+        .map_err(|_| SerpPersistFailureV2::InvalidDiscovery)
 }
 
 #[cfg(test)]
@@ -662,9 +673,9 @@ mod tests {
         TemporalExecutionIdentityV4, OWNER_INVOCATION_SCHEMA_REVISION,
     };
 
-    fn valid_input() -> DataForSeoGoogleOrganicSearchInputV1 {
-        DataForSeoGoogleOrganicSearchInputV1 {
-            schema_revision: SCHEMA_REVISION,
+    fn valid_input() -> DataForSeoGoogleOrganicSearchInputV2 {
+        DataForSeoGoogleOrganicSearchInputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
             scope: RunScope {
                 tenant_id: "tenant-a".into(),
                 run_id: "123e4567-e89b-42d3-a456-426614174000".into(),
@@ -673,13 +684,14 @@ mod tests {
             language_code: "en".into(),
             location_code: 2840,
             depth: 10,
+            target: SerpTarget::Desktop(crate::serp_target::DesktopOs::Windows),
             max_cost_usd_micros: 100_000,
         }
     }
 
     fn owner_invocation() -> OwnerInvocationV1 {
         let input = valid_input();
-        owner_invocation_for::<DataForSeoGoogleOrganicSearchV1>(&input, &input.scope, INPUT_PORT)
+        owner_invocation_for::<DataForSeoGoogleOrganicSearchV2>(&input, &input.scope, INPUT_PORT)
     }
 
     fn owner_invocation_for<O: Operation>(
@@ -743,7 +755,7 @@ mod tests {
             verify_dataforseo_owner_invocation(&invocation).unwrap(),
             valid_input()
         );
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
+        let contract = DataForSeoGoogleOrganicSearchV2::contract();
         let contract_hash = contract.fingerprint().unwrap();
         let request = OwnerValidationRequestV1 {
             schema_revision: 1,
@@ -856,8 +868,9 @@ mod tests {
     #[test]
     fn stub_result_cannot_claim_paid_cost_or_real_source_status() {
         let request = valid_input();
-        let mut output = DataForSeoGoogleOrganicSearchOutputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let mut output = DataForSeoGoogleOrganicSearchOutputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
+            target: request.target,
             source_status: DataForSeoSourceStatusV1::StubFixtureOnly,
             provider_task_id: "stub-serp-0".into(),
             provider_response_hash: "b".repeat(64),
@@ -888,9 +901,9 @@ mod tests {
 
     #[test]
     fn paid_operation_contract_is_versioned_and_not_retryable_by_default() {
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
+        let contract = DataForSeoGoogleOrganicSearchV2::contract();
         assert_eq!(contract.reference.id.as_str(), OPERATION_ID);
-        assert_eq!(contract.reference.revision, 1);
+        assert_eq!(contract.reference.revision, 2);
         assert_eq!(contract.owner.as_str(), OWNER_ID);
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
         assert_eq!(
@@ -899,14 +912,14 @@ mod tests {
         );
         assert_eq!(contract.inputs.len(), 1);
         assert_eq!(contract.outputs.len(), 1);
-        assert_eq!(contract.inputs[&PortId(INPUT_PORT.into())].revision, 1);
-        assert_eq!(contract.outputs[&PortId(OUTPUT_PORT.into())].revision, 1);
+        assert_eq!(contract.inputs[&PortId(INPUT_PORT.into())].revision, 2);
+        assert_eq!(contract.outputs[&PortId(OUTPUT_PORT.into())].revision, 2);
         assert_eq!(contract.fingerprint().unwrap().as_str().len(), 64);
     }
 
     #[test]
     fn native_owner_v3_schema_attests_the_actual_query_result_and_failure() {
-        let contract = DataForSeoGoogleOrganicSearchV1::contract();
+        let contract = DataForSeoGoogleOrganicSearchV2::contract();
         let pinned = dataforseo_owner_schema_v3().unwrap();
         pinned.validate(&contract).unwrap();
         let input: serde_json::Value =
@@ -931,19 +944,20 @@ mod tests {
     #[test]
     fn snapshot_persist_uses_exact_discovery_type_and_denies_fixture() {
         let request = valid_input();
-        let contract = PersistSerpSnapshotV1::contract();
+        let contract = PersistSerpSnapshotV2::contract();
         assert_eq!(
             contract.inputs[&"discovery".into()],
-            DataForSeoGoogleOrganicSearchV1::contract().outputs[&OUTPUT_PORT.into()]
+            DataForSeoGoogleOrganicSearchV2::contract().outputs[&OUTPUT_PORT.into()]
         );
         assert_eq!(contract.owner.as_str(), "postgres_store");
         assert_eq!(
             contract.effects,
-            BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V1)])
+            BTreeSet::from([EffectId::from(SERP_PERSIST_EFFECT_V2)])
         );
         assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
-        let mut discovery = DataForSeoGoogleOrganicSearchOutputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let mut discovery = DataForSeoGoogleOrganicSearchOutputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
+            target: request.target,
             source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
             provider_task_id: "paid-task-1".into(),
             provider_response_hash: "a".repeat(64),
@@ -957,12 +971,12 @@ mod tests {
         discovery.input_hash = "b".repeat(64);
         assert_eq!(
             validate_serp_snapshot_discovery(&discovery, &request),
-            Err(SerpPersistFailureV1::InvalidDiscovery)
+            Err(SerpPersistFailureV2::InvalidDiscovery)
         );
         discovery.source_status = DataForSeoSourceStatusV1::StubFixtureOnly;
         assert_eq!(
             validate_serp_snapshot_discovery(&discovery, &request),
-            Err(SerpPersistFailureV1::FixtureDenied)
+            Err(SerpPersistFailureV2::FixtureDenied)
         );
     }
 
@@ -994,7 +1008,7 @@ mod tests {
     fn rejects_wrong_tenant_run_revision_keyword_locale_and_paid_budget() {
         let baseline = valid_input();
         let scope = baseline.scope.clone();
-        let check = |change: fn(&mut DataForSeoGoogleOrganicSearchInputV1)| {
+        let check = |change: fn(&mut DataForSeoGoogleOrganicSearchInputV2)| {
             let mut input = baseline.clone();
             change(&mut input);
             assert!(validate_parameters_only(&input, &scope).is_err());
@@ -1022,8 +1036,9 @@ mod tests {
         let input_hash = validate_parameters_only(&input, &input.scope)
             .unwrap()
             .parameter_hash;
-        let valid = DataForSeoGoogleOrganicSearchOutputV1 {
-            schema_revision: SCHEMA_REVISION,
+        let valid = DataForSeoGoogleOrganicSearchOutputV2 {
+            schema_revision: SERP_SCHEMA_REVISION,
+            target: request.target,
             source_status: DataForSeoSourceStatusV1::SerpDiscoveryOnly,
             provider_task_id: "provider-task-1".into(),
             provider_response_hash: "a".repeat(64),

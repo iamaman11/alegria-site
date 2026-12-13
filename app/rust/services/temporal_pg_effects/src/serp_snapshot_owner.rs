@@ -5,9 +5,10 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::{
     decode_serp_original_request, decode_serp_persist_input, validate_serp_snapshot_discovery,
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoGoogleOrganicSearchV1, PersistSerpSnapshotV1,
-    SerpPersistFailureV1 as Failure, SerpSnapshotV1, INPUT_PORT, OUTPUT_PORT,
+    DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2, PersistSerpSnapshotV2,
+    SerpPersistFailureV2 as Failure, SerpSnapshotV2, INPUT_PORT, OUTPUT_PORT,
 };
+use dataforseo_contracts::serp_target::SerpTarget;
 use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, ArtifactSchema,
@@ -37,7 +38,7 @@ fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
             && build.bytes().any(|byte| byte != b'0'),
         "SERP persistence requires immutable build SHA"
     );
-    let contract = PersistSerpSnapshotV1::contract();
+    let contract = PersistSerpSnapshotV2::contract();
     Ok(PinnedOwnerRouteV1 {
         operation: contract.reference.clone(),
         owner: contract.owner.clone(),
@@ -49,7 +50,7 @@ fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
 }
 
 fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
-    Ok(owner_schema::<PersistSerpSnapshotV1>(
+    Ok(owner_schema::<PersistSerpSnapshotV2>(
         descriptor::<Failure>(
             &ArtifactSchema {
                 id: "seo.serp_snapshot_failure".into(),
@@ -86,7 +87,7 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
     Ok(serde_json::to_string(&Catalog {
         schema_revision: 3,
         entries: vec![CatalogEntry {
-            contract: PersistSerpSnapshotV1::contract(),
+            contract: PersistSerpSnapshotV2::contract(),
             route: route(build)?,
             parameter_schema: ParameterSchema {
                 kind: "object",
@@ -101,7 +102,7 @@ pub(crate) fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1> {
     request.validate_shape()?;
-    let contract = PersistSerpSnapshotV1::contract();
+    let contract = PersistSerpSnapshotV2::contract();
     ensure!(
         request.operation == contract.reference
             && request.owner == contract.owner
@@ -122,8 +123,8 @@ pub(crate) fn validate_preflight(
 
 pub(crate) fn prepare_invocation(
     invocation: &OwnerInvocationV1,
-) -> Result<(&[u8], DataForSeoGoogleOrganicSearchOutputV1), Failure> {
-    let contract = PersistSerpSnapshotV1::contract();
+) -> Result<(&[u8], DataForSeoGoogleOrganicSearchOutputV2), Failure> {
+    let contract = PersistSerpSnapshotV2::contract();
     let checked = &invocation.checked_dispatch;
     let port = PortId::from("discovery");
     let bound = invocation
@@ -156,6 +157,8 @@ struct StoredSnapshot {
     source_admission_id: Uuid,
     query: String,
     provider_task_id: String,
+    device: String,
+    os: String,
     discovery_sha256: String,
     organic_result_count: i32,
 }
@@ -235,7 +238,7 @@ impl SerpSnapshotOwner {
         let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
             .context("SERP writer requires installed route catalog")?;
         let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
-        let contract = PersistSerpSnapshotV1::contract();
+        let contract = PersistSerpSnapshotV2::contract();
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
@@ -243,7 +246,7 @@ impl SerpSnapshotOwner {
             "SERP writer route differs from compiled owner"
         );
         bundle.verify_caller_schema(&contract.reference, &schema()?)?;
-        let source = DataForSeoGoogleOrganicSearchV1::contract();
+        let source = DataForSeoGoogleOrganicSearchV2::contract();
         ensure!(
             bundle.routes.catalog().contract(&source.reference) == Some(&source),
             "SERP writer requires installed DataForSEO source contract"
@@ -355,7 +358,7 @@ impl SerpSnapshotOwner {
         // as the existing stub ledger does. Its output is stored separately.
         let completed_receipt =
             serde_json::to_vec(observed_result).map_err(|_| terminal(Failure::SourceDenied))?;
-        if observed_dispatch.operation != DataForSeoGoogleOrganicSearchV1::contract().reference
+        if observed_dispatch.operation != DataForSeoGoogleOrganicSearchV2::contract().reference
             || observed_dispatch.scope != original.scope
             || original.scope.tenant_id != checked.scope.tenant_id
             || original.scope.run_id != stored.source_run_id.to_string()
@@ -372,14 +375,20 @@ impl SerpSnapshotOwner {
                 != discovery.provider_response_hash
             || stored.query != original.keyword
             || stored.provider_task_id != discovery.provider_task_id
+            || stored.device != original.target.device()
+            || stored.os != original.target.os()
+            || discovery.target != original.target
             || usize::try_from(stored.organic_result_count).ok()
                 != Some(discovery.organic_results.len())
         {
             return Err(terminal(Failure::SourceDenied));
         }
 
-        let snapshot = SerpSnapshotV1 {
+        let target = SerpTarget::from_provider_values(&stored.device, &stored.os)
+            .ok_or_else(|| terminal(Failure::SourceDenied))?;
+        let snapshot = SerpSnapshotV2 {
             snapshot_id: stored.snapshot_id,
+            target,
             source_run_id: stored.source_run_id,
             source_dispatch_key: stored.source_dispatch_key,
             source_admission_id: stored.source_admission_id,
@@ -391,7 +400,7 @@ impl SerpSnapshotOwner {
         };
         let payload =
             serde_json::to_vec(&snapshot).map_err(|_| terminal(Failure::PersistenceUnavailable))?;
-        let contract = PersistSerpSnapshotV1::contract();
+        let contract = PersistSerpSnapshotV2::contract();
         let port = PortId::from("snapshot");
         let result = OwnerResultV1 {
             dispatch_execution_key: checked.execution_key.clone(),
@@ -441,7 +450,7 @@ mod tests {
 
     #[test]
     fn catalog_has_exact_single_effect_and_typed_ports() {
-        let contract = PersistSerpSnapshotV1::contract();
+        let contract = PersistSerpSnapshotV2::contract();
         schema().unwrap().validate(&contract).unwrap();
         assert_eq!(contract.inputs.len(), 1);
         assert!(contract.inputs.contains_key(&PortId::from("discovery")));

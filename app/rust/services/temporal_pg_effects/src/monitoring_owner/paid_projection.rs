@@ -7,7 +7,7 @@ use dataforseo_contracts::{
     demand::{
         DiscoverKeywordIdeasV1, KeywordIdeasResultV1, KeywordMetricsResultV1, QueryKeywordMetricsV1,
     },
-    DataForSeoGoogleOrganicSearchOutputV1, DataForSeoGoogleOrganicSearchV1,
+    DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2,
 };
 use editorial_core::operation_owner_schema_json::{descriptor, WireRole};
 use operation_protocol::{
@@ -30,9 +30,15 @@ pub struct FreshSelectionV1 {
     pub selection: DataForSeoProjectionSelectionV1,
 }
 
-fn contract(id: &str, producer: OperationContract, producer_port: &str) -> OperationContract {
+fn contract(
+    id: &str,
+    revision: u32,
+    producer: OperationContract,
+    producer_port: &str,
+) -> OperationContract {
     let mut contract = ProjectDataForSeoReceiptV1::contract();
     contract.reference.id = id.into();
+    contract.reference.revision = revision;
     let mut selection = contract.inputs.remove(&PortId::from("input")).unwrap();
     selection.id = "monitoring.projection.dataforseo_selection".into();
     contract.inputs = BTreeMap::from([
@@ -47,22 +53,23 @@ fn contract(id: &str, producer: OperationContract, producer_port: &str) -> Opera
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FreshRankInputV1 {
+pub struct FreshRankInputV2 {
     pub selection: FreshSelectionV1,
-    pub observation: DataForSeoGoogleOrganicSearchOutputV1,
+    pub observation: DataForSeoGoogleOrganicSearchOutputV2,
 }
 
-pub struct ProjectFreshRankV1;
+pub struct ProjectFreshRankV2;
 
-impl Operation for ProjectFreshRankV1 {
-    type Input = FreshRankInputV1;
+impl Operation for ProjectFreshRankV2 {
+    type Input = FreshRankInputV2;
     type Output = MonitoringPersistRequestV1;
     type Failure = Failure;
 
     fn contract() -> OperationContract {
         contract(
             "monitoring.projection.dataforseo_rank",
-            DataForSeoGoogleOrganicSearchV1::contract(),
+            2,
+            DataForSeoGoogleOrganicSearchV2::contract(),
             "organic_serp",
         )
     }
@@ -85,6 +92,7 @@ impl Operation for ProjectFreshIdeasV1 {
     fn contract() -> OperationContract {
         contract(
             "monitoring.projection.dataforseo_ideas",
+            1,
             DiscoverKeywordIdeasV1::contract(),
             "output",
         )
@@ -108,6 +116,7 @@ impl Operation for ProjectFreshMetricsV1 {
     fn contract() -> OperationContract {
         contract(
             "monitoring.projection.dataforseo_metrics",
+            1,
             QueryKeywordMetricsV1::contract(),
             "output",
         )
@@ -116,7 +125,7 @@ impl Operation for ProjectFreshMetricsV1 {
 
 pub(super) fn contracts() -> [OperationContract; 3] {
     [
-        ProjectFreshRankV1::contract(),
+        ProjectFreshRankV2::contract(),
         ProjectFreshIdeasV1::contract(),
         ProjectFreshMetricsV1::contract(),
     ]
@@ -130,7 +139,7 @@ enum ProjectionKind {
 }
 
 fn kind(operation: &OperationRef) -> Option<ProjectionKind> {
-    if operation == &ProjectFreshRankV1::contract().reference {
+    if operation == &ProjectFreshRankV2::contract().reference {
         Some(ProjectionKind::Rank)
     } else if operation == &ProjectFreshIdeasV1::contract().reference {
         Some(ProjectionKind::Ideas)
@@ -194,7 +203,7 @@ pub(super) fn schema(
 ) -> Result<PinnedOwnerOperationSchemaV3> {
     Ok(match kind(operation) {
         Some(ProjectionKind::Rank) => {
-            schema_for::<ProjectFreshRankV1, DataForSeoGoogleOrganicSearchOutputV1>(failure)?
+            schema_for::<ProjectFreshRankV2, DataForSeoGoogleOrganicSearchOutputV2>(failure)?
         }
         Some(ProjectionKind::Ideas) => {
             schema_for::<ProjectFreshIdeasV1, KeywordIdeasResultV1>(failure)?
@@ -297,7 +306,7 @@ pub(super) fn prepare<'a>(
     let selected = selection(&checked.operation, bytes, &checked.scope.tenant_id)?;
     match kind(&checked.operation) {
         Some(ProjectionKind::Rank) => {
-            let _: DataForSeoGoogleOrganicSearchOutputV1 = decode(&observation.artifact.payload)?;
+            let _: DataForSeoGoogleOrganicSearchOutputV2 = decode(&observation.artifact.payload)?;
         }
         Some(ProjectionKind::Ideas) => {
             let _: KeywordIdeasResultV1 = decode(&observation.artifact.payload)?;
@@ -329,8 +338,8 @@ mod tests {
     fn exact_provider_ports_and_preflight_refuse_external_observation() {
         let cases = [
             (
-                ProjectFreshRankV1::contract(),
-                DataForSeoGoogleOrganicSearchV1::contract(),
+                ProjectFreshRankV2::contract(),
+                DataForSeoGoogleOrganicSearchV2::contract(),
                 "organic_serp",
                 DataForSeoProjectionSelectionV1::OrganicRank {
                     url: "https://example.org/".into(),

@@ -15,25 +15,27 @@ fn dataforseo_v2_fixture(
     operation_protocol::TrustedRouteCatalog,
 ) {
     use dataforseo_contracts::{
-        DataForSeoGoogleOrganicSearchInputV1, DataForSeoGoogleOrganicSearchV1,
-        INPUT_PORT, OUTPUT_PORT, SCHEMA_REVISION,
+        DataForSeoGoogleOrganicSearchInputV2, DataForSeoGoogleOrganicSearchV2,
+        INPUT_PORT, OUTPUT_PORT, SERP_SCHEMA_REVISION,
     };
+    use dataforseo_contracts::serp_target::{DesktopOs, SerpTarget};
     use operation_protocol::RunScope;
     let scope = RunScope {
         tenant_id: tenant.to_owned(),
         run_id: run_id.to_string(),
     };
-    let input = DataForSeoGoogleOrganicSearchInputV1 {
-        schema_revision: SCHEMA_REVISION,
+    let input = DataForSeoGoogleOrganicSearchInputV2 {
+        schema_revision: SERP_SCHEMA_REVISION,
         scope: scope.clone(),
         keyword: keyword.to_owned(),
         language_code: "en".into(),
         location_code: 2840,
         depth: 5,
+        target: SerpTarget::Desktop(DesktopOs::Windows),
         max_cost_usd_micros: 100_000,
     };
     let bytes = serde_json::to_vec(&input).unwrap();
-    dataforseo_single_node_fixture::<DataForSeoGoogleOrganicSearchV1>(
+    dataforseo_single_node_fixture::<DataForSeoGoogleOrganicSearchV2>(
         scope, bytes, build_id, INPUT_PORT, OUTPUT_PORT,
     )
 }
@@ -644,7 +646,7 @@ async fn run_authorized_demand(mode: dataforseo_contracts::demand::DemandModeV1)
 
 #[cfg(feature = "e2e")]
 async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
-    use dataforseo_contracts::{DataForSeoGoogleOrganicSearchOutputV1, DataForSeoSourceStatusV1};
+    use dataforseo_contracts::{DataForSeoGoogleOrganicSearchOutputV2, DataForSeoSourceStatusV1};
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, OperationDagReceiptV1, OPERATION_DAG_PARENT_QUEUE_V2,
         OPERATION_DAG_PARENT_TYPE_V2,
@@ -763,9 +765,9 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
     for contract in [DiscoverKeywordIdeasV1::contract(), QueryKeywordMetricsV1::contract()] {
         assert_eq!(installed.routes.catalog().contract(&contract.reference), Some(&contract));
     }
-    let persist_contract = dataforseo_contracts::PersistSerpSnapshotV1::contract();
+    let persist_contract = dataforseo_contracts::PersistSerpSnapshotV2::contract();
     assert_eq!(installed.routes.catalog().contract(&persist_contract.reference), Some(&persist_contract));
-    let source_contract = dataforseo_contracts::DataForSeoGoogleOrganicSearchV1::contract();
+    let source_contract = dataforseo_contracts::DataForSeoGoogleOrganicSearchV2::contract();
     assert_eq!(source_contract.outputs[&dataforseo_contracts::OUTPUT_PORT.into()],
         persist_contract.inputs[&"discovery".into()]);
     eprintln!("CI_TEMPORAL_DATAFORSEO_NATIVE_V3_CATALOG=PASS");
@@ -907,7 +909,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
 
     // One implementation of the independent Persist Start for all three
     // cases: stub, forged paid-looking input, and genuine paid receipt.
-    let persist_snapshot = async |discovery: DataForSeoGoogleOrganicSearchOutputV1,
+    let persist_snapshot = async |discovery: DataForSeoGoogleOrganicSearchOutputV2,
                                   context: &str,
                                   forged: bool,
                                   paid_source: Option<(Uuid, Uuid, String)>| {
@@ -995,13 +997,13 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 .to_value(&PayloadConverter::serde_json());
             assert_eq!(receipt.order, vec!["persist".into()]);
             let output = &receipt.artifacts[&"result".into()];
-            let snapshot: dataforseo_contracts::SerpSnapshotV1 =
+            let snapshot: dataforseo_contracts::SerpSnapshotV2 =
                 serde_json::from_slice(&output.payload).unwrap();
             assert_eq!(snapshot.source_run_id, *source_run_id);
             assert_eq!(snapshot.source_admission_id, *source_admission_id);
             assert_eq!(&snapshot.source_dispatch_key, source_dispatch);
             assert_eq!(snapshot.query, paid_keyword);
-            let discovery_typed: DataForSeoGoogleOrganicSearchOutputV1 =
+            let discovery_typed: DataForSeoGoogleOrganicSearchOutputV2 =
                 serde_json::from_slice(&discovery).unwrap();
             assert_eq!(snapshot.provider_task_id, discovery_typed.provider_task_id);
             assert_eq!(snapshot.organic_result_count as usize, discovery_typed.organic_results.len());
@@ -1066,11 +1068,11 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
         ).bind(&scope.run_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts, if paid_source.is_some() { (1,1) } else { (0,0) });
         if paid_source.is_some() {
-            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=paid_discovery_native_snapshot_sql_child_both_replays");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=paid_discovery_native_snapshot_sql_child_both_replays");
         } else if forged {
-            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=forged_discovery_no_receipt_execution_replay");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=forged_discovery_no_receipt_execution_replay");
         } else {
-            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@1 evidence=stub_discovery_validate_only_denied_replay");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=stub_discovery_validate_only_denied_replay");
         }
     };
 
@@ -1464,7 +1466,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
                 assert_eq!(receipt.order, vec!["serp_search".into()]);
                 let payload = &receipt.artifacts[&"serp_discovery".into()].payload;
-                let discovery: DataForSeoGoogleOrganicSearchOutputV1 = serde_json::from_slice(payload).unwrap();
+                let discovery: DataForSeoGoogleOrganicSearchOutputV2 = serde_json::from_slice(payload).unwrap();
                 assert_eq!(discovery.source_status, DataForSeoSourceStatusV1::SerpDiscoveryOnly);
                 let original = dataforseo_contracts::decode_serp_original_request(
                     &run.owner_commands[&"serp_search".into()].command_bytes).unwrap();
@@ -1515,7 +1517,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                     assert!(result.status.success(),"paid DataForSEO SDK replay failed");
                     assert!(String::from_utf8_lossy(&result.stdout).contains("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS"));
                 }
-                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=real_paid_native_sql_child_both_replays");
+                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=real_paid_native_sql_child_both_replays");
                 // Separate Temporal Start; source authority is recovered from
                 // the existing receipt/History, not an in-memory DAG edge.
                 persist_snapshot(discovery,context,false,Some((business_id,admission_id,actual.dispatch_execution_key))).await;
@@ -1607,7 +1609,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 eprintln!("CI_GATE_A_OPERATION={}@{} evidence=paid_budget_denial_native_history_both_replays_no_provider_call",
                     op.id.as_str(), op.revision);
             } else {
-                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=paid_budget_denial_no_provider_call");
+                eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=paid_budget_denial_no_provider_call");
             }
             eprintln!("CI_DATAFORSEO_PAID_NATIVE_HISTORY_BUDGET_DENIAL=PASS");
             continue;
@@ -1724,7 +1726,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(receipt.order.len(), 1);
             assert_eq!(receipt.owner_results.len(), 1);
             let payload = &receipt.artifacts[&"serp_discovery".into()].payload;
-            let typed: DataForSeoGoogleOrganicSearchOutputV1 =
+            let typed: DataForSeoGoogleOrganicSearchOutputV2 =
                 serde_json::from_slice(payload).expect("real owner typed discovery output");
             assert_eq!(
                 typed.source_status,
@@ -1769,7 +1771,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(actual.receipt_bytes, stored.receipt_bytes);
             assert_eq!(stub.count("POST ", "reliable owner task"), 1);
             assert!(stub.count("GET ", "stub-serp-71") >= 2);
-            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_fixture_sql_child_readback_restart");
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=stub_fixture_sql_child_readback_restart");
             eprintln!("CI_DATAFORSEO_NATIVE_TEMPORAL_SQL_HTTP_RESTART_GET_ONLY=PASS");
 
             // No provider fixture is eligible to become a canonical SERP snapshot.
@@ -1835,7 +1837,7 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             );
             worker_pool.close().await;
             assert_eq!(stub.count("POST ", "ambiguous owner task"), 1);
-            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@1 evidence=stub_ambiguous_post_no_second_effect");
+            eprintln!("CI_GATE_A_OPERATION=dataforseo.google_organic.search@2 evidence=stub_ambiguous_post_no_second_effect");
             eprintln!("CI_DATAFORSEO_NATIVE_AMBIGUOUS_POST_FAIL_CLOSED=PASS");
         }
     }
