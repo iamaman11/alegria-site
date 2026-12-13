@@ -32,6 +32,9 @@ fn paid_failure_from_sql(error: sqlx::Error) -> PaidFailure {
         sqlx::Error::Database(db) if db.code().as_deref() == Some("AV001") => {
             PaidFailure::AdmissionDenied
         }
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("AV006") => {
+            PaidFailure::BudgetDenied
+        }
         sqlx::Error::Database(db) if db.code().as_deref() == Some("P0002") => PaidFailure::Pending,
         sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => {
             PaidFailure::LedgerUnavailable

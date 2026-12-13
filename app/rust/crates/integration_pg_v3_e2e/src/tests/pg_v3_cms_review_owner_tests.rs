@@ -181,6 +181,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0004_monitoring_google_reports.sql",include_str!("../../../../../db/migrations/20261213_0004_monitoring_google_reports.sql")),
         ("20261213_0005_monitoring_dataforseo_receipt.sql",include_str!("../../../../../db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql")),
         ("20261213_0006_monitoring_dataforseo_rank.sql",include_str!("../../../../../db/migrations/20261213_0006_monitoring_dataforseo_rank.sql")),
+        ("20261213_0007_dataforseo_installed_budget.sql",include_str!("../../../../../db/migrations/20261213_0007_dataforseo_installed_budget.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -212,10 +213,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let publishing_writer = "publishing_writer";
     let google_writer = "google_writer";
     let probe_writer="probe_fixture_writer";
+    let paid_worker="paid_policy_worker";
     let monitoring_writer="monitoring_writer";
     let monitoring_reader="monitoring_reader";
     let policy_start="cms_policy_start";
-    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, probe_writer, monitoring_writer, monitoring_reader, policy_start] {
+    for role in [business, governance, writer, foreign, approval, issuer, reserver, publishing_writer, google_writer, probe_writer, paid_worker, monitoring_writer, monitoring_reader, policy_start] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}';
              GRANT CONNECT ON DATABASE alegria TO {role};
@@ -250,6 +252,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
              pipeline.confirm_google_owner_v2(uuid,text,uuid,bytea,text) TO {google_writer};
          GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
               pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {probe_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text),
+              pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint) TO {paid_worker};
          GRANT EXECUTE ON FUNCTION pipeline.persist_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_monitoring_observations_v2(uuid,text,bytea,bytea,text,text) TO {monitoring_reader};
          GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(uuid,text,text,bytea) TO {policy_start};
@@ -299,12 +303,133 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 'informational','native-cms-document','native-cms-live','published',now());
     "###).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
-        (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+        (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,
+            dataforseo_max_run_cost_usd_micros,dataforseo_max_day_cost_usd_micros)
         VALUES($1::name,$2,$3,'ci-cms-editor',1,ARRAY['postgres.monitoring.persist','postgres.monitoring.query',
             'google.search_console.performance.read','google.search_console.url_inspection.read',
             'google.search_console.sitemaps.read','google.search_console.sitemap.submit',
-            'google.analytics_data.report.read','google.pagespeed.audit','google.crux.metrics.read'],524288,4,600)")
+            'google.analytics_data.report.read','google.pagespeed.audit','google.crux.metrics.read',
+            'dataforseo.google_organic.paid_task_post','dataforseo.keyword_ideas.paid_task_post',
+            'dataforseo.keyword_metrics.paid_task_post'],524288,4,600,10000,15000)")
         .bind(policy_start).bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
+    // SQL-only exact Start/Child fixture for the paid budget boundary.
+    // No Temporal provider child or provider POST is executed here.
+    {
+        use serde_json::{json,Value};
+        struct PaidNode {
+            child_run:String,
+            child:Vec<u8>,
+            command:Vec<u8>,
+            dispatch:String,
+            cap:i64,
+        }
+        let build=|kinds:&[(usize,i64)]| {
+            let run=Uuid::new_v4();
+            let parent_run=Uuid::new_v4().to_string();
+            let scope=json!({"tenant_id":tenant,"run_id":run.to_string()});
+            let plan_hash=owner_content_hash(run.as_bytes());
+            let mut effects=BTreeSet::new();
+            let mut nodes=Vec::new();
+            let mut sources=serde_json::Map::new();
+            let mut commands=serde_json::Map::new();
+            let mut children=Vec::new();
+            for (index,(kind,cap)) in kinds.iter().copied().enumerate() {
+                let (operation,effect,port,schema)=match kind {
+                    0=>("dataforseo.google_organic.search","dataforseo.google_organic.paid_task_post","query","dataforseo.google_organic.query"),
+                    1=>("dataforseo.keyword_ideas.discover","dataforseo.keyword_ideas.paid_task_post","input","dataforseo.keyword_ideas.request"),
+                    _=>("dataforseo.keyword_metrics.query","dataforseo.keyword_metrics.paid_task_post","input","dataforseo.keyword_metrics.request"),
+                };
+                let cmd=if kind==0 {
+                    json!({"schema_revision":1,"scope":scope,"keyword":"fixture kitchen",
+                        "location_code":2840,"language_code":"en","depth":10,"max_cost_usd_micros":cap})
+                } else {
+                    let mut request=json!({"schema_revision":1,"target":{"scope":scope,
+                        "location_code":2840,"language_code":"en","search_partners":false,
+                        "period":{"from":{"year":2026,"month":10},"through":{"year":2026,"month":10}},
+                        "max_cost_usd_micros":cap}});
+                    request[if kind==1 {"seed_keywords"} else {"keywords"}]=json!(["fixture kitchen"]);
+                    request
+                };
+                let command=serde_json::to_vec(&cmd).unwrap();
+                let instance=format!("paid{index}");
+                let artifact=format!("query{index}");
+                let op=json!({"id":operation,"revision":1});
+                let binding=json!({"source":"external","artifact":artifact});
+                let source=json!({"schema":{"id":schema,"revision":1},"scope":scope,
+                    "provenance":"sql-only-budget-fixture","payload":command});
+                let dispatch=owner_content_hash(format!("{run}/{index}").as_bytes());
+                let child=json!({"schema_revision":1,
+                    "parent":{"workflow_id":operation_dag_parent_workflow_id_v2(&run.to_string()),"run_id":parent_run},
+                    "checked_dispatch":{"plan_hash":plan_hash,"scope":scope,"instance":instance,
+                        "operation":op,"owner":"dataforseo","effects":[effect],"idempotency":"at_most_once",
+                        "input_hash":owner_content_hash(&command),"execution_key":dispatch},
+                    "command_bytes":command,
+                    "bound_inputs":{(port):{"artifact_id":artifact,"source":binding,"artifact":source,"produced_evidence":null}}});
+                nodes.push(json!({"instance":instance,"operation":op,"inputs":{(port):binding},
+                    "permitted_effects":[effect]}));
+                sources.insert(artifact,source);
+                commands.insert(instance,json!({"operation":op,"owner":"dataforseo","command_bytes":command}));
+                effects.insert(effect);
+                children.push(PaidNode{child_run:Uuid::new_v4().to_string(),
+                    child:serde_json::to_vec(&child).unwrap(),command,dispatch,cap});
+            }
+            let parent=json!({"schema_revision":6,"plan":{"scope":scope,"hash":plan_hash,
+                "allowed_effects":effects,"nodes":nodes},"admitted":sources,"owner_commands":commands});
+            (run,parent_run,serde_json::to_vec(&parent).unwrap(),children)
+        };
+        let pool=pool_for(paid_worker);
+        let authorize=async |run:Uuid,parent:&[u8]| {
+            sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run).bind(context).bind("ci-cms-editor").bind(parent)
+                .fetch_one(&policy_start_pg).await.unwrap()
+        };
+        let admit=async |run:Uuid,parent_run:&str,parent:&[u8],node:&PaidNode| {
+            sqlx::query_scalar::<_,Uuid>("SELECT pipeline.admit_dataforseo_installed_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+                .bind(run).bind(parent_run).bind(parent).bind(&node.child_run).bind(&node.child)
+                .bind(7_i64).bind(&node.command).bind(owner_content_hash(&node.command)).fetch_one(&pool).await
+        };
+        let begin=async |id:Uuid,node:&PaidNode| {
+            sqlx::query_scalar::<_,String>("SELECT pipeline.begin_dataforseo_paid_owner_v2($1,$2,$3,$4)")
+                .bind(id).bind(&node.command).bind(&node.dispatch).bind(node.cap).fetch_one(&pool).await
+        };
+        let (run,parent_run,parent,nodes)=build(&[(0,6000),(1,6000),(2,4000)]);
+        assert!(admit(run,&parent_run,&parent,&nodes[0]).await.is_err(),"no exact Start");
+        assert!(authorize(run,&parent).await);
+        let first=admit(run,&parent_run,&parent,&nodes[0]).await.unwrap();
+        let second=admit(run,&parent_run,&parent,&nodes[1]).await.unwrap();
+        let third=admit(run,&parent_run,&parent,&nodes[2]).await.unwrap();
+        assert_eq!(admit(run,&parent_run,&parent,&nodes[0]).await.unwrap(),first);
+        let mut wrong:Value=serde_json::from_slice(&nodes[0].child).unwrap();
+        wrong["command_bytes"]=json!([123,125]);
+        assert!(sqlx::query_scalar::<_,Uuid>("SELECT pipeline.admit_dataforseo_installed_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(run).bind(&parent_run).bind(&parent).bind(&nodes[0].child_run)
+            .bind(serde_json::to_vec(&wrong).unwrap()).bind(7_i64).bind(&nodes[0].command)
+            .bind(owner_content_hash(&nodes[0].command)).fetch_one(&pool).await.is_err());
+        assert_eq!(begin(first,&nodes[0]).await.unwrap(),"started");
+        assert_eq!(begin(first,&nodes[0]).await.unwrap(),"uncertain");
+        let denied=begin(second,&nodes[1]).await.unwrap_err();
+        assert_eq!(denied.as_database_error().and_then(|e|e.code()).as_deref(),Some("AV006"));
+        assert_eq!(begin(third,&nodes[2]).await.unwrap(),"started");
+        let (run2,parent_run2,parent2,nodes2)=build(&[(1,5000)]);
+        assert!(authorize(run2,&parent2).await);
+        let fourth=admit(run2,&parent_run2,&parent2,&nodes2[0]).await.unwrap();
+        assert_eq!(begin(fourth,&nodes2[0]).await.unwrap(),"started");
+        let (run3,parent_run3,parent3,nodes3)=build(&[(2,1)]);
+        assert!(authorize(run3,&parent3).await);
+        let denied=admit(run3,&parent_run3,&parent3,&nodes3[0]).await.unwrap_err();
+        assert_eq!(denied.as_database_error().and_then(|e|e.code()).as_deref(),Some("AV006"));
+        let counts:(i64,i64,i64)=sqlx::query_as(
+            "SELECT (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE grant_request_id IS NULL),
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2),
+                (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id IN ($1,$2,$3))")
+            .bind(run).bind(run2).bind(run3).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(counts,(4,3,0));
+        assert!(sqlx::query_scalar::<_,Uuid>("SELECT pipeline.admit_dataforseo_installed_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(run).bind(&parent_run).bind(&parent).bind(&nodes[0].child_run).bind(&nodes[0].child)
+            .bind(7_i64).bind(&nodes[0].command).bind(owner_content_hash(&nodes[0].command))
+            .fetch_one(&policy_start_pg).await.is_err());
+        eprintln!("CI_PG_DATAFORSEO_INSTALLED_BUDGET=PASS sql_fixture all_three_operations no_grants run_day_caps exact_history unknown_not_reposted");
+    }
     // Real normalized wire DTO; still a private SQL transaction test.
     let draft: EditorialDraftInputV1 = serde_json::from_slice(
         br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"{\"@type\":\"Article\"}","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,

@@ -1303,6 +1303,7 @@ SUITE_OWNERS = {
             "app/db/migrations/20261213_0004_monitoring_google_reports.sql",
             "app/db/migrations/20261213_0005_monitoring_dataforseo_receipt.sql",
             "app/db/migrations/20261213_0006_monitoring_dataforseo_rank.sql",
+            "app/db/migrations/20261213_0007_dataforseo_installed_budget.sql",
             "app/db/migrations/20261204_0013_native_cms_review_transactions.sql",
             "app/db/migrations/20261204_0014_native_cms_exact_admission.sql",
             "app/rust/services/temporal_pg_effects/src/cms_review_owner.rs",

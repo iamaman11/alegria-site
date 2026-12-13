@@ -1590,3 +1590,37 @@ spend ceilings) and demand/keyword-series projection are separate
 unfinished work. SQL-only paid ledger fixtures and native monitoring
 refusal/readback tests do not establish live paid acceptance or an
 automatically composed provider-to-monitoring DAG.
+
+### DataForSEO installed spending boundary (SQL foundation)
+
+The existing `site_architect_execution_policies_v1` has two additional
+administrator-owned limits, expressed in integer USD micros:
+`dataforseo_max_run_cost_usd_micros` and
+`dataforseo_max_day_cost_usd_micros`. Both default to zero (disabled).
+The run ceiling must not exceed the UTC-day ceiling. No real tariff
+or paid budget is inferred from test values.
+
+The private owner admission function `admit_dataforseo_installed_v1`
+requires the exact installed Start, exact parent and child History
+payloads, child Started event identity, and typed external query.
+It creates an immutable admission in the existing paid ledger without
+a one-use grant. It is not callable by the Start principal or through
+public SQL; only the isolated paid owner may be explicitly granted
+EXECUTE when the native History adapter is completed.
+
+The first POST fence rechecks the active policy and locks the
+tenant/context before counting the existing immutable attempts.
+A committed first attempt conservatively reserves the full query
+cost cap for both run and UTC day, including uncertain or cancelled
+attempts. It is never refunded within that day. A policy revision
+does not reset historical reservations. Exact posted/confirmed reads
+do not initiate a new charge. SQLSTATE AV006 identifies a spend
+ceiling refusal. This is a conservative reservation limit, not a
+claim that provider billing equals the cap or occurs at a specific
+UTC instant. Multi-context account-wide spend limits are not provided.
+
+**Source slice only:** existing paid worker/catalog are not switched
+to automatic installed-policy mode yet. Native server-History
+attestation, automatic admission and removal of the old manual
+paid Signal path must be completed together before advertising the
+capability. The SQL-only fixture does not perform a paid POST.
