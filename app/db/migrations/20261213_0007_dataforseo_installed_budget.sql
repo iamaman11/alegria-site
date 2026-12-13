@@ -15,7 +15,8 @@ ALTER TABLE pipeline.dataforseo_paid_owner_admissions_v2
     DROP CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check,
     ADD CONSTRAINT dataforseo_paid_owner_admissions_v2_operation_id_check
         CHECK(operation_id IN ('dataforseo.google_organic.search@2',
-           'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1'));
+           'dataforseo.keyword_ideas.discover@1','dataforseo.keyword_metrics.query@1',
+           'dataforseo.competitor_domains.discover@1','dataforseo.backlinks_summary.read@1'));
 
 -- The immutable attempt is the conservative cost reservation. Never refund
 -- an unknown POST or reuse its budget. Count across policy revisions and
@@ -32,8 +33,10 @@ BEGIN
        OR b.expires_at<=p_now OR b.issued_by=session_user
        OR pipeline.current_session_tenant_v1() IS DISTINCT FROM p_tenant
        OR p_cost NOT BETWEEN 1 AND 1000000000
+       OR p_effect IS NULL OR p_cost IS NULL
        OR p_effect NOT IN ('dataforseo.google_organic.paid_task_post',
-           'dataforseo.keyword_ideas.paid_task_post','dataforseo.keyword_metrics.paid_task_post')
+           'dataforseo.keyword_ideas.paid_task_post','dataforseo.keyword_metrics.paid_task_post',
+           'dataforseo.competitor_domains.paid_task_post','dataforseo.backlinks_summary.paid_task_post')
     THEN RAISE EXCEPTION 'DataForSEO installed budget scope denied' USING ERRCODE='AV001'; END IF;
     SELECT * INTO p FROM pipeline.site_architect_execution_policies_v1
       WHERE start_role=b.issued_by AND tenant_id=b.tenant_id AND context_key=b.context_key
@@ -104,6 +107,14 @@ BEGIN
         v_effect:='dataforseo.keyword_metrics.paid_task_post';
         v_schema:='dataforseo.keyword_metrics.request';v_port:='input';
         v_cost:=(v_cmd#>>'{target,max_cost_usd_micros}')::bigint;
+      WHEN 'dataforseo.competitor_domains.discover' THEN
+        v_effect:='dataforseo.competitor_domains.paid_task_post';
+        v_schema:='dataforseo.competitor_domains.request';v_port:='input';
+        v_cost:=(v_cmd->>'max_cost_usd_micros')::bigint;
+      WHEN 'dataforseo.backlinks_summary.read' THEN
+        v_effect:='dataforseo.backlinks_summary.paid_task_post';
+        v_schema:='dataforseo.backlinks_summary.request';v_port:='input';
+        v_cost:=(v_cmd->>'max_cost_usd_micros')::bigint;
       ELSE RAISE EXCEPTION 'DataForSEO installed operation denied' USING ERRCODE='AV001';
     END CASE;
     IF v_cost IS NULL OR v_cost NOT BETWEEN 1 AND 1000000000
@@ -111,7 +122,8 @@ BEGIN
             (CASE WHEN v_op='dataforseo.google_organic.search' THEN '2' ELSE '1' END)
        OR (v_op='dataforseo.google_organic.search'
             AND NOT pipeline.dataforseo_serp_target_valid_v2(v_cmd->'target'))
-       OR (CASE WHEN v_port='query' THEN v_cmd->'scope' ELSE v_cmd#>'{target,scope}' END)
+       OR (CASE WHEN v_op IN ('dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query')
+            THEN v_cmd#>'{target,scope}' ELSE v_cmd->'scope' END)
             IS DISTINCT FROM v_parent#>'{plan,scope}'
        OR coalesce(v_key,'') !~ '^[0-9a-f]{64}$' OR coalesce(v_hash,'') !~ '^[0-9a-f]{64}$'
        OR coalesce(octet_length(v_instance),0) NOT BETWEEN 1 AND 128
@@ -187,7 +199,9 @@ BEGIN
         plan_hash,dispatch_execution_key,parent_workflow_id,parent_workflow_run_id,
         child_workflow_id,child_workflow_run_id,child_started_event_id,parent_sha256,child_sha256,
         command_sha256,command_hash,input_hash,command_bytes,max_cost_usd_micros,issued_by,issued_at,expires_at)
-    VALUES(v_id,NULL,p_run,v_tenant,b.context_key,v_op||'@1',v_instance,b.plan_hash,v_key,
+    VALUES(v_id,NULL,p_run,v_tenant,b.context_key,v_op||
+        (CASE WHEN v_op='dataforseo.google_organic.search' THEN '@2' ELSE '@1' END),
+        v_instance,b.plan_hash,v_key,
         b.parent_workflow_id,p_parent_run,'alegria-owner-operation-v2-'||v_key,p_child_run,p_child_started,
         v_parent_sha,v_child_sha,encode(public.digest(p_command,'sha256'),'hex'),p_command_hash,v_hash,
         p_command,v_cost,b.issued_by,v_now,least(b.expires_at,v_now+interval '10 minutes'));
@@ -411,6 +425,8 @@ BEGIN
                 WHEN 'dataforseo.google_organic.search@2' THEN 'dataforseo.google_organic.paid_task_post'
                 WHEN 'dataforseo.keyword_ideas.discover@1' THEN 'dataforseo.keyword_ideas.paid_task_post'
                 WHEN 'dataforseo.keyword_metrics.query@1' THEN 'dataforseo.keyword_metrics.paid_task_post'
+                WHEN 'dataforseo.competitor_domains.discover@1' THEN 'dataforseo.competitor_domains.paid_task_post'
+                WHEN 'dataforseo.backlinks_summary.read@1' THEN 'dataforseo.backlinks_summary.paid_task_post'
                 END,
             a.max_cost_usd_micros,v_now);
         INSERT INTO pipeline.dataforseo_paid_owner_attempts_v2(admission_id,tenant_id,started_at)
