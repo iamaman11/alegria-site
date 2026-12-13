@@ -108,7 +108,7 @@ BEGIN
     END CASE;
     IF v_cost IS NULL OR v_cost NOT BETWEEN 1 AND 1000000000
        OR v_cmd->>'schema_revision' IS DISTINCT FROM
-            CASE WHEN v_op='dataforseo.google_organic.search' THEN '2' ELSE '1' END
+            (CASE WHEN v_op='dataforseo.google_organic.search' THEN '2' ELSE '1' END)
        OR (v_op='dataforseo.google_organic.search'
             AND NOT pipeline.dataforseo_serp_target_valid_v2(v_cmd->'target'))
        OR (CASE WHEN v_port='query' THEN v_cmd->'scope' ELSE v_cmd#>'{target,scope}' END)
@@ -166,7 +166,7 @@ BEGIN
     IF FOUND THEN
         IF prior.grant_request_id IS NOT NULL OR prior.tenant_id IS DISTINCT FROM v_tenant
            OR prior.context_key IS DISTINCT FROM b.context_key OR prior.operation_id IS DISTINCT FROM v_op||
-               CASE WHEN v_op='dataforseo.google_organic.search' THEN '@2' ELSE '@1' END
+               (CASE WHEN v_op='dataforseo.google_organic.search' THEN '@2' ELSE '@1' END)
            OR prior.parent_workflow_run_id IS DISTINCT FROM p_parent_run OR prior.parent_sha256 IS DISTINCT FROM v_parent_sha
            OR prior.child_workflow_run_id IS DISTINCT FROM p_child_run OR prior.child_sha256 IS DISTINCT FROM v_child_sha
            OR prior.child_started_event_id IS DISTINCT FROM p_child_started
@@ -268,7 +268,7 @@ BEGIN
     IF NOT FOUND OR g.tenant_id IS DISTINCT FROM NEW.tenant_id
        OR g.context_key IS DISTINCT FROM NEW.context_key
        OR g.operation_revision IS DISTINCT FROM
-            CASE WHEN g.operation_id='dataforseo.google_organic.search' THEN 2 ELSE 1 END
+            (CASE WHEN g.operation_id='dataforseo.google_organic.search' THEN 2 ELSE 1 END)
        OR NEW.operation_id IS DISTINCT FROM g.operation_id || '@' || g.operation_revision::text
        OR g.operation_id NOT IN ('dataforseo.google_organic.search',
            'dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query')

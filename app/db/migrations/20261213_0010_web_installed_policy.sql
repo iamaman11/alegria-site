@@ -380,7 +380,7 @@ BEGIN
        OR p.snapshot_at IS DISTINCT FROM v_captured_at
        OR p.crawled_at IS DISTINCT FROM v_captured_at
        OR p.content_hash IS DISTINCT FROM v_input->>'content_hash'
-       OR CASE WHEN c.capture_operation='web.public_pdf.fetch' THEN
+       OR (CASE WHEN c.capture_operation='web.public_pdf.fetch' THEN
             p.raw_html IS NOT NULL OR p.raw_html_bytes IS NOT NULL
             OR lower(btrim(split_part(p.content_type,';',1))) IS DISTINCT FROM 'application/pdf'
             OR p.status_code IS DISTINCT FROM 200
@@ -392,7 +392,7 @@ BEGIN
           ELSE p.raw_html IS NULL OR octet_length(p.raw_html) NOT BETWEEN 1 AND 2097152
             OR p.raw_html_bytes IS DISTINCT FROM octet_length(p.raw_html)
             OR p.raw_html_bytes::text IS DISTINCT FROM v_page->>'body_bytes'
-          END
+          END)
        OR p.source_observation->>'capture_dispatch_key' IS DISTINCT FROM v_input->>'capture_dispatch_key'
        OR p.source_observation->>'capture_sha256' IS DISTINCT FROM c.capture_sha256
        OR p.source_observation->>'registration_dispatch_key' IS DISTINCT FROM p_dispatch

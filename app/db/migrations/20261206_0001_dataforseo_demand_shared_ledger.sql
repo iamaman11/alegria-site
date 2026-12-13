@@ -139,7 +139,7 @@ BEGIN
     IF NOT FOUND OR g.tenant_id IS DISTINCT FROM NEW.tenant_id
        OR g.context_key IS DISTINCT FROM NEW.context_key
        OR g.operation_revision IS DISTINCT FROM
-            CASE WHEN g.operation_id='dataforseo.google_organic.search' THEN 2 ELSE 1 END
+            (CASE WHEN g.operation_id='dataforseo.google_organic.search' THEN 2 ELSE 1 END)
        OR NEW.operation_id IS DISTINCT FROM g.operation_id || '@' || g.operation_revision::text
        OR g.operation_id NOT IN ('dataforseo.google_organic.search',
            'dataforseo.keyword_ideas.discover','dataforseo.keyword_metrics.query')

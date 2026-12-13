@@ -688,8 +688,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             .bind(wrong_time.page_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(persisted,0);
         write.captured_at=original_capture_time;
+        let wrong_evidence=format!("{archive_dir}/{}.evidence.json","e".repeat(64));
         if let RawSnapshotBody::Pdf(original)=write.body {
-            let wrong_evidence=format!("{archive_dir}/{}.evidence.json","e".repeat(64));
             write.body=RawSnapshotBody::Pdf(RawPdfArchiveRef{
                 evidence_key:&wrong_evidence,..original
             });

@@ -700,7 +700,11 @@ mod tests {
 
     #[test]
     fn two_independent_routes_share_the_queue_but_not_effects() {
-        let [page, crawl, probe] = contracts();
+        let [page, pdf, crawl, probe] = contracts();
+        assert_ne!(page.reference, pdf.reference);
+        assert_ne!(page.outputs, pdf.outputs);
+        assert_eq!(page.effects, pdf.effects);
+        assert_eq!(page.owner, pdf.owner);
         assert!(probe.effects.is_disjoint(&page.effects));
         assert!(probe.effects.is_disjoint(&crawl.effects));
         assert_eq!(probe.owner, page.owner);
