@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use planning_contracts::monitoring::{
     valid_observation_window, MonitoringEvidenceBasisV1, MonitoringObservationPageV1,
-    MonitoringProviderSourceV1, QueryMonitoringObservationsV1,
+    MonitoringProviderSourceV1, MonitoringQueryRequestV1, QueryMonitoringObservationsV1,
 };
 pub use planning_contracts::monitoring::{
     MonitoringMetricV1, MonitoringSampleV1, MonitoringSeriesIdentityV1,
@@ -202,6 +202,45 @@ pub enum MonitoringPageComparisonKindV1 {
     SameCalendarMonthEstimateRevisions,
 }
 
+/// Addressable input lineage, not an independent provider attestation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringObservationLineageV1 {
+    pub sample: MonitoringSampleV1,
+    pub stored_at_utc_seconds: i64,
+    pub first_dispatch_key: String,
+    pub declared_source_reference: Option<String>,
+    pub provider_source: Option<MonitoringProviderSourceV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringPageLineageV1 {
+    pub query: MonitoringQueryRequestV1,
+    pub queried_at_utc_seconds: i64,
+    pub observations: Vec<MonitoringObservationLineageV1>,
+}
+
+impl MonitoringPageLineageV1 {
+    fn from_page(page: &MonitoringObservationPageV1) -> Self {
+        Self {
+            query: page.request.clone(),
+            queried_at_utc_seconds: page.observed_at_utc_seconds,
+            observations: page
+                .observations
+                .iter()
+                .map(|row| MonitoringObservationLineageV1 {
+                    sample: row.measurement.sample.clone(),
+                    stored_at_utc_seconds: row.stored_at_utc_seconds,
+                    first_dispatch_key: row.first_dispatch_key.clone(),
+                    declared_source_reference: row.measurement.declared_source_reference.clone(),
+                    provider_source: row.measurement.provider_source.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MonitoringPageAssessmentV1 {
@@ -209,6 +248,8 @@ pub struct MonitoringPageAssessmentV1 {
     /// Basis carried by the rows, not a pure-operation source attestation.
     pub row_basis: MonitoringEvidenceBasisV1,
     pub comparison_kind: MonitoringPageComparisonKindV1,
+    pub baseline_lineage: MonitoringPageLineageV1,
+    pub current_lineage: MonitoringPageLineageV1,
 }
 
 pub struct CompareMonitoringPages;
@@ -366,6 +407,8 @@ impl OwnerPureOperation for CompareMonitoringPages {
             assessment,
             row_basis: baseline,
             comparison_kind,
+            baseline_lineage: MonitoringPageLineageV1::from_page(&input.baseline),
+            current_lineage: MonitoringPageLineageV1::from_page(&input.current),
         })
     }
 }
@@ -455,6 +498,24 @@ mod tests {
         let result = CompareMonitoringPages::evaluate(&input).unwrap();
         assert_eq!(result.assessment.absolute_change, 150.0);
         assert_eq!(result.row_basis, MonitoringEvidenceBasisV1::CallerSupplied);
+        assert_eq!(result.baseline_lineage.query, input.baseline.request);
+        assert_eq!(
+            result.current_lineage.queried_at_utc_seconds,
+            input.current.observed_at_utc_seconds
+        );
+        assert_eq!(result.baseline_lineage.observations.len(), 2);
+        assert_eq!(
+            result.baseline_lineage.observations[0].sample,
+            input.baseline.observations[0].measurement.sample
+        );
+        assert_eq!(
+            result.current_lineage.observations[0].first_dispatch_key,
+            input.current.observations[0].first_dispatch_key
+        );
+        assert_eq!(
+            result.current_lineage.observations[0].provider_source,
+            None
+        );
         input.current.request.scope.context_key = "foreign".into();
         assert_eq!(
             CompareMonitoringPages::evaluate(&input),
@@ -547,6 +608,14 @@ mod tests {
             MonitoringPageComparisonKindV1::DistinctProviderPeriods
         );
         assert_eq!(result.assessment.absolute_change, 200.0);
+        assert_eq!(
+            result.baseline_lineage.observations[0].provider_source,
+            input.baseline.observations[0].measurement.provider_source
+        );
+        assert_eq!(
+            result.current_lineage.observations[0].provider_source,
+            input.current.observations[0].measurement.provider_source
+        );
 
         let baseline = input.clone();
         for coverage in [

@@ -1993,6 +1993,16 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(assessment["assessment"]["relative_change_ratio"],0.2);
         assert_eq!(assessment["row_basis"],"caller_supplied");
         assert_eq!(assessment["comparison_kind"],"observed_sample_means");
+        for (id,lineage) in [("baseline","baseline_lineage"),("current","current_lineage")] {
+            let artifact=operation_protocol::ArtifactId::from(format!("produced:{id}:output").as_str());
+            let page:MonitoringObservationPageV1=serde_json::from_slice(&receipt.artifacts[&artifact].payload).unwrap();
+            assert_eq!(assessment[lineage]["query"],serde_json::to_value(&page.request).unwrap());
+            assert_eq!(assessment[lineage]["queried_at_utc_seconds"],page.observed_at_utc_seconds);
+            let row=&page.observations[0];
+            assert_eq!(assessment[lineage]["observations"][0]["sample"],serde_json::to_value(&row.measurement.sample).unwrap());
+            assert_eq!(assessment[lineage]["observations"][0]["first_dispatch_key"],row.first_dispatch_key);
+            assert_eq!(assessment[lineage]["observations"][0]["stored_at_utc_seconds"],row.stored_at_utc_seconds);
+        }
         let observed=native_command(comparison_id).arg("--read-pure-run").output().unwrap();
         assert!(observed.status.success(),"native comparison History read failed: {}",String::from_utf8_lossy(&observed.stderr));
         let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
