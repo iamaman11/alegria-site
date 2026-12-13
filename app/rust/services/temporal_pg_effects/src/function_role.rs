@@ -85,7 +85,12 @@ pub(crate) async fn connect_role_group(
                 OR NOT has_function_privilege(current_user,to_regprocedure(signature),'EXECUTE')
              ORDER BY signature",
         )
-        .bind(functions.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>())
+        .bind(
+            functions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>(),
+        )
         .fetch_all(&pool)
         .await?;
         let unexpected_functions: Vec<String> = sqlx::query_scalar(
@@ -98,7 +103,12 @@ pub(crate) async fn connect_role_group(
                                WHERE p.oid=to_regprocedure(f.signature))
              ORDER BY p.oid::regprocedure::text",
         )
-        .bind(functions.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>())
+        .bind(
+            functions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>(),
+        )
         .fetch_all(&pool)
         .await?;
         let unexpected_relations: Vec<String> = sqlx::query_scalar(
