@@ -13,9 +13,8 @@ pub use reports::{
 use editorial_core::owner_pure_operations::pure_contract;
 use google_contracts::{
     AnalyticsReportV1, CruxFormFactorV1, CruxMetricV1, CruxMetricsV1, CruxObservationV1,
-    CruxTargetV1, GoogleInputV1,
-    LighthouseCategoryV1, PageSpeedAuditV1, PageSpeedObservationV1, PageSpeedStrategyV1,
-    ProviderEvidenceV1, ProviderSourceV1, SearchPerformanceV1,
+    CruxTargetV1, GoogleInputV1, LighthouseCategoryV1, PageSpeedAuditV1, PageSpeedObservationV1,
+    PageSpeedStrategyV1, ProviderEvidenceV1, ProviderSourceV1, SearchPerformanceV1,
 };
 use operation_protocol::{
     decode_unique_schema_json, owner_content_hash, Operation, OperationContract, OperationRef,
@@ -79,7 +78,11 @@ fn projection_contract(
     selection_schema: &str,
     producer: OperationContract,
 ) -> OperationContract {
-    let mut contract = pure_contract(id, selection_schema, "monitoring.observations.persist_request");
+    let mut contract = pure_contract(
+        id,
+        selection_schema,
+        "monitoring.observations.persist_request",
+    );
     let selection = contract.inputs[&PortId::from("input")].clone();
     contract.inputs = BTreeMap::from([
         ("selection".into(), selection),
@@ -292,7 +295,9 @@ pub fn project_page_speed(
     bytes: &[u8],
 ) -> Result<MonitoringPersistRequestV1, Failure> {
     let obs: PageSpeedObservationV1 = decode(bytes)?;
-    obs.request.validate().map_err(|_| Failure::EvidenceInvalid)?;
+    obs.request
+        .validate()
+        .map_err(|_| Failure::EvidenceInvalid)?;
     let observed = google_time(&obs.evidence, source)?;
     let fetched = chrono::DateTime::parse_from_rfc3339(&obs.fetch_time)
         .map_err(|_| Failure::EvidenceInvalid)?;
@@ -307,7 +312,9 @@ pub fn project_page_speed(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         || locale.len() > 32
-        || !locale.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !locale
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
         return Err(Failure::EvidenceInvalid);
     }
@@ -344,7 +351,10 @@ pub fn project_page_speed(
         &selection.scope,
         MonitoringSeriesIdentityV1 {
             subject: obs.request.url.clone(),
-            segment: format!("lighthouse:{strategy}:{}:locale={locale}", obs.lighthouse_version),
+            segment: format!(
+                "lighthouse:{strategy}:{}:locale={locale}",
+                obs.lighthouse_version
+            ),
             metric,
         },
         fetched.timestamp(),
@@ -363,7 +373,9 @@ pub fn project_crux(
     bytes: &[u8],
 ) -> Result<MonitoringPersistRequestV1, Failure> {
     let obs: CruxObservationV1 = decode(bytes)?;
-    obs.request.validate().map_err(|_| Failure::EvidenceInvalid)?;
+    obs.request
+        .validate()
+        .map_err(|_| Failure::EvidenceInvalid)?;
     let observed = google_time(&obs.evidence, source)?;
     if obs.request.target != obs.observed_target {
         return Err(Failure::EvidenceInvalid);
@@ -395,7 +407,10 @@ pub fn project_crux(
     if !obs.request.metrics.contains(&provider_metric) {
         return Err(Failure::EvidenceInvalid);
     }
-    let mut rows = obs.metrics.iter().filter(|row| row.metric == provider_metric);
+    let mut rows = obs
+        .metrics
+        .iter()
+        .filter(|row| row.metric == provider_metric);
     let raw = rows
         .next()
         .and_then(|row| row.p75.as_deref())
@@ -658,10 +673,14 @@ mod tests {
             );
         }
         obs.categories[0].score = None;
-        assert!(project_page_speed(&selection, &source, &serde_json::to_vec(&obs).unwrap()).is_err());
+        assert!(
+            project_page_speed(&selection, &source, &serde_json::to_vec(&obs).unwrap()).is_err()
+        );
         obs.categories[0].score = Some(0.0);
         obs.categories.push(obs.categories[0].clone());
-        assert!(project_page_speed(&selection, &source, &serde_json::to_vec(&obs).unwrap()).is_err());
+        assert!(
+            project_page_speed(&selection, &source, &serde_json::to_vec(&obs).unwrap()).is_err()
+        );
     }
 
     #[test]

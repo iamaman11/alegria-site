@@ -43,13 +43,13 @@ use crate::owner_pure_operations::{
     RedactEditorialPii, SerpNormalizeFailureV1,
 };
 use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, QualityFailureV1};
-use planning_contracts::monitoring::{
-    MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
-    MonitoringPersistRequestV1,
-};
 use google_contracts::{
     AnalyticsReportObservationV1, CruxObservationV1, PageSpeedObservationV1,
     SearchPerformanceObservationV1,
+};
+use planning_contracts::monitoring::{
+    MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
+    MonitoringPersistRequestV1,
 };
 use web_fetch_contracts::availability::AvailabilityObservationV1;
 

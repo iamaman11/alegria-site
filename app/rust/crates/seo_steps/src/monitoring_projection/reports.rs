@@ -1,7 +1,8 @@
 //! Projection of provider-reported aggregate totals. Grouped, incomplete,
 //! paginated or undefined measurements never become inferred zeroes.
 use super::{
-    decode, google_measurement, google_time, projection_contract, MonitoringProjectionSourceIdentityV1,
+    decode, google_measurement, google_time, projection_contract,
+    MonitoringProjectionSourceIdentityV1,
 };
 use google_contracts::{
     AnalyticsReportObservationV1, AnalyticsReportV1, GoogleInputV1, SearchAggregationV1,
@@ -97,8 +98,8 @@ impl Operation for ProjectAnalytics {
 fn report_period(
     dates: &google_contracts::DateRangeV1,
 ) -> Result<(MonitoringReportPeriodV1, i64), Failure> {
-    let days = calendar_period_days(&dates.start_date, &dates.end_date)
-        .ok_or(Failure::EvidenceInvalid)?;
+    let days =
+        calendar_period_days(&dates.start_date, &dates.end_date).ok_or(Failure::EvidenceInvalid)?;
     Ok((
         MonitoringReportPeriodV1 {
             start_date: dates.start_date.clone(),
@@ -118,7 +119,9 @@ pub fn project_search_console(
     bytes: &[u8],
 ) -> Result<MonitoringPersistRequestV1, Failure> {
     let obs: SearchPerformanceObservationV1 = decode(bytes)?;
-    obs.request.validate().map_err(|_| Failure::EvidenceInvalid)?;
+    obs.request
+        .validate()
+        .map_err(|_| Failure::EvidenceInvalid)?;
     let observed = google_time(&obs.evidence, source)?;
     let (period, days) = report_period(&obs.request.dates)?;
     if !obs.request.dimensions.is_empty()
@@ -159,9 +162,10 @@ pub fn project_search_console(
         SearchConsoleProjectionMetricV1::Clicks => {
             (MonitoringMetricV1::SearchConsoleClicks, row.clicks)
         }
-        SearchConsoleProjectionMetricV1::Impressions => {
-            (MonitoringMetricV1::SearchConsoleImpressions, row.impressions)
-        }
+        SearchConsoleProjectionMetricV1::Impressions => (
+            MonitoringMetricV1::SearchConsoleImpressions,
+            row.impressions,
+        ),
         SearchConsoleProjectionMetricV1::CtrRatio
             if row.impressions > 0.0 && (0.0..=1.0).contains(&row.ctr) =>
         {
@@ -210,7 +214,9 @@ pub fn project_analytics(
     bytes: &[u8],
 ) -> Result<MonitoringPersistRequestV1, Failure> {
     let obs: AnalyticsReportObservationV1 = decode(bytes)?;
-    obs.request.validate().map_err(|_| Failure::EvidenceInvalid)?;
+    obs.request
+        .validate()
+        .map_err(|_| Failure::EvidenceInvalid)?;
     let observed = google_time(&obs.evidence, source)?;
     let (period, days) = report_period(&obs.request.dates)?;
     let zone = obs.time_zone.as_deref().ok_or(Failure::EvidenceInvalid)?;
@@ -239,7 +245,9 @@ pub fn project_analytics(
         return Err(Failure::EvidenceInvalid);
     }
     let (name, metric) = match selection.metric {
-        AnalyticsProjectionMetricV1::Sessions => ("sessions", MonitoringMetricV1::AnalyticsSessions),
+        AnalyticsProjectionMetricV1::Sessions => {
+            ("sessions", MonitoringMetricV1::AnalyticsSessions)
+        }
         AnalyticsProjectionMetricV1::Users => ("totalUsers", MonitoringMetricV1::AnalyticsUsers),
     };
     let mut headers = obs
