@@ -118,6 +118,67 @@ mod tests {
         gate_a_pg_evidence(operation, "one_node_typed_result_child_readback");
     }
 
+    // Signed MCP fixtures can author new operations without a test-side
+    // registry. Recover the exact operation from the executing Child, never
+    // from a guessed input shape, a test name or a group-level success.
+    async fn observe_native_receipt(
+        client: &Client,
+        receipt: &operation_protocol::OperationDagReceiptV1,
+    ) {
+        use operation_protocol::{
+            canonical_owner_result_hash, owner_child_workflow_id_v2, OwnerInvocationV1,
+            OwnerResultV1,
+        };
+        use temporalio_common::data_converters::PayloadConverter;
+
+        assert!(!receipt.order.is_empty());
+        assert_eq!(receipt.order.len(), receipt.owner_results.len());
+        for instance in &receipt.order {
+            let expected = &receipt.owner_results[instance];
+            let child = client.get_workflow_handle::<UntypedWorkflow>(owner_child_workflow_id_v2(
+                &expected.dispatch_execution_key,
+            ));
+            let bytes = child
+                .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .to_json()
+                .await
+                .expect("executing Child history");
+            let history: History = serde_json::from_slice(&bytes).unwrap();
+            let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) =
+                &history.events[0].attributes
+            else {
+                panic!("expected Child start");
+            };
+            let inputs = &start.input.as_ref().unwrap().payloads;
+            assert_eq!(inputs.len(), 1);
+            let invocation: OwnerInvocationV1 = serde_json::from_slice(&inputs[0].data).unwrap();
+            let dispatch = invocation.checked_dispatch;
+            assert_eq!(dispatch.plan_hash, receipt.plan_hash);
+            assert_eq!(&dispatch.instance, instance);
+            assert_eq!(dispatch.execution_key, expected.dispatch_execution_key);
+            if receipt.order.len() == 1 {
+                gate_a_pg_child_readback(client, &dispatch.operation, receipt).await;
+            } else {
+                let completed = timeout(
+                    Duration::from_secs(90),
+                    child.get_result(WorkflowGetResultOptions::default()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let actual: OwnerResultV1 = completed.to_value(&PayloadConverter::serde_json());
+                assert_eq!(
+                    canonical_owner_result_hash(&actual).unwrap(),
+                    canonical_owner_result_hash(expected).unwrap()
+                );
+                gate_a_pg_evidence(
+                    &dispatch.operation,
+                    "composed_child_history_result_readback",
+                );
+            }
+        }
+    }
+
     // Read the immutable validation request directly from the actual Child
     // history, then verify the independently fetched accepted result.
     async fn gate_a_validation_history(

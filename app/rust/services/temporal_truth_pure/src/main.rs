@@ -253,7 +253,13 @@ impl AlegriaOwnerValidateV1Workflow {
         {
             return Err(invalid_input("unexpected Truth ValidateOnly identity"));
         }
-        verify_owner_validation_with_produced(&request, produced_enabled).map_err(invalid_input)?;
+        verify_owner_validation_with_produced(&request, produced_enabled).map_err(|_| {
+            let diagnostic =
+                operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::validation_rejected();
+            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                std::io::Error::other(diagnostic.temporal_message()),
+            ))
+        })?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
     }
 }

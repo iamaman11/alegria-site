@@ -16,7 +16,26 @@ custom domain, `alegria.by` route or other account is part of this pilot.
 The account ID and resource URL are pinned in `cloudflare.config.ts`, not
 chosen by ambient CLI credentials or a release-time environment variable.
 
-## Boundary
+## Current Worker surface in source
+
+Use [the operator quick start](../../../docs/OPS_SITE_ARCHITECT_OPERATOR_V1.md)
+and the installed server's tools/list. Check the installed revision before relying on new views.
+The source registers nine commands in [native_tools.ts](src/native_tools.ts)
+against the existing signed native listener. Discovery and diagnostic projections
+are read-only. Filtered catalog views reduce the MCP response to the client.
+The private listener still returns its full, bounded declaration set to the Worker.
+
+The native binding is `NATIVE_COMMAND`, signed with
+`NATIVE_MCP_SIGNING_KEY_HEX`. Access authentication remains mandatory.
+Run the Worker and listener from matching sources. Older listeners can reject
+the diagnostic GetRun view. Never retry a Start to diagnose such a mismatch.
+
+## Historical pilot boundary
+
+The following pilot description and its launch procedure document the earlier
+one-step protocol. They are retained for existing installations only.
+Use the current command surface above for development.
+
 
 - Native `createMcpHandler` supplies the stateless `/mcp` transport.
 - `site_architect_list_operations({})` is a read-only catalog, derived from
@@ -140,6 +159,7 @@ for the authorized one-step Temporal operation. See
 npm ci
 npm run check
 npm test
+npm run test:rust-contract
 npm run build
 npm run test:worker
 ```
@@ -193,7 +213,7 @@ private Tunnel/VPC binding to the native ingress and live connection still
 need release verification. Workers VPC is currently in beta.
 [Cloudflare VPC Service documentation](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)
 
-## Mandatory acceptance before user launch
+## Historical pilot acceptance before user launch
 
 1. Provision a separate Access app with Managed OAuth, exactly one approved
    email and operator-pinned AUD, verify real sign-in, revocation, expiry,

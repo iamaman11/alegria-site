@@ -155,6 +155,9 @@ class CargoFeedbackTests(unittest.TestCase):
         ])
 
 
+EXE = ".exe" if os.name == "nt" else ""
+
+
 class ScopedCargoFeedbackTests(unittest.TestCase):
     """Exercise the production planner/runner ordering without installing Cargo."""
 
@@ -163,13 +166,13 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             workspace = Path(root)
             debug = workspace / "target/debug"
             debug.mkdir(parents=True)
-            generic = debug / "temporal_orchestrator"
+            generic = debug / ("temporal_orchestrator" + EXE)
             generic.write_bytes(b"legacy-enabled exact Cargo output")
             generic.chmod(0o755)
             with patch("run_scoped_cargo_feedback.WORKSPACE", workspace), \
                  patch.dict(os.environ, {}, clear=True):
                 stage_selected_runtime_binaries("temporal_qdrant_v8")
-                staged = debug / "temporal_orchestrator_legacy_qdrant_v1"
+                staged = debug / ("temporal_orchestrator_legacy_qdrant_v1" + EXE)
                 self.assertEqual(staged.read_bytes(), generic.read_bytes())
                 # An ordinary default-only build may overwrite Cargo's
                 # canonical binary name, never the frozen legacy child file.
@@ -219,7 +222,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             # Make the stubs executable so production verification stays live.
             for owner in SUITE_OWNERS.values():
                 for binary in owner.get("runtime_binaries", {}).values():
-                    path = target / "debug" / binary
+                    path = target / "debug" / (binary + EXE)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(b"test prebuilt binary")
                     path.chmod(0o755)
@@ -565,58 +568,58 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             target = Path(directory) / "target"
             runtime = target / "debug"
             runtime.mkdir(parents=True)
-            pg = runtime / "temporal_pg_effects"
+            pg = runtime / ("temporal_pg_effects" + EXE)
             pg.write_bytes(b"exact PG child runtime")
             pg.chmod(0o755)
             with patch.dict(os.environ, {"CARGO_TARGET_DIR": str(target)}):
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_orchestrator"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                pure = runtime / "temporal_orchestrator_legacy_qdrant_v1"
+                pure = runtime / ("temporal_orchestrator_legacy_qdrant_v1" + EXE)
                 pure.write_bytes(b"exact parent runtime")
                 pure.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_acquisition_pure"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                acquisition = runtime / "temporal_acquisition_pure"
+                acquisition = runtime / ("temporal_acquisition_pure" + EXE)
                 acquisition.write_bytes(b"exact Acquisition runtime")
                 acquisition.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_editorial_provider"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                editorial = runtime / "temporal_editorial_provider"
+                editorial = runtime / ("temporal_editorial_provider" + EXE)
                 editorial.write_bytes(b"exact editorial provider owner")
                 editorial.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_knowledge_vector"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                vector = runtime / "temporal_knowledge_vector"
+                vector = runtime / ("temporal_knowledge_vector" + EXE)
                 vector.write_bytes(b"exact knowledge vector runtime")
                 vector.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_graph_owner"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                graph = runtime / "temporal_graph_owner"
+                graph = runtime / ("temporal_graph_owner" + EXE)
                 graph.write_bytes(b"exact graph owner runtime")
                 graph.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_web_fetch"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                web = runtime / "temporal_web_fetch"
+                web = runtime / ("temporal_web_fetch" + EXE)
                 web.write_bytes(b"exact Web owner runtime")
                 web.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_worker"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                publishing = runtime / "temporal_worker"
+                publishing = runtime / ("temporal_worker" + EXE)
                 publishing.write_bytes(b"exact publishing owner runtime")
                 publishing.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "gsc_sync"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                google = runtime / "gsc_sync"
+                google = runtime / ("gsc_sync" + EXE)
                 google.write_bytes(b"exact Google owner runtime")
                 google.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_dataforseo"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                paid = runtime / "temporal_dataforseo"
+                paid = runtime / ("temporal_dataforseo" + EXE)
                 paid.write_bytes(b"exact DataForSEO owner runtime")
                 paid.chmod(0o755)
                 with self.assertRaisesRegex(FileNotFoundError, "temporal_seo_steps_pure"):
                     suite_runtime_environment(self.report(["pg_effect_v3"]), "pg_effect_v3")
-                seo = runtime / "temporal_seo_steps_pure"
+                seo = runtime / ("temporal_seo_steps_pure" + EXE)
                 seo.write_bytes(b"exact SEO Steps owner runtime")
                 seo.chmod(0o755)
                 with patch("sys.stdout", new_callable=io.StringIO):
@@ -1126,7 +1129,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         report = self.report(["pg_effect_v3"])
         with TemporaryDirectory() as directory:
             target = Path(directory)
-            binary = target / "debug" / "temporal_pg_effects"
+            binary = target / "debug" / ("temporal_pg_effects" + EXE)
             binary.parent.mkdir()
             binary.write_bytes(b"exact-source executable")
             binary.chmod(0o755)

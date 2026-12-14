@@ -1,0 +1,2 @@
+# Preserve PDF cross-reference byte offsets with core.autocrlf enabled.
+*.pdf binary

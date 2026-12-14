@@ -1844,6 +1844,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .fetch_all(&pg.pool).await.unwrap();
         assert_eq!(manifests.len(),3);
         assert!(manifests.contains(&serde_json::to_value(&reference).unwrap()));
+        gate_a_pg_evidence(&contract.reference,"sql_policy_fixture_no_temporal");
+        gate_a_pg_evidence(&read.reference,"sql_policy_fixture_no_temporal");
+        gate_a_pg_evidence(&index.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_VOYAGE_LEDGER_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse zero_call_rename mixed_paid_subset uncertain_blocks_resend overlapping_units_denied no_provider");
 
         use truth_domain::vector_rerank::{RerankDocuments,RerankRequestV1,RerankDocumentV1,RerankModelV1};
@@ -1942,6 +1945,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE operation_id='knowledge.rerank'")
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(3,1,1,107));
+        gate_a_pg_evidence(&rerank_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
 
         // Real SQL policy/ledger fixture using exported worker contracts.
@@ -2383,6 +2387,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
             .bind(run).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(paid,0);
+        gate_a_pg_evidence(&lexical_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_TEXT_SEARCH_SQL=PASS exact_input standalone no_paid_reservation");
 
         // A confirmed query receipt is insufficient to authorize arbitrary
@@ -2425,6 +2430,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
             .bind(run).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(paid,0);
+        gate_a_pg_evidence(&discover.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_DISCOVERY_SQL=PASS fabricated_example_denied no_paid_reservation");
 
         // Synthetic provider result, real installed-policy SQL receipt fence.
@@ -2568,6 +2574,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             gate_a_pg_child_readback(&client,&read_contract.reference,&receipt).await;
             assert_eq!(output,expected);
         }
+        gate_a_pg_evidence(&matrix_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_MATRIX_RECEIPT=PASS exact_input immutable retry independent_read missing no_provider");
         eprintln!("CI_SOURCE_MATRIX_COMPARISON=PASS independent_read exact_versions merge missing_revision no_provider");
         eprintln!("CI_SOURCE_MATRIX_ASSEMBLY_SQL=PASS exact_selection pending complete missing_revision independent_read");
@@ -3222,6 +3229,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let completed=timeout(Duration::from_secs(90),
                 handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
             let read_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            Box::pin(observe_native_receipt(&client,&read_receipt)).await;
             let actual:KnowledgeSchemaReadResultV1=serde_json::from_slice(
                 &read_receipt.artifacts[&"result".into()].payload).unwrap();
             assert_eq!(actual,KnowledgeSchemaReadResultV1::Found {schema:final_schema});
@@ -3279,6 +3287,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let result:AuthoredSourceReceiptV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(result.source,material.summary());
@@ -3307,6 +3316,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let completed=timeout(Duration::from_secs(90),
                 handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
             let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            Box::pin(observe_native_receipt(&client,&receipt)).await;
             let saved:SiteSnapshotV1=serde_json::from_slice(
                 &receipt.artifacts[&"result".into()].payload).unwrap();
             let canonical:sqlx::types::Json<SiteSnapshotV1>=sqlx::query_scalar(
@@ -3404,6 +3414,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 assert_eq!(receipt.order.len(),5);
                 let actual:KnowledgeSchemaReadResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
@@ -3433,6 +3444,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let empty:SiteSnapshotV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(empty.scope.signature().unwrap(),empty_scope.signature().unwrap());
                 assert!(empty.tree.page_nodes.is_empty() && empty.tree.page_blueprints.is_empty()
@@ -3510,6 +3522,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let saved:SitePlanReceiptV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!((saved.page_count,saved.link_count),(2,2));
@@ -3536,6 +3549,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let actual:SiteSnapshotV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(actual.tree.page_nodes.len(),2);
@@ -3611,6 +3625,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 assert_eq!(receipt.order.len(),3);
                 let saved:SitePlanReceiptV1=serde_json::from_slice(
                     &receipt.artifacts[&"produced:save:receipt".into()].payload).unwrap();
@@ -3684,6 +3699,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let actual:SiteDesignRevisionV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(actual.summary.revision,revision);
                     assert_eq!(serde_json::to_value(&actual.design).unwrap(),design);
@@ -3700,6 +3716,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let actual:SiteDesignStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(actual.latest_revision,Some(2));
                     assert_eq!(actual.selected.as_ref(),Some(expected));
@@ -3714,6 +3731,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let actual:SiteDesignHistoryPageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(actual.entries,vec![versions[(revision-1) as usize].summary.clone()]);
                     cursor=actual.next_before_revision;
@@ -3730,6 +3748,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&stale_id,json!({})).await;
                 assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
                     "design.site_spec.revision_conflict","{observed}");
+                assert_eq!(observed["result"]["failure_observations"][0]["operation"],design_write);
+                gate_a_pg_evidence(&serde_json::from_value(design_write.clone()).unwrap(),"signed_get_run_typed_refusal");
                 let count:i64=sqlx::query_scalar("SELECT count(*) FROM site.site_design_revisions_v1 WHERE site_context='site|ci-native-travel'")
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(count,2);
@@ -3749,6 +3769,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let state:MediaLibraryStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert!(state.latest_revision.is_none() && state.selected.is_none());
                 for selection in [json!({"kind":"current","query":"unregistered","after":null}),
@@ -3761,6 +3782,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let result:MediaLibraryPageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     assert!(result.entries.is_empty() && result.next.is_none());
                 }
@@ -3777,6 +3799,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&media_missing_id,json!({})).await;
                 assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
                     "media.library.invalid_materialization_reference","{observed}");
+                assert_eq!(observed["result"]["failure_observations"][0]["operation"],media_write);
+                gate_a_pg_evidence(&serde_json::from_value(media_write.clone()).unwrap(),"signed_get_run_typed_refusal");
                 let rows:i64=sqlx::query_scalar("SELECT count(*) FROM site.media_library_revisions_v1 WHERE site_context='site|ci-native-travel'")
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(rows,0);
@@ -3790,6 +3814,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let usage:MediaUsagePageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert!(usage.entries.is_empty() && usage.next.is_none());
                 eprintln!("CI_NATIVE_MEDIA_USAGE_EMPTY=PASS independent_read");
@@ -3807,6 +3832,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&denied_id,json!({})).await;
                 assert_eq!(observed["result"]["failure_observations"][0]["diagnostic"]["code"],
                     "design.site_spec.media_not_admitted","{observed}");
+                assert_eq!(observed["result"]["failure_observations"][0]["operation"],design_write);
+                gate_a_pg_evidence(&serde_json::from_value(design_write.clone()).unwrap(),"signed_get_run_typed_refusal");
                 let revisions:i64=sqlx::query_scalar("SELECT count(*) FROM site.site_design_revisions_v1 WHERE site_context='site|ci-native-travel'")
                     .fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(revisions,2);
@@ -3833,6 +3860,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }
                 let completed=completion.unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let inspection:MediaInspectionV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(inspection.format,MediaFormatV1::Png);
                 assert_eq!(inspection.content_hash,png_hash);
@@ -3857,6 +3885,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let manifest:MediaManifestV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(manifest.inspection,inspection);
                 assert_eq!(fs::read(files.media_root.join(&manifest.storage_key)).unwrap(),png);
@@ -3887,6 +3916,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 assert_eq!(receipt.order.len(),2);
                 for instance in ["first","second"] {
                     let artifact=format!("produced:{instance}:output");
@@ -3948,6 +3978,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let pdf_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&pdf_receipt)).await;
                 let pdf_manifest:MediaManifestV1=serde_json::from_slice(&pdf_receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(pdf_manifest.inspection.format,MediaFormatV1::Pdf);
                 assert_eq!(pdf_manifest.inspection.content_hash,pdf_hash);
@@ -3971,6 +4002,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     panic!("Native supplied PDF import failed: {error:?}; observation={observed}");
                 }
                 let imported:OperationDagReceiptV1=completion.unwrap().to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&imported)).await;
                 let source:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
                     &imported.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(source.source.origin,truth_domain::authored_source::AuthoredSourceOriginV1::SuppliedDocument);
@@ -3985,6 +4017,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let read=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let read_receipt:OperationDagReceiptV1=read.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&read_receipt)).await;
                 let result:serde_json::Value=serde_json::from_slice(&read_receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(result["kind"],"sections");
                 let sections=result["sections"].as_array().unwrap();
@@ -4001,6 +4034,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let found:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(found["kind"],"found");
                     assert_eq!(found["section"]["source"],section["source"]);
@@ -4058,6 +4092,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let material_receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&material_receipt)).await;
                     let original:MediaManifestV1=serde_json::from_slice(
                         &material_receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(original.inspection.format,MediaFormatV1::Unknown);
@@ -4080,6 +4115,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         panic!("Native supplied {format} failed: {error:?}; observation={observed}");
                     }
                     let imported:OperationDagReceiptV1=completion.unwrap().to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&imported)).await;
                     let source:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(
                         &imported.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(source.source.origin_reference,format!("media-office:{format}:{material_run}:{dispatch}:{hash}"));
@@ -4097,6 +4133,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let found:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(found["kind"],"found");
                     let text=found["section"]["text"].as_str().unwrap();
@@ -4142,6 +4179,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let rendition:editorial_core::media_asset::ImageRenditionV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(rendition.request,rendition_request);
@@ -4184,6 +4222,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let library:MediaLibraryReceiptV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(library.asset.revision,1);
                 assert_eq!(library.asset.original.manifest,manifest);
@@ -4196,6 +4235,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let saved:MediaLibraryStateV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(saved.selected.as_ref(),Some(&library));
                 eprintln!("CI_NATIVE_MEDIA_LIBRARY_PHYSICAL=PASS exact_receipt independent_read no_grant");
@@ -4222,6 +4262,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let first_content:serde_json::Value=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(first_content["number"],1);
@@ -4248,6 +4289,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let second_content:serde_json::Value=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(second_content["number"],2);
@@ -4261,6 +4303,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let usage:MediaUsagePageV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(usage.entries.len(),1);
                 assert_eq!(usage.entries[0].cms_revision_id.as_deref(),second_content["revision_id"].as_str());
@@ -4325,6 +4368,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let actual:serde_json::Value=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(actual["selection"]["kind"],"authored");
@@ -4364,6 +4408,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let history:serde_json::Value=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(history["entries"].as_array().unwrap().len(),1);
@@ -4411,6 +4456,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(count,if success {1}else{0});
                     if success {
                         let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
                         let saved:serde_json::Value=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(saved["number"],3);
@@ -4450,6 +4496,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(completed.is_ok(),success,"{action} {number}");
                     if success {
                         let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
                         let actual:serde_json::Value=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(actual["status"],status);
@@ -4469,6 +4516,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
                             .await.unwrap().unwrap();
                         let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
                         let preview:editorial_core::astro_snapshot::PrivateAstroCandidateV1=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&build_id,json!({})).await;
@@ -4487,6 +4535,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             panic!("Astro release prepare failed: {error:?}; exact native observation: {observed}");
                         }
                         let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
                         let prepared:editorial_core::astro_snapshot::PreparedAstroReleaseV1=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(prepared.snapshot_hash,preview.snapshot_hash);
@@ -4522,6 +4571,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                             .await.unwrap().unwrap();
                         let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
                         let admission:editorial_core::astro_snapshot::AstroReleaseAdmissionV1=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(admission.approval_hash,prepared.approval_hash);
@@ -4906,6 +4956,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(completed.is_ok(),action=="approve");
                         if let Ok(result)=completed {
                             let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+                            Box::pin(observe_native_receipt(&client,&receipt)).await;
                             let actual:serde_json::Value=serde_json::from_slice(
                                 &receipt.artifacts[&"result".into()].payload).unwrap();
                             assert_eq!(actual["revision"]["revision_id"],revision);
@@ -4943,6 +4994,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let by_url:serde_json::Value=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(by_url["page"],page);
@@ -4965,6 +5017,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let saved:serde_json::Value=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(saved["number"],4);
@@ -5013,6 +5066,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(failures[0]["phase"],phase);
                     assert_eq!(failures[0]["diagnostic"]["code"],code,"{observed}");
                     assert_eq!(failures[0]["diagnostic"]["item_index"],index);
+                    let compact=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&failure_id,
+                        json!({"view":"diagnostics"})).await;
+                    let trace=&compact["result"];
+                    assert_eq!(compact["status"],"observed","{compact}");
+                    assert_eq!(trace["view"],"diagnostics");
+                    assert_eq!(trace["request_id"],failure_id);
+                    assert_eq!(trace["failure_observations"],observed["result"]["failure_observations"]);
+                    assert_eq!(trace["trace"]["steps"][0]["operation"],commit_operation);
+                    assert!(trace["trace"]["history_span_ms"].is_u64());
+                    assert!(trace.get("receipt").is_none());
+                    assert!(!trace.to_string().contains("Invalid replacement"));
+                    gate_a_pg_evidence(&serde_json::from_value(commit_operation.clone()).unwrap(),"signed_get_run_typed_refusal");
                     if phase=="validation" {
                         assert_eq!(observed["result"]["execution_children_initiated"],0);
                     }
@@ -5034,6 +5099,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let comparison:serde_json::Value=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(comparison["title_changed"],true);
@@ -5053,6 +5119,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let history:serde_json::Value=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     let numbers:Vec<u64>=history["entries"].as_array().unwrap().iter()
@@ -5084,6 +5151,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let observed=signed_call(pool,address,signing,NativeMcpAction::GetRun,&id,json!({})).await;
                     let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("{op}: {error:?}; {observed}"))
                         .to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(temporal,&receipt)).await;
                     let value:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
                     (id,observed["result"]["dispatch_references"]["one_step"]["dispatch_key"].as_str().unwrap().to_owned(),value)
                 };
@@ -5188,6 +5256,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 assert_eq!(receipt.order.len(),4);
                 let mut inventory=SiteInventoryRequestV1 {tenant_id:tenant.into(),
                     site_key:scope.site_key.clone(),topic_key:None,market:None,locale:None,
@@ -5203,6 +5272,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let result:SiteInventoryPageV1=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     result.validate_for(&inventory).unwrap();
@@ -5345,6 +5415,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         continue;
                     }
                     let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let result:PageRouteReceiptV1=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     result.validate_for(&request,&result.dispatch_key).unwrap();
@@ -5358,6 +5429,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let state:PageRouteStateV1=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     state.validate_for(&selector).unwrap();
@@ -5425,6 +5497,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let old:serde_json::Value=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(old["selection"]["kind"],"legacy");
@@ -5449,6 +5522,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(completed.is_ok(),success);
                     if let Ok(result)=completed {
                         let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
                         let saved:serde_json::Value=serde_json::from_slice(
                             &receipt.artifacts[&"result".into()].payload).unwrap();
                         assert_eq!(saved["number"],1);
@@ -5514,6 +5588,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     }
                 };
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let candidate:PrivateAstroCandidateV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(candidate.selection.design_revision,2);
@@ -5611,6 +5686,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(90),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let page:PrivateAstroPageV1=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(page.url_path,"/en/ci-native-travel/cities/");
@@ -5651,6 +5727,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     let completed=timeout(Duration::from_secs(120),
                         handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                     let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                    Box::pin(observe_native_receipt(&client,&receipt)).await;
                     let result:PrivateAstroBrowserObservationV1=serde_json::from_slice(
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     assert_eq!(result.content_hash,candidate.files[page_path].content_hash);
@@ -5689,6 +5766,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(150),handle.get_result(WorkflowGetResultOptions::default()))
                     .await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let moved:PrivateAstroCandidateV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(moved.selection,candidate.selection);
@@ -5964,6 +6042,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     // both updates commit through the actual owner core.
                     tx.rollback().await.unwrap();
                     run_physical("deliver_verify","CI_ASTRO_JOINT_PG_HTTP=PASS",&admission,&prepared,&run_id);
+                    for tested in [
+                        editorial_core::astro_snapshot::DeliverAstroRelease::contract(),
+                        editorial_core::astro_snapshot::VerifyAstroRelease::contract(),
+                    ] {
+                        gate_a_pg_evidence(&tested.reference,"native_core_sql_files_loopback_http_no_temporal");
+                    }
                     let (sqlx::types::Json(receipt),sqlx::types::Json(verified)):
                         (sqlx::types::Json<editorial_core::astro_snapshot::AstroDeliveryReceiptV1>,
                          sqlx::types::Json<AstroReleaseVerificationV1>)=sqlx::query_as(
@@ -6086,6 +6170,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let actual:SourceCatalogReadResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 let SourceCatalogReadResultV1::Listed {sources,next_after}=actual else {
@@ -6125,6 +6210,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let result:ResearchQuestionCommitResultV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 let ResearchQuestionCommitResultV1::Recorded {record}=result else {
@@ -6145,6 +6231,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let completed=timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
                 let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
                 let result:ResearchQuestionPageV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(result.records,vec![record]);
@@ -6998,6 +7085,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
             .await.unwrap().unwrap();
         let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+        Box::pin(observe_native_receipt(&client,&receipt)).await;
         assert_eq!(receipt.plan_hash,run.plan.hash);
         assert_eq!(receipt.owner_results.len(),3);
         assert_eq!(receipt.order[0].as_str(),"save");
@@ -8295,6 +8383,7 @@ async fn verify_native_graph_composition(
         let receipt:OperationDagReceiptV1=completed
             .unwrap_or_else(|error| panic!("native graph acceptance {name} failed: {error:?}"))
             .to_value(&PayloadConverter::serde_json());
+        Box::pin(observe_native_receipt(client,&receipt)).await;
         assert_eq!(receipt.order.len(),recipe.steps.len());
         assert_eq!(receipt.owner_results.len(),recipe.steps.len());
         let attestations:i64=sqlx::query_scalar(

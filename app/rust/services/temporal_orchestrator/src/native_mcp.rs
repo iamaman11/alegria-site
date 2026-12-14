@@ -317,10 +317,12 @@ async fn dispatch(
             }
         };
     }
+    let diagnostic_view = command.action == GetRun && payload == json!({"view":"diagnostics"});
     if matches!(
         command.action,
         ListOperations | GetRun | CancelRun | Diagnostics
     ) && payload != json!({})
+        && !diagnostic_view
     {
         return invalid();
     }
@@ -521,6 +523,9 @@ async fn dispatch(
                     match pure_application::observe(client, &config, &request_id, &tenant, policy)
                         .await
                     {
+                        Ok(result) if diagnostic_view => {
+                            Reply::result(command, Status::Observed, result.diagnostic_view())
+                        }
                         Ok(result) => Reply::result(command, Status::Observed, result),
                         Err(error) => Reply::application(command, error),
                     }

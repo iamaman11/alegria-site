@@ -1815,6 +1815,8 @@ PG_EFFECT_SHARDS = {
     ),
     "pg_effect_cms_planning": (
         "pg_v3_cms_native_independent_review_and_selection",
+    ),
+    "pg_effect_site_plan": (
         "pg_v3_site_plan_native_commit_and_stale_snapshot",
     ),
     "pg_effect_tenant": (

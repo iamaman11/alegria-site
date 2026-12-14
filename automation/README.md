@@ -350,9 +350,13 @@ Follow the real independent acceptance procedure in
 Full CI #1311 measured 426s wall time, with 174s independent-owner Cargo
 build and 104.34s for five serial PG editorial/CMS/site-planning tests on one
 runner. The same 17 mandatory PG V3 effect tests now execute once each across
-five effect shards (plus the existing PG Temporal shard). The new
-`pg_effect_cms_planning` runner takes the actual native CMS and Site Plan
-checks; Editorial retains Manual, Automatic and Truth review. Source suite,
+six effect shards (plus the existing PG Temporal shard). PR #200 required
+312s in the serial CMS and planning test step. Two independent fixtures
+now run on separate runners, `pg_effect_cms_planning` for CMS and monitoring
+and `pg_effect_site_plan` for Site Plan and physical Astro checks. Both
+receive the planning owner, Astro and Chromium. The CDP test runs once on
+the latter runner. Public browser opt-ins remain on the CMS runner.
+Editorial retains Manual, Automatic and Truth review. Source suite,
 exact test inventory, expected counts, artifact SHA/size checks and root-owned
 catalog fencing remain unchanged. The full physical matrix still runs all 79
 checks including optional Truth certification when selected.

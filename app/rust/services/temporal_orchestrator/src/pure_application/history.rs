@@ -82,6 +82,76 @@ fn dispatch_references(
         .collect()
 }
 
+// The authenticated History supplies these identities. DTOs, raw errors,
+// provider URLs, tenant labels and artifact contents stay out of this view.
+#[derive(Serialize)]
+struct DiagnosticStep {
+    instance: OperationInstanceId,
+    operation: OperationRef,
+    owner: operation_protocol::OperationOwnerId,
+    contract_hash: operation_protocol::ContractHash,
+    inputs: BTreeMap<PortId, operation_protocol::ArtifactId>,
+    outputs: BTreeMap<PortId, operation_protocol::ArtifactId>,
+}
+
+#[derive(Serialize)]
+struct HistoryTrace {
+    plan_hash: PlanHash,
+    history_span_ms: Option<u64>,
+    steps: Vec<DiagnosticStep>,
+}
+
+fn history_trace(run: &OperationDagRunV6, events: &[HistoryEvent]) -> Result<HistoryTrace> {
+    use operation_protocol::ArtifactBinding;
+    let timestamp = |event: &HistoryEvent| {
+        let t = event.event_time.as_ref()?;
+        if !(0..1_000_000_000).contains(&t.nanos) {
+            return None;
+        }
+        t.seconds
+            .checked_mul(1000)?
+            .checked_add(i64::from(t.nanos / 1_000_000))
+    };
+    let history_span_ms = events
+        .first()
+        .and_then(timestamp)
+        .zip(events.last().and_then(timestamp))
+        .and_then(|(start, end)| u64::try_from(end.checked_sub(start)?).ok());
+    let mut steps = Vec::new();
+    for node in &run.plan.nodes {
+        let command = run
+            .owner_commands
+            .get(&node.instance)
+            .context("missing owner command")?;
+        ensure!(
+            command.operation == node.operation,
+            "incorrect diagnostic owner command"
+        );
+        let inputs = node
+            .inputs
+            .iter()
+            .map(|(port, binding)| {
+                let (ArtifactBinding::External { artifact }
+                | ArtifactBinding::Produced { artifact, .. }) = binding;
+                (port.clone(), artifact.clone())
+            })
+            .collect();
+        steps.push(DiagnosticStep {
+            instance: node.instance.clone(),
+            operation: node.operation.clone(),
+            owner: command.owner.clone(),
+            contract_hash: command.contract_hash.clone(),
+            inputs,
+            outputs: node.outputs.clone(),
+        });
+    }
+    Ok(HistoryTrace {
+        plan_hash: run.plan.hash.clone(),
+        history_span_ms,
+        steps,
+    })
+}
+
 #[derive(Serialize)]
 pub(crate) struct PureRunObservation {
     status: PureRunStatus,
@@ -100,6 +170,50 @@ pub(crate) struct PureRunObservation {
     owner_validation_report: Option<OwnerValidationReportV1>,
     failure_observations: Vec<ObservedChildFailure>,
     run_kind: &'static str,
+    #[serde(skip)]
+    trace: HistoryTrace,
+}
+
+// Separate wire projection. An omitted receipt is never represented as a
+// null result on the ordinary GetRun path.
+#[derive(Serialize)]
+struct DiagnosticView<'a> {
+    view: &'static str,
+    request_id: &'a str,
+    parent_workflow_run_id: &'a str,
+    run_kind: &'a str,
+    status: PureRunStatus,
+    history_event_count: usize,
+    execution_children_initiated: usize,
+    execution_children_started: usize,
+    validation_children_started: usize,
+    failure_observations: &'a [ObservedChildFailure],
+    history_receipt_plan_consistency_verified: bool,
+    owner_receipt_independently_verified: bool,
+    receipt_present: bool,
+    trace: &'a HistoryTrace,
+}
+
+impl PureRunObservation {
+    pub(crate) fn diagnostic_view(&self) -> impl Serialize + '_ {
+        DiagnosticView {
+            view: "diagnostics",
+            request_id: &self.request_id,
+            parent_workflow_run_id: &self.parent_workflow_run_id,
+            run_kind: self.run_kind,
+            status: self.status,
+            history_event_count: self.history_event_count,
+            execution_children_initiated: self.execution_children_initiated,
+            execution_children_started: self.execution_children_started,
+            validation_children_started: self.validation_children_started,
+            failure_observations: &self.failure_observations,
+            history_receipt_plan_consistency_verified: self
+                .history_receipt_plan_consistency_verified,
+            owner_receipt_independently_verified: self.owner_receipt_independently_verified,
+            receipt_present: self.receipt.is_some(),
+            trace: &self.trace,
+        }
+    }
 }
 
 fn accumulate_history_bytes(count: usize, total: usize, next: usize) -> Result<usize> {
@@ -874,6 +988,7 @@ pub(crate) async fn observe(
         Vec::new()
     };
     Ok(PureRunObservation {
+        trace: history_trace(&run, &events)?,
         status: state,
         request_id: request_id.to_owned(),
         parent_workflow_id: workflow_id,

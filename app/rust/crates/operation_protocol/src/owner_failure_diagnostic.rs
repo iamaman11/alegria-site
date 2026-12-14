@@ -15,6 +15,15 @@ pub struct OwnerFailureDiagnosticV1 {
 }
 
 impl OwnerFailureDiagnosticV1 {
+    /// Common ValidateOnly refusal for owners without a more specific public
+    /// code. The underlying error may contain arbitrary user-supplied values.
+    pub fn validation_rejected() -> Self {
+        Self {
+            code: "owner.validation_rejected".into(),
+            item_index: None,
+        }
+    }
+
     fn valid(&self) -> bool {
         !self.code.is_empty()
             && self.code.len() <= MAX_CODE_BYTES
