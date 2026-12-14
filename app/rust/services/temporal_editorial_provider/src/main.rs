@@ -53,16 +53,26 @@ fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
     })
 }
 
-fn terminal(code: &str) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        code.to_owned(),
-    )))
+fn diagnostic_error(code: &'static str) -> std::io::Error {
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+
+    std::io::Error::other(
+        OwnerFailureDiagnosticV1 {
+            code: code.into(),
+            item_index: None,
+        }
+        .temporal_message(),
+    )
+}
+
+fn terminal(code: &'static str) -> ActivityError {
+    ActivityError::application(ApplicationFailure::non_retryable(diagnostic_error(code)))
 }
 
 fn workflow_error(_: anyhow::Error) -> WorkflowTermination {
-    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other("editorial.generation.invalid_request"),
-    ))
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(diagnostic_error(
+        "editorial.generation.invalid_request",
+    )))
 }
 
 fn validate_preflight(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1> {
@@ -235,7 +245,7 @@ fn read_error(error: sqlx::Error) -> ActivityError {
     if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
-        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+        ActivityError::application(ApplicationFailure::new(diagnostic_error(
             "editorial.generation.admission_or_read_pending",
         )))
     } else {

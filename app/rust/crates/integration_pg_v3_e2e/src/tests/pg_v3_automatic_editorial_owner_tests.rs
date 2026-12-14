@@ -217,9 +217,11 @@ async fn pg_v3_automatic_editorial_native_owner_denies_unadmitted_start() {
     assert_eq!(scheduled_temporal_activities(&history),
         vec!["generate_editorial_owner_v1".to_string()]);
     let history_text=std::str::from_utf8(&history).unwrap();
-    assert!(history_text.contains("editorial.generation.admission_or_read_pending")
-        || history_text.contains("editorial.generation.admission_denied"),
-        "expected the restricted PostgreSQL admission boundary to deny the native Activity");
+    let diagnostic=owner_failure_diagnostic(&history).expect("canonical editorial generation refusal");
+    assert!(matches!(diagnostic.code.as_str(),
+        "editorial.generation.admission_or_read_pending"|"editorial.generation.admission_denied"),
+        "expected the restricted PostgreSQL admission boundary to deny the native Activity: {diagnostic:?}");
+    assert_eq!(diagnostic.item_index,None);
     assert!(!history_text.contains("editorial.generation.transport_unavailable"),
         "denial must occur before transport preparation");
     for sql in [
@@ -242,5 +244,6 @@ async fn pg_v3_automatic_editorial_native_owner_denies_unadmitted_start() {
     }
     gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
     gate_a_pg_evidence(&contract.reference, "unadmitted_no_effect_execution_replay");
+    gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
     eprintln!("CI_TEMPORAL_EDITORIAL_PROVIDER_NO_ADMISSION=PASS");
 }
