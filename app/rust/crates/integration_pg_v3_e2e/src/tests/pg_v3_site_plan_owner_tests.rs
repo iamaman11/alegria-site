@@ -1964,6 +1964,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(3,1,1,107));
         gate_a_pg_evidence(&rerank_contract.reference,"sql_policy_fixture_no_temporal");
+        let rerank_fixture_origin=origin.unwrap();
         eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
 
         // Real SQL policy/ledger fixture using exported worker contracts.
@@ -2248,6 +2249,66 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 "dimension":embedding_fixture_reference.profile.dimension.size().to_string(),
                 "mode":"query","text_hash":identity.text_hash}
         }]}));
+        // Seed the derived search projection independently of the query receipt.
+        // This exercises retrieval/isolation, not the authorization of indexing.
+        use truth_domain::vector_sources::{
+            SearchSourceVectors,SearchSourceText,SourceVectorSearchPolicyV1,SourceVectorSearchModeV1,
+            SourceSearchFreshnessV1,SourceTextSearchV1,SourceTextSelectionV1,SourceSearchCandidatesV1,
+            SourceVectorScoreKindV1,ExpectedSourceSectionV1,source_point_id,exact_source_read,
+        };
+        use truth_domain::vector_embedding_contract::EmbeddingIdentityV1;
+        let document_profile=EmbeddingProfileV1 {mode:EmbeddingModeV1::Document,..embedding_fixture_reference.profile};
+        let source_text="Independent warranty projection fixture";
+        let mut search_identity=EmbeddingIdentityV1 {
+            key:"fixture".into(),text_hash:blake3::hash(source_text.as_bytes()).to_hex().to_string(),
+            source:Some(truth_domain::operations::FactSourceV1 {
+                source_key:"authored:ci-search-projection".into(),snapshot_ref:"rev-1".into(),section_id:"section-1".into(),
+            }),context:None,
+        };
+        search_identity.key=source_point_id(&schema_scope,document_profile,&search_identity).unwrap();
+        let indexed_source=search_identity.source.clone().unwrap();
+        let mut points=Vec::new();
+        for (scope,identity,active) in [
+            (schema_scope.clone(),search_identity.clone(),true),
+            (KnowledgeScopeV1 {tenant_id:"ci-foreign-vector".into(),..schema_scope.clone()},search_identity.clone(),true),
+            (schema_scope.clone(),search_identity.clone(),false),
+        ] {
+            let item_key=source_point_id(&scope,document_profile,&identity).unwrap();
+            let source=identity.source.as_ref().unwrap();
+            points.push(serde_json::json!({
+                "id":Uuid::new_v4().to_string(),"vector":embedding_fixture_result.items[0].vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","source_indexed":active.to_string(),
+                    "tenant_id":scope.tenant_id,"site_key":scope.site_key,"topic_key":scope.topic_key,
+                    "model":document_profile.model.id(),"dimension":document_profile.dimension.size().to_string(),
+                    "mode":"document","item_key":item_key,"source_key":source.source_key,
+                    "snapshot_ref":source.snapshot_ref,"section_id":source.section_id,
+                    "text_hash":identity.text_hash,"source_text":source_text}
+            }));
+        }
+        put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":points}));
+        let semantic_contract=SearchSourceVectors::contract();
+        let lexical_contract=SearchSourceText::contract();
+        for contract in [&semantic_contract,&lexical_contract] {
+            let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+                e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
+            let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+            vector_routes.register(contract.clone(),route).unwrap();
+        }
+        let expected_section=ExpectedSourceSectionV1 {source:indexed_source.clone(),text_hash:search_identity.text_hash.clone()};
+        let semantic_policy=SourceVectorSearchPolicyV1 {
+            limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:SourceSearchFreshnessV1::CurrentLatest,
+            exclude:vec![],inspect:vec![expected_section.clone()],
+        };
+        let mut exclude_policy=semantic_policy.clone();
+        exclude_policy.exclude=vec![search_identity.key.clone()];
+        let inspection=SourceTextSearchV1 {
+            scope:schema_scope.clone(),profile:document_profile,selection:SourceTextSelectionV1::InspectIndex,
+            freshness:SourceSearchFreshnessV1::CurrentLatest,inspect:vec![expected_section.clone()],
+        };
+        let mut inspection_foreign=inspection.clone();
+        inspection_foreign.scope.topic_key="unowned-topic".into();
+        let mut rank_fresh=rank_request.clone();
+        rank_fresh.query="new independent unpaid ranking request".into();
         let vector_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{vector_owner}:{password}@"),1);
         let mut mm_worker=ChildGuard {child:Command::new(&vector_bin)
@@ -2279,7 +2340,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         forged_query.result_sha256="e".repeat(64);
         let mut forged_embedding=embedding_fixture_reference.clone();
         forged_embedding.result_sha256="b".repeat(64);
+        let vector_inputs=|reference:&EmbeddingReferenceV1,policy:&SourceVectorSearchPolicyV1| BTreeMap::from([
+            ("query".into(),literal(serde_json::to_vec(reference).unwrap())),
+            ("policy".into(),literal(serde_json::to_vec(policy).unwrap())),
+        ]);
         for (case,contract,inputs,diagnostic) in [
+            ("semantic",&semantic_contract,vector_inputs(&embedding_fixture_reference,&semantic_policy),None),
+            ("semantic_excluded",&semantic_contract,vector_inputs(&embedding_fixture_reference,&exclude_policy),None),
+            ("semantic_forged",&semantic_contract,vector_inputs(&forged_embedding,&semantic_policy),Some("knowledge.source_vectors.policy_denied")),
+            ("index_inspection",&lexical_contract,single(serde_json::to_vec(&inspection).unwrap()),None),
+            ("inspection_foreign",&lexical_contract,single(serde_json::to_vec(&inspection_foreign).unwrap()),Some("knowledge.source_search.policy_denied")),
+            ("rerank_reuse",&rerank_contract,single(input_rank.clone()),None),
+            ("rerank_missing_key",&rerank_contract,single(serde_json::to_vec(&rank_fresh).unwrap()),Some("knowledge.rerank.transport_unavailable")),
             ("embedding_reuse",&embedding_compute_contract,single(input_a.clone()),None),
             ("embedding_missing_key",&embedding_compute_contract,single(input_c.clone()),Some("knowledge.embeddings.transport_unavailable")),
             ("embedding_read",&embedding_read_contract,single(serde_json::to_vec(&embedding_fixture_reference).unwrap()),None),
@@ -2336,6 +2408,47 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
                 assert_eq!(output.schema,contract.outputs[&"output".into()]);
                 match case {
+                    "semantic"|"semantic_excluded"|"index_inspection"=>{
+                        let actual:SourceSearchCandidatesV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate(tenant).unwrap();
+                        assert_eq!(actual.scope,schema_scope);
+                        assert_eq!(actual.profile,document_profile);
+                        let index=actual.index_observation.as_ref().unwrap();
+                        assert!(index.collection_present);
+                        assert_eq!(index.active_points,1);
+                        assert_eq!(index.sections.len(),1);
+                        assert_eq!(index.sections[0].expected,expected_section);
+                        assert_eq!((index.sections[0].active_points,index.sections[0].inactive_points),(1,1));
+                        if case=="index_inspection" {
+                            assert_eq!(actual.score_kind,SourceVectorScoreKindV1::IndexInspection);
+                            assert_eq!(actual.query,None);
+                            assert_eq!(actual.query_hash,inspection.query_hash());
+                            assert!(actual.hits.is_empty());
+                        } else {
+                            assert_eq!(actual.score_kind,SourceVectorScoreKindV1::DenseDot);
+                            assert_eq!(actual.query.as_ref(),Some(&embedding_fixture_reference.items[0]));
+                            assert_eq!(actual.query_hash,embedding_fixture_reference.items[0].text_hash);
+                            if case=="semantic" {
+                                assert_eq!(actual.hits.len(),1);
+                                assert_eq!(actual.hits[0].identity,search_identity);
+                                assert_eq!(actual.hits[0].score,1.0);
+                                assert_eq!(actual.hits[0].read,exact_source_read(&schema_scope,indexed_source.clone()));
+                            } else {
+                                assert_eq!(actual.exclude,exclude_policy.exclude);
+                                assert!(actual.hits.is_empty());
+                            }
+                        }
+                    }
+                    "rerank_reuse"=>{
+                        let actual:truth_domain::vector_rerank::RerankResultV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate_for(&rank_request,tenant).unwrap();
+                        assert_eq!(actual,ranking);
+                        let billing:serde_json::Value=serde_json::from_slice(&receipt.owner_results[&"one".into()].receipt_bytes).unwrap();
+                        assert_eq!(billing["calculated_cost_usd_micros"],0);
+                        assert_eq!(billing["reserved_cost_usd_micros"],0);
+                        assert_eq!(billing["used_tokens"],0);
+                        assert_eq!(billing["reused_from_dispatch_key"],rerank_fixture_origin);
+                    }
                     "embedding_reuse"=>{
                         let actual:EmbeddingReferenceV1=serde_json::from_slice(&output.payload).unwrap();
                         assert_eq!(actual,embedding_fixture_reference);
@@ -2391,7 +2504,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let ledger:(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(reserved_cost),0)::bigint
                 FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-            assert_eq!(ledger,(if matches!(case,"compute_reuse"|"embedding_reuse") {1} else {0},0));
+            assert_eq!(ledger,(if matches!(case,"compute_reuse"|"embedding_reuse"|"rerank_reuse") {1} else {0},0));
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if diagnostic.is_some() {
                 "native_effect_refused_execution_replay"
@@ -2408,12 +2521,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
 
         // A lexical search is independently admitted without an embedding
         // reference, provider credential, paid ledger row or request grant.
-        use truth_domain::vector_sources::{SearchSourceText,SourceTextSearchV1,SourceTextSelectionV1};
-        let lexical_contract=SearchSourceText::contract();
-        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
-            e["contract"]==serde_json::to_value(&lexical_contract).unwrap()).unwrap();
-        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
-        vector_routes.register(lexical_contract.clone(),route).unwrap();
         let lexical=SourceTextSearchV1 {
             scope:schema_scope.clone(),profile:EmbeddingProfileV1 {
                 model:EmbeddingModelV1::Voyage4,dimension:EmbeddingDimensionV1::D256,
@@ -2451,7 +2558,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         // examples. Neither a fabricated manifest nor a foreign scope can
         // authorize Discovery or reserve a paid provider dispatch.
         use truth_domain::vector_sources::{DiscoverSourceVectors,SourceDiscoveryV1,
-            DiscoveryPairV1,DiscoveryExampleV1,SourceSearchFreshnessV1};
+            DiscoveryPairV1,DiscoveryExampleV1};
         let discover=DiscoverSourceVectors::contract();
         let entry=exported["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&discover).unwrap()).unwrap();
