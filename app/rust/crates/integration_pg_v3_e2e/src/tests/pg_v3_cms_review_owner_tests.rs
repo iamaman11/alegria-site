@@ -1156,7 +1156,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..84) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..87) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -1178,7 +1178,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         let granted = !matches!(case,7|21|39|41|42|70|79|82);
         let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77|78|80|81);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=83).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=86).contains(&case);
         let paid=(70..=74).contains(&case);
         let installed=google || monitoring || paid;
         let run_id=Uuid::new_v4();
@@ -1189,6 +1189,26 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(policy_start).bind(context).execute(&pg.pool).await.unwrap();
         }
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            84..=86=>{
+                let operation=match case {
+                    84=>"monitoring.projection.dataforseo_rank",
+                    85=>"monitoring.projection.dataforseo_ideas",
+                    _=>"monitoring.projection.dataforseo_metrics",
+                };
+                let entry=monitoring_entries.iter().find(|e|e["contract"]["reference"]["id"]==operation).unwrap();
+                let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+                let selection=if case==84 {
+                    serde_json::json!({"kind":"organic_rank","url":"https://example.org/"})
+                } else {
+                    serde_json::json!({"kind":"monthly_demand","keyword":"fixture kitchen","year":2026,"month":10})
+                };
+                let input=serde_json::json!({"scope":{"tenant_id":tenant,"context_key":context},"selection":selection});
+                // Structurally bound but caller-authored observation: never provider evidence.
+                (contract,BTreeMap::from([
+                    ("selection".into(),serde_json::to_vec(&input).unwrap()),
+                    ("observation".into(),b"{}".to_vec()),
+                ]))
+            },
             80..=83=>{
                 let request:DataForSeoProjectionRequestV1=serde_json::from_value(serde_json::json!({
                     "scope":{"tenant_id":tenant,"context_key":context},"source_run_id":archived_run,
@@ -1599,6 +1619,49 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes else {return None;};
             a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
         }).collect::<Vec<_>>();
+        if (84..=86).contains(&case) {
+            assert!(result.is_err(),"literal paid observation must fail before execution");
+            assert_eq!(children.len(),1);
+            assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+            assert!(!events.iter().any(|e|matches!(&e.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+            let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+            let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+            let decoded:temporalio_common::protos::temporal::api::history::v1::History=serde_json::from_slice(&history).unwrap();
+            let starts=decoded.events.iter().filter_map(|e|match &e.attributes {
+                Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(starts.len(),1);
+            let payloads=&starts[0].input.as_ref().unwrap().payloads;
+            assert_eq!(payloads.len(),1);
+            let request:operation_protocol::OwnerValidationRequestV1=serde_json::from_slice(&payloads[0].data).unwrap();
+            request.verify_against_run(&run).unwrap();
+            assert_eq!(request.parent.run_id,parent_run);
+            assert_eq!(request.operation,contract.reference);
+            assert!(request.produced_input_ports.is_empty());
+            assert_eq!(request.external_inputs.len(),2);
+            assert!(scheduled_temporal_activities(&history).is_empty());
+            assert_owner_failure_code(&history,"monitoring.admission_denied");
+            let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1),
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 at JOIN pipeline.dataforseo_paid_owner_admissions_v2 a USING(admission_id) WHERE a.run_id=$1),
+                (SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1),
+                (SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0,0,0));
+            fs::write(&files.history,history).unwrap();
+            let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env_remove("DATABASE_URL")
+                .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE").env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
+                .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+            assert!(replay.status.success(),"native projection refusal replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+            gate_a_pg_evidence(&contract.reference,"invalid_input_validate_only_no_execution");
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+            continue;
+        }
         assert_eq!(children.len(),2,"each independent CMS operation needs ValidateOnly and Child");
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
