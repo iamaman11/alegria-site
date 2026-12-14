@@ -659,6 +659,7 @@ dependencies = [
  "async-trait",
  "clap",
  "contracts",
+ "google_connection",
  "hex",
  "infrastructure",
  "postgres_store",
@@ -1697,6 +1698,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "google_connection"
+version = "0.1.0"
+dependencies = [
+ "google_contracts",
+ "http_client",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "google_contracts"
 version = "0.1.0"
 dependencies = [
@@ -1734,6 +1747,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "futures",
+ "google_connection",
  "google_contracts",
  "http_client",
  "operation_protocol",

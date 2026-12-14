@@ -4,13 +4,14 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
+use google_connection::GoogleConnection;
 use google_contracts::response::GoogleResult;
-use google_contracts::wire::{CredentialClass, GoogleCommand};
+use google_contracts::wire::GoogleCommand;
 use google_contracts::{
     candidate_catalog, CruxTargetV1, GoogleFailureV1 as Failure, ProviderSourceV1, SearchPropertyV1,
 };
 use gsc_sync::admission::{prepare_invocation, validate_preflight};
-use gsc_sync::transport::{OwnerCredential, PreparedGoogleRequest};
+use gsc_sync::transport::{ExecutionError, RequestPlan};
 use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, OperationContract,
@@ -199,27 +200,22 @@ struct Receipt {
     source: ProviderSourceV1,
 }
 
-fn credential_name(class: CredentialClass) -> &'static str {
-    match class {
-        CredentialClass::SearchConsoleRead => "GSC_ACCESS_TOKEN",
-        CredentialClass::SearchConsoleWrite => "GSC_WRITE_ACCESS_TOKEN",
-        CredentialClass::AnalyticsRead => "GA4_ACCESS_TOKEN",
-        CredentialClass::PageSpeedKey => "PAGESPEED_API_KEY",
-        CredentialClass::CruxKey => "CRUX_API_KEY",
-    }
-}
-
-fn credential(class: CredentialClass, value: &str) -> OwnerCredential<'_> {
-    match class {
-        CredentialClass::SearchConsoleRead => OwnerCredential::SearchConsoleRead(value),
-        CredentialClass::SearchConsoleWrite => OwnerCredential::SearchConsoleWrite(value),
-        CredentialClass::AnalyticsRead => OwnerCredential::AnalyticsRead(value),
-        CredentialClass::PageSpeedKey => OwnerCredential::PageSpeedKey(value),
-        CredentialClass::CruxKey => OwnerCredential::CruxKey(value),
-    }
+fn execution_error(error: ExecutionError) -> ActivityError {
+    let error = match error {
+        ExecutionError::Provider(failure) => return terminal(failure),
+        ExecutionError::Access(error) => error,
+    };
+    let diagnostic = operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1 {
+        code: error.code().into(),
+        item_index: None,
+    };
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        diagnostic.temporal_message(),
+    )))
 }
 
 struct GoogleActivities {
+    connection: GoogleConnection,
     pool: PgPool,
     client: Client,
     namespace: String,
@@ -330,17 +326,13 @@ impl GoogleActivities {
         authority
             .verify(invocation, &source_sha256, command)
             .map_err(terminal)?;
-        let class = prepared.credential_class();
-        let secret = std::env::var(credential_name(class))
-            .map_err(|_| terminal(Failure::CredentialUnavailable))?;
-        let transport = PreparedGoogleRequest::prepare(
+        let plan = RequestPlan::prepare(
             &prepared,
-            credential(class, &secret),
+            &self.connection,
             authority.max_response_bytes as usize,
             Duration::from_secs(authority.timeout_seconds),
         )
-        .map_err(terminal)?;
-        drop(secret);
+        .map_err(execution_error)?;
 
         // A returned permit is not evidence that the transaction committed.
         // Never send until an explicit successful commit.
@@ -376,7 +368,7 @@ impl GoogleActivities {
                 Ok(result)
             }
             SendDecision::First(permit) => {
-                let observation = transport.execute_after_claim().await.map_err(terminal)?;
+                let observation = plan.execute_after_claim().await.map_err(execution_error)?;
                 let evidence = observation.evidence();
                 let payload = observation.encode().map_err(terminal)?;
                 let receipt = Receipt {
@@ -546,6 +538,7 @@ async fn run_worker() -> Result<()> {
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let mut options = WorkerOptions::new(QUEUE)
         .register_activities(GoogleActivities {
+            connection: GoogleConnection::from_env(),
             pool,
             client: client.clone(),
             namespace,

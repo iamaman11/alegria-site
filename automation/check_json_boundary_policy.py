@@ -375,6 +375,7 @@ DATAFORSEO_NATIVE_OWNER_JSON_BOUNDARIES = frozenset({
 GOOGLE_NATIVE_OWNER_JSON_BOUNDARIES = frozenset({
     "app/rust/crates/google_contracts/src/wire.rs",
     "app/rust/crates/google_contracts/src/response.rs",
+    "app/rust/crates/google_connection/src/response_json.rs",
     "app/rust/services/gsc_sync/src/main.rs",
 })
 
