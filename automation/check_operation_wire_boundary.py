@@ -236,26 +236,27 @@ def check_sources(sources: dict[str, str]) -> list[str]:
     require(trusted_catalog, r"owner_schema:\s*Option<PinnedOwnerOperationSchemaV3>",
             "trusted catalog V3 entry requires a typed owner schema field", failures)
 
-    # The owner-local schema generator is the only place that knows which
-    # *real Rust DTO type* inhabits a semantic Input/Output wire port. This
-    # source gate is cheap; Rust tests must additionally show that changing
-    # a field, enum variant or Option type changes the resulting descriptor.
-    owner_schema_source = sources["owner_generated_dto_schema"]
+    # Owners bind their actual Rust DTOs to the shared directional generator.
+    # Rust tests also compare descriptors after changes in field and enum shapes.
+    owner_schema_source = sources["owner_schema_json"]
     require(owner_schema_source, r"SchemaSettings::draft2020_12\(\)",
             "owner generator pins JSON Schema 2020-12 dialect", failures)
-    require(owner_schema_source, r"DtoWireRole::InputDeserialize\s*=>\s*settings\.for_deserialize\(\)",
+    require(owner_schema_source, r"WireRole::DeserializeInput\s*=>\s*settings\.for_deserialize\(\)",
             "owner Input schema models actual Deserialize wire", failures)
-    require(owner_schema_source, r"DtoWireRole::OutputSerialize\s*=>\s*settings\.for_serialize\(\)",
+    require(owner_schema_source, r"WireRole::SerializeOutput\s*\|\s*WireRole::SerializeFailure\s*=>\s*settings\.for_serialize\(\)",
             "owner Output schema models actual Serialize wire", failures)
     require(owner_schema_source, r"into_generator\(\)\.into_root_schema_for::<T>\(\)",
             "owner descriptor generator derives schema from Rust DTO", failures)
     require(owner_schema_source,
-            r"descriptor_from_dto::<O::Input>\(input_artifact,\s*DtoWireRole::InputDeserialize\)",
+            r"descriptor::<O::Input>\(schema,\s*WireRole::DeserializeInput\)",
             "owner Input descriptor is generated from concrete Rust DTO", failures)
     require(owner_schema_source,
-            r"descriptor_from_dto::<O::Output>\(output_artifact,\s*DtoWireRole::OutputSerialize\)",
+            r"descriptor::<O::Output>\(schema,\s*WireRole::SerializeOutput\)",
             "owner Output descriptor is generated from concrete Rust DTO", failures)
-    require(owner_schema_source, r"fn\s+semantic_extraction_owner_schemas\(",
+    semantic_schema_source = sources["owner_generated_dto_schema"]
+    require(semantic_schema_source, r"infallible_owner_schema::<O>\(",
+            "semantic owner uses the shared typed schema generator", failures)
+    require(semantic_schema_source, r"fn\s+semantic_extraction_owner_schemas\(",
             "semantic owner exposes generated operation schema pins", failures)
 
     adapter = sources["typed_pure_adapter"]
