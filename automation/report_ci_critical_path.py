@@ -89,9 +89,12 @@ COMPILER_STEPS = {
     "rust-e2e-v3-binaries": "Compile default provider-free Temporal DAG and independent PostgreSQL Worker",
     "rust-e2e-outbox-harness": "Compile independent exact-source A14 Outbox E2E test executable",
 }
-# No additional Cargo interval: the canonical Worker, Outbox and historical
-# Temporal binary now share one Cargo feature resolution in the existing job.
-COMPILER_FINAL_STEPS = {}
+# The V3 job compiles the provider-free parent and the native-policy client
+# separately. Both are required binaries; the second Cargo pass is not
+# artifact publication. The historical binaries share one Cargo resolution.
+COMPILER_FINAL_STEPS = {
+    "rust-e2e-v3-binaries": "Compile native command client with installed policy",
+}
 RUNNER_LIVE_STEPS = {
     "rust-graph-e2e": "Execute exact selected graph real E2E shard",
     "rust-qdrant-e2e": "Execute exact selected qdrant real E2E shard",
@@ -160,7 +163,7 @@ def observed_compiler_span(job: dict, owner: str) -> tuple[datetime, datetime]:
     if additional is not None:
         later_started, later_finished = observed_step(job, additional)
         if later_started < finished:
-            raise ValueError(f"historical Temporal compile started before canonical Worker compile completed in {owner}")
+            raise ValueError(f"additional compiler step started before the first compile completed in {owner}")
         finished = later_finished
     return first, finished
 

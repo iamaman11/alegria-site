@@ -7,19 +7,29 @@ from datetime import datetime, timezone
 import unittest
 
 from report_ci_critical_path import (
-    COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS, SCOPED_COMPILER_STEPS, SCOPED_E2E_LIVE_STEP,
-    SCOPED_E2E_PREPARE_STEP, analyze, timestamp, to_summary,
+    COMPILER_FINAL_STEPS, COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS,
+    SCOPED_COMPILER_STEPS, SCOPED_E2E_LIVE_STEP, SCOPED_E2E_PREPARE_STEP,
+    analyze, observed_compiler_span, timestamp, to_summary,
 )
 
 
 def job(name: str, start: str, end: str, conclusion: str = "success",
         step: str | None = None) -> dict:
+    steps = ([{"name": step, "started_at": start, "completed_at": end,
+               "conclusion": conclusion}] if step else [])
+    additional = COMPILER_FINAL_STEPS.get(name)
+    if additional and step == COMPILER_STEPS[name]:
+        first, last = timestamp(start), timestamp(end)
+        assert first is not None and last is not None
+        middle = (first + (last - first) / 2).isoformat()
+        steps[0]["completed_at"] = middle
+        steps.append({"name": additional, "started_at": middle,
+                      "completed_at": end, "conclusion": conclusion})
     return {
         "name": name, "started_at": start, "completed_at": end,
         "conclusion": conclusion,
         "run_id": 42, "run_attempt": 1, "head_sha": "a" * 40,
-        "steps": ([{"name": step, "started_at": start, "completed_at": end,
-                    "conclusion": conclusion}] if step else []),
+        "steps": steps,
     }
 
 
@@ -81,6 +91,27 @@ SCOPED_JOBS = [
 
 
 class CriticalPathEvidence(unittest.TestCase):
+    def test_v3_native_policy_compile_is_not_artifact_publication(self) -> None:
+        owner = "rust-e2e-v3-binaries"
+        producer = job(owner, "2026-11-25T14:00:25Z", "2026-11-25T14:03:15Z",
+                       step=COMPILER_STEPS[owner])
+        first, second = producer["steps"]
+        first["completed_at"] = "2026-11-25T14:01:35Z"
+        second["started_at"] = "2026-11-25T14:01:36Z"
+        second["completed_at"] = "2026-11-25T14:02:55Z"
+        started, finished = observed_compiler_span(producer, owner)
+        self.assertEqual((finished - started).total_seconds(), 150.0)
+        self.assertEqual((timestamp(producer["completed_at"]) - finished).total_seconds(), 20.0)
+        with self.assertRaisesRegex(ValueError, "missing successful source-verified step"):
+            observed_compiler_span(dict(producer, steps=[first]), owner)
+        with self.assertRaisesRegex(ValueError, "missing successful source-verified step"):
+            observed_compiler_span(dict(producer, steps=[first, dict(second, conclusion="failure")]), owner)
+        with self.assertRaisesRegex(ValueError, "started before the first compile"):
+            observed_compiler_span(
+                dict(producer, steps=[first, dict(second, started_at="2026-11-25T14:01:34Z")]),
+                owner,
+            )
+
     def test_every_canonical_full_runner_shard_has_exact_timing_evidence(self) -> None:
         from ci_impact import E2E_RUNNER_PARTITIONS
         expected = {f"{runner} ({shard})"
