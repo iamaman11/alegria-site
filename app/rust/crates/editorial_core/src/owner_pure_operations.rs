@@ -141,6 +141,11 @@ pub enum EditorialAssemblyFailureV1 {
     InputLimitExceeded,
 }
 
+impl operation_protocol::OwnerFailureSchema for EditorialAssemblyFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.draft_assembly_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for EditorialAssemblyFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -325,6 +330,11 @@ pub enum EditorialNormalizationFailureV1 {
     DuplicateRole,
     InconsistentContent,
     InputLimitExceeded,
+}
+
+impl operation_protocol::OwnerFailureSchema for EditorialNormalizationFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.draft_normalization_failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 impl fmt::Display for EditorialNormalizationFailureV1 {

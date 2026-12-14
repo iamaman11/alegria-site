@@ -6,30 +6,9 @@ use serde::de::DeserializeOwned;
 
 pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug)]
-pub enum GoogleResult {
-    SearchPerformance(SearchPerformanceObservationV1),
-    InspectUrl(InspectUrlObservationV1),
-    ListSitemaps(ListSitemapsObservationV1),
-    SubmitSitemap(SubmitSitemapReceiptV1),
-    AnalyticsReport(AnalyticsReportObservationV1),
-    PageSpeed(PageSpeedObservationV1),
-    Crux(CruxObservationV1),
-}
+pub use super::wire::GoogleResult;
 
 impl GoogleResult {
-    pub fn evidence(&self) -> &ProviderEvidenceV1 {
-        match self {
-            Self::SearchPerformance(value) => &value.evidence,
-            Self::InspectUrl(value) => &value.evidence,
-            Self::ListSitemaps(value) => &value.evidence,
-            Self::SubmitSitemap(value) => &value.evidence,
-            Self::AnalyticsReport(value) => &value.evidence,
-            Self::PageSpeed(value) => &value.evidence,
-            Self::Crux(value) => &value.evidence,
-        }
-    }
-
     /// Reopen a durable typed observation and bind it to the original input.
     /// This does not re-fetch the provider or promote fixture evidence.
     pub fn decode_observation(
@@ -38,36 +17,7 @@ impl GoogleResult {
         payload: &[u8],
     ) -> Result<Self, Failure> {
         let command = GoogleCommand::decode(operation, exact_input)?;
-        macro_rules! read {
-            ($request:expr, $variant:ident, $ty:ty) => {{
-                let observation: $ty = parse(payload)?;
-                if observation.request != $request {
-                    return Err(Failure::InvalidResponse);
-                }
-                Self::$variant(observation)
-            }};
-        }
-        let result = match command {
-            GoogleCommand::SearchPerformance(request) => {
-                read!(request, SearchPerformance, SearchPerformanceObservationV1)
-            }
-            GoogleCommand::InspectUrl(request) => {
-                read!(request, InspectUrl, InspectUrlObservationV1)
-            }
-            GoogleCommand::ListSitemaps(request) => {
-                read!(request, ListSitemaps, ListSitemapsObservationV1)
-            }
-            GoogleCommand::SubmitSitemap(request) => {
-                read!(request, SubmitSitemap, SubmitSitemapReceiptV1)
-            }
-            GoogleCommand::AnalyticsReport(request) => {
-                read!(request, AnalyticsReport, AnalyticsReportObservationV1)
-            }
-            GoogleCommand::PageSpeed(request) => {
-                read!(request, PageSpeed, PageSpeedObservationV1)
-            }
-            GoogleCommand::Crux(request) => read!(request, Crux, CruxObservationV1),
-        };
+        let result = Self::read(command, payload)?;
         let evidence = result.evidence();
         if evidence.input_hash != operation_protocol::owner_content_hash(exact_input)
             || evidence.response_hash.len() != 64

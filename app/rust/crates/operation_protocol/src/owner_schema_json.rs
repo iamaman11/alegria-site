@@ -154,16 +154,34 @@ pub(crate) fn validate_json_schema_2020_12(bytes: &[u8]) -> Result<(), &'static 
     }
 }
 
+/// Infer each named port's transport DTO from a field of the operation input.
+/// The port name must also exist in the contract. No values are instantiated.
+#[cfg(feature = "owner-schema")]
+#[macro_export]
+macro_rules! named_owner_schema {
+    ($op:ty, $($field:ident),+ $(,)?) => {
+        $crate::owner_schema_json::named_owner_schema::<$op>([
+            $($crate::owner_schema_json::InputField::<$op>::new(
+                stringify!($field), |input| &input.$field
+            )),+
+        ])
+    };
+}
+
 /// Owners opt in to schema generation. Consumers only need the wire validator.
 #[cfg(feature = "owner-schema")]
-pub use generation::{descriptor, owner_schema, WireRole};
+pub use generation::{
+    descriptor, infallible_named_owner_schema, infallible_owner_schema, named_owner_schema,
+    owner_schema, typed_owner_schema, InputField, WireRole,
+};
 
 #[cfg(feature = "owner-schema")]
 mod generation {
     use crate::{
-        ArtifactSchema, Operation, OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3,
-        OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PlanError,
-        PortId, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+        ArtifactSchema, Operation, OperationContract, OwnerDtoDescriptorFormatV3,
+        OwnerDtoDescriptorV3, OwnerFailureSchema, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
+        PinnedOwnerOperationSchemaV3, PlanError, PortDirection, PortId, PortIssue,
+        OWNER_SCHEMA_ATTESTATION_REVISION_V3,
     };
     use schemars::{generate::SchemaSettings, JsonSchema};
     use std::collections::BTreeMap;
@@ -197,6 +215,27 @@ mod generation {
         })
     }
 
+    /// Field access is type-checked at the call site. Only the monomorphized
+    /// descriptor generator is needed when building the catalog.
+    pub struct InputField<O: Operation> {
+        port: PortId,
+        describe: fn(&ArtifactSchema) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3>,
+        operation: std::marker::PhantomData<fn() -> O>,
+    }
+
+    impl<O: Operation> InputField<O> {
+        pub fn new<T: JsonSchema + serde::de::DeserializeOwned>(
+            name: &'static str,
+            _: fn(&O::Input) -> &T,
+        ) -> Self {
+            Self {
+                port: name.into(),
+                describe: |artifact| descriptor::<T>(artifact, WireRole::DeserializeInput),
+                operation: std::marker::PhantomData,
+            }
+        }
+    }
+
     impl<T: JsonSchema> crate::TypedPort<T> {
         /// Derive the schema from the same DTO and artifact as the contract port.
         pub fn descriptor(
@@ -206,6 +245,106 @@ mod generation {
             let (id, artifact) = self.declaration();
             Ok((id, descriptor::<T>(&artifact, role)?))
         }
+    }
+
+    fn failure_descriptor<O: Operation>() -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3>
+    where
+        O::Failure: JsonSchema + OwnerFailureSchema,
+    {
+        descriptor::<O::Failure>(
+            &ArtifactSchema {
+                id: O::Failure::SCHEMA_ID.into(),
+                revision: O::Failure::SCHEMA_REVISION,
+            },
+            WireRole::SerializeFailure,
+        )
+    }
+
+    /// The operation supplies all three DTOs. No port names or schema IDs at registration.
+    pub fn typed_owner_schema<O: Operation>(
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Input: JsonSchema,
+        O::Output: JsonSchema,
+        O::Failure: JsonSchema + OwnerFailureSchema,
+    {
+        owner_schema::<O>(failure_descriptor::<O>()?)
+    }
+
+    pub fn named_owner_schema<O: Operation>(
+        inputs: impl IntoIterator<Item = InputField<O>>,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Output: JsonSchema,
+        O::Failure: JsonSchema + OwnerFailureSchema,
+    {
+        named::<O>(inputs, failure_descriptor::<O>()?)
+    }
+
+    pub fn infallible_named_owner_schema<O: Operation<Failure = std::convert::Infallible>>(
+        inputs: impl IntoIterator<Item = InputField<O>>,
+        id: &str,
+        revision: u32,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Output: JsonSchema,
+    {
+        named::<O>(inputs, infallible(id, revision))
+    }
+
+    fn infallible(id: &str, revision: u32) -> OwnerDtoDescriptorV3 {
+        OwnerDtoDescriptorV3 {
+            schema_id: id.into(),
+            revision,
+            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+            descriptor_bytes: b"false".to_vec(),
+        }
+    }
+
+    pub fn infallible_owner_schema<O: Operation<Failure = std::convert::Infallible>>(
+        id: &str,
+        revision: u32,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Input: JsonSchema,
+        O::Output: JsonSchema,
+    {
+        owner_schema::<O>(infallible(id, revision))
+    }
+
+    /// Named inputs may have different DTOs. Reject duplicates before map insertion
+    /// can erase an earlier declaration.
+    fn named<O: Operation>(
+        inputs: impl IntoIterator<Item = InputField<O>>,
+        failure: OwnerDtoDescriptorV3,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Output: JsonSchema,
+    {
+        let contract = O::contract();
+        let mut ports = BTreeMap::new();
+        for field in inputs {
+            let port = field.port;
+            let artifact = contract
+                .inputs
+                .get(&port)
+                .ok_or_else(|| OwnerSchemaErrorV3::Port {
+                    operation: contract.reference.clone(),
+                    direction: PortDirection::Input,
+                    port: port.clone(),
+                    issue: PortIssue::Unexpected,
+                })?;
+            let dto = (field.describe)(artifact)?;
+            if ports.insert(port.clone(), dto).is_some() {
+                return Err(OwnerSchemaErrorV3::Port {
+                    operation: contract.reference,
+                    direction: PortDirection::Input,
+                    port,
+                    issue: PortIssue::Duplicate,
+                });
+            }
+        }
+        seal::<O>(&contract, ports, failure)
     }
 
     /// Seal the single input and output ports against the actual owner contract.
@@ -218,7 +357,7 @@ mod generation {
         O::Output: JsonSchema,
     {
         let contract = O::contract();
-        if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
+        if contract.inputs.len() != 1 {
             return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
         }
         let (input_port, input_schema) = contract
@@ -226,6 +365,25 @@ mod generation {
             .iter()
             .next()
             .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        let input = descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?;
+        seal::<O>(
+            &contract,
+            BTreeMap::from([(input_port.clone(), input)]),
+            failure,
+        )
+    }
+
+    fn seal<O: Operation>(
+        contract: &OperationContract,
+        inputs: BTreeMap<PortId, OwnerDtoDescriptorV3>,
+        failure: OwnerDtoDescriptorV3,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O::Output: JsonSchema,
+    {
+        if contract.outputs.len() != 1 {
+            return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
+        }
         let (output_port, output_schema) = contract
             .outputs
             .iter()
@@ -236,17 +394,14 @@ mod generation {
             operation: contract.reference.clone(),
             owner: contract.owner.clone(),
             v2_contract_fingerprint: contract.fingerprint()?,
-            inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-                input_port.clone(),
-                descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?,
-            )]),
+            inputs,
             outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
                 output_port.clone(),
                 descriptor::<O::Output>(output_schema, WireRole::SerializeOutput)?,
             )]),
             failure,
         }
-        .seal(&contract)
+        .seal(contract)
     }
 }
 

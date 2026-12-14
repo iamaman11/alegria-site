@@ -4,14 +4,13 @@
 //! hand-authored parameter JSON. Install them only through the trusted catalog;
 //! they grant no Temporal/SQL authority by their mere presence.
 
-use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_schema_json::{descriptor, infallible_owner_schema, WireRole};
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, ContractCatalog, Operation, OperationContract, OperationRef,
-    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
-    PinnedOwnerOperationSchemaV3, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    ArtifactSchema, ContractCatalog, Operation, OperationContract, OperationRef,
+    OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PortId,
+    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Serialize};
@@ -47,15 +46,6 @@ use crate::vector_sources::{
     SourceVectorSearchPolicyV1,
 };
 use crate::verified_support_contract::KnowledgeFailureV1;
-
-fn infallible() -> OwnerDtoDescriptorV3 {
-    OwnerDtoDescriptorV3 {
-        schema_id: ArtifactTypeId::from("truth.infallible_failure"),
-        revision: 1,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes: b"false".to_vec(),
-    }
-}
 
 mod adjudication;
 
@@ -2012,7 +2002,7 @@ macro_rules! leaf {
     ($op:ty, $decode:ident) => {
         Registration {
             contract: <$op>::contract(),
-            schema: || owner_schema::<$op>(infallible()),
+            schema: || infallible_owner_schema::<$op>("truth.infallible_failure", 1),
             dispatch: Dispatch::Single(Leaf {
                 validate: |bytes| $decode::<<$op as Operation>::Input>(bytes).map(drop),
                 execute: |bytes| encode_output(&<$op>::evaluate(&$decode(bytes)?)),

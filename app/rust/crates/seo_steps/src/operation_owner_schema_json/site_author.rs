@@ -1,16 +1,15 @@
 //! Authoring binds the same typed ports to the contract, schema and codec.
 use super::{
-    decode_cms_port, descriptor, named_ports, serialize_output, Dispatch, Ports, Registration,
-    Schema, SeoStepsPureWireError as WireError, WireRole,
+    decode_cms_port, named_ports, serialize_output, Dispatch, Ports, Registration, Schema,
+    SeoStepsPureWireError as WireError,
 };
 use crate::site_plan_author::{
     AuthorError, AuthorPlanFailureV1, AuthorSitePlan as Author, AuthorSitePlanInputV1, EditLocation,
 };
 use crate::site_reconcile_operation::SiteChangesV1;
 use operation_protocol::{
-    owner_failure_diagnostic::OwnerFailureDiagnosticV1, ArtifactSchema, Operation,
-    OwnerOperationSchemaV3, PortId, TypedPort, DAG_MAX_INPUT_BYTES,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    named_owner_schema, owner_failure_diagnostic::OwnerFailureDiagnosticV1, Operation, PortId,
+    TypedPort, DAG_MAX_INPUT_BYTES,
 };
 use std::collections::BTreeMap;
 
@@ -25,26 +24,7 @@ pub(super) fn registration() -> Registration {
 }
 
 fn schema() -> Schema {
-    let contract = Author::contract();
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            Author::CURRENT.descriptor(WireRole::DeserializeInput)?,
-            Author::EDITS.descriptor(WireRole::DeserializeInput)?,
-        ]),
-        outputs: BTreeMap::from([Author::CHANGES.descriptor(WireRole::SerializeOutput)?]),
-        failure: descriptor::<<Author as Operation>::Failure>(
-            &ArtifactSchema {
-                id: "planning.site_plan.author_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    named_owner_schema!(Author, current, edits)
 }
 
 fn available<T: serde::de::DeserializeOwned>(

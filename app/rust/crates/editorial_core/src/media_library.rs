@@ -119,6 +119,11 @@ pub enum MediaLibraryFailureV1 {
     ResultTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for MediaLibraryFailureV1 {
+    const SCHEMA_ID: &'static str = "media.library.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl std::fmt::Display for MediaLibraryFailureV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "media library: {self:?}")

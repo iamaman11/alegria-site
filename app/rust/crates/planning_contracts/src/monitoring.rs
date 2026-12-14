@@ -597,6 +597,11 @@ pub enum MonitoringFailureV1 {
     OwnerNotInstalled,
 }
 
+impl operation_protocol::OwnerFailureSchema for MonitoringFailureV1 {
+    const SCHEMA_ID: &'static str = "monitoring.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl MonitoringFailureV1 {
     pub fn retryable(self) -> bool {
         matches!(self, Self::GovernancePending | Self::DatabaseUnavailable)

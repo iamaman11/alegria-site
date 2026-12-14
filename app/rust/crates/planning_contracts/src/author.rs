@@ -183,6 +183,11 @@ pub enum AuthorPlanFailureV1 {
     Reconcile { reason: SiteReconcileFailureV1 },
 }
 
+impl operation_protocol::OwnerFailureSchema for AuthorPlanFailureV1 {
+    const SCHEMA_ID: &'static str = "planning.site_plan.author_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl std::fmt::Display for AuthorPlanFailureV1 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "planning.site_plan.author: {self:?}")

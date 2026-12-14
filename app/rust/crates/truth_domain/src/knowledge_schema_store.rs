@@ -24,6 +24,11 @@ pub enum KnowledgeSchemaFailureV1 {
     OwnerNotInstalled,
 }
 
+impl operation_protocol::OwnerFailureSchema for KnowledgeSchemaFailureV1 {
+    const SCHEMA_ID: &'static str = "knowledge.schema_store.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 fn valid_revision(revision: u64) -> bool {
     (1..=i64::MAX as u64).contains(&revision)
 }

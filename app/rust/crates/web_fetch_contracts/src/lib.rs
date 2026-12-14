@@ -217,6 +217,11 @@ pub enum WebPageFetchFailureV1 {
     ResultTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for WebPageFetchFailureV1 {
+    const SCHEMA_ID: &'static str = "web.public_fetch_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl Operation for WebPublicPageFetchV1 {
     type Input = WebFetchRequestV1;
     type Output = WebPageSnapshotV1;

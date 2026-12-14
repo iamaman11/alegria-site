@@ -88,9 +88,10 @@ pub use owner_dispatch::{
 };
 pub use owner_schema_json::decode_unique_schema_json;
 pub use owner_schema_v3::{
-    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
-    PinnedOwnerOperationSchemaV3, MAX_OWNER_DTO_DESCRIPTOR_BYTES_V3,
-    MAX_OWNER_OPERATION_DESCRIPTORS_BYTES_V3, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerFailureSchema, OwnerOperationSchemaV3,
+    OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PortDirection, PortIssue,
+    MAX_OWNER_DTO_DESCRIPTOR_BYTES_V3, MAX_OWNER_OPERATION_DESCRIPTORS_BYTES_V3,
+    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 pub use owner_validation::{
     owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationReportV1,

@@ -109,6 +109,11 @@ pub enum CmsReviewFailureV1 {
     PersistenceUnavailable,
 }
 
+impl operation_protocol::OwnerFailureSchema for CmsReviewFailureV1 {
+    const SCHEMA_ID: &'static str = "cms.review_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for CmsReviewFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {

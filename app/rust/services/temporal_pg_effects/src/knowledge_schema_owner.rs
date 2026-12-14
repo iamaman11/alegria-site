@@ -5,11 +5,11 @@ use anyhow::{ensure, Context, Result};
 use editorial_core::cms_content::CmsContentFailureV1;
 use editorial_core::media_library::MediaLibraryFailureV1;
 use editorial_core::site_design::DesignFailureV1;
-use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
-    decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
-    OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
+    decode_unique_schema_json, Operation, OperationContract, OperationRef, OwnerInvocationV1,
+    OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use operations::{Request, REGISTRATIONS};
@@ -95,14 +95,7 @@ where
     O::Output: schemars::JsonSchema,
     O::Failure: PgFailure,
 {
-    let failure = descriptor::<O::Failure>(
-        &ArtifactSchema {
-            id: O::Failure::SCHEMA.into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?;
-    Ok(owner_schema::<O>(failure)?)
+    Ok(typed_owner_schema::<O>()?)
 }
 
 fn decode_input<O: Operation>(bytes: &[u8]) -> Result<O::Input, Failure> {
@@ -473,8 +466,7 @@ impl KnowledgeSchemaOwner {
     }
 }
 
-trait PgFailure: schemars::JsonSchema {
-    const SCHEMA: &'static str;
+trait PgFailure: schemars::JsonSchema + operation_protocol::OwnerFailureSchema {
     fn activity(self) -> ActivityError;
 }
 
@@ -487,21 +479,18 @@ fn diagnostic_failure(message: String, retryable: bool) -> ActivityError {
 }
 
 impl PgFailure for MediaLibraryFailureV1 {
-    const SCHEMA: &'static str = "media.library.failure";
     fn activity(self) -> ActivityError {
         diagnostic_failure(self.diagnostic_message(), self.retryable())
     }
 }
 
 impl PgFailure for DesignFailureV1 {
-    const SCHEMA: &'static str = "design.site_spec.storage_failure";
     fn activity(self) -> ActivityError {
         diagnostic_failure(self.diagnostic_message(), self.retryable())
     }
 }
 
 impl PgFailure for CmsContentFailureV1 {
-    const SCHEMA: &'static str = "cms.content.failure";
     fn activity(self) -> ActivityError {
         eprintln!("CMS_CONTENT_FAILURE={self}");
         diagnostic_failure(self.diagnostic_message(), self.retryable())
@@ -509,7 +498,6 @@ impl PgFailure for CmsContentFailureV1 {
 }
 
 impl PgFailure for Failure {
-    const SCHEMA: &'static str = "knowledge.schema_store.failure";
     fn activity(self) -> ActivityError {
         activity_failure(self)
     }

@@ -22,6 +22,11 @@ pub enum QualityFailureV1 {
     InternalSelector,
 }
 
+impl operation_protocol::OwnerFailureSchema for QualityFailureV1 {
+    const SCHEMA_ID: &'static str = "quality.audit.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for QualityFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "quality audit: {self:?}")

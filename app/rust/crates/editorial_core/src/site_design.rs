@@ -482,6 +482,11 @@ pub enum DesignFailureV1 {
     OwnerNotInstalled,
 }
 
+impl operation_protocol::OwnerFailureSchema for DesignFailureV1 {
+    const SCHEMA_ID: &'static str = "design.site_spec.storage_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl DesignFailureV1 {
     pub fn retryable(&self) -> bool {
         matches!(self, Self::GovernancePending | Self::PersistenceUnavailable)

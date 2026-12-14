@@ -72,82 +72,16 @@ pub fn editorial_effect_owner_schemas(
 pub fn cms_review_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::cms_review_contracts::{
-        CheckCmsReviewDecision, CmsDecisionReceiptV1, CmsEditorDecisionV1, CmsReviewFailureV1,
-        CmsReviewRequestV1, CommitCmsReviewDecision, RequestCmsReview, SelectCmsApprovedRevision,
+        CheckCmsReviewDecision, CommitCmsReviewDecision, RequestCmsReview,
+        SelectCmsApprovedRevision,
     };
-    use crate::owner_pure_operations::{
-        EditorialNormalizedRevisionV1, EditorialPageAdmissibilityOutputV1,
-    };
+    use operation_protocol::{named_owner_schema, owner_schema_json::typed_owner_schema};
 
-    let failure = || {
-        descriptor::<CmsReviewFailureV1>(
-            &ArtifactSchema {
-                id: "cms.review_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )
-    };
-    fn two_ports<A: JsonSchema, B: JsonSchema, O: Operation>(
-        first: &str,
-        second: &str,
-        failure: OwnerDtoDescriptorV3,
-    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-    where
-        O::Output: JsonSchema,
-    {
-        let contract = O::contract();
-        let input = |port: &str| {
-            contract
-                .inputs
-                .get(&PortId::from(port))
-                .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
-        };
-        let (output_port, output) = contract
-            .outputs
-            .iter()
-            .next()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-        OwnerOperationSchemaV3 {
-            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-            operation: contract.reference.clone(),
-            owner: contract.owner.clone(),
-            v2_contract_fingerprint: contract.fingerprint()?,
-            inputs: BTreeMap::from([
-                (
-                    first.into(),
-                    descriptor::<A>(input(first)?, WireRole::DeserializeInput)?,
-                ),
-                (
-                    second.into(),
-                    descriptor::<B>(input(second)?, WireRole::DeserializeInput)?,
-                ),
-            ]),
-            outputs: BTreeMap::from([(
-                output_port.clone(),
-                descriptor::<O::Output>(output, WireRole::SerializeOutput)?,
-            )]),
-            failure,
-        }
-        .seal(&contract)
-    }
     let entries = [
-        two_ports::<
-            EditorialNormalizedRevisionV1,
-            EditorialPageAdmissibilityOutputV1,
-            RequestCmsReview,
-        >("revision", "assessment", failure()?)?,
-        two_ports::<CmsReviewRequestV1, CmsEditorDecisionV1, CheckCmsReviewDecision>(
-            "request",
-            "decision",
-            failure()?,
-        )?,
-        owner_schema::<CommitCmsReviewDecision>(failure()?)?,
-        two_ports::<EditorialNormalizedRevisionV1, CmsDecisionReceiptV1, SelectCmsApprovedRevision>(
-            "revision",
-            "decision",
-            failure()?,
-        )?,
+        named_owner_schema!(RequestCmsReview, revision, assessment)?,
+        named_owner_schema!(CheckCmsReviewDecision, request, decision)?,
+        typed_owner_schema::<CommitCmsReviewDecision>()?,
+        named_owner_schema!(SelectCmsApprovedRevision, revision, decision)?,
     ];
     Ok(entries
         .into_iter()

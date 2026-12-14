@@ -50,6 +50,11 @@ pub enum MonitoringSeriesFailureV1 {
     IncompatibleReportPeriod,
 }
 
+impl operation_protocol::OwnerFailureSchema for MonitoringSeriesFailureV1 {
+    const SCHEMA_ID: &'static str = "monitoring.series.compare_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for MonitoringSeriesFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "monitoring.series.compare: {self:?}")

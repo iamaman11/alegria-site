@@ -337,6 +337,11 @@ pub enum SitePlanCommitFailureV1 {
     PersistenceUnavailable,
 }
 
+impl operation_protocol::OwnerFailureSchema for SitePlanCommitFailureV1 {
+    const SCHEMA_ID: &'static str = "planning.site_plan_commit_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl std::fmt::Display for SitePlanCommitFailureV1 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "planning.site_plan.commit: {self:?}")

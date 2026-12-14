@@ -7,8 +7,7 @@ use anyhow::{ensure, Context, Result};
 use google_contracts::response::GoogleResult;
 use google_contracts::wire::{CredentialClass, GoogleCommand};
 use google_contracts::{
-    candidate_contracts, candidate_schemas, CruxTargetV1, GoogleFailureV1 as Failure,
-    ProviderSourceV1, SearchPropertyV1,
+    candidate_catalog, CruxTargetV1, GoogleFailureV1 as Failure, ProviderSourceV1, SearchPropertyV1,
 };
 use gsc_sync::admission::{prepare_invocation, validate_preflight};
 use gsc_sync::transport::{OwnerCredential, PreparedGoogleRequest};
@@ -52,15 +51,10 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
 }
 
 fn export_catalog(build: &str) -> Result<String> {
-    let schemas = candidate_schemas()?;
-    let entries = candidate_contracts()
+    let entries = candidate_catalog()?
         .into_iter()
-        .map(|contract| -> Result<_> {
+        .map(|(contract, schema)| -> Result<_> {
             let route = route(&contract, build)?;
-            let schema = schemas
-                .iter()
-                .find(|schema| schema.schema.operation == contract.reference)
-                .context("Google schema missing")?;
             Ok(serde_json::json!({
                 "contract": contract,
                 "route": route,
@@ -501,8 +495,7 @@ async fn run_worker() -> Result<()> {
     let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
         .context("installed catalog required")?;
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
-    let schemas = candidate_schemas()?;
-    for contract in candidate_contracts() {
+    for (contract, schema) in candidate_catalog()? {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
@@ -511,11 +504,7 @@ async fn run_worker() -> Result<()> {
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "installed Google owner route mismatch"
         );
-        let schema = schemas
-            .iter()
-            .find(|schema| schema.schema.operation == contract.reference)
-            .context("Google schema missing")?;
-        bundle.verify_caller_schema(&contract.reference, schema)?;
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
     }
     let dsn = std::env::var("GOOGLE_OWNER_DATABASE_URL")
         .context("independent Google owner DSN required")?;

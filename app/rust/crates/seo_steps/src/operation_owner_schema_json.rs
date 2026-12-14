@@ -9,14 +9,15 @@ use std::convert::Infallible;
 
 use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use operation_protocol::{
-    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
-    PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    named_owner_schema,
+    owner_schema_json::{infallible_owner_schema, typed_owner_schema},
+    Operation, OperationContract, OperationRef, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
+    PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
 };
 use serde::{de::DeserializeOwned, Serialize};
 
 use editorial_core::cms_review_contracts::{CheckCmsReviewDecision, CmsDecisionCheckInputV1};
-use editorial_core::operation_owner_schema_json::{cms_review_owner_schemas, decode_cms_port};
+use editorial_core::operation_owner_schema_json::decode_cms_port;
 
 use crate::design_spec::ValidateDesignSiteSpec;
 #[cfg(test)]
@@ -25,13 +26,11 @@ use crate::editorial_effect_contracts::{
     SubmitManualEditorialDraftInputV1,
 };
 use crate::monitoring_projection::{
-    AnalyticsProjectionSelectionV1, CruxProjectionSelectionV1, HttpProbeProjectionSelectionV1,
-    PageSpeedProjectionSelectionV1, ProjectAnalytics, ProjectCrux, ProjectHttpProbe,
-    ProjectPageSpeed, ProjectSearchConsole, SearchConsoleProjectionSelectionV1,
+    ProjectAnalytics, ProjectCrux, ProjectHttpProbe, ProjectPageSpeed, ProjectSearchConsole,
 };
 use crate::monitoring_series::{
     validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
-    MonitoringPageAssessmentV1, MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
+    MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
 };
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
@@ -40,15 +39,7 @@ use crate::owner_pure_operations::{
     PrepareOpportunityInput, RecommendInternalLinks, RedactEditorialPii,
 };
 use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality};
-use google_contracts::{
-    AnalyticsReportObservationV1, CruxObservationV1, PageSpeedObservationV1,
-    SearchPerformanceObservationV1,
-};
-use planning_contracts::monitoring::{
-    MonitoringEvidenceBasisV1, MonitoringFailureV1, MonitoringObservationPageV1,
-    MonitoringPersistRequestV1,
-};
-use web_fetch_contracts::availability::AvailabilityObservationV1;
+use planning_contracts::monitoring::{MonitoringEvidenceBasisV1, MonitoringObservationPageV1};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeoStepsPureWireError {
@@ -180,47 +171,32 @@ fn publishing(operation: &OperationRef, ports: &Ports, _: &str) -> NamedOutput {
     execute_publishing_pure_ports(operation, ports)
 }
 
-fn leaf_schema<O: OwnerPureOperation>(failure: &str) -> Schema
+enum InputSource {
+    External,
+    ExternalOrProduced,
+}
+
+fn leaf<O: OwnerPureOperation>(source: InputSource) -> Registration
 where
     O::Input: schemars::JsonSchema,
     O::Output: schemars::JsonSchema,
-    O::Failure: schemars::JsonSchema,
+    O::Failure: Serialize + schemars::JsonSchema + operation_protocol::OwnerFailureSchema,
 {
-    owner_schema::<O>(descriptor::<O::Failure>(
-        &ArtifactSchema {
-            id: failure.into(),
-            revision: 1,
+    Registration {
+        contract: O::contract(),
+        schema: typed_owner_schema::<O>,
+        dispatch: Dispatch::Single {
+            evaluate: evaluate::<O>,
+            produced: matches!(source, InputSource::ExternalOrProduced),
         },
-        WireRole::SerializeFailure,
-    )?)
+    }
 }
 
-// Bind the same Rust type to its contract, wire schema and evaluator.
-macro_rules! leaf {
-    ($op:ty, $failure:literal) => {
-        leaf!($op, $failure, false)
-    };
-    ($op:ty, $failure:literal, $produced:literal) => {
+macro_rules! infallible_leaf {
+    ($op:ty, $id:literal, $revision:literal) => {
         Registration {
             contract: <$op>::contract(),
-            schema: || leaf_schema::<$op>($failure),
-            dispatch: Dispatch::Single {
-                evaluate: evaluate::<$op>,
-                produced: $produced,
-            },
-        }
-    };
-    ($op:ty, infallible $id:literal, $revision:literal) => {
-        Registration {
-            contract: <$op>::contract(),
-            schema: || {
-                owner_schema::<$op>(OwnerDtoDescriptorV3 {
-                    schema_id: $id.into(),
-                    revision: $revision,
-                    format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-                    descriptor_bytes: b"false".to_vec(),
-                })
-            },
+            schema: || infallible_owner_schema::<$op>($id, $revision),
             dispatch: Dispatch::Single {
                 evaluate: evaluate_infallible::<$op>,
                 produced: false,
@@ -229,46 +205,36 @@ macro_rules! leaf {
     };
 }
 
+macro_rules! projection {
+    ($op:ty) => {
+        named_ports::<$op>(
+            || named_owner_schema!($op, selection, observation),
+            Dispatch::Projection,
+        )
+    };
+}
+
 static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock::new(|| {
+    use InputSource::{External, ExternalOrProduced};
     let mut entries = vec![
-        leaf!(ValidateDesignSiteSpec, infallible "design.site_spec.failure", 2),
-        leaf!(ExtractProceduralRules, infallible "seo_steps.infallible_failure", 1),
-        leaf!(CompareMonitoringSeries, "monitoring.series.compare_failure"),
-        leaf!(AuditTechnicalQuality, "quality.audit.failure"),
-        leaf!(AuditBrowserQuality, "quality.audit.failure"),
-        leaf!(NormalizeSerpQueries, "seo_steps.serp_normalize_failure"),
-        leaf!(
-            BuildSeoOpportunities,
-            "seo_steps.opportunity_build_failure",
-            true
-        ),
-        leaf!(
-            PrepareOpportunityInput,
-            "seo_steps.prepare_opportunity_input_failure",
-            true
-        ),
-        leaf!(BuildInformationArchitecture, "planning.failure"),
-        leaf!(RecommendInternalLinks, "planning.failure"),
-        leaf!(RedactEditorialPii, "editorial.pii_redaction_failure"),
-        leaf!(
-            AssessEditorialContentContract,
-            "editorial.contract_assessment_failure"
-        ),
-        leaf!(
-            AssessEditorialDraftQuality,
-            "editorial.quality_assessment_failure"
-        ),
-        leaf!(
-            AssessEditorialPageAdmissibility,
-            "editorial.page_admissibility_failure"
-        ),
-        leaf!(AssembleEditorialDraft, "editorial.draft_assembly_failure"),
-        leaf!(
-            NormalizeEditorialDraft,
-            "editorial.draft_normalization_failure"
-        ),
+        infallible_leaf!(ValidateDesignSiteSpec, "design.site_spec.failure", 2),
+        infallible_leaf!(ExtractProceduralRules, "seo_steps.infallible_failure", 1),
+        leaf::<CompareMonitoringSeries>(External),
+        leaf::<AuditTechnicalQuality>(External),
+        leaf::<AuditBrowserQuality>(External),
+        leaf::<NormalizeSerpQueries>(External),
+        leaf::<BuildSeoOpportunities>(ExternalOrProduced),
+        leaf::<PrepareOpportunityInput>(ExternalOrProduced),
+        leaf::<BuildInformationArchitecture>(External),
+        leaf::<RecommendInternalLinks>(External),
+        leaf::<RedactEditorialPii>(External),
+        leaf::<AssessEditorialContentContract>(External),
+        leaf::<AssessEditorialDraftQuality>(External),
+        leaf::<AssessEditorialPageAdmissibility>(External),
+        leaf::<AssembleEditorialDraft>(External),
+        leaf::<NormalizeEditorialDraft>(External),
         named_ports::<CompareMonitoringPages>(
-            monitoring_page_schema,
+            || named_owner_schema!(CompareMonitoringPages, baseline, current),
             Dispatch::Deferred {
                 validate: validate_monitoring_page_ports,
                 execute: |_, ports, tenant| {
@@ -276,35 +242,26 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
                 },
             },
         ),
-        projection::<ProjectHttpProbe, HttpProbeProjectionSelectionV1, AvailabilityObservationV1>(),
-        projection::<ProjectPageSpeed, PageSpeedProjectionSelectionV1, PageSpeedObservationV1>(),
-        projection::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>(),
-        projection::<
-            ProjectSearchConsole,
-            SearchConsoleProjectionSelectionV1,
-            SearchPerformanceObservationV1,
-        >(),
-        projection::<ProjectAnalytics, AnalyticsProjectionSelectionV1, AnalyticsReportObservationV1>(
-        ),
+        projection!(ProjectHttpProbe),
+        projection!(ProjectPageSpeed),
+        projection!(ProjectCrux),
+        projection!(ProjectSearchConsole),
+        projection!(ProjectAnalytics),
         named_ports::<ReconcileSite>(
-            site_reconcile_schema,
+            || named_owner_schema!(ReconcileSite, tree, links, current),
             Dispatch::External(|_, ports, _| Ok(("changes", execute_site_reconcile_ports(ports)?))),
         ),
         site_author::registration(),
         named_ports::<ValidatePublishingPreview>(
-            || owner_schema::<ValidatePublishingPreview>(publishing_failure_schema()?),
+            typed_owner_schema::<ValidatePublishingPreview>,
             Dispatch::External(publishing),
         ),
         named_ports::<DetectPublishingRebuildImpact>(
-            publishing_rebuild_schema,
+            || named_owner_schema!(DetectPublishingRebuildImpact, change, lineage),
             Dispatch::External(publishing),
         ),
         named_ports::<CheckCmsReviewDecision>(
-            || {
-                cms_review_owner_schemas()?
-                    .remove(&CheckCmsReviewDecision::contract().reference)
-                    .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
-            },
+            || named_owner_schema!(CheckCmsReviewDecision, request, decision),
             Dispatch::External(|_, ports, _| {
                 Ok(("decision", execute_cms_decision_check_ports(ports)?))
             }),
@@ -320,10 +277,6 @@ pub fn registration(operation: &OperationRef) -> Option<&'static Registration> {
         .binary_search_by(|entry| entry.contract.reference.cmp(operation))
         .ok()
         .map(|index| &OPERATIONS[index])
-}
-
-fn projection<O: Operation, S: schemars::JsonSchema, I: schemars::JsonSchema>() -> Registration {
-    named_ports::<O>(projection_schema::<O, S, I>, Dispatch::Projection)
 }
 
 pub(crate) fn contracts() -> impl Iterator<Item = OperationContract> {
@@ -396,19 +349,12 @@ fn serialize_output<T: Serialize>(output: &T) -> Result<Vec<u8>, SeoStepsPureWir
     Ok(bytes)
 }
 
-use crate::owner_pure_operations::{IaBuildOutputV1, LinkPlanOutputV1};
+use crate::publishing_operations::{DetectPublishingRebuildImpact, ValidatePublishingPreview};
 #[cfg(test)]
 use crate::site_plan_author::AuthorSitePlan;
-use crate::site_reconcile_operation::{
-    CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1, SiteReconcileFailureV1,
-    SiteReconcileInputV1, SiteSnapshotV1,
-};
-use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
-
-use crate::publishing_operations::{DetectPublishingRebuildImpact, ValidatePublishingPreview};
+use crate::site_reconcile_operation::{CommitSitePlan, ReconcileSite, SiteReconcileInputV1};
 use editorial_core::publishing_contracts::{
-    PublishingArtifactLineageV1, PublishingFailureV1, PublishingRebuildInputV1,
-    PublishingSourceChangeV1, ReleaseArtifactV1,
+    PublishingFailureV1, PublishingRebuildInputV1, ReleaseArtifactV1,
 };
 
 /// Exact semantic ports are decoded independently. No wrapper artifact type.
@@ -457,53 +403,6 @@ pub fn execute_publishing_pure_ports(
     Err(SeoStepsPureWireError::InvalidInput)
 }
 
-fn publishing_failure_schema() -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    descriptor::<PublishingFailureV1>(
-        &ArtifactSchema {
-            id: "publishing.failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )
-}
-
-fn publishing_rebuild_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    use editorial_core::publishing_contracts::PublishingRebuildImpactV1;
-    let contract = DetectPublishingRebuildImpact::contract();
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                "change".into(),
-                descriptor::<PublishingSourceChangeV1>(
-                    &contract.inputs[&PortId::from("change")],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                "lineage".into(),
-                descriptor::<PublishingArtifactLineageV1>(
-                    &contract.inputs[&PortId::from("lineage")],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            "impact".into(),
-            descriptor::<PublishingRebuildImpactV1>(
-                &contract.outputs[&PortId::from("impact")],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: publishing_failure_schema()?,
-    }
-    .seal(&contract)
-}
-
-/// The CMS check is a two-port pure evaluation, never a persisted decision.
 pub fn execute_cms_decision_check_ports(
     ports: &BTreeMap<PortId, Vec<u8>>,
 ) -> Result<Vec<u8>, SeoStepsPureWireError> {
@@ -663,138 +562,9 @@ pub fn execute_monitoring_page_ports(
     serialize_output(&output)
 }
 
-fn projection_schema<O: Operation, S: schemars::JsonSchema, I: schemars::JsonSchema>(
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = O::contract();
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                "selection".into(),
-                descriptor::<S>(
-                    &contract.inputs[&PortId::from("selection")],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                "observation".into(),
-                descriptor::<I>(
-                    &contract.inputs[&PortId::from("observation")],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            "output".into(),
-            descriptor::<MonitoringPersistRequestV1>(
-                &contract.outputs[&PortId::from("output")],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<MonitoringFailureV1>(
-            &ArtifactSchema {
-                id: "monitoring.failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
-}
-
-fn monitoring_page_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = CompareMonitoringPages::contract();
-    let input = |port: &str| {
-        descriptor::<MonitoringObservationPageV1>(
-            &contract.inputs[&PortId::from(port)],
-            WireRole::DeserializeInput,
-        )
-    };
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            ("baseline".into(), input("baseline")?),
-            ("current".into(), input("current")?),
-        ]),
-        outputs: BTreeMap::from([(
-            "output".into(),
-            descriptor::<MonitoringPageAssessmentV1>(
-                &contract.outputs[&PortId::from("output")],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<MonitoringSeriesFailureV1>(
-            &ArtifactSchema {
-                id: "monitoring.series.compare_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
-}
-
-fn site_reconcile_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = ReconcileSite::contract();
-    let input = |port: &str| {
-        contract
-            .inputs
-            .get(&PortId::from(port))
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
-    };
-    let output = contract
-        .outputs
-        .get(&PortId::from("changes"))
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                "tree".into(),
-                descriptor::<IaBuildOutputV1>(input("tree")?, WireRole::DeserializeInput)?,
-            ),
-            (
-                "links".into(),
-                descriptor::<LinkPlanOutputV1>(input("links")?, WireRole::DeserializeInput)?,
-            ),
-            (
-                "current".into(),
-                descriptor::<SiteSnapshotV1>(input("current")?, WireRole::DeserializeInput)?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            "changes".into(),
-            descriptor::<SiteChangesV1>(output, WireRole::SerializeOutput)?,
-        )]),
-        failure: descriptor::<SiteReconcileFailureV1>(
-            &ArtifactSchema {
-                id: "planning.site_reconcile_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
-}
-
 /// Effect descriptor belongs to the PostgreSQL writer, not the pure catalog.
 pub fn site_plan_commit_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    owner_schema::<CommitSitePlan>(descriptor::<SitePlanCommitFailureV1>(
-        &ArtifactSchema {
-            id: "planning.site_plan_commit_failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?)
+    typed_owner_schema::<CommitSitePlan>()
 }
 
 pub use planning_contracts::operation_owner_schema_json::decode_site_plan_changes;
@@ -823,6 +593,29 @@ mod tests {
     use super::*;
     use crate::owner_pure_operations::EditorialDraftInputV1;
     use schemars::Schema as JsonSchema;
+
+    #[test]
+    fn named_schema_checks_exact_fields_before_sealing() {
+        use operation_protocol::{PortDirection, PortIssue};
+
+        let expected = AuthorSitePlan::contract();
+        let correct = named_owner_schema!(AuthorSitePlan, current, edits).unwrap();
+        correct.validate(&expected).unwrap();
+        assert_eq!(
+            correct,
+            named_owner_schema!(AuthorSitePlan, edits, current).unwrap()
+        );
+        assert!(matches!(
+            named_owner_schema!(AuthorSitePlan, current),
+            Err(OwnerSchemaErrorV3::Port {operation, direction: PortDirection::Input,
+                port, issue: PortIssue::Missing}) if operation == expected.reference && port.as_str() == "edits"
+        ));
+        assert!(matches!(
+            named_owner_schema!(AuthorSitePlan, current, edits, current),
+            Err(OwnerSchemaErrorV3::Port {operation, direction: PortDirection::Input,
+                port, issue: PortIssue::Duplicate}) if operation == expected.reference && port.as_str() == "current"
+        ));
+    }
 
     #[test]
     fn single_input_dispatch_rejects_named_ports_and_unknown_revisions() {

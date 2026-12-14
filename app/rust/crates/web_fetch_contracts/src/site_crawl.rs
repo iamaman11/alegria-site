@@ -171,6 +171,11 @@ pub enum SiteCrawlFailureV1 {
     ResultTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for SiteCrawlFailureV1 {
+    const SCHEMA_ID: &'static str = "web.site_crawl_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 pub const MAX_CRAWL_RESULT_BYTES_V1: usize = operation_protocol::DAG_MAX_RESULT_BYTES;
 pub const CRAWL_EFFECT_ID_V1: &str = "web.site.crawl_and_persist";
 

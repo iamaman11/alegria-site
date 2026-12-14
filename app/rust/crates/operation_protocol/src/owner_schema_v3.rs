@@ -63,10 +63,27 @@ impl OwnerDtoDescriptorV3 {
         }
         Ok(len)
     }
+}
 
-    fn matches_port(&self, schema: &ArtifactSchema) -> bool {
-        self.schema_id == schema.id && self.revision == schema.revision
-    }
+/// A failure DTO has one wire identity wherever the operation is registered.
+pub trait OwnerFailureSchema: std::error::Error {
+    const SCHEMA_ID: &'static str;
+    const SCHEMA_REVISION: u32;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortDirection {
+    Input,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortIssue {
+    Missing,
+    Unexpected,
+    Duplicate,
+    WrongArtifact,
+    WrongRevision { expected: u32, actual: u32 },
 }
 
 /// V3 schema attestation is additive and never serialized as a V2
@@ -105,6 +122,13 @@ pub enum OwnerSchemaErrorV3 {
     ContractFingerprintMismatch,
     #[error("owner schema input/output ports or artifact identities do not match V2")]
     PortDescriptorMismatch,
+    #[error("operation {id}@{revision} {direction:?} port {name:?}: {issue:?}", id = .operation.id.as_str(), revision = .operation.revision, name = .port.as_str())]
+    Port {
+        operation: OperationRef,
+        direction: PortDirection,
+        port: PortId,
+        issue: PortIssue,
+    },
     #[error("owner DTO descriptor identity is empty or not versioned")]
     InvalidDescriptorIdentity,
     #[error("owner DTO descriptor bytes are empty or over the strict budget")]
@@ -121,6 +145,41 @@ pub enum OwnerSchemaErrorV3 {
     InvalidV2Contract(#[from] PlanError),
 }
 
+fn validate_ports(
+    operation: &OperationRef,
+    direction: PortDirection,
+    expected: &BTreeMap<PortId, ArtifactSchema>,
+    actual: &BTreeMap<PortId, OwnerDtoDescriptorV3>,
+) -> Result<(), OwnerSchemaErrorV3> {
+    let error = |port: &PortId, issue| OwnerSchemaErrorV3::Port {
+        operation: operation.clone(),
+        direction,
+        port: port.clone(),
+        issue,
+    };
+    for (port, schema) in expected {
+        let dto = actual
+            .get(port)
+            .ok_or_else(|| error(port, PortIssue::Missing))?;
+        if dto.schema_id != schema.id {
+            return Err(error(port, PortIssue::WrongArtifact));
+        }
+        if dto.revision != schema.revision {
+            return Err(error(
+                port,
+                PortIssue::WrongRevision {
+                    expected: schema.revision,
+                    actual: dto.revision,
+                },
+            ));
+        }
+    }
+    if let Some(extra) = actual.keys().find(|port| !expected.contains_key(*port)) {
+        return Err(error(extra, PortIssue::Unexpected));
+    }
+    Ok(())
+}
+
 impl OwnerOperationSchemaV3 {
     fn validate_against(&self, installed: &OperationContract) -> Result<(), OwnerSchemaErrorV3> {
         verify_contract(installed)?;
@@ -133,21 +192,18 @@ impl OwnerOperationSchemaV3 {
         if self.v2_contract_fingerprint != installed.fingerprint()? {
             return Err(OwnerSchemaErrorV3::ContractFingerprintMismatch);
         }
-        if self.inputs.len() != installed.inputs.len()
-            || self.outputs.len() != installed.outputs.len()
-            || !installed.inputs.iter().all(|(port, schema)| {
-                self.inputs
-                    .get(port)
-                    .is_some_and(|dto| dto.matches_port(schema))
-            })
-            || !installed.outputs.iter().all(|(port, schema)| {
-                self.outputs
-                    .get(port)
-                    .is_some_and(|dto| dto.matches_port(schema))
-            })
-        {
-            return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-        }
+        validate_ports(
+            &installed.reference,
+            PortDirection::Input,
+            &installed.inputs,
+            &self.inputs,
+        )?;
+        validate_ports(
+            &installed.reference,
+            PortDirection::Output,
+            &installed.outputs,
+            &self.outputs,
+        )?;
         let total = self
             .inputs
             .values()
@@ -327,7 +383,8 @@ mod tests {
         wrong_port.schema.inputs.remove(&PortId::from("input"));
         assert!(matches!(
             wrong_port.validate(&installed),
-            Err(OwnerSchemaErrorV3::PortDescriptorMismatch)
+            Err(OwnerSchemaErrorV3::Port {operation, direction: PortDirection::Input, port, issue: PortIssue::Missing})
+                if operation == installed.reference && port.as_str() == "input"
         ));
 
         let mut wrong_contract = installed.clone();
@@ -336,6 +393,21 @@ mod tests {
             pinned.validate(&wrong_contract),
             Err(OwnerSchemaErrorV3::ContractFingerprintMismatch)
         ));
+    }
+
+    #[test]
+    fn v3_localizes_extra_and_mistyped_outputs() {
+        let installed = contract();
+        let mut schema = spec(&installed);
+        schema
+            .outputs
+            .insert("extra".into(), schema.failure.clone());
+        assert!(matches!(schema.clone().seal(&installed),
+            Err(OwnerSchemaErrorV3::Port {direction: PortDirection::Output, port, issue: PortIssue::Unexpected, ..}) if port.as_str() == "extra"));
+        schema.outputs.remove(&"extra".into());
+        schema.outputs.get_mut(&"output".into()).unwrap().schema_id = "other".into();
+        assert!(matches!(schema.seal(&installed),
+            Err(OwnerSchemaErrorV3::Port {direction: PortDirection::Output, port, issue: PortIssue::WrongArtifact, ..}) if port.as_str() == "output"));
     }
 
     #[test]
@@ -356,7 +428,14 @@ mod tests {
             .revision = 0;
         assert!(matches!(
             invalid_identity.seal(&installed),
-            Err(OwnerSchemaErrorV3::PortDescriptorMismatch)
+            Err(OwnerSchemaErrorV3::Port {
+                direction: PortDirection::Input,
+                issue: PortIssue::WrongRevision {
+                    expected: 1,
+                    actual: 0
+                },
+                ..
+            })
         ));
 
         let mut unnamed_failure = spec(&installed);

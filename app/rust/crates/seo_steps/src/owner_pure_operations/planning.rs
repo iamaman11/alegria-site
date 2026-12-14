@@ -35,6 +35,11 @@ pub enum PlanningFailureV1 {
     InvalidBudget,
 }
 
+impl operation_protocol::OwnerFailureSchema for PlanningFailureV1 {
+    const SCHEMA_ID: &'static str = "planning.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for PlanningFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
