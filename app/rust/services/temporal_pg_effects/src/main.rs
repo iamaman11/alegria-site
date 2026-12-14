@@ -652,6 +652,7 @@ impl AlegriaOwnerValidateV1Workflow {
             validate_pg_owner_v2_preflight(&request)
         };
         validation.map_err(|error| {
+            use dataforseo_contracts::SerpPersistFailureV2;
             use editorial_core::cms_review_contracts::CmsReviewFailureV1;
             use editorial_core::editorial_effect_contracts::EditorialEffectFailureV1;
             use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
@@ -677,6 +678,8 @@ impl AlegriaOwnerValidateV1Workflow {
             } else if let Some(failure) = error.downcast_ref::<EditorialEffectFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<RawSourceRegistrationFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<SerpPersistFailureV2>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<TruthReviewWriteFailureV1>() {
                 failure.temporal_message()
@@ -867,8 +870,11 @@ impl AlegriaOwnerOperationV1Workflow {
         }
         if invocation.checked_dispatch.operation.id.as_str() == serp_snapshot_owner::OPERATION_ID {
             serp_snapshot_owner::prepare_invocation(&invocation).map_err(|failure| {
+                use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
                 temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                    ApplicationFailure::non_retryable(std::io::Error::other(
+                        failure.temporal_message(),
+                    )),
                 )
             })?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));

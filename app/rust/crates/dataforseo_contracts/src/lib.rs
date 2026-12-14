@@ -588,6 +588,17 @@ pub enum SerpPersistFailureV2 {
     PersistenceUnavailable,
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for SerpPersistFailureV2 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::FixtureDenied => "seo.serp_snapshot.fixture_denied",
+            Self::InvalidDiscovery => "seo.serp_snapshot.invalid_discovery",
+            Self::SourceDenied => "seo.serp_snapshot.source_denied",
+            Self::PersistenceUnavailable => "seo.serp_snapshot.persistence_unavailable",
+        }
+    }
+}
+
 impl Operation for PersistSerpSnapshotV2 {
     type Input = DataForSeoGoogleOrganicSearchOutputV2;
     type Output = SerpSnapshotV2;
