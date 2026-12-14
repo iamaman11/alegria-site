@@ -3,6 +3,62 @@
 #[tokio::test]
 #[serial]
 async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
+    Box::pin(verify_site_plan_native(false)).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn pg_v3_mixed_site_planning_and_sources() {
+    Box::pin(verify_site_plan_native(true)).await;
+}
+
+// Both tests use the same installed-policy fixture, not a second runtime.
+async fn verify_site_plan_native(mixed_only: bool) {
+    async fn signed_call(
+        pool:&sqlx::PgPool,address:std::net::SocketAddr,key:&str,
+        action:operation_protocol::signed_native_mcp_v1::NativeMcpAction,request_id:&str,payload:serde_json::Value,
+    )->serde_json::Value {
+        use operation_protocol::signed_native_mcp_v1::SignedNativeMcpCommandV1;
+        let issued=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs() as i64;
+        let mut command=SignedNativeMcpCommandV1 {
+            schema_revision:1,request_id:request_id.into(),
+            issuer:"https://ci-native-issuer.example.test".into(),
+            resource:"https://ci-native-mcp.example.test/mcp".into(),
+            subject:"ci-native-principal".into(),action,
+            issued_at_unix_seconds:issued,expires_at_unix_seconds:issued+30,
+            nonce:Uuid::new_v4().to_string(),payload_json:payload.to_string(),
+            payload_sha256_hex:String::new(),signature_hex:String::new(),
+        };
+        command.payload_sha256_hex=sqlx::query_scalar(
+            "SELECT encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex')")
+            .bind(&command.payload_json).fetch_one(pool).await.unwrap();
+        let message=format!(
+            "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            command.request_id,command.issuer,command.resource,command.subject,
+            action.as_str(),issued,issued+30,command.nonce,command.payload_sha256_hex);
+        command.signature_hex=sqlx::query_scalar(
+            "SELECT encode(public.hmac(convert_to($1,'UTF8'),decode($2,'hex'),'sha256'),'hex')")
+            .bind(message).bind(key).fetch_one(pool).await.unwrap();
+        let body=serde_json::to_vec(&command).unwrap();
+        let wire=tokio::task::spawn_blocking(move || {
+            use std::io::{Read,Write};
+            let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5)).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(50))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(socket,"POST /v1/site-architect/command HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+            socket.write_all(&body).unwrap();
+            let mut response=Vec::new();
+            socket.take(2*1024*1024).read_to_end(&mut response).unwrap();
+            let end=response.windows(4).position(|w|w==b"\r\n\r\n").unwrap();
+            let headers=std::str::from_utf8(&response[..end]).unwrap();
+            assert_eq!(headers.lines().next().unwrap().split_whitespace().nth(1),Some("200"));
+            serde_json::from_slice::<serde_json::Value>(&response[end+4..]).unwrap()
+        }).await.unwrap();
+        assert_eq!(wire["action"],action.as_str());
+        assert_eq!(wire["request_id"],request_id);
+        wire
+    }
     use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, owner_content_hash, AdmittedArtifactV1,
@@ -1247,6 +1303,171 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
+    let client=connect_client(&temporal.temporal_url,format!("ci-site-plan-{marker}"),&temporal.namespace)
+        .await.unwrap();
+    if mixed_only {
+        use operation_protocol::signed_native_mcp_v1::NativeMcpAction;
+        use serde_json::{json, Value};
+        use std::{io::BufRead, process::Stdio};
+        use truth_domain::authored_source::{AuthoredSourceImportV1, AuthoredSourceReceiptV1};
+        use truth_domain::source_catalog::{
+            SourceCatalogReadV1, SourceCatalogSelectionV1, SourceCatalogReadResultV1,
+        };
+        let key = "ab".repeat(32);
+        fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+            .open(&files.native_key).unwrap().write_all(key.as_bytes()).unwrap();
+        let mut workspace_http = ChildGuard { child: Command::new(parent_bin.with_file_name("temporal_orchestrator_native_policy"))
+            .arg("--serve-native-mcp")
+            .env("ALEGRIA_ENABLE_SITE_ARCHITECT_DIRECT_PURE", "true")
+            .env("SITE_ARCHITECT_DIRECT_PURE_TENANT_ID", tenant)
+            .env("SITE_ARCHITECT_DIRECT_PURE_REQUEST_ID", Uuid::new_v4().to_string())
+            .env("SITE_ARCHITECT_NATIVE_MCP_SUBJECT", "ci-native-principal")
+            .env("SITE_ARCHITECT_NATIVE_POLICY_CONTEXT", workspace)
+            .env("SITE_ARCHITECT_NATIVE_POLICY_DATABASE_URL_FILE", &files.policy_dsn)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &files.catalog)
+            .env("TEMPORAL_URL", &temporal.temporal_url)
+            .env("TEMPORAL_NAMESPACE", &temporal.namespace)
+            .env("ALEGRIA_ENABLE_SITE_ARCHITECT_NATIVE_MCP", "true")
+            .env("SITE_ARCHITECT_NATIVE_MCP_ISSUER", "https://ci-native-issuer.example.test")
+            .env("SITE_ARCHITECT_NATIVE_MCP_RESOURCE", "https://ci-native-mcp.example.test/mcp")
+            .env("SITE_ARCHITECT_NATIVE_MCP_SIGNING_KEY_FILE", &files.native_key)
+            .env("SITE_ARCHITECT_NATIVE_MCP_BIND", "127.0.0.1:0")
+            .env_remove("DATABASE_URL").stdout(Stdio::piped()).spawn().unwrap() };
+        let stdout = workspace_http.child.stdout.take().unwrap();
+        let line = timeout(Duration::from_secs(10), tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+            line
+        })).await.unwrap().unwrap();
+        let address: std::net::SocketAddr = line.trim_end()
+            .strip_prefix("NATIVE_MCP_LISTENING=").unwrap().parse().unwrap();
+        assert!(address.ip().is_loopback());
+        let step = |id: &str, operation: operation_protocol::OperationRef, input: Value, after: Vec<&str>| {
+            json!({"id":id,"operation":operation,"inputs":{"input":{"kind":"literal","value":input}},"after":after})
+        };
+        // Exercise the same signed workspace entry point without provisioning
+        // any topic, schema or planning scope through test SQL.
+        Box::pin(crate::mixed_site::verify(
+            tenant,
+            serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/project.json")).unwrap(),
+            serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/topics.json")).unwrap(),
+            [
+                serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/create.json")).unwrap(),
+                serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/housing.json")).unwrap(),
+                serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/revise.json")).unwrap(),
+            ],
+            async |edit: crate::mixed_site::Edit| {
+                let mut steps = Vec::new();
+                let mut after = Vec::new();
+                if let Some(project) = edit.project {
+                    steps.push(step("site", CommitSiteProject::contract().reference, json!(project), after));
+                    after = vec!["site"];
+                }
+                if let Some(topic) = edit.topic {
+                    steps.push(step("topic", CommitSiteTopic::contract().reference, json!(topic), after));
+                    after = vec!["topic"];
+                }
+                steps.push(step("read", ReadSitePlan::contract().reference, json!(edit.read), after));
+                steps.push(json!({"id":"author","operation":AuthorSitePlan::contract().reference,
+                    "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
+                        "edits":{"kind":"literal","value":edit.edits}},"after":[]}));
+                steps.push(json!({"id":"save","operation":CommitSitePlan::contract().reference,
+                    "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}));
+                steps.push(step("persisted", ReadSitePlan::contract().reference,
+                    json!(edit.read), vec!["save"]));
+                steps.push(step("inventory", ReadSiteInventory::contract().reference,
+                    json!(edit.inventory), vec!["save"]));
+                let id = Uuid::new_v4().to_string();
+                let accepted = signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,
+                    &id,json!({"steps":steps})).await;
+                assert_eq!(accepted["status"],"accepted","{accepted}");
+                let handle = client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&id));
+                let completed = timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                let observed = signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,json!({})).await;
+                let receipt: OperationDagReceiptV1 = completed
+                    .unwrap_or_else(|e| panic!("mixed site: {e:?} {:?}", observed["result"]["failures"]))
+                    .to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
+                assert_eq!(receipt.order.len(),steps.len());
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"], true);
+                assert_eq!(observed["result"]["receipt"], json!(receipt));
+                (
+                    serde_json::from_slice(&receipt.artifacts[&"produced:read:output".into()].payload).unwrap(),
+                    serde_json::from_slice(&receipt.artifacts[&"produced:save:receipt".into()].payload).unwrap(),
+                    serde_json::from_slice(&receipt.artifacts[&"produced:persisted:output".into()].payload).unwrap(),
+                    serde_json::from_slice(&receipt.artifacts[&"produced:inventory:output".into()].payload).unwrap(),
+                )
+            },
+        )).await;
+        eprintln!("CI_NATIVE_MIXED_SITE=PASS topics=2 locales=1 pages=8 stable_move independent_inventory persisted_topic_readback");
+        Box::pin(async {
+            let materials: [AuthoredSourceImportV1; 2] = serde_json::from_str(include_str!(
+                "../../../../../../examples/green-card-ru/sources.json"
+            )).unwrap();
+            assert_ne!(materials[0].scope.topic_key, materials[1].scope.topic_key);
+            for material in &materials {
+                assert_eq!(material.scope.tenant_id, tenant);
+                assert_eq!(material.scope.site_key, "moving-to-us");
+                let catalog = SourceCatalogReadV1 {
+                    scope: material.scope.clone(),
+                    selection: SourceCatalogSelectionV1::ListSnapshots {
+                        source_key: None, filter: None, after: None, limit: 10,
+                    },
+                };
+                let fragment = material.section(0).unwrap();
+                let exact = SourceCatalogReadV1 {
+                    scope: material.scope.clone(),
+                    selection: SourceCatalogSelectionV1::ExactSection {
+                        reference: fragment.source.clone(),
+                    },
+                };
+                let id = Uuid::new_v4().to_string();
+                let accepted = signed_call(&pg.pool, address, &key, NativeMcpAction::ExecuteDag,
+                    &id, json!({"steps":[
+                        step("source", ImportAuthoredSource::contract().reference, json!(material), vec![]),
+                        step("catalog", ReadSourceCatalog::contract().reference, json!(catalog), vec!["source"]),
+                        step("section", ReadSourceCatalog::contract().reference, json!(exact), vec!["source"])
+                    ]})).await;
+                assert_eq!(accepted["status"], "accepted", "{accepted}");
+                let handle = client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&id));
+                let completed = timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client, &receipt)).await;
+                let saved: AuthoredSourceReceiptV1 = serde_json::from_slice(
+                    &receipt.artifacts[&"produced:source:output".into()].payload).unwrap();
+                assert_eq!(saved.source, material.summary());
+                let listing: SourceCatalogReadResultV1 = serde_json::from_slice(
+                    &receipt.artifacts[&"produced:catalog:output".into()].payload).unwrap();
+                let SourceCatalogReadResultV1::Listed { sources, next_after: None } = listing else {
+                    panic!("expected one topic-local snapshot");
+                };
+                assert_eq!(sources.len(), 1);
+                let result: SourceCatalogReadResultV1 = serde_json::from_slice(
+                    &receipt.artifacts[&"produced:section:output".into()].payload).unwrap();
+                let SourceCatalogReadResultV1::Found {
+                    source, section, section_content_hash, next_section: None,
+                } = result else { panic!("expected the imported excerpt") };
+                // Freshness is assessed at each independent read, not stored in the snapshot.
+                let mut listed = sources.into_iter().next().unwrap();
+                assert!(source.assessment.assessed_at_utc_seconds >= source.recorded_at_utc_seconds);
+                assert!(listed.assessment.assessed_at_utc_seconds >= listed.recorded_at_utc_seconds);
+                listed.assessment.assessed_at_utc_seconds = source.assessment.assessed_at_utc_seconds;
+                assert_eq!(source, listed);
+                assert_eq!(section, fragment);
+                assert_eq!(section_content_hash, blake3::hash(section.text.as_bytes()).to_hex().to_string());
+                let observed = signed_call(&pg.pool, address, &key, NativeMcpAction::GetRun, &id, json!({})).await;
+                assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"], true);
+            }
+        }).await;
+        eprintln!("CI_NATIVE_MIXED_SOURCES=PASS topics=2 excerpts=2 exact_readback independent_catalogs");
+        // No Astro or browser process was required for this signed DAG.
+        eprintln!("CI_NATIVE_MIXED_SITE_INDEPENDENT=PASS no_browser_or_astro");
+        return;
+    }
     let astro_node=env::var_os("ALEGRIA_ASTRO_NODE")
         .expect("exact installed Astro Node executable required");
     let astro_entrypoint=env::var_os("ALEGRIA_ASTRO_ENTRYPOINT")
@@ -1277,8 +1498,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         .env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).spawn().unwrap()};
     let mut publication_process=start_publication_worker();
-    let client=connect_client(&temporal.temporal_url,format!("ci-site-plan-{marker}"),&temporal.namespace)
-        .await.unwrap();
 
     let mut catalog=ContractCatalog::default();
     catalog.register_contract(contract.clone()).unwrap();
@@ -3771,7 +3990,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         // native MCP HTTP boundary. Use PostgreSQL's existing pgcrypto only
         // as an independent test signer; production never calls it for HMAC.
         {
-            use operation_protocol::signed_native_mcp_v1::{NativeMcpAction,SignedNativeMcpCommandV1};
+            use operation_protocol::signed_native_mcp_v1::NativeMcpAction;
             use serde_json::{json,Value};
             use std::{io::BufRead,process::Stdio};
 
@@ -3798,51 +4017,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let address:std::net::SocketAddr=line.trim_end()
                 .strip_prefix("NATIVE_MCP_LISTENING=").unwrap().parse().unwrap();
             assert!(address.ip().is_loopback());
-
-            async fn signed_call(
-                pool:&sqlx::PgPool,address:std::net::SocketAddr,key:&str,
-                action:NativeMcpAction,request_id:&str,payload:Value,
-            )->Value {
-                let issued=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .unwrap().as_secs() as i64;
-                let mut command=SignedNativeMcpCommandV1 {
-                    schema_revision:1,request_id:request_id.into(),
-                    issuer:"https://ci-native-issuer.example.test".into(),
-                    resource:"https://ci-native-mcp.example.test/mcp".into(),
-                    subject:"ci-native-principal".into(),action,
-                    issued_at_unix_seconds:issued,expires_at_unix_seconds:issued+30,
-                    nonce:Uuid::new_v4().to_string(),payload_json:payload.to_string(),
-                    payload_sha256_hex:String::new(),signature_hex:String::new(),
-                };
-                command.payload_sha256_hex=sqlx::query_scalar(
-                    "SELECT encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex')")
-                    .bind(&command.payload_json).fetch_one(pool).await.unwrap();
-                let message=format!(
-                    "site-architect-native-mcp-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
-                    command.request_id,command.issuer,command.resource,command.subject,
-                    action.as_str(),issued,issued+30,command.nonce,command.payload_sha256_hex);
-                command.signature_hex=sqlx::query_scalar(
-                    "SELECT encode(public.hmac(convert_to($1,'UTF8'),decode($2,'hex'),'sha256'),'hex')")
-                    .bind(message).bind(key).fetch_one(pool).await.unwrap();
-                let body=serde_json::to_vec(&command).unwrap();
-                let wire=tokio::task::spawn_blocking(move || {
-                    use std::io::{Read,Write};
-                    let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5)).unwrap();
-                    socket.set_read_timeout(Some(Duration::from_secs(50))).unwrap();
-                    socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-                    write!(socket,"POST /v1/site-architect/command HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
-                    socket.write_all(&body).unwrap();
-                    let mut response=Vec::new();
-                    socket.take(2*1024*1024).read_to_end(&mut response).unwrap();
-                    let end=response.windows(4).position(|w|w==b"\r\n\r\n").unwrap();
-                    let headers=std::str::from_utf8(&response[..end]).unwrap();
-                    assert_eq!(headers.lines().next().unwrap().split_whitespace().nth(1),Some("200"));
-                    serde_json::from_slice::<Value>(&response[end+4..]).unwrap()
-                }).await.unwrap();
-                assert_eq!(wire["action"],action.as_str());
-                assert_eq!(wire["request_id"],request_id);
-                wire
-            }
 
             // CLI and MCP share one request identity and one History.
             let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
@@ -4310,125 +4484,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (scope,material,step,first_signature)
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=planning");
-                // Exercise the same signed workspace entry point without provisioning
-                // any topic, schema or planning scope through test SQL.
-                Box::pin(crate::mixed_site::verify(
-                    tenant,
-                    serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/project.json")).unwrap(),
-                    serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/topics.json")).unwrap(),
-                    [
-                        serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/create.json")).unwrap(),
-                        serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/housing.json")).unwrap(),
-                        serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/revise.json")).unwrap(),
-                    ],
-                    async |edit: crate::mixed_site::Edit| {
-                        let mut steps = Vec::new();
-                        let mut after = Vec::new();
-                        if let Some(project) = edit.project {
-                            steps.push(step("site", CommitSiteProject::contract().reference, json!(project), after));
-                            after = vec!["site"];
-                        }
-                        if let Some(topic) = edit.topic {
-                            steps.push(step("topic", CommitSiteTopic::contract().reference, json!(topic), after));
-                            after = vec!["topic"];
-                        }
-                        steps.push(step("read", ReadSitePlan::contract().reference, json!(edit.read), after));
-                        steps.push(json!({"id":"author","operation":AuthorSitePlan::contract().reference,
-                            "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
-                                "edits":{"kind":"literal","value":edit.edits}},"after":[]}));
-                        steps.push(json!({"id":"save","operation":CommitSitePlan::contract().reference,
-                            "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}));
-                        steps.push(step("persisted", ReadSitePlan::contract().reference,
-                            json!(edit.read), vec!["save"]));
-                        steps.push(step("inventory", ReadSiteInventory::contract().reference,
-                            json!(edit.inventory), vec!["save"]));
-                        let id = Uuid::new_v4().to_string();
-                        let accepted = signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,
-                            &id,json!({"steps":steps})).await;
-                        assert_eq!(accepted["status"],"accepted","{accepted}");
-                        let handle = client.get_workflow_handle::<UntypedWorkflow>(
-                            operation_dag_parent_workflow_id_v2(&id));
-                        let completed = timeout(Duration::from_secs(90),
-                            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
-                        let observed = signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,json!({})).await;
-                        let receipt: OperationDagReceiptV1 = completed
-                            .unwrap_or_else(|e| panic!("mixed site: {e:?} {:?}", observed["result"]["failures"]))
-                            .to_value(&PayloadConverter::serde_json());
-                        Box::pin(observe_native_receipt(&client,&receipt)).await;
-                        assert_eq!(receipt.order.len(),steps.len());
-                        assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"], true);
-                        assert_eq!(observed["result"]["receipt"], json!(receipt));
-                        (
-                            serde_json::from_slice(&receipt.artifacts[&"produced:read:output".into()].payload).unwrap(),
-                            serde_json::from_slice(&receipt.artifacts[&"produced:save:receipt".into()].payload).unwrap(),
-                            serde_json::from_slice(&receipt.artifacts[&"produced:persisted:output".into()].payload).unwrap(),
-                            serde_json::from_slice(&receipt.artifacts[&"produced:inventory:output".into()].payload).unwrap(),
-                        )
-                    },
-                )).await;
-                eprintln!("CI_NATIVE_MIXED_SITE=PASS topics=2 locales=1 pages=8 stable_move independent_inventory persisted_topic_readback");
-                Box::pin(async {
-                    let materials: [AuthoredSourceImportV1; 2] = serde_json::from_str(include_str!(
-                        "../../../../../../examples/green-card-ru/sources.json"
-                    )).unwrap();
-                    assert_ne!(materials[0].scope.topic_key, materials[1].scope.topic_key);
-                    for material in &materials {
-                        assert_eq!(material.scope.tenant_id, tenant);
-                        assert_eq!(material.scope.site_key, "moving-to-us");
-                        let catalog = SourceCatalogReadV1 {
-                            scope: material.scope.clone(),
-                            selection: SourceCatalogSelectionV1::ListSnapshots {
-                                source_key: None, filter: None, after: None, limit: 10,
-                            },
-                        };
-                        let fragment = material.section(0).unwrap();
-                        let exact = SourceCatalogReadV1 {
-                            scope: material.scope.clone(),
-                            selection: SourceCatalogSelectionV1::ExactSection {
-                                reference: fragment.source.clone(),
-                            },
-                        };
-                        let id = Uuid::new_v4().to_string();
-                        let accepted = signed_call(&pg.pool, address, &key, NativeMcpAction::ExecuteDag,
-                            &id, json!({"steps":[
-                                step("source", ImportAuthoredSource::contract().reference, json!(material), vec![]),
-                                step("catalog", ReadSourceCatalog::contract().reference, json!(catalog), vec!["source"]),
-                                step("section", ReadSourceCatalog::contract().reference, json!(exact), vec!["source"])
-                            ]})).await;
-                        assert_eq!(accepted["status"], "accepted", "{accepted}");
-                        let handle = client.get_workflow_handle::<UntypedWorkflow>(
-                            operation_dag_parent_workflow_id_v2(&id));
-                        let completed = timeout(Duration::from_secs(90),
-                            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
-                        let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
-                        Box::pin(observe_native_receipt(&client, &receipt)).await;
-                        let saved: AuthoredSourceReceiptV1 = serde_json::from_slice(
-                            &receipt.artifacts[&"produced:source:output".into()].payload).unwrap();
-                        assert_eq!(saved.source, material.summary());
-                        let listing: SourceCatalogReadResultV1 = serde_json::from_slice(
-                            &receipt.artifacts[&"produced:catalog:output".into()].payload).unwrap();
-                        let SourceCatalogReadResultV1::Listed { sources, next_after: None } = listing else {
-                            panic!("expected one topic-local snapshot");
-                        };
-                        assert_eq!(sources.len(), 1);
-                        let result: SourceCatalogReadResultV1 = serde_json::from_slice(
-                            &receipt.artifacts[&"produced:section:output".into()].payload).unwrap();
-                        let SourceCatalogReadResultV1::Found {
-                            source, section, section_content_hash, next_section: None,
-                        } = result else { panic!("expected the imported excerpt") };
-                        // Freshness is assessed at each independent read, not stored in the snapshot.
-                        let mut listed = sources.into_iter().next().unwrap();
-                        assert!(source.assessment.assessed_at_utc_seconds >= source.recorded_at_utc_seconds);
-                        assert!(listed.assessment.assessed_at_utc_seconds >= listed.recorded_at_utc_seconds);
-                        listed.assessment.assessed_at_utc_seconds = source.assessment.assessed_at_utc_seconds;
-                        assert_eq!(source, listed);
-                        assert_eq!(section, fragment);
-                        assert_eq!(section_content_hash, blake3::hash(section.text.as_bytes()).to_hex().to_string());
-                        let observed = signed_call(&pg.pool, address, &key, NativeMcpAction::GetRun, &id, json!({})).await;
-                        assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"], true);
-                    }
-                }).await;
-                eprintln!("CI_NATIVE_MIXED_SOURCES=PASS topics=2 excerpts=2 exact_readback independent_catalogs");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=design_and_media");
                 let (versions,library,rendition,variant_bytes,dag_id,media_site)=Box::pin(async {
                 // A design belongs to the site, not a topic or one page.

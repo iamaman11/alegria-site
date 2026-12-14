@@ -56,7 +56,7 @@ python3 examples/green-card-ru/check.py app/rust/target/debug/cli_tools
 `knowledge.schema.commit`. Пустой план можно создать без схемы знаний.
 
 В CI этот сценарий проходит через установленный оператор, Temporal и
-PostgreSQL в тесте `pg_v3_site_plan_native_commit_and_stale_snapshot`.
+PostgreSQL в тесте `pg_v3_mixed_site_planning_and_sources` (группа `pg_effect_sources`, без Astro и Chromium).
 Отметка успешной проверки — `CI_NATIVE_MIXED_SITE=PASS` с признаком
 `persisted_topic_readback`. Поле `current` формируется из результата шага
 чтения. На вход записи подаются `changes` из результата планирования.

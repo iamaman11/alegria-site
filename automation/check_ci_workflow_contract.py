@@ -418,10 +418,13 @@ def check() -> None:
     # into the six independently scheduled physical E2E slots.
     for removed in (
         "cargo build", "cargo test", "--scoped-suite", "rust-toolchain@",
-        "mozilla-actions/sccache-action@", "actions/cache/restore@",
+        "mozilla-actions/sccache-action@",
         "RUSTC_WRAPPER", "SCCACHE_GHA", "install_ci_native_tools.sh",
     ):
         assert removed not in scoped_e2e, removed
+    assert scoped_e2e.count("uses: actions/cache/restore@v4") == 1
+    assert scoped_e2e.count("uses: actions/cache/save@v4") == 1
+    assert "cargo-registry-" not in scoped_e2e
     assert "scoped_ci_artifacts.py --install \\" in scoped_e2e
     assert "--report automation/reports/ci_impact.json" in scoped_e2e
     assert "python3 automation/scoped_ci_artifacts.py" in scoped_e2e
@@ -821,7 +824,7 @@ def check() -> None:
     author_step = "      - name: Authenticate exact independent planning owner\n"
     assert pg_runner.count(author_step) == 1
     author_install = pg_runner.split(author_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in author_install
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'" in author_install
     assert '--kind seo_steps_pure --source-sha "$GITHUB_SHA"' in author_install
     assert pg_runner.index(author_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
@@ -858,7 +861,8 @@ def check() -> None:
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
     assert pg_runner.count("if: matrix.shard") == 8
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'") == 6
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'\n") == 4
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'\n") == 2
     assert pg_runner.count("if: matrix.shard == 'pg_effect_site_plan'\n") == 2
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1

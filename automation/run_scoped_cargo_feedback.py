@@ -404,8 +404,8 @@ def suite_runtime_environment(report: dict, name: str, *, shard: str | None = No
         # operator CLI only, not a parent or provider executable.
         binaries = {"INTEGRATION_PG_EFFECT_WORKER_BIN":
                     binaries["INTEGRATION_PG_EFFECT_WORKER_BIN"]}
-    if name == "pg_effect_v3" and shard is not None and shard not in {"pg_effect_cms_planning", "pg_effect_site_plan"}:
-        # Only the CMS and site plan shards compose the independent SEO owner.
+    if name == "pg_effect_v3" and shard is not None and shard not in {"pg_effect_cms_planning", "pg_effect_site_plan", "pg_effect_sources"}:
+        # CMS, site plan and mixed-source planning compose the independent SEO owner.
         binaries = {key: binary for key, binary in binaries.items()
                     if key != "INTEGRATION_SEO_STEPS_PURE_OWNER_BIN"}
     for variable, binary in binaries.items():
