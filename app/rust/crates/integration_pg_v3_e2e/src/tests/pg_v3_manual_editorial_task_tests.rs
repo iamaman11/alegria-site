@@ -511,14 +511,75 @@ async fn pg_v3_manual_editorial_native_temporal(
     let child=client.get_workflow_handle::<UntypedWorkflow>(evidence.child_workflow_id.clone());
     let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
     assert_eq!(scheduled_temporal_activities(&history),vec!["complete_manual_editorial_owner_v1".to_string()]);
-    fs::write(&files.history,history).unwrap();
-    let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
-        .env_remove("PG_MANUAL_EDITORIAL_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
-        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
-    assert!(replay.status.success(),"native manual owner SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
-    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    let children=events.iter().filter_map(|event|match &event.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(children.len(),2);
+    assert_eq!(children[1],evidence.child_workflow_id);
+    let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+
+    // Independent malformed submission: use the same installed owner, not a
+    // mock validator. No grant is issued and execution must never start.
+    let mut routes=operation_protocol::TrustedRouteCatalog::default();
+    routes.register(contract.clone(),run.pinned_routes[0].clone()).unwrap();
+    let bad_id=Uuid::new_v4();
+    let recipe=operation_protocol::InlinePureRecipe{steps:vec![operation_protocol::InlinePureRecipeStep{
+        id:"one_step".into(),operation:contract.reference.clone(),
+        inputs:BTreeMap::from([("input".into(),operation_protocol::InlinePureSource::Literal{payload:b"{}".to_vec()})]),
+        after:BTreeSet::new(),
+    }]};
+    let (bad_run,_)=operation_protocol::compile_unadmitted_inline_recipe(&routes,tenant,&bad_id.to_string(),&recipe).unwrap();
+    let bad_parent_id=operation_dag_parent_workflow_id_v2(&bad_id.to_string());
+    sqlx::query(root_sql).bind(bad_id).bind(tenant).bind(context)
+        .bind(bad_run.plan.hash.as_str()).bind(&bad_parent_id).execute(root_pool).await.unwrap();
+    let bad_parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&bad_run,&PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&bad_parent_id).build()).await.unwrap();
+    let bad_parent_run=bad_parent.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+    let bad_bytes=serde_json::to_vec(&bad_run).unwrap();
+    sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+        (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+         parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,encode(public.digest($9,'sha256'),'hex'),
+               clock_timestamp()+interval '3 minutes')")
+        .bind(bad_id).bind(tenant).bind(context).bind(&bad_parent_id).bind(&bad_parent_run)
+        .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+        .bind(bad_run.plan.hash.as_str()).bind(&bad_bytes).execute(&governance_pool).await.unwrap();
+    assert!(timeout(Duration::from_secs(90),bad_parent.get_result(WorkflowGetResultOptions::default()))
+        .await.unwrap().is_err());
+    let bad_events=bad_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+    let bad_children=bad_events.iter().filter_map(|event|match &event.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(bad_children.len(),1);
+    assert!(bad_children[0].starts_with("alegria-owner-validate-v1-"));
+    assert!(!bad_events.iter().any(|e|matches!(&e.attributes,
+        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+            if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+    let refused=client.get_workflow_handle::<UntypedWorkflow>(bad_children[0].clone())
+        .fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+    assert!(scheduled_temporal_activities(&refused).is_empty());
+    assert_owner_failure_code(&refused,"editorial.effect.invalid_submission");
+    let counts:(i64,i64)=sqlx::query_as("SELECT
+        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+        (SELECT count(*) FROM pipeline.manual_llm_jobs WHERE native_submission_run_id=$1)")
+        .bind(bad_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(counts,(0,0));
+    for history in [history,validation,refused] {
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+            .env_remove("PG_MANUAL_EDITORIAL_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+            .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"native manual owner SDK replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    }
     gate_a_pg_child_readback(&client, &contract.reference, &receipt).await;
     gate_a_pg_evidence(&contract.reference, "sql_receipt_readback_and_execution_replay");
+    gate_a_pg_evidence(&contract.reference, "validate_only_readback_and_replay");
+    gate_a_pg_evidence(&contract.reference, "invalid_input_validate_only_no_execution");
+    gate_a_pg_evidence(&contract.reference, "typed_owner_diagnostic_readback");
     eprintln!("CI_TEMPORAL_PG_MANUAL_EDITORIAL_COMPLETION=PASS");
 }
 

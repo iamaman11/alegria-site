@@ -653,6 +653,7 @@ impl AlegriaOwnerValidateV1Workflow {
         };
         validation.map_err(|error| {
             use editorial_core::cms_review_contracts::CmsReviewFailureV1;
+            use editorial_core::editorial_effect_contracts::EditorialEffectFailureV1;
             use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
             use planning_contracts::monitoring::MonitoringFailureV1;
             use planning_contracts::SitePlanCommitFailureV1;
@@ -671,6 +672,8 @@ impl AlegriaOwnerValidateV1Workflow {
             } else if let Some(failure) = error.downcast_ref::<ObservationFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<CmsReviewFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<EditorialEffectFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<TruthReviewWriteFailureV1>() {
                 failure.temporal_message()

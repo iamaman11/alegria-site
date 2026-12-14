@@ -116,6 +116,24 @@ impl operation_protocol::OwnerFailureSchema for EditorialEffectFailureV1 {
     const SCHEMA_REVISION: u32 = 1;
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for EditorialEffectFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::InvalidScope => "editorial.effect.invalid_scope",
+            Self::InvalidRequest => "editorial.effect.invalid_request",
+            Self::InvalidAssembly => "editorial.effect.invalid_assembly",
+            Self::InvalidBudget => "editorial.effect.invalid_budget",
+            Self::InvalidSubmission => "editorial.effect.invalid_submission",
+            Self::InvalidDraft => "editorial.effect.invalid_draft",
+            Self::AdmissionRequired => "editorial.effect.admission_required",
+            Self::ProviderUnavailable => "editorial.effect.provider_unavailable",
+            Self::OutcomeUnknown => "editorial.effect.outcome_unknown",
+            Self::TaskConflict => "editorial.effect.task_conflict",
+            Self::PersistenceUnavailable => "editorial.effect.persistence_unavailable",
+        }
+    }
+}
+
 impl fmt::Display for EditorialEffectFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "editorial effect rejected: {self:?}")
