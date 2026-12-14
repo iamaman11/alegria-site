@@ -366,7 +366,9 @@ mod tests {
         );
     }
 
-    fn owner_failure_diagnostic(history_json: &[u8]) -> Option<operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1> {
+    fn owner_failure_diagnostic(
+        history_json: &[u8],
+    ) -> Option<operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1> {
         use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 
         let history: History = serde_json::from_slice(history_json).unwrap();
@@ -395,8 +397,9 @@ mod tests {
     }
 
     fn assert_owner_failure_code(history_json: &[u8], code: &str) {
-        let diagnostic = owner_failure_diagnostic(history_json)
-            .unwrap_or_else(|| panic!("typed diagnostic {code} absent from the owner workflow failure"));
+        let diagnostic = owner_failure_diagnostic(history_json).unwrap_or_else(|| {
+            panic!("typed diagnostic {code} absent from the owner workflow failure")
+        });
         assert_eq!(diagnostic.code, code);
         assert_eq!(diagnostic.item_index, None);
     }
