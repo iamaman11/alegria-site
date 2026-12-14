@@ -2347,9 +2347,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ] {
             let item_key=source_point_id(&scope,document_profile,&identity).unwrap();
             let source=identity.source.as_ref().unwrap();
+            // Search validates the physical paid point address, not just
+            // the logical section key. Distinct test copies have distinct origins.
+            let origin=blake3::hash(format!("ci-source-projection:{}:{active}",scope.tenant_id).as_bytes()).to_hex().to_string();
+            let point_id=truth_domain::vector_embedding_contract::embedding_result_point_id(&origin,0).unwrap();
             points.push(serde_json::json!({
-                "id":Uuid::new_v4().to_string(),"vector":embedding_fixture_result.items[0].vector,
-                "payload":{"kind":"knowledge.paid_embedding.v1","source_indexed":active.to_string(),
+                "id":point_id,"vector":embedding_fixture_result.items[0].vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","origin":origin,"ordinal":"0","source_indexed":active.to_string(),
                     "tenant_id":scope.tenant_id,"site_key":scope.site_key,"topic_key":scope.topic_key,
                     "model":document_profile.model.id(),"dimension":document_profile.dimension.size().to_string(),
                     "mode":"document","item_key":item_key,"source_key":source.source_key,
@@ -2358,6 +2362,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             }));
         }
         put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":points}));
+        put(&embedding_collection,"/index?wait=true",serde_json::json!({
+            "field_name":"source_text","field_schema":{"type":"text","tokenizer":"word","lowercase":true,"scoring":true}
+        }));
         let semantic_contract=SearchSourceVectors::contract();
         let lexical_contract=SearchSourceText::contract();
         for contract in [&semantic_contract,&lexical_contract] {
@@ -2377,8 +2384,40 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             scope:schema_scope.clone(),profile:document_profile,selection:SourceTextSelectionV1::InspectIndex,
             freshness:SourceSearchFreshnessV1::CurrentLatest,inspect:vec![expected_section.clone()],
         };
+        let mut lexical_query=inspection.clone();
+        lexical_query.selection=SourceTextSelectionV1::Lexical {text:"warranty".into(),limit:10,exclude:vec![]};
+        let mut hybrid_policy=semantic_policy.clone();
+        hybrid_policy.mode=SourceVectorSearchModeV1::Hybrid {text:"table warranty".into(),prefetch:10};
+        hybrid_policy.validate_query(&embedding_fixture_reference.items[0]).unwrap();
         let mut inspection_foreign=inspection.clone();
         inspection_foreign.scope.topic_key="unowned-topic".into();
+        // A confirmed query receipt is insufficient to authorize arbitrary
+        // examples. Neither a fabricated manifest nor a foreign scope can
+        // authorize Discovery or reserve a paid provider dispatch.
+        use truth_domain::vector_sources::{DiscoverSourceVectors,SourceDiscoveryV1,
+            DiscoveryPairV1,DiscoveryExampleV1};
+        let discover=DiscoverSourceVectors::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&discover).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        vector_routes.register(discover.clone(),route).unwrap();
+        let target=discovery_target;
+        let mut example=target.clone();example.profile.mode=EmbeddingModeV1::Document;
+        example.items[0].source=Some(truth_domain::operations::FactSourceV1 {
+            source_key:"authored:example".into(),snapshot_ref:"rev-1".into(),section_id:"0".into(),
+        });
+        let mut negative=example.clone();negative.origin="7".repeat(64);
+        negative.items[0].source.as_mut().unwrap().section_id="1".into();
+        let discovery=SourceDiscoveryV1 {
+            target,examples:vec![example,negative],
+            pairs:vec![DiscoveryPairV1 {
+                positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
+                negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
+            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
+        };
+        discovery.validate(tenant).unwrap();
+        let unconfirmed_document=discovery.examples[0].clone();
+        unconfirmed_document.validate_source(tenant).unwrap();
         let mut rank_fresh=rank_request.clone();
         rank_fresh.query="new independent unpaid ranking request".into();
         let vector_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
@@ -2417,9 +2456,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("policy".into(),literal(serde_json::to_vec(policy).unwrap())),
         ]);
         for (case,contract,inputs,diagnostic) in [
+            ("index_unconfirmed",&index,single(serde_json::to_vec(&unconfirmed_document).unwrap()),Some("knowledge.embedding_reference.receipt_denied")),
+            ("discovery_unconfirmed",&discover,single(serde_json::to_vec(&discovery).unwrap()),Some("knowledge.source_search.policy_denied")),
             ("matrix_native",&matrix_contract,single(serde_json::to_vec(&native_matrix).unwrap()),None),
             ("matrix_forged",&matrix_contract,single(serde_json::to_vec(&forged_matrix).unwrap()),Some("knowledge.source_search.policy_denied")),
             ("semantic",&semantic_contract,vector_inputs(&embedding_fixture_reference,&semantic_policy),None),
+            ("hybrid",&semantic_contract,vector_inputs(&embedding_fixture_reference,&hybrid_policy),None),
+            ("lexical",&lexical_contract,single(serde_json::to_vec(&lexical_query).unwrap()),None),
             ("semantic_excluded",&semantic_contract,vector_inputs(&embedding_fixture_reference,&exclude_policy),None),
             ("semantic_forged",&semantic_contract,vector_inputs(&forged_embedding,&semantic_policy),Some("knowledge.source_vectors.policy_denied")),
             ("index_inspection",&lexical_contract,single(serde_json::to_vec(&inspection).unwrap()),None),
@@ -2477,7 +2520,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_owner_failure_code(&execution,expected);
                 gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             } else {
-                let receipt:OperationDagReceiptV1=completed.expect("native multimodal result").to_value(&PayloadConverter::serde_json());
+                let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|_| {
+                    panic!("native vector case {case} failed: typed child diagnostic {:?}",owner_failure_diagnostic(&execution))
+                }).to_value(&PayloadConverter::serde_json());
                 gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
                 let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
                 assert_eq!(output.schema,contract.outputs[&"output".into()]);
@@ -2496,7 +2541,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(row.3,owner.dispatch_execution_key);
                         native_matrix_locator=Some((run_id,row.3));
                     }
-                    "semantic"|"semantic_excluded"|"index_inspection"=>{
+                    "semantic"|"semantic_excluded"|"index_inspection"|"hybrid"|"lexical"=>{
                         let actual:SourceSearchCandidatesV1=serde_json::from_slice(&output.payload).unwrap();
                         actual.validate(tenant).unwrap();
                         assert_eq!(actual.scope,schema_scope);
@@ -2512,6 +2557,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             assert_eq!(actual.query,None);
                             assert_eq!(actual.query_hash,inspection.query_hash());
                             assert!(actual.hits.is_empty());
+                        } else if matches!(case,"hybrid"|"lexical") {
+                            assert_eq!(actual.score_kind,if case=="hybrid" {SourceVectorScoreKindV1::ReciprocalRankFusion} else {SourceVectorScoreKindV1::LexicalBm25});
+                            if case=="hybrid" {
+                                assert_eq!(actual.query.as_ref(),Some(&embedding_fixture_reference.items[0]));
+                                assert_eq!(actual.query_hash,embedding_fixture_reference.items[0].text_hash);
+                            } else {
+                                assert_eq!(actual.query,None);
+                                assert_eq!(actual.query_hash,lexical_query.query_hash());
+                            }
+                            assert_eq!(actual.hits.len(),1);
+                            assert_eq!(actual.hits[0].identity,search_identity);
+                            assert!(actual.hits[0].score.is_finite() && actual.hits[0].score>0.0);
+                            assert_eq!(actual.hits[0].read,exact_source_read(&schema_scope,indexed_source.clone()));
                         } else {
                             assert_eq!(actual.score_kind,SourceVectorScoreKindV1::DenseDot);
                             assert_eq!(actual.query.as_ref(),Some(&embedding_fixture_reference.items[0]));
@@ -2647,30 +2705,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         gate_a_pg_evidence(&lexical_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_TEXT_SEARCH_SQL=PASS exact_input standalone no_paid_reservation");
 
-        // A confirmed query receipt is insufficient to authorize arbitrary
-        // examples. Neither a fabricated manifest nor a foreign scope can
-        // authorize Discovery or reserve a paid provider dispatch.
-        use truth_domain::vector_sources::{DiscoverSourceVectors,SourceDiscoveryV1,
-            DiscoveryPairV1,DiscoveryExampleV1};
-        let discover=DiscoverSourceVectors::contract();
-        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
-            e["contract"]==serde_json::to_value(&discover).unwrap()).unwrap();
-        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
-        vector_routes.register(discover.clone(),route).unwrap();
-        let target=discovery_target;
-        let mut example=target.clone();example.profile.mode=EmbeddingModeV1::Document;
-        example.items[0].source=Some(truth_domain::operations::FactSourceV1 {
-            source_key:"authored:example".into(),snapshot_ref:"rev-1".into(),section_id:"0".into(),
-        });
-        let mut negative=example.clone();negative.origin="7".repeat(64);
-        negative.items[0].source.as_mut().unwrap().section_id="1".into();
-        let discovery=SourceDiscoveryV1 {
-            target,examples:vec![example,negative],
-            pairs:vec![DiscoveryPairV1 {
-                positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
-                negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
-            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
-        };
         let input=serde_json::to_vec(&discovery).unwrap();
         let run=Uuid::new_v4();let parent_run=Uuid::new_v4().to_string();
         let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,

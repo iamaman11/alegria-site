@@ -366,7 +366,7 @@ mod tests {
         );
     }
 
-    fn assert_owner_failure_code(history_json: &[u8], code: &str) {
+    fn owner_failure_diagnostic(history_json: &[u8]) -> Option<operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1> {
         use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 
         let history: History = serde_json::from_slice(history_json).unwrap();
@@ -379,21 +379,26 @@ mod tests {
                 }
                 _ => None,
             });
-        let mut failure = failure.expect("expected a failed owner workflow");
+        let mut failure = failure?;
         for _ in 0..16 {
             if let Some(diagnostic) =
                 OwnerFailureDiagnosticV1::from_temporal_message(&failure.message)
             {
-                assert_eq!(diagnostic.code, code);
-                assert_eq!(diagnostic.item_index, None);
-                return;
+                return Some(diagnostic);
             }
             let Some(cause) = failure.cause.as_deref() else {
                 break;
             };
             failure = cause;
         }
-        panic!("typed diagnostic {code} absent from the owner workflow failure");
+        None
+    }
+
+    fn assert_owner_failure_code(history_json: &[u8], code: &str) {
+        let diagnostic = owner_failure_diagnostic(history_json)
+            .unwrap_or_else(|| panic!("typed diagnostic {code} absent from the owner workflow failure"));
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.item_index, None);
     }
 
     /// Reject missing/unknown scheduled-event protobuf layouts rather than
