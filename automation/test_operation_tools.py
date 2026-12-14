@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_site_architect_action_matrix import MATRIX
-from manage_operation import propose, save, validated_details
+from check_site_architect_action_matrix import MATRIX, describe_typed_rust_operation
+from manage_operation import describe_binding, propose, save, validated_details
 from report_operation_acceptance import coverage, inspect_run, read_feedback, REPO
 from run_scoped_cargo_feedback import GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE
 
@@ -16,6 +16,24 @@ class OperationTools(unittest.TestCase):
         self.data = json.loads(MATRIX.read_text(encoding="utf-8"))
         self.op = "site.project.commit@1"
         self.path = self.data["declared_rust_contracts"][self.op]
+
+    def test_binding_names_the_rust_operation_and_disambiguates_imports(self):
+        details = validated_details(self.data)
+        self.assertEqual(set(details), set(self.data["declared_rust_contracts"]))
+        line = describe_binding(self.op, details[self.op], self.data)
+        for word in ("STATE-02", "CommitSiteProject", "SiteProjectCommitV1",
+                     "SiteProjectReceiptV1", "KnowledgeSchemaFailureV1", self.path):
+            self.assertIn(word, line)
+        source = """use module::One as Failure;
+use other::Two as Failure;
+impl Operation for Example {
+    type Input = Input;
+    type Output = Output;
+    type Failure = Failure;
+    fn contract() -> OperationContract { contract("example.test") }
+}
+"""
+        self.assertNotIn("failure_import", describe_typed_rust_operation(source, "example.test"))
 
     def test_preview_binding_and_shared_revision_are_not_mutations(self):
         original = copy.deepcopy(self.data)

@@ -81,10 +81,19 @@ def save(path: Path, original: bytes, updated: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def describe_binding(op: str, details: dict, matrix: dict) -> str:
+    ids = [row["id"] for row in matrix["candidates"] if op in row["operations"]]
+    failure = details["failure"]
+    if "failure_import" in details:
+        failure = f"{details['failure_import']} (as {failure})"
+    return (f"{op} [{', '.join(ids)}] {details['implementation']}  "
+            f"{details['input']} -> {details['output']} / {failure}  {details['path']}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    find = commands.add_parser("find", help="search IDs, candidates, paths and typed DTOs")
+    find = commands.add_parser("find", help="search IDs, candidate groups, Rust operations, types and paths")
     find.add_argument("query", nargs="?", default="")
     bind = commands.add_parser("bind", help="check a proposed source change and print its diff")
     bind.add_argument("operation")
@@ -99,16 +108,15 @@ def main() -> int:
     if args.command == "find":
         details = validated_details(current)
         found = False
-        for op, source in sorted(current["declared_rust_contracts"].items()):
-            ids = [row["id"] for row in current["candidates"] if op in row["operations"]]
-            dto = details[op]
-            line = f"{op} [{', '.join(ids)}] {dto['input']} -> {dto['output']} / {dto['failure']}  {source}"
+        for op, dto in sorted(details.items()):
+            line = describe_binding(op, dto, current)
             if all(word in line.lower() for word in args.query.lower().split()):
                 print(line)
                 found = True
         return 0 if found else 1
     updated = propose(current, args.operation, args.source, candidate=args.candidate, previous=args.previous)
-    validated_details(updated)
+    details = validated_details(updated)
+    print(describe_binding(args.operation, details[args.operation], updated))
     if updated == current:
         print("Already bound to this source")
         return 0

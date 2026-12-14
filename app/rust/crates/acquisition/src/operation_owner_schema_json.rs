@@ -8,21 +8,19 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
-    PlanError, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    owner_schema_json::{descriptor, owner_schema, WireRole},
+    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerDtoDescriptorFormatV3,
+    OwnerDtoDescriptorV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, DAG_MAX_INPUT_BYTES,
+    DAG_MAX_RESULT_BYTES,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
-use serde::{de::DeserializeOwned, Serialize};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 use crate::operations::{
-    ClassifySourcePage, EvaluateDomBlocks, ParsePdf, PdfParseFailureV1, PdfSnapshotV1,
-    PrepareEntitySpanInput, PrepareEntitySpanInputFailure, PrepareEntitySpanRequest,
-    PureAcquisitionOperation, SectionHtml, SectionText,
+    ClassifySourcePage, EvaluateDomBlocks, ParsePdf, PdfParseFailureV1, PrepareEntitySpanInput,
+    PrepareEntitySpanInputFailure, PureAcquisitionOperation, SectionHtml, SectionText,
 };
-
-use crate::source_version_comparison::{CompareSourceVersions, SourceVersionComparisonInputV1};
+use crate::source_version_comparison::CompareSourceVersions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcquisitionPureWireError {
@@ -35,119 +33,124 @@ pub enum AcquisitionPureWireError {
     OutputTooLarge,
 }
 
-/// ValidateOnly decodes inputs and enforces the preparation gate without
-/// interpreting the result as a remote-source observation.
-pub fn validate_acquisition_pure_input(
-    operation: &OperationRef,
-    payload: &[u8],
-) -> Result<(), AcquisitionPureWireError> {
+type WireResult<T> = Result<T, AcquisitionPureWireError>;
+
+struct Registration {
+    contract: fn() -> OperationContract,
+    schema: fn() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>,
+    validate: fn(&[u8]) -> WireResult<()>,
+    execute: fn(&[u8]) -> WireResult<Vec<u8>>,
+}
+
+// One list drives contract export, schema generation, preflight and execution.
+// Fallible operations run the same domain check during preflight and execution.
+const OPERATIONS: &[Registration] = &[
+    pure::<ClassifySourcePage>(),
+    pure::<EvaluateDomBlocks>(),
+    Registration {
+        contract: PrepareEntitySpanInput::contract,
+        schema: || {
+            fallible_schema::<PrepareEntitySpanInput>(
+                "acquisition.prepare_entity_span_input_failure",
+            )
+        },
+        validate: |bytes| prepare(bytes).map(drop),
+        execute: |bytes| encode_output(&prepare(bytes)?),
+    },
+    pure::<SectionHtml>(),
+    pure::<SectionText>(),
+    Registration {
+        contract: ParsePdf::contract,
+        schema: || fallible_schema::<ParsePdf>("acquisition.pdf_parse_failure"),
+        validate: |bytes| parse_pdf(bytes).map(drop),
+        execute: |bytes| encode_output(&parse_pdf(bytes)?),
+    },
+    Registration {
+        validate: |bytes| decode_comparison(bytes).map(drop),
+        execute: |bytes| {
+            encode_output(&CompareSourceVersions::evaluate(&decode_comparison(bytes)?))
+        },
+        ..pure::<CompareSourceVersions>()
+    },
+];
+
+const fn pure<O: PureAcquisitionOperation>() -> Registration
+where
+    O::Input: JsonSchema,
+    O::Output: JsonSchema,
+{
+    Registration {
+        contract: O::contract,
+        schema: || {
+            owner_schema::<O>(OwnerDtoDescriptorV3 {
+                schema_id: "acquisition.infallible_failure".into(),
+                revision: 1,
+                format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+                descriptor_bytes: b"false".to_vec(),
+            })
+        },
+        validate: |bytes| decode::<O>(bytes).map(drop),
+        execute: |bytes| encode_output(&O::evaluate(&decode::<O>(bytes)?)),
+    }
+}
+
+fn fallible_schema<O: Operation>(
+    id: &'static str,
+) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+where
+    O::Input: JsonSchema,
+    O::Output: JsonSchema,
+    O::Failure: JsonSchema,
+{
+    owner_schema::<O>(descriptor::<O::Failure>(
+        &ArtifactSchema {
+            id: id.into(),
+            revision: 1,
+        },
+        WireRole::SerializeFailure,
+    )?)
+}
+
+pub(crate) fn contracts() -> impl Iterator<Item = OperationContract> {
+    OPERATIONS.iter().map(|entry| (entry.contract)())
+}
+
+fn registration(operation: &OperationRef, payload: &[u8]) -> WireResult<&'static Registration> {
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(AcquisitionPureWireError::InputTooLarge);
     }
-    if operation == &ClassifySourcePage::contract().reference {
-        return decode_input::<ClassifySourcePage>(payload);
-    }
-    if operation == &EvaluateDomBlocks::contract().reference {
-        return decode_input::<EvaluateDomBlocks>(payload);
-    }
-    if operation == &SectionHtml::contract().reference {
-        return decode_input::<SectionHtml>(payload);
-    }
-    if operation == &SectionText::contract().reference {
-        return decode_input::<SectionText>(payload);
-    }
-    if operation == &ParsePdf::contract().reference {
-        // Same strict parser as execution; ValidateOnly cannot approve a
-        // malformed or over-budget document by checking only its envelope.
-        return parse_pdf(payload).map(|_| ());
-    }
-    if operation == &PrepareEntitySpanInput::contract().reference {
-        return prepare(payload).map(|_| ());
-    }
-    if operation == &CompareSourceVersions::contract().reference {
-        return decode_comparison(payload).map(|_| ());
-    }
-    Err(AcquisitionPureWireError::UnknownOperation)
+    OPERATIONS
+        .iter()
+        .find(|entry| &(entry.contract)().reference == operation)
+        .ok_or(AcquisitionPureWireError::UnknownOperation)
 }
 
-fn decode_comparison(
-    payload: &[u8],
-) -> Result<SourceVersionComparisonInputV1, AcquisitionPureWireError> {
+pub fn validate_acquisition_pure_input(operation: &OperationRef, payload: &[u8]) -> WireResult<()> {
+    (registration(operation, payload)?.validate)(payload)
+}
+
+pub fn execute_acquisition_pure(operation: &OperationRef, payload: &[u8]) -> WireResult<Vec<u8>> {
+    (registration(operation, payload)?.execute)(payload)
+}
+
+fn decode<O: Operation>(payload: &[u8]) -> WireResult<O::Input> {
+    serde_json::from_slice(payload).map_err(|_| AcquisitionPureWireError::InvalidInput)
+}
+
+fn decode_comparison(payload: &[u8]) -> WireResult<<CompareSourceVersions as Operation>::Input> {
+    // This DTO carries nested maps. Reject duplicate keys before decoding them.
     let unique = operation_protocol::decode_unique_schema_json(payload)
         .map_err(|_| AcquisitionPureWireError::InvalidInput)?;
     serde_json::from_value(unique).map_err(|_| AcquisitionPureWireError::InvalidInput)
 }
 
-fn decode_input<O>(payload: &[u8]) -> Result<(), AcquisitionPureWireError>
-where
-    O: PureAcquisitionOperation,
-{
-    serde_json::from_slice::<O::Input>(payload)
-        .map(|_| ())
-        .map_err(|_| AcquisitionPureWireError::InvalidInput)
+fn parse_pdf(payload: &[u8]) -> WireResult<<ParsePdf as Operation>::Output> {
+    ParsePdf::evaluate(&decode::<ParsePdf>(payload)?).map_err(AcquisitionPureWireError::PdfRejected)
 }
 
-/// Exact, versioned leaf-owner dispatch. No request-supplied Rust type names,
-/// arbitrary URLs, route maps or effect authorization are accepted. The
-/// outer, independently authorized Temporal executor must check RunScope.
-pub fn execute_acquisition_pure(
-    operation: &OperationRef,
-    payload: &[u8],
-) -> Result<Vec<u8>, AcquisitionPureWireError> {
-    if payload.len() > DAG_MAX_INPUT_BYTES {
-        return Err(AcquisitionPureWireError::InputTooLarge);
-    }
-    if operation == &ClassifySourcePage::contract().reference {
-        return evaluate::<ClassifySourcePage>(payload);
-    }
-    if operation == &EvaluateDomBlocks::contract().reference {
-        return evaluate::<EvaluateDomBlocks>(payload);
-    }
-    if operation == &SectionHtml::contract().reference {
-        return evaluate::<SectionHtml>(payload);
-    }
-    if operation == &SectionText::contract().reference {
-        return evaluate::<SectionText>(payload);
-    }
-    if operation == &ParsePdf::contract().reference {
-        return encode_output(&parse_pdf(payload)?);
-    }
-    if operation == &PrepareEntitySpanInput::contract().reference {
-        return encode_output(&prepare(payload)?);
-    }
-    if operation == &CompareSourceVersions::contract().reference {
-        return encode_output(&CompareSourceVersions::evaluate(&decode_comparison(
-            payload,
-        )?));
-    }
-    Err(AcquisitionPureWireError::UnknownOperation)
-}
-
-fn parse_pdf(
-    payload: &[u8],
-) -> Result<source_section_contracts::DocumentSectionsV1, AcquisitionPureWireError> {
-    let input: PdfSnapshotV1 =
-        serde_json::from_slice(payload).map_err(|_| AcquisitionPureWireError::InvalidInput)?;
-    ParsePdf::evaluate(&input).map_err(AcquisitionPureWireError::PdfRejected)
-}
-
-fn prepare(
-    payload: &[u8],
-) -> Result<source_section_contracts::EntitySpanInput, AcquisitionPureWireError> {
-    let input: PrepareEntitySpanRequest =
-        serde_json::from_slice(payload).map_err(|_| AcquisitionPureWireError::InvalidInput)?;
-    PrepareEntitySpanInput::evaluate(&input).map_err(AcquisitionPureWireError::PreparationRejected)
-}
-
-fn evaluate<O>(payload: &[u8]) -> Result<Vec<u8>, AcquisitionPureWireError>
-where
-    O: PureAcquisitionOperation,
-    O::Input: DeserializeOwned,
-    O::Output: Serialize,
-{
-    let input: O::Input =
-        serde_json::from_slice(payload).map_err(|_| AcquisitionPureWireError::InvalidInput)?;
-    encode_output(&O::evaluate(&input))
+fn prepare(payload: &[u8]) -> WireResult<<PrepareEntitySpanInput as Operation>::Output> {
+    PrepareEntitySpanInput::evaluate(&decode::<PrepareEntitySpanInput>(payload)?)
+        .map_err(AcquisitionPureWireError::PreparationRejected)
 }
 
 fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, AcquisitionPureWireError> {
@@ -158,139 +161,59 @@ fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, AcquisitionPureWire
     Ok(bytes)
 }
 
-#[derive(Debug, Clone, Copy)]
-enum WireRole {
-    DeserializeInput,
-    SerializeOutput,
-}
-
-fn dto_descriptor<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    role: WireRole,
-) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    let settings = SchemaSettings::draft2020_12();
-    let generator = match role {
-        WireRole::DeserializeInput => settings.for_deserialize(),
-        WireRole::SerializeOutput => settings.for_serialize(),
-    };
-    let schema = generator.into_generator().into_root_schema_for::<T>();
-    let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
-        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-    })?;
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes,
-    })
-}
-
-fn generated_owner_schema<O>(
-    failure: OwnerDtoDescriptorV3,
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-where
-    O: Operation,
-    O::Input: JsonSchema,
-    O::Output: JsonSchema,
-{
-    let contract = O::contract();
-    if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
-        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-    }
-    let (input_port, input_schema) = contract
-        .inputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    let (output_port, output_schema) = contract
-        .outputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            input_port.clone(),
-            dto_descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            output_port.clone(),
-            dto_descriptor::<O::Output>(output_schema, WireRole::SerializeOutput)?,
-        )]),
-        failure,
-    }
-    .seal(&contract)
-}
-
 /// Structural schemas are generated only from this owner's compiled DTOs.
 /// They may be installed in a root-owned trusted catalog but never self-issued
 /// as an admission credential by an untrusted caller.
 pub fn acquisition_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    let infallible = || OwnerDtoDescriptorV3 {
-        schema_id: ArtifactTypeId::from("acquisition.infallible_failure"),
-        revision: 1,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes: b"false".to_vec(),
-    };
-    let failure = dto_descriptor::<<PrepareEntitySpanInput as Operation>::Failure>(
-        &ArtifactSchema {
-            id: "acquisition.prepare_entity_span_input_failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeOutput,
-    )?;
-    let pdf_failure = dto_descriptor::<<ParsePdf as Operation>::Failure>(
-        &ArtifactSchema {
-            id: "acquisition.pdf_parse_failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeOutput,
-    )?;
-    let entries = [
-        generated_owner_schema::<ClassifySourcePage>(infallible())?,
-        generated_owner_schema::<EvaluateDomBlocks>(infallible())?,
-        generated_owner_schema::<PrepareEntitySpanInput>(failure)?,
-        generated_owner_schema::<SectionHtml>(infallible())?,
-        generated_owner_schema::<SectionText>(infallible())?,
-        generated_owner_schema::<ParsePdf>(pdf_failure)?,
-        generated_owner_schema::<CompareSourceVersions>(infallible())?,
-    ];
-    Ok(entries
-        .into_iter()
-        .map(|entry| (entry.schema.operation.clone(), entry))
-        .collect())
+    OPERATIONS
+        .iter()
+        .map(|entry| {
+            let pinned = (entry.schema)()?;
+            Ok((pinned.schema.operation.clone(), pinned))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use operation_protocol::PortId;
     use serde_json::Value;
+
+    #[test]
+    fn preflight_and_execution_reject_unknown_revisions_and_oversized_inputs() {
+        let oversized = vec![b' '; DAG_MAX_INPUT_BYTES + 1];
+        for contract in contracts() {
+            let mut reference = contract.reference;
+            assert_eq!(
+                validate_acquisition_pure_input(&reference, &oversized),
+                Err(AcquisitionPureWireError::InputTooLarge)
+            );
+            assert_eq!(
+                execute_acquisition_pure(&reference, &oversized),
+                Err(AcquisitionPureWireError::InputTooLarge)
+            );
+            reference.revision = 0;
+            assert_eq!(
+                validate_acquisition_pure_input(&reference, b"{}"),
+                Err(AcquisitionPureWireError::UnknownOperation)
+            );
+            assert_eq!(
+                execute_acquisition_pure(&reference, b"{}"),
+                Err(AcquisitionPureWireError::UnknownOperation)
+            );
+        }
+    }
 
     #[test]
     fn owner_schemas_are_generated_from_real_input_and_output_dtos() {
         let schemas = acquisition_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 7);
+        let catalog = crate::operations::acquisition_pure_contracts().unwrap();
+        assert_eq!(schemas.len(), OPERATIONS.len());
         for (operation, pinned) in schemas {
-            let contract = if operation == ClassifySourcePage::contract().reference {
-                ClassifySourcePage::contract()
-            } else if operation == EvaluateDomBlocks::contract().reference {
-                EvaluateDomBlocks::contract()
-            } else if operation == PrepareEntitySpanInput::contract().reference {
-                PrepareEntitySpanInput::contract()
-            } else if operation == SectionText::contract().reference {
-                SectionText::contract()
-            } else if operation == ParsePdf::contract().reference {
-                ParsePdf::contract()
-            } else if operation == CompareSourceVersions::contract().reference {
-                CompareSourceVersions::contract()
-            } else {
-                SectionHtml::contract()
-            };
-            pinned.validate(&contract).unwrap();
+            let contract = catalog.contract(&operation).unwrap();
+            pinned.validate(contract).unwrap();
             for descriptor in pinned
                 .schema
                 .inputs
@@ -484,14 +407,14 @@ mod tests {
             keyword: Vec<String>,
         }
         let schema = ArtifactSchema {
-            id: ArtifactTypeId::from("test.acquisition"),
+            id: "test.acquisition".into(),
             revision: 1,
         };
         assert_ne!(
-            dto_descriptor::<Original>(&schema, WireRole::DeserializeInput)
+            descriptor::<Original>(&schema, WireRole::DeserializeInput)
                 .unwrap()
                 .descriptor_bytes,
-            dto_descriptor::<Changed>(&schema, WireRole::DeserializeInput)
+            descriptor::<Changed>(&schema, WireRole::DeserializeInput)
                 .unwrap()
                 .descriptor_bytes
         );

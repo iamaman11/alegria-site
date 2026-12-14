@@ -9,7 +9,7 @@ use dataforseo_contracts::{
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2, PersistSerpSnapshotV2,
     SerpPersistFailureV2 as Failure, SerpSnapshotV2, INPUT_PORT, OUTPUT_PORT,
 };
-use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, ArtifactSchema,
     Operation, OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,

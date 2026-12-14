@@ -154,6 +154,91 @@ pub(crate) fn validate_json_schema_2020_12(bytes: &[u8]) -> Result<(), &'static 
     }
 }
 
+/// Owners opt in to schema generation. Consumers only need the wire validator.
+#[cfg(feature = "owner-schema")]
+pub use generation::{descriptor, owner_schema, WireRole};
+
+#[cfg(feature = "owner-schema")]
+mod generation {
+    use crate::{
+        ArtifactSchema, Operation, OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3,
+        OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PlanError,
+        PortId, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    };
+    use schemars::{generate::SchemaSettings, JsonSchema};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Clone, Copy)]
+    pub enum WireRole {
+        DeserializeInput,
+        SerializeOutput,
+        SerializeFailure,
+    }
+
+    /// Generate a directional schema for a single Rust transport type.
+    pub fn descriptor<T: JsonSchema>(
+        artifact: &ArtifactSchema,
+        role: WireRole,
+    ) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
+        let settings = SchemaSettings::draft2020_12();
+        let generator = match role {
+            WireRole::DeserializeInput => settings.for_deserialize(),
+            WireRole::SerializeOutput | WireRole::SerializeFailure => settings.for_serialize(),
+        };
+        let schema = generator.into_generator().into_root_schema_for::<T>();
+        let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
+            OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
+        })?;
+        Ok(OwnerDtoDescriptorV3 {
+            schema_id: artifact.id.clone(),
+            revision: artifact.revision,
+            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+            descriptor_bytes,
+        })
+    }
+
+    /// Seal the single input and output ports against the actual owner contract.
+    pub fn owner_schema<O>(
+        failure: OwnerDtoDescriptorV3,
+    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+    where
+        O: Operation,
+        O::Input: JsonSchema,
+        O::Output: JsonSchema,
+    {
+        let contract = O::contract();
+        if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
+            return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
+        }
+        let (input_port, input_schema) = contract
+            .inputs
+            .iter()
+            .next()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        let (output_port, output_schema) = contract
+            .outputs
+            .iter()
+            .next()
+            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        OwnerOperationSchemaV3 {
+            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+            operation: contract.reference.clone(),
+            owner: contract.owner.clone(),
+            v2_contract_fingerprint: contract.fingerprint()?,
+            inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
+                input_port.clone(),
+                descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?,
+            )]),
+            outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
+                output_port.clone(),
+                descriptor::<O::Output>(output_schema, WireRole::SerializeOutput)?,
+            )]),
+            failure,
+        }
+        .seal(&contract)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
