@@ -80,6 +80,8 @@ fn spawn_pure_orchestrator(
         "QDRANT_URL",
         "OPENAI_API_KEY",
         "SEO_LLM_API_KEY",
+        "DATAFORSEO_AUTHORIZATION",
+        "DATAFORSEO_PAID_CREDENTIALS_FILE",
         "DATAFORSEO_LOGIN",
         "DATAFORSEO_PASSWORD",
         "VOYAGE_API_KEY",

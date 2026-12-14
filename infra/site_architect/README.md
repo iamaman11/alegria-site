@@ -1596,6 +1596,8 @@ provider-to-monitoring DAG.
 
 ### DataForSEO installed spending and automatic execution
 
+See [DataForSEO access and free balance diagnostics](../../docs/DATAFORSEO_CONNECTION.md) for cloud and file credentials.
+
 The existing `site_architect_execution_policies_v1` has two additional
 administrator-owned limits, expressed in integer USD micros:
 `dataforseo_max_run_cost_usd_micros` and

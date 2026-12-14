@@ -6,7 +6,8 @@
 //! Endpoint, transport and credential provenance are operator-owned; none of
 //! them are accepted from a siteArchitect operation payload.
 
-use std::{path::Path, time::Duration};
+use super::access::AccessError;
+use std::{ffi::OsString, path::Path, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use dataforseo_contracts::demand_wire::{DemandTaskRequest, MAX_DEMAND_RAW_BYTES};
@@ -16,7 +17,10 @@ use dataforseo_contracts::{
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoOrganicHitV1, DataForSeoSourceStatusV1,
     SERP_SCHEMA_REVISION,
 };
-use reqwest::{Client, Url};
+use reqwest::{
+    header::{HeaderValue, AUTHORIZATION},
+    Client, Method, RequestBuilder, Url,
+};
 use serde::Serialize;
 #[cfg(test)]
 use serde_json::json;
@@ -47,9 +51,9 @@ fn fixed_provider_origin() -> Result<Url> {
 }
 
 #[derive(Clone)]
-pub(super) struct LiveCredentials {
-    login: String,
-    password: String,
+pub(super) enum LiveCredentials {
+    File { login: String, password: String },
+    Cloud(HeaderValue),
 }
 
 impl std::fmt::Debug for LiveCredentials {
@@ -84,7 +88,7 @@ impl LiveCredentials {
             );
         }
         let raw = std::fs::read_to_string(path)?;
-        let raw = raw.trim_end_matches(|ch| ch == '\r' || ch == '\n');
+        let raw = raw.trim_end_matches(['\r', '\n']);
         let (login, password) = raw
             .split_once(':')
             .context("DataForSEO credential file must contain a login and password")?;
@@ -98,16 +102,48 @@ impl LiveCredentials {
                 && !raw.chars().any(char::is_control),
             "invalid DataForSEO credential file"
         );
-        Ok(Self {
+        Ok(Self::File {
             login: login.to_owned(),
             password: password.to_owned(),
         })
     }
 
-    pub(super) fn from_operator_file_env() -> Result<Self> {
-        let filename = std::env::var("DATAFORSEO_PAID_CREDENTIALS_FILE")
-            .context("paid DataForSEO credentials require an operator-mounted private file")?;
-        Self::read_from_file(Path::new(&filename))
+    pub(super) fn select(
+        file: Option<OsString>,
+        cloud: Option<OsString>,
+    ) -> Result<Self, AccessError> {
+        match (file, cloud) {
+            (None, None) => Err(AccessError::Missing),
+            (Some(_), Some(_)) => Err(AccessError::Conflict),
+            (Some(path), None) => {
+                Self::read_from_file(Path::new(&path)).map_err(|_| AccessError::InvalidFile)
+            }
+            (None, Some(value)) => {
+                // A managed proxy can supply an opaque placeholder. Do not
+                // decode, re-encode or persist it. Only add the Basic scheme.
+                let value = value
+                    .to_str()
+                    .filter(|v| {
+                        (1..=8192).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic())
+                    })
+                    .ok_or(AccessError::InvalidSecret)?;
+                let mut header = HeaderValue::from_str(&format!("Basic {value}"))
+                    .map_err(|_| AccessError::InvalidSecret)?;
+                header.set_sensitive(true);
+                Ok(Self::Cloud(header))
+            }
+        }
+    }
+
+    pub(super) fn cloud(&self) -> bool {
+        matches!(self, Self::Cloud(_))
+    }
+
+    fn authorize(&self, request: RequestBuilder) -> RequestBuilder {
+        match self {
+            Self::File { login, password } => request.basic_auth(login, Some(password)),
+            Self::Cloud(header) => request.header(AUTHORIZATION, header.clone()),
+        }
     }
 }
 
@@ -452,8 +488,8 @@ impl<'a> PreparedStandardPost<'a> {
     }
 }
 
-/// The only future live network client. It must be called strictly after a
-/// committed V2 paid ledger claim and a verified one-time operator grant.
+/// All paid calls use the V2 ledger. The only standalone call is the
+/// free, read-only account check. No operation may supply an origin.
 pub(super) struct LiveDataForSeoHttp {
     client: Client,
     credentials: LiveCredentials,
@@ -462,17 +498,56 @@ pub(super) struct LiveDataForSeoHttp {
 
 impl LiveDataForSeoHttp {
     pub(super) fn new(credentials: LiveCredentials) -> Result<Self> {
+        let builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(18));
+        let builder = if credentials.cloud() {
+            builder
+        } else {
+            builder.no_proxy()
+        };
         Ok(Self {
-            client: Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(18))
-                .build()?,
+            client: builder.build().map_err(|_| AccessError::Network)?,
             credentials,
             origin: fixed_provider_origin()?,
         })
+    }
+
+    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
+        let url = self.origin.join(path)?;
+        ensure!(
+            path.starts_with("v3/")
+                && url.origin() == self.origin.origin()
+                && url.path().starts_with("/v3/")
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "unexpected DataForSEO route"
+        );
+        Ok(self.credentials.authorize(self.client.request(method, url)))
+    }
+
+    pub(super) async fn balance(&self) -> Result<serde_json::Number, AccessError> {
+        let response = self
+            .request(Method::GET, "v3/appendix/user_data")
+            .map_err(|_| AccessError::Network)?
+            .send()
+            .await
+            .map_err(|_| AccessError::Network)?;
+        if !response.status().is_success() {
+            return Err(AccessError::from_status(response.status().as_u16().into()));
+        }
+        let body = read_bounded(response, 2 * 1024 * 1024)
+            .await
+            .map_err(|error| {
+                if error.is::<reqwest::Error>() {
+                    AccessError::Network
+                } else {
+                    AccessError::InvalidResponse
+                }
+            })?;
+        account_balance(&body)
     }
 
     /// A paid POST is at-most-once: never call this again when receipt is lost.
@@ -588,10 +663,8 @@ impl LiveDataForSeoHttp {
         timeout: Duration,
     ) -> Result<Vec<u8>> {
         let response = self
-            .client
-            .post(self.origin.join(path)?)
+            .request(Method::POST, path)?
             .timeout(timeout)
-            .basic_auth(&self.credentials.login, Some(&self.credentials.password))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
             .send()
@@ -602,14 +675,61 @@ impl LiveDataForSeoHttp {
 
     async fn get_bytes(&self, path: &str, cap: usize) -> Result<Vec<u8>> {
         let response = self
-            .client
-            .get(self.origin.join(path)?)
-            .basic_auth(&self.credentials.login, Some(&self.credentials.password))
+            .request(Method::GET, path)?
             .send()
             .await?
             .error_for_status()?;
         read_bounded(response, cap).await
     }
+}
+
+/// Deserialize only the account fields needed for the diagnostic.
+/// Provider messages, account identifiers and usage history stay out
+/// of the report. A balance can be negative and is never a spend permit.
+fn account_balance(bytes: &[u8]) -> Result<serde_json::Number, AccessError> {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Account {
+        money: Money,
+    }
+    #[derive(Deserialize)]
+    struct Money {
+        balance: serde_json::Number,
+    }
+    #[derive(Deserialize)]
+    struct Task {
+        status_code: u32,
+        cost: Option<serde_json::Number>,
+        result: Option<Vec<Account>>,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        status_code: u32,
+        cost: Option<serde_json::Number>,
+        tasks: Option<Vec<Task>>,
+    }
+    let response: Envelope =
+        serde_json::from_slice(bytes).map_err(|_| AccessError::InvalidResponse)?;
+    if response.status_code != 20000 {
+        return Err(AccessError::from_status(response.status_code));
+    }
+    let [task]: [Task; 1] = response
+        .tasks
+        .and_then(|tasks| tasks.try_into().ok())
+        .ok_or(AccessError::InvalidResponse)?;
+    if task.status_code != 20000 {
+        return Err(AccessError::from_status(task.status_code));
+    }
+    for cost in [response.cost, task.cost] {
+        if cost.and_then(|v| v.as_f64()) != Some(0.0) {
+            return Err(AccessError::InvalidResponse);
+        }
+    }
+    let [account]: [Account; 1] = task
+        .result
+        .and_then(|rows| rows.try_into().ok())
+        .ok_or(AccessError::InvalidResponse)?;
+    Ok(account.money.balance)
 }
 
 async fn read_bounded(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>> {
@@ -899,10 +1019,95 @@ mod tests {
     }
 
     #[test]
+    fn both_sources_produce_the_same_sensitive_basic_header_only_for_pinned_routes() {
+        let file = LiveCredentials::File {
+            login: "test".into(),
+            password: "test".into(),
+        };
+        let cloud = LiveCredentials::select(None, Some("dGVzdDp0ZXN0".into())).unwrap();
+        for credentials in [file, cloud] {
+            assert!(!format!("{credentials:?}").contains("dGVzd"));
+            let provider = LiveDataForSeoHttp::new(credentials).unwrap();
+            for method in [Method::GET, Method::POST] {
+                let request = provider
+                    .request(method, POST_PATH)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+                assert_eq!(request.headers()[AUTHORIZATION], "Basic dGVzdDp0ZXN0");
+                assert!(request.headers()[AUTHORIZATION].is_sensitive());
+                assert!(!format!("{request:?}").contains("dGVzd"));
+            }
+            for bad in [
+                "https://example.org/",
+                "//example.org/",
+                "v3/../other",
+                "v3/post?x=1",
+            ] {
+                assert!(provider.request(Method::GET, bad).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn account_check_sends_one_get_rejects_redirects_and_never_posts() {
+        use std::{io::Write, net::TcpListener};
+        for (status, expected) in [
+            (200, Ok("-12.25")),
+            (401, Err(AccessError::Unauthorized)),
+            (429, Err(AccessError::RateLimited)),
+            (302, Err(AccessError::Rejected)),
+        ] {
+            let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = Url::parse(&format!("http://{}/", socket.local_addr().unwrap())).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                let request = crate::tests::read_fixture_request(&mut stream);
+                assert!(request.starts_with("GET /v3/appendix/user_data HTTP/1.1"));
+                assert!(request
+                    .lines()
+                    .any(|line| line == "authorization: Basic opaque_test_binding"));
+                let body = r#"{"status_code":20000,"cost":0,"tasks":[{"status_code":20000,"cost":0,"result":[{"login":"private","money":{"balance":-12.25}}]}]}"#;
+                write!(stream,"HTTP/1.1 {status} test\r\nLocation: /wrong\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let secret = LiveCredentials::select(None, Some("opaque_test_binding".into())).unwrap();
+            let mut provider = LiveDataForSeoHttp::new(secret).unwrap();
+            provider.origin = origin;
+            let response = provider.balance().await.map(|balance| balance.to_string());
+            assert_eq!(response.as_deref().map_err(|e| *e), expected);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn account_response_requires_one_free_success_and_never_reflects_provider_text() {
+        assert_eq!(
+            account_balance(br#"{"status_code":40100,"status_message":"private","tasks":[]}"#),
+            Err(AccessError::Unauthorized)
+        );
+        assert_eq!(
+            account_balance(
+                br#"{"status_code":20000,"tasks":[{"status_code":40203,"result":[]}]}"#
+            ),
+            Err(AccessError::LimitReached)
+        );
+        for body in [
+            r#"{"status_code":20000,"cost":0,"tasks":[]}"#,
+            r#"{"status_code":20000,"cost":1,"tasks":[{"status_code":20000,"cost":0,"result":[{"money":{"balance":1}}]}]}"#,
+            r#"{"status_code":20000,"cost":0,"tasks":[{"status_code":20000,"cost":0,"result":[{"money":{"balance":"private"}}]}]}"#,
+        ] {
+            assert_eq!(
+                account_balance(body.as_bytes()),
+                Err(AccessError::InvalidResponse)
+            );
+        }
+    }
+
+    #[test]
     fn provider_origin_is_pinned_and_credentials_debug_redacted() {
         let url = fixed_provider_origin().unwrap();
         assert_eq!(url.as_str(), PROVIDER_ORIGIN);
-        let credentials = LiveCredentials {
+        let credentials = LiveCredentials::File {
             login: "secret-login".into(),
             password: "secret-password".into(),
         };
@@ -926,8 +1131,9 @@ mod tests {
 
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
         let verified = LiveCredentials::read_from_file(&secret).unwrap();
-        assert_eq!(verified.login, "login-example");
-        assert_eq!(verified.password, "password-example");
+        assert!(
+            matches!(verified, LiveCredentials::File { login, password } if login == "login-example" && password == "password-example")
+        );
 
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
         let world_readable = LiveCredentials::read_from_file(&secret)
