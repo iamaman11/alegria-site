@@ -822,13 +822,6 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_cases.push(seo_steps_native_v2_ports_case(
         ReconcileSite::contract(), reconcile_ports(&invalid_reconcile), &build_id,
     ));
-    let invalid_author=SitePlanEditsV1 {pages:Vec::new(),links:Vec::new()};
-    invalid_cases.push(seo_steps_native_v2_ports_case(
-        AuthorSitePlan::contract(),std::collections::BTreeMap::from([
-            ("current".into(),serde_json::to_vec(&reconcile_input.current).unwrap()),
-            ("edits".into(),serde_json::to_vec(&invalid_author).unwrap()),
-        ]),&build_id,
-    ));
     let mut invalid_cms = cms_decision.clone();
     invalid_cms["candidate"]["revision_hash"] = serde_json::json!("b".repeat(64));
     invalid_cases.push(seo_steps_native_v2_ports_case(
@@ -844,7 +837,31 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_cases.push(seo_steps_native_v2_ports_case(
         DetectPublishingRebuildImpact::contract(), rebuild_ports(&invalid_lineage), &build_id,
     ));
-    for (invalid, _) in invalid_cases {
+    // Public diagnostics are part of the owner contract. Match each refusal
+    // against its fixture, including the zero-based location in a batch.
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1 as Diagnostic;
+    let mut bad_path = authored_edits.clone();
+    bad_path.pages.push(PageEditV1::Create {
+        key: "services".into(), url_path: "missing-leading-slash".into(), parent: None,
+        kind: AuthoredPageKindV1::Section, intent: AuthoredIntentV1::Informational,
+        menu_group: "main".into(),
+    });
+    let author_refusals = [
+        (SitePlanEditsV1 { pages: vec![], links: vec![] },
+         Diagnostic { code: "planning.invalid_budget".into(), item_index: None }),
+        (bad_path, Diagnostic { code: "planning.invalid_path".into(), item_index: Some(1) }),
+    ].into_iter().map(|(edits, expected)| {
+        let (run, _) = seo_steps_native_v2_ports_case(
+            AuthorSitePlan::contract(), std::collections::BTreeMap::from([
+                (AuthorSitePlan::CURRENT.name.into(), serde_json::to_vec(&reconcile_input.current).unwrap()),
+                (AuthorSitePlan::EDITS.name.into(), serde_json::to_vec(&edits).unwrap()),
+            ]), &build_id,
+        );
+        (run, expected)
+    });
+    let generic_refusals = invalid_cases.into_iter()
+        .map(|(run, _)| (run, Diagnostic::validation_rejected()));
+    for (invalid, expected) in generic_refusals.chain(author_refusals) {
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
         let denied = client.start_workflow(
             UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -873,6 +890,6 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             &event.attributes,
             Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
         )));
-        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation, &denied_history);
+        gate_a_expect_validation_refusal(&invalid.plan.nodes[0].operation, &denied_history, expected);
     }
 }

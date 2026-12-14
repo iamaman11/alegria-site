@@ -111,6 +111,18 @@ mod tests {
         operation: &operation_protocol::OperationRef,
         events: &[temporalio_common::protos::temporal::api::history::v1::HistoryEvent],
     ) {
+        gate_a_expect_validation_refusal(
+            operation,
+            events,
+            operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::validation_rejected(),
+        );
+    }
+
+    fn gate_a_expect_validation_refusal(
+        operation: &operation_protocol::OperationRef,
+        events: &[temporalio_common::protos::temporal::api::history::v1::HistoryEvent],
+        expected: operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1,
+    ) {
         use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
         let mut failures = events.iter().filter_map(|event| match &event.attributes {
             Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(failed)) => Some(failed),
@@ -131,7 +143,8 @@ mod tests {
             .find_map(|f| OwnerFailureDiagnosticV1::from_temporal_message(&f.message));
         assert_eq!(
             diagnostic,
-            Some(OwnerFailureDiagnosticV1::validation_rejected())
+            Some(expected),
+            "wrong refusal for {operation:?}"
         );
         eprintln!(
             "CI_GATE_A_OPERATION={}@{} evidence=typed_owner_diagnostic_readback",
