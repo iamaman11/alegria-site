@@ -2494,8 +2494,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 assert_eq!(invocation.checked_dispatch.operation,provider.reference);
                 assert_owner_failure_code(&failed_history,"google.credential_unavailable");
                 let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT
-                    (SELECT count(*) FROM pipeline.google_owner_receipts_v1 r
-                        JOIN pipeline.google_owner_attempts_v1 a USING(dispatch_key) WHERE a.run_id=$1),
+                    (SELECT count(*) FROM pipeline.google_owner_results_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1),
                     (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1)")

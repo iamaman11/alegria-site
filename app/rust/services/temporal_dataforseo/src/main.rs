@@ -1453,6 +1453,7 @@ fn export_catalog(build: &str) -> Result<String> {
             "parameter_schema": parameters,
             "owner_schema": owner_schema,
             "native_effect_admission": "local_policy_v1",
+            "native_command_input_port": input_port,
         }));
     }
     Ok(serde_json::to_string(&json!({
@@ -1475,8 +1476,11 @@ fn verify_installed_catalog(build: &str) -> Result<()> {
             serde_json::from_value(entry["route"].clone())?;
         let schema: operation_protocol::PinnedOwnerOperationSchemaV3 =
             serde_json::from_value(entry["owner_schema"].clone())?;
+        let command_port: PortId =
+            serde_json::from_value(entry["native_command_input_port"].clone())?;
         ensure!(
-            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+            bundle.routes.native_command_input(&contract.reference) == Some(&command_port)
+                && bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route]
                 && bundle.native_start_mode(&contract.reference)
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),

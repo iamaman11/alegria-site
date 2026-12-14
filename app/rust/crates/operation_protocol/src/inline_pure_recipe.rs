@@ -313,6 +313,16 @@ pub(crate) fn compile_inline_pure_recipe_inner(
             after: step.after.clone(),
             permitted_effects: contract.effects.clone(),
         });
+        // A command-input binding belongs to the installed owner, not to
+        // the recipe author. Preserve the exact admitted bytes; a Produced
+        // value cannot be known or sealed at Start and must be rejected.
+        let command_bytes = match installed.native_command_input(&step.operation) {
+            Some(port) => match step.inputs.get(port) {
+                Some(InlinePureSource::Literal { payload }) => payload.clone(),
+                _ => return Err(InlinePureRecipeError::InvalidBinding),
+            },
+            None => b"{}".to_vec(),
+        };
         owner_commands.insert(
             step.id.clone(),
             OwnerCommandWireV1 {
@@ -321,7 +331,7 @@ pub(crate) fn compile_inline_pure_recipe_inner(
                 contract_hash: contract
                     .fingerprint()
                     .map_err(|_| InlinePureRecipeError::ContractMismatch)?,
-                command_bytes: b"{}".to_vec(),
+                command_bytes,
             },
         );
     }
@@ -649,6 +659,68 @@ mod tests {
             compile_inline_pure_recipe(&routes, "tenant", id, &recipe).unwrap_err(),
             InlinePureRecipeError::OperationNotEligible
         );
+    }
+
+    #[test]
+    fn installed_command_port_binds_exact_literal_and_rejects_produced_command() {
+        let baseline = installed();
+        let mut recipe = example_recipe();
+        let mut routes = TrustedRouteCatalog::default();
+        for step in &recipe.steps {
+            let mut contract = baseline.catalog().contract(&step.operation).unwrap().clone();
+            let mut route = baseline
+                .trusted_snapshot_for([&step.operation])
+                .unwrap()
+                .remove(0);
+            if step.id.as_str() == "normalize" {
+                contract.effects.insert("example.write".into());
+                contract.idempotency = IdempotencyPolicy::AtMostOnce;
+                route.contract_hash = contract.fingerprint().unwrap();
+            }
+            routes.register(contract, route).unwrap();
+        }
+        let operation = recipe.steps[1].operation.clone();
+        assert!(routes
+            .register_native_command_input(&operation, "unknown".into())
+            .is_err());
+        assert!(routes
+            .register_native_command_input(&recipe.steps[0].operation, "input".into())
+            .is_err());
+        routes
+            .register_native_command_input(&operation, "input".into())
+            .unwrap();
+        assert!(routes
+            .register_native_command_input(&operation, "input".into())
+            .is_err());
+        let id = "8bccca4f-a6e5-46f4-bcc1-3d5983d8d10a";
+        assert_eq!(
+            compile_unadmitted_inline_recipe(&routes, "tenant", id, &recipe).unwrap_err(),
+            InlinePureRecipeError::InvalidBinding
+        );
+        let payload = br#"{"value":"exact command","limit":10}"#.to_vec();
+        recipe.steps[1].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal { payload: payload.clone() },
+        );
+        let (run, expected) =
+            compile_unadmitted_inline_recipe(&routes, "tenant", id, &recipe).unwrap();
+        assert_eq!(run.owner_commands[&"extract".into()].command_bytes, b"{}");
+        let node = &run.plan.nodes[1];
+        let ArtifactBinding::External { artifact } = &node.inputs[&"input".into()] else {
+            panic!("expected literal command artifact");
+        };
+        assert_eq!(run.admitted[artifact].payload, payload);
+        assert_eq!(run.owner_commands[&node.instance].command_bytes, payload);
+        assert_eq!(expected.command_hashes[&node.instance], owner_content_hash(&payload));
+        let report =
+            preflight_unadmitted_site_architect_v2_start(&run, &routes, &expected).unwrap();
+        assert_eq!(report.execution, "not_started");
+        assert_eq!(report.owner_admission, "not_issued");
+
+        let (single, _) = crate::compile_unadmitted_inline_step_v1(
+            &routes, "tenant", id, &operation, &payload,
+        ).unwrap();
+        assert_eq!(single.owner_commands[&"one_step".into()].command_bytes, payload);
     }
 
     #[test]

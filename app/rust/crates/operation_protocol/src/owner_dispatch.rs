@@ -556,6 +556,7 @@ impl OwnerResultV1 {
 pub struct TrustedRouteCatalog {
     contracts: ContractCatalog,
     routes: BTreeMap<OperationRef, PinnedOwnerRouteV1>,
+    native_command_inputs: BTreeMap<OperationRef, PortId>,
 }
 
 impl TrustedRouteCatalog {
@@ -581,6 +582,33 @@ impl TrustedRouteCatalog {
         self.contracts.register_contract(contract)?;
         self.routes.insert(route.operation.clone(), route);
         Ok(())
+    }
+
+    /// Some installed owners require their sole literal input to also be
+    /// the exact command bytes. The owner declares that binding at export;
+    /// the compiler never selects it by provider name or caller JSON.
+    pub fn register_native_command_input(
+        &mut self,
+        operation: &OperationRef,
+        port: PortId,
+    ) -> Result<(), RouteCatalogError> {
+        let contract = self
+            .contracts
+            .contract(operation)
+            .ok_or_else(|| RouteCatalogError::Unregistered(operation.clone()))?;
+        if contract.effects.is_empty()
+            || contract.inputs.len() != 1
+            || !contract.inputs.contains_key(&port)
+            || self.native_command_inputs.contains_key(operation)
+        {
+            return Err(RouteCatalogError::InvalidRoute);
+        }
+        self.native_command_inputs.insert(operation.clone(), port);
+        Ok(())
+    }
+
+    pub fn native_command_input(&self, operation: &OperationRef) -> Option<&PortId> {
+        self.native_command_inputs.get(operation)
     }
 
     pub fn catalog(&self) -> &ContractCatalog {

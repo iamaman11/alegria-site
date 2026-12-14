@@ -140,6 +140,9 @@ struct TrustedRegistrationV1 {
     /// Missing on unmigrated effect routes. No fallback to old grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_effect_admission: Option<NativeEffectAdmissionV1>,
+    /// An owner-authored transport binding for its sole literal input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_command_input_port: Option<PortId>,
 }
 
 #[derive(Deserialize)]
@@ -935,7 +938,11 @@ fn register_trusted_entry(
         "owner child must never poll the DAG parent Task Queue"
     );
     validate_build_id(&route.build_id)?;
+    let operation = entry.contract.reference.clone();
     catalog.register(entry.contract, entry.route)?;
+    if let Some(port) = entry.native_command_input_port {
+        catalog.register_native_command_input(&operation, port)?;
+    }
     Ok(())
 }
 
@@ -993,6 +1000,11 @@ fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
             );
             native_policy_operations.insert(operation.clone());
         }
+        anyhow::ensure!(
+            entry.native_command_input_port.is_none()
+                || (config.schema_revision == 3 && native_policy_operations.contains(&operation)),
+            "native command input binding requires a V3 local-policy owner"
+        );
         if config.schema_revision == 1 {
             anyhow::ensure!(
                 entry.parameter_schema.is_none(),
@@ -1106,6 +1118,7 @@ mod tests {
             parameter_schema: None,
             owner_schema: None,
             native_effect_admission: None,
+            native_command_input_port: None,
         }
     }
 
