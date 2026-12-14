@@ -379,7 +379,15 @@ async fn dispatch(
                         return invalid();
                     };
                     if command.action == Validate && mode == ValidationMode::Structure {
-                        return match application.validate_structure(&request_id, &request) {
+                        let validated = if timing.is_some() {
+                            let pure_application::PureRequest::Recipe(recipe) = &request else {
+                                return invalid();
+                            };
+                            application.validate_scheduled_structure(&request_id, recipe)
+                        } else {
+                            application.validate_structure(&request_id, &request)
+                        };
+                        return match validated {
                             Ok(result) => {
                                 if let Some(timing) = timing {
                                     let mut result = match serde_json::to_value(result) {

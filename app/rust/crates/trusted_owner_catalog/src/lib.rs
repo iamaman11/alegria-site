@@ -1379,6 +1379,7 @@ mod tests {
                 "owner_schema": schema,
                 "native_effect_admission": "local_policy_v1",
                 "native_command_input_port": port,
+                "native_command_scope_path": ["target", "scope"],
             }],
         });
         let assembled = assemble_v3_owner_catalog(
@@ -1389,6 +1390,20 @@ mod tests {
         .unwrap();
         let bundle = decode_trusted_catalog(&assembled).unwrap();
         assert_eq!(bundle.routes.native_command_input(&operation), Some(&port));
+        let path = vec!["target".to_owned(), "scope".to_owned()];
+        assert_eq!(
+            bundle.routes.native_command_scope_path(&operation),
+            Some(path.as_slice())
+        );
+        let mut wrong_path = document.clone();
+        wrong_path["entries"][0]["native_command_scope_path"] = json!([""]);
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&wrong_path).unwrap()).is_err());
+        let mut missing_port = document.clone();
+        missing_port["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("native_command_input_port");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&missing_port).unwrap()).is_err());
         let mut wrong = document.clone();
         wrong["entries"][0]["native_command_input_port"] = json!("foreign");
         assert!(decode_trusted_catalog(&serde_json::to_vec(&wrong).unwrap()).is_err());

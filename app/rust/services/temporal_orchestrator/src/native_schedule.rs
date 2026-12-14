@@ -49,7 +49,7 @@ use tokio::time::timeout;
 use crate::{
     direct_pure,
     native_policy::NativePolicy,
-    pure_application::{self, PureRequest, RequestId, TenantId},
+    pure_application::{self, RequestId, TenantId},
 };
 
 pub(super) const QUEUE: &str = "alegria-native-schedule-v1";
