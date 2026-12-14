@@ -8,12 +8,11 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, operation_dag_parent_workflow_id_v2,
-    owner_child_workflow_id_v2, owner_content_hash, AdmittedArtifactV1, ArtifactBinding,
-    ArtifactSchema, Operation, OperationRef, OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3,
-    OwnerInvocationV1, OwnerOperationSchemaV3, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    owner_child_workflow_id_v2, owner_content_hash, owner_schema_json::typed_owner_schema,
+    AdmittedArtifactV1, ArtifactBinding, Operation, OperationRef, OwnerInvocationV1, OwnerResultV1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
+    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::{
     raw_snapshot_write::{
@@ -22,7 +21,6 @@ use postgres_store::{
     },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{Deserialize, Serialize};
 use source_html::raw_source_registration::prepare_raw_source_registration_v1;
 use source_pdf::registration::prepare_raw_pdf_registration_v1;
@@ -66,52 +64,8 @@ fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
     })
 }
 
-fn descriptor<T: JsonSchema>(
-    schema: &ArtifactSchema,
-    output: bool,
-) -> Result<OwnerDtoDescriptorV3> {
-    let generator = SchemaSettings::draft2020_12();
-    let generator = if output {
-        generator.for_serialize()
-    } else {
-        generator.for_deserialize()
-    };
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: schema.id.clone(),
-        revision: schema.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes: serde_json::to_vec(
-            &generator.into_generator().into_root_schema_for::<T>(),
-        )?,
-    })
-}
-
 fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
-    let contract = RegisterRawSourceV1::contract();
-    let source = PortId::from("source");
-    let record = PortId::from("record");
-    Ok(OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            source.clone(),
-            descriptor::<RawSourceCaptureV1>(&contract.inputs[&source], false)?,
-        )]),
-        outputs: BTreeMap::from([(
-            record.clone(),
-            descriptor::<RawSourceRecordV1>(&contract.outputs[&record], true)?,
-        )]),
-        failure: descriptor::<Failure>(
-            &ArtifactSchema {
-                id: "evidence.raw_source_registration_failure".into(),
-                revision: 1,
-            },
-            true,
-        )?,
-    }
-    .seal(&contract)?)
+    Ok(typed_owner_schema::<RegisterRawSourceV1>()?)
 }
 
 pub(crate) fn catalog_document(build: &str) -> Result<serde_json::Value> {

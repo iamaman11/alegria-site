@@ -74,6 +74,11 @@ impl std::fmt::Display for RawSourceRegistrationFailureV1 {
 
 impl std::error::Error for RawSourceRegistrationFailureV1 {}
 
+impl operation_protocol::OwnerFailureSchema for RawSourceRegistrationFailureV1 {
+    const SCHEMA_ID: &'static str = "evidence.raw_source_registration_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 fn bounded(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max

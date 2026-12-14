@@ -9,12 +9,10 @@ use dataforseo_contracts::{
     },
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2,
 };
-use operation_protocol::owner_schema_json::{descriptor, WireRole};
 use operation_protocol::{
-    decode_unique_schema_json, ArtifactBinding, Operation, OperationContract, OperationRef,
-    OwnerDtoDescriptorV3, OwnerInvocationV1, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
-    OwnerValidationRequestV1, PinnedOwnerOperationSchemaV3, PortId, DAG_MAX_INPUT_BYTES,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    decode_unique_schema_json, named_owner_schema, ArtifactBinding, Operation, OperationContract,
+    OperationRef, OwnerInvocationV1, OwnerValidationRequestV1, PinnedOwnerOperationSchemaV3,
+    PortId, DAG_MAX_INPUT_BYTES,
 };
 use planning_contracts::monitoring::{
     DataForSeoProjectionRequestV1, DataForSeoProjectionSelectionV1, MonitoringFailureV1 as Failure,
@@ -164,58 +162,18 @@ pub(super) fn contract_for(operation: &OperationRef) -> Option<OperationContract
         .find(|contract| &contract.reference == operation)
 }
 
-fn schema_for<O: Operation, T: JsonSchema>(
-    failure: OwnerDtoDescriptorV3,
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = O::contract();
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                "selection".into(),
-                descriptor::<FreshSelectionV1>(
-                    &contract.inputs[&PortId::from("selection")],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                "observation".into(),
-                descriptor::<T>(
-                    &contract.inputs[&PortId::from("observation")],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            "output".into(),
-            descriptor::<MonitoringPersistRequestV1>(
-                &contract.outputs[&PortId::from("output")],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure,
-    }
-    .seal(&contract)
-}
-
-pub(super) fn schema(
-    operation: &OperationRef,
-    failure: OwnerDtoDescriptorV3,
-) -> Result<PinnedOwnerOperationSchemaV3> {
+pub(super) fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
     Ok(match kind(operation) {
         Some(ProjectionKind::Rank) => {
-            schema_for::<ProjectFreshRankV2, DataForSeoGoogleOrganicSearchOutputV2>(failure)?
+            named_owner_schema!(ProjectFreshRankV2, selection, observation)?
         }
         Some(ProjectionKind::Ideas) => {
-            schema_for::<ProjectFreshIdeasV1, KeywordIdeasResultV1>(failure)?
+            named_owner_schema!(ProjectFreshIdeasV1, selection, observation)?
         }
         Some(ProjectionKind::Metrics) => {
-            schema_for::<ProjectFreshMetricsV1, KeywordMetricsResultV1>(failure)?
+            named_owner_schema!(ProjectFreshMetricsV1, selection, observation)?
         }
-        _ => anyhow::bail!("Unknown fresh paid projection"),
+        None => anyhow::bail!("Unknown fresh paid projection"),
     })
 }
 

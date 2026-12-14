@@ -536,17 +536,13 @@ impl Operation for QueryKeywordMetricsV1 {
 pub fn keyword_ideas_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    owner_schema_v3::<DiscoverKeywordIdeasV1>("input", "output", "dataforseo.keyword_ideas.failure")
+    owner_schema_v3::<DiscoverKeywordIdeasV1>("dataforseo.keyword_ideas.failure")
 }
 
 pub fn keyword_metrics_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    owner_schema_v3::<QueryKeywordMetricsV1>(
-        "input",
-        "output",
-        "dataforseo.keyword_metrics.failure",
-    )
+    owner_schema_v3::<QueryKeywordMetricsV1>("dataforseo.keyword_metrics.failure")
 }
 
 #[cfg(test)]
