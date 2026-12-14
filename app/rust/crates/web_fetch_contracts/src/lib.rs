@@ -192,7 +192,9 @@ impl WebOwnerLifecycleFailureV1 {
     }
 }
 
-impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for WebOwnerLifecycleFailureV1 {
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure
+    for WebOwnerLifecycleFailureV1
+{
     fn public_code(&self) -> &'static str {
         self.code()
     }
