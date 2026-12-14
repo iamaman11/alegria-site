@@ -608,9 +608,9 @@ impl MonitoringFailureV1 {
     }
 }
 
-impl fmt::Display for MonitoringFailureV1 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for MonitoringFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
             Self::InvalidInput => "monitoring.invalid_input",
             Self::WireInvalid => "monitoring.wire_invalid",
             Self::AdmissionDenied => "monitoring.admission_denied",
@@ -620,7 +620,14 @@ impl fmt::Display for MonitoringFailureV1 {
             Self::EvidenceInvalid => "monitoring.evidence_invalid",
             Self::ResultTooLarge => "monitoring.result_too_large",
             Self::OwnerNotInstalled => "monitoring.owner_not_installed",
-        })
+        }
+    }
+}
+
+impl fmt::Display for MonitoringFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+        f.write_str(self.public_code())
     }
 }
 
@@ -951,6 +958,32 @@ impl Operation for QueryMonitoringObservationsV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitoring_failure_diagnostics_preserve_public_codes() {
+        use operation_protocol::owner_failure_diagnostic::{
+            OwnerFailureDiagnosticV1, PublicOwnerFailure,
+        };
+
+        for (failure, code) in [
+            (MonitoringFailureV1::InvalidInput, "monitoring.invalid_input"),
+            (MonitoringFailureV1::WireInvalid, "monitoring.wire_invalid"),
+            (MonitoringFailureV1::AdmissionDenied, "monitoring.admission_denied"),
+            (MonitoringFailureV1::GovernancePending, "monitoring.governance_pending"),
+            (MonitoringFailureV1::ConflictingMeasurement, "monitoring.conflicting_measurement"),
+            (MonitoringFailureV1::DatabaseUnavailable, "monitoring.database_unavailable"),
+            (MonitoringFailureV1::EvidenceInvalid, "monitoring.evidence_invalid"),
+            (MonitoringFailureV1::ResultTooLarge, "monitoring.result_too_large"),
+            (MonitoringFailureV1::OwnerNotInstalled, "monitoring.owner_not_installed"),
+        ] {
+            assert_eq!(failure.to_string(), code);
+            let diagnostic =
+                OwnerFailureDiagnosticV1::from_temporal_message(&failure.temporal_message())
+                    .unwrap();
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.item_index, None);
+        }
+    }
 
     fn request() -> MonitoringPersistRequestV1 {
         MonitoringPersistRequestV1 {

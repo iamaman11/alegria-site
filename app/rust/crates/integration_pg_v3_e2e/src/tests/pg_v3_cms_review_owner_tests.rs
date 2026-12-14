@@ -10,6 +10,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     use planning_contracts::monitoring::{
         PersistMonitoringObservationsV1, QueryMonitoringObservationsV1,
         MonitoringPersistReceiptV1, MonitoringObservationPageV1, MonitoringEvidenceBasisV1,
+        ResolveMonitoringRevisionV1, MonitoringRevisionRequestV1, MonitoringRevisionObservationV1,
+        MonitoringRevisionAssociationV1,
     };
     use editorial_core::cms_review_contracts::{
         CheckCmsReviewDecision, CmsApprovedRevisionV1, CmsCheckedDecisionV1,
@@ -1126,7 +1128,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..78) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..80) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -1145,10 +1147,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
             assert_eq!(policy.rows_affected(),1);
         }
-        let granted = !matches!(case,7|21|39|41|42|70);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77);
+        let granted = !matches!(case,7|21|39|41|42|70|79);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77|78);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=77).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=79).contains(&case);
         let paid=(70..=74).contains(&case);
         let installed=google || monitoring || paid;
         let run_id=Uuid::new_v4();
@@ -1159,6 +1161,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(policy_start).bind(context).execute(&pg.pool).await.unwrap();
         }
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            78|79=>{
+                let input:MonitoringRevisionRequestV1=serde_json::from_value(serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},
+                    "identity":{"subject":"https://example.test/","segment":"all","metric":"search_console_position"},
+                    "observed_at_utc_seconds":110
+                })).unwrap();
+                (ResolveMonitoringRevisionV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&input).unwrap())]))
+            },
             70..=74=>{
                 let operation=match case {
                     72=>"dataforseo.keyword_ideas.discover",
@@ -1616,7 +1626,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(counts,(0,0));
             if !granted {
                 assert!(result.is_err());
-                assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.admission_denied"));
+                assert_owner_failure_code(&history,"monitoring.admission_denied");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             }
             if succeeds {
                 let bound:String=sqlx::query_scalar("SELECT parent_workflow_run_id FROM pipeline.operation_dag_run_governance_v2 WHERE canonical_run_id=$1")
@@ -1626,11 +1637,13 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         }
         if case==40 {
             assert!(result.is_err());
-            assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.conflicting_measurement"));
+            assert_owner_failure_code(&history,"monitoring.conflicting_measurement");
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
         }
         if matches!(case,46|47|51|52|53|57|58|59|63|64|68|76) {
             assert!(result.is_err());
-            assert!(std::str::from_utf8(&history).unwrap().contains("monitoring.evidence_invalid"));
+            assert_owner_failure_code(&history,"monitoring.evidence_invalid");
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0);
@@ -1648,6 +1661,15 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                78=>{
+                    let input:MonitoringRevisionRequestV1=serde_json::from_slice(&inputs[&PortId::from("input")]).unwrap();
+                    let value:MonitoringRevisionObservationV1=serde_json::from_slice(&artifact.payload).unwrap();
+                    value.validate_for(&input).unwrap();
+                    assert_eq!(value.association,MonitoringRevisionAssociationV1::UnconfirmedObservation);
+                    assert_eq!(value.observation.evidence_basis,MonitoringEvidenceBasisV1::CallerSupplied);
+                    assert_eq!(value.observation.measurement.sample.value,3.0);
+                    assert!(value.observation.measurement.provider_source.is_none());
+                },
                 75=>{
                     let value:MonitoringPersistReceiptV1=serde_json::from_slice(&artifact.payload).unwrap();
                     assert_eq!(value.newly_inserted,1);

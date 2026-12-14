@@ -4,6 +4,7 @@ mod paid_projection;
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
     decode_unique_schema_json, Operation, OperationContract, OperationRef, OwnerInvocationV1,
@@ -380,13 +381,13 @@ impl MonitoringOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn activity_failure(failure: Failure) -> ActivityError {
     if failure.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            failure.to_string(),
+            failure.temporal_message(),
         )))
     } else {
         terminal(failure)

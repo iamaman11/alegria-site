@@ -653,12 +653,15 @@ impl AlegriaOwnerValidateV1Workflow {
         };
         validation.map_err(|error| {
             use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+            use planning_contracts::monitoring::MonitoringFailureV1;
             use planning_contracts::SitePlanCommitFailureV1;
             use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1;
 
             let message = if let Some(failure) = error.downcast_ref::<SitePlanCommitFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<KnowledgeSchemaFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<MonitoringFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) =
                 error.downcast_ref::<knowledge_schema_owner::InvocationFailure>()
@@ -759,9 +762,12 @@ impl AlegriaOwnerOperationV1Workflow {
                 .await?);
         }
         if monitoring_owner::supports(&invocation.checked_dispatch.operation) {
+            use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
             monitoring_owner::prepare_invocation(&invocation).map_err(|failure| {
                 temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                    ApplicationFailure::non_retryable(std::io::Error::other(
+                        failure.temporal_message(),
+                    )),
                 )
             })?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
