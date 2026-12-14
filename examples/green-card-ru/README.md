@@ -72,3 +72,16 @@ cargo test --locked -p integration_pg_app_e2e --features e2e --lib planning_atom
 В CI этот сценарий проходит через установленный оператор, Temporal и
 PostgreSQL в тесте `pg_v3_site_plan_native_commit_and_stale_snapshot`.
 Отметка успешной проверки — `CI_NATIVE_MIXED_SITE=PASS`.
+
+## Источники для двух тем
+
+В `sources.json` сохранены два коротких фрагмента с [USA.gov](https://www.usa.gov/renew-green-card)
+и [FTC](https://consumer.ftc.gov/articles/rental-listing-scams) для внутреннего исследования.
+Это предоставленные выдержки. Их происхождение указано вызывающей стороной.
+`check.py` помещает каждую выдержку в тестовую HTML-разметку, вызывает
+`site_architect_source_preview` и сравнивает весь вход импорта с примером.
+Прямого обращения к сайтам в тесте нет.
+
+В том же интеграционном тесте CI оператор импортирует оба фрагмента в свои
+темы через Temporal. Тест сверяет каталог каждой темы, текст раздела,
+его хеш и историю исполнения. Отметка успеха — `CI_NATIVE_MIXED_SOURCES=PASS`.

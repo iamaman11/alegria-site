@@ -1,4 +1,5 @@
 """Exercise the actual MCP stdio endpoint without provider or database access."""
+import html
 import json
 from pathlib import Path
 import subprocess
@@ -48,6 +49,22 @@ def exercise(server):
     empty, create = fixture("empty"), fixture("create")
     project = fixture("project")
     immigration, housing = fixture("topics")
+    source_tool = "site_architect_source_preview"
+    assert source_tool in {t["name"] for t in page["tools"]}
+    sources = fixture("sources")
+    assert len(sources) == 2
+    for topic, source in zip([immigration, housing], sources):
+        assert source["scope"]["topic_key"] == topic["topic_key"]
+        response = request("tools/call", name=source_tool, arguments={
+            "scope": source["scope"], "source_url": source["origin_reference"],
+            "observed_at_utc_seconds": source["observed_at_utc_seconds"],
+            "html": f"<main><p>{html.escape(source['text'])}</p></main><footer>Menu</footer>",
+        })
+        assert not response["isError"], response
+        report = response["structuredContent"]
+        assert report["status"] == "offline_preview_only"
+        assert not report["source_authenticated"] and not report["write_started"]
+        assert report["import_input"] == source
 
     def fresh(topic):
         assert topic["site_key"] == project["site_key"]

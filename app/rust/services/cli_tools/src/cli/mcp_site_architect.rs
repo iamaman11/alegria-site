@@ -1027,6 +1027,7 @@ fn mcp_site_architect_call(
 
     match name {
         PLAN_PREVIEW_TOOL => mcp_plan_preview(args),
+        source_preview::TOOL => source_preview::call(args),
         "site_architect_tools" => {
             let parsed: std::result::Result<serde_json::Map<String, Value>, _> =
                 serde_json::from_value(if args.is_null() { json!({}) } else { args });
@@ -1643,6 +1644,52 @@ mod site_architect_mcp_tests {
                 "owner_results":{}
             }
         })
+    }
+
+    #[test]
+    fn supplied_source_preview_has_no_capture_authority() {
+        let page = mcp_plan_preview_page();
+        let tool = &page["tools"][1];
+        assert_eq!(tool["name"], source_preview::TOOL);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let args = json!({
+            "scope":{"tenant_id":"demo","site_key":"example","topic_key":"guides"},
+            "source_url":"https://example.org/article", "observed_at_utc_seconds":123,
+            "html":"<main><p>Article</p></main><footer>Menu</footer>"
+        });
+        let preview = |input| tool_call(source_preview::TOOL, input)["result"].clone();
+        let result = preview(args.clone());
+        assert_eq!(result["isError"], false, "{result}");
+        let report = &result["structuredContent"];
+        assert_eq!(report["source_authenticated"], false);
+        assert_eq!(report["write_started"], false);
+        let material: truth_domain::authored_source::AuthoredSourceImportV1 =
+            serde_json::from_value(report["import_input"].clone()).unwrap();
+        material.validate_authored_input("demo").unwrap();
+        assert_eq!(material.text, "Article");
+        assert_eq!(report["import_input"]["origin"], "supplied_document");
+        assert_eq!(report["import_input"]["permission"], "internal_research");
+        let mut newer = args.clone();
+        newer["html"] = json!("<main>Article</main>");
+        let other = preview(newer);
+        assert_eq!(report["summary"], other["structuredContent"]["summary"]);
+        assert_ne!(report["html_hash"], other["structuredContent"]["html_hash"]);
+        for (field, value, code) in [
+            ("path", json!("/tmp/example"), "invalid_tool_arguments"),
+            ("source_url", json!("https://user:pass@example.org"), "source.invalid_url"),
+            ("observed_at_utc_seconds", json!(0), "source.invalid_observation_time"),
+            ("html", json!("<main>1</main><main>2</main>"), "source.ambiguous_article"),
+            ("html", json!("<script>1</script>"), "source.no_article_text"),
+            ("html", json!("a".repeat(2 * 1024 * 1024 + 1)), "source.html_too_large"),
+        ] {
+            let mut input = args.clone();
+            input[field] = value;
+            let response = preview(input);
+            assert_eq!(response["isError"], true);
+            assert_eq!(response["structuredContent"]["code"], code);
+            assert!(!response.to_string().contains("user:pass"));
+        }
     }
 
     #[test]

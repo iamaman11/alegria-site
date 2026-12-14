@@ -132,6 +132,8 @@ pub enum RuntimeWebFetchError {
     RedirectLoop,
     #[error("trusted owner transport failed")]
     TransportFailed,
+    #[error("could not establish a direct HTTPS connection to the authorized endpoint")]
+    DirectConnectionFailed,
     /// Only the actual authorized availability GET timed out, not DNS,
     /// robots retrieval, an admission check, or a generic budget refusal.
     #[error("authorized availability request timed out")]

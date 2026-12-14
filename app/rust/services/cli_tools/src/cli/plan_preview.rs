@@ -78,7 +78,7 @@ enum McpPlanPreviewOutput {
 }
 
 fn mcp_plan_preview_page() -> Value {
-    // This tool has its own page, so its complete schemas fit without reducing
+    // Both previews share a page, so their complete schemas fit without reducing
     // the field coverage or changing the size budget of the existing catalog.
     let mut output = json!(schemars::schema_for!(McpPlanPreviewOutput));
     output["type"] = json!("object");
@@ -89,7 +89,7 @@ fn mcp_plan_preview_page() -> Value {
         "inputSchema": mcp_input_dto_schema::<seo_steps::site_plan_author::AuthorSitePlanInputV1>(),
         "outputSchema": output,
         "annotations": {"readOnlyHint":true, "openWorldHint":false}
-    }]})
+    }, source_preview::descriptor()]})
 }
 
 fn mcp_plan_preview(args: Value) -> (Value, bool) {

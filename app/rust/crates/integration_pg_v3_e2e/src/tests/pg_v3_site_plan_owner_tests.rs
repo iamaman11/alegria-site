@@ -4361,6 +4361,63 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     },
                 )).await;
                 eprintln!("CI_NATIVE_MIXED_SITE=PASS topics=2 locales=1 pages=8 stable_move independent_inventory");
+                Box::pin(async {
+                    let materials: [AuthoredSourceImportV1; 2] = serde_json::from_str(include_str!(
+                        "../../../../../../examples/green-card-ru/sources.json"
+                    )).unwrap();
+                    assert_ne!(materials[0].scope.topic_key, materials[1].scope.topic_key);
+                    for material in &materials {
+                        assert_eq!(material.scope.tenant_id, tenant);
+                        assert_eq!(material.scope.site_key, "moving-to-us");
+                        let catalog = SourceCatalogReadV1 {
+                            scope: material.scope.clone(),
+                            selection: SourceCatalogSelectionV1::ListSnapshots {
+                                source_key: None, filter: None, after: None, limit: 10,
+                            },
+                        };
+                        let fragment = material.section(0).unwrap();
+                        let exact = SourceCatalogReadV1 {
+                            scope: material.scope.clone(),
+                            selection: SourceCatalogSelectionV1::ExactSection {
+                                reference: fragment.source.clone(),
+                            },
+                        };
+                        let id = Uuid::new_v4().to_string();
+                        let accepted = signed_call(&pg.pool, address, &key, NativeMcpAction::ExecuteDag,
+                            &id, json!({"steps":[
+                                step("source", ImportAuthoredSource::contract().reference, json!(material), vec![]),
+                                step("catalog", ReadSourceCatalog::contract().reference, json!(catalog), vec!["source"]),
+                                step("section", ReadSourceCatalog::contract().reference, json!(exact), vec!["source"])
+                            ]})).await;
+                        assert_eq!(accepted["status"], "accepted", "{accepted}");
+                        let handle = client.get_workflow_handle::<UntypedWorkflow>(
+                            operation_dag_parent_workflow_id_v2(&id));
+                        let completed = timeout(Duration::from_secs(90),
+                            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                        let receipt: OperationDagReceiptV1 = completed.to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client, &receipt)).await;
+                        let saved: AuthoredSourceReceiptV1 = serde_json::from_slice(
+                            &receipt.artifacts[&"produced:source:output".into()].payload).unwrap();
+                        assert_eq!(saved.source, material.summary());
+                        let listing: SourceCatalogReadResultV1 = serde_json::from_slice(
+                            &receipt.artifacts[&"produced:catalog:output".into()].payload).unwrap();
+                        let SourceCatalogReadResultV1::Listed { sources, next_after: None } = listing else {
+                            panic!("expected one topic-local snapshot");
+                        };
+                        assert_eq!(sources.len(), 1);
+                        let result: SourceCatalogReadResultV1 = serde_json::from_slice(
+                            &receipt.artifacts[&"produced:section:output".into()].payload).unwrap();
+                        let SourceCatalogReadResultV1::Found {
+                            source, section, section_content_hash, next_section: None,
+                        } = result else { panic!("expected the imported excerpt") };
+                        assert_eq!(source, sources[0]);
+                        assert_eq!(section, fragment);
+                        assert_eq!(section_content_hash, blake3::hash(section.text.as_bytes()).to_hex().to_string());
+                        let observed = signed_call(&pg.pool, address, &key, NativeMcpAction::GetRun, &id, json!({})).await;
+                        assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"], true);
+                    }
+                }).await;
+                eprintln!("CI_NATIVE_MIXED_SOURCES=PASS topics=2 excerpts=2 exact_readback independent_catalogs");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=design_and_media");
                 let (versions,library,rendition,variant_bytes,dag_id,media_site)=Box::pin(async {
                 // A design belongs to the site, not a topic or one page.

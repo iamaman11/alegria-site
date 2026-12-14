@@ -670,6 +670,7 @@ dependencies = [
  "seo_steps",
  "serde",
  "serde_json",
+ "source_html",
  "sqlx",
  "temporal_gateway",
  "tokio",
