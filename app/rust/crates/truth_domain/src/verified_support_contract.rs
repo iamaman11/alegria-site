@@ -25,6 +25,11 @@ pub enum KnowledgeFailureV1 {
     DatabaseUnavailable,
 }
 
+impl operation_protocol::OwnerFailureSchema for KnowledgeFailureV1 {
+    const SCHEMA_ID: &'static str = "knowledge.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for KnowledgeFailureV1 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = match self {

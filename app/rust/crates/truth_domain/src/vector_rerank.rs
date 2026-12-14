@@ -79,6 +79,11 @@ pub enum RerankFailureV1 {
     ReceiptInvalid,
 }
 
+impl operation_protocol::OwnerFailureSchema for RerankFailureV1 {
+    const SCHEMA_ID: &'static str = "knowledge.rerank_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl std::fmt::Display for RerankFailureV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{self:?}")

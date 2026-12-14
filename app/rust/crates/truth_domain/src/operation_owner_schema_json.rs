@@ -4,15 +4,16 @@
 //! hand-authored parameter JSON. Install them only through the trusted catalog;
 //! they grant no Temporal/SQL authority by their mere presence.
 
-use operation_protocol::owner_schema_json::{descriptor, infallible_owner_schema, WireRole};
+use operation_protocol::named_owner_schema;
+use operation_protocol::owner_schema_json::{
+    infallible_owner_schema, owner_schema_with_outputs, typed_owner_schema, OutputField,
+};
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    ArtifactSchema, ContractCatalog, Operation, OperationContract, OperationRef,
-    OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PortId,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    ContractCatalog, Operation, OperationContract, OperationRef, OwnerSchemaErrorV3,
+    PinnedOwnerOperationSchemaV3, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
 };
-use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::knowledge_model::KnowledgeSchemaV1;
@@ -68,171 +69,31 @@ pub fn decode_similarity_policy(bytes: &[u8]) -> Result<SimilarityPolicyV1, Embe
 
 /// Two independent peer-analysis ports, derived from the native DTOs.
 pub fn peer_similarity_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    use crate::vector_similarity::{AnalyzePeerSimilarity, SimilarityReportV1};
-
-    let contract = AnalyzePeerSimilarity::contract();
-    let embeddings = PortId::from("embeddings");
-    let policy = PortId::from("policy");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                embeddings.clone(),
-                descriptor::<EmbeddingSetV1>(
-                    &contract.inputs[&embeddings],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                policy.clone(),
-                descriptor::<SimilarityPolicyV1>(
-                    &contract.inputs[&policy],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<SimilarityReportV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    named_owner_schema!(
+        crate::vector_similarity::AnalyzePeerSimilarity,
+        embeddings,
+        policy
+    )
 }
 
 /// V06 structural descriptor only. Installing a paid route also requires
 /// the durable owner admission and receipt fence.
 pub fn embedding_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = ComputeEmbeddings::contract();
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<EmbeddingRequestV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<EmbeddingReferenceV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
-}
-
-/// Multimodal contracts use the same Rust-derived Schema V3 path. Export
-/// only after the actual native worker is installed with its SQL authority.
-fn multimodal_schema<O>() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-where
-    O: Operation,
-    O::Input: JsonSchema,
-    O::Output: JsonSchema,
-{
-    let contract = O::contract();
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<O::Input>(&contract.inputs[&input], WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<O::Output>(&contract.outputs[&output], WireRole::SerializeOutput)?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<ComputeEmbeddings>()
 }
 
 pub fn multimodal_compute_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 {
-    multimodal_schema::<ComputeMultimodal>()
+    typed_owner_schema::<ComputeMultimodal>()
 }
 
 pub fn multimodal_read_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    multimodal_schema::<ReadMultimodal>()
+    typed_owner_schema::<ReadMultimodal>()
 }
 
 pub fn multimodal_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 {
-    let contract = SearchMultimodal::contract();
-    let query = PortId::from("query");
-    let policy = PortId::from("policy");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                query.clone(),
-                descriptor::<MultimodalReferenceV1>(
-                    &contract.inputs[&query],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                policy.clone(),
-                descriptor::<MultimodalSearchPolicyV1>(
-                    &contract.inputs[&policy],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<MultimodalMatchesV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    named_owner_schema!(SearchMultimodal, query, policy)
 }
 
 /// Canonical admitted request bytes are also the exact paid reuse identity.
@@ -497,45 +358,13 @@ pub fn validate_embedding_request(
         .map_err(|_| Failure::InvalidCorpus)
 }
 
-fn embedding_reference_owner_schema<T: JsonSchema>(
-    contract: &operation_protocol::OperationContract,
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<EmbeddingReferenceV1>(
-                &contract.inputs[&input],
-                WireRole::DeserializeInput,
-            )?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<T>(&contract.outputs[&output], WireRole::SerializeOutput)?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(contract)
-}
-
 pub fn source_vector_index_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 {
-    embedding_reference_owner_schema::<SourceVectorIndexReceiptV1>(&IndexSourceVectors::contract())
+    typed_owner_schema::<IndexSourceVectors>()
 }
 
 pub fn embedding_read_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    embedding_reference_owner_schema::<EmbeddingSetV1>(&ReadEmbeddingResult::contract())
+    typed_owner_schema::<ReadEmbeddingResult>()
 }
 
 fn validate_reference_request(
@@ -588,47 +417,7 @@ pub fn encode_source_index_receipt(
 
 pub fn source_vector_search_owner_schema(
 ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = SearchSourceVectors::contract();
-    let query = PortId::from("query");
-    let policy = PortId::from("policy");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                query.clone(),
-                descriptor::<EmbeddingReferenceV1>(
-                    &contract.inputs[&query],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                policy.clone(),
-                descriptor::<SourceVectorSearchPolicyV1>(
-                    &contract.inputs[&policy],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<SourceSearchCandidatesV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    named_owner_schema!(SearchSourceVectors, query, policy)
 }
 
 pub fn decode_source_search_policy(
@@ -694,34 +483,7 @@ pub fn encode_source_search_matches(
 
 pub fn source_text_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 {
-    let contract = SearchSourceText::contract();
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<SourceTextSearchV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<SourceSearchCandidatesV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<SearchSourceText>()
 }
 
 pub fn decode_source_text_search(
@@ -764,34 +526,7 @@ pub fn validate_source_text_search(
 }
 
 pub fn source_discovery_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = DiscoverSourceVectors::contract();
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<SourceDiscoveryV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<SourceSearchCandidatesV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<DiscoverSourceVectors>()
 }
 
 pub fn decode_source_discovery(
@@ -834,37 +569,7 @@ pub fn validate_source_discovery(
 }
 
 pub fn source_matrix_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = AnalyzeSourceMatrix::contract();
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<SourceMatrixRequestV1>(
-                &contract.inputs[&input],
-                WireRole::DeserializeInput,
-            )?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<SourceMatrixReportV1>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<EmbeddingFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.embedding_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<AnalyzeSourceMatrix>()
 }
 
 pub fn decode_source_matrix(
@@ -932,31 +637,7 @@ pub fn encode_source_matrix_report(
 }
 
 pub fn rerank_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = RerankDocuments::contract();
-    let input = PortId::from("input");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<RerankRequestV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<RerankResultV1>(&contract.outputs[&output], WireRole::SerializeOutput)?,
-        )]),
-        failure: descriptor::<RerankFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.rerank_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<RerankDocuments>()
 }
 
 pub fn decode_rerank_request(
@@ -1046,36 +727,7 @@ pub fn encode_rerank_receipt(receipt: &RerankReceiptV1<'_>) -> Result<Vec<u8>, R
 /// Independent vector owner schema. Both the caller and native owner consume
 /// this exact descriptor generated from the same provider-free DTOs.
 pub fn knowledge_vector_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    use crate::vector_candidates_contract::SearchCanonicalVectorCandidates;
-
-    let contract = SearchCanonicalVectorCandidates::contract();
-    let query = PortId::from("query");
-    let matches = PortId::from("matches");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            query.clone(),
-            descriptor::<CandidateQueryV1>(&contract.inputs[&query], WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::from([(
-            matches.clone(),
-            descriptor::<CandidateMatchesV1>(
-                &contract.outputs[&matches],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<KnowledgeFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<crate::vector_candidates_contract::SearchCanonicalVectorCandidates>()
 }
 
 pub fn decode_candidate_query(bytes: &[u8]) -> Result<CandidateQueryV1, KnowledgeFailureV1> {
@@ -1485,133 +1137,26 @@ mod vector_owner_wire_tests {
 /// Structural descriptors for the independently installed PG read owner.
 /// This is separate from the pure Truth owner inventory.
 pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    use crate::source_observation_contract::{
-        HtmlSnapshotV1, ObserveTruthSourceV1, TruthSourceLookupV1, TruthSourceObservationV1,
-        TruthSourceReadFailureV1, HTML_PORT, INPUT_PORT, OUTPUT_PORT,
-    };
-
-    let contract = ObserveTruthSourceV1::contract();
-    let input = PortId::from(INPUT_PORT);
-    let output = PortId::from(OUTPUT_PORT);
-    let html = PortId::from(HTML_PORT);
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<TruthSourceLookupV1>(
-                &contract.inputs[&input],
-                WireRole::DeserializeInput,
-            )?,
-        )]),
-        outputs: BTreeMap::from([
-            (
-                output.clone(),
-                descriptor::<TruthSourceObservationV1>(
-                    &contract.outputs[&output],
-                    WireRole::SerializeOutput,
-                )?,
-            ),
-            (
-                html.clone(),
-                descriptor::<HtmlSnapshotV1>(&contract.outputs[&html], WireRole::SerializeOutput)?,
-            ),
-        ]),
-        failure: descriptor::<TruthSourceReadFailureV1>(
-            &ArtifactSchema {
-                id: "truth.source_read_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    use crate::source_observation_contract::{ObserveTruthSourceV1, HTML_PORT, OUTPUT_PORT};
+    owner_schema_with_outputs::<ObserveTruthSourceV1>([
+        OutputField::<ObserveTruthSourceV1>::new(OUTPUT_PORT, |output| &output.observation),
+        OutputField::<ObserveTruthSourceV1>::new(HTML_PORT, |output| &output.html_snapshot),
+    ])
 }
 
 /// Structural descriptors for independent exact review writes. These
 /// descriptors are not installed routes and do not authenticate a reviewer.
 pub fn pg_truth_review_write_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    use crate::review_decisions::{
-        TruthReviewRecordedV1, TruthReviewRequestInputV1, TruthReviewTaskIdentityV1,
-        TruthReviewerDecisionInputV1,
-    };
-    use crate::review_write_contract::{
-        RequestTruthReviewV1, SubmitTruthReviewV1, TruthReviewWriteFailureV1,
-    };
-
-    let request = RequestTruthReviewV1::contract();
-    let submit = SubmitTruthReviewV1::contract();
-    let case = PortId::from("case");
-    let task = PortId::from("task");
-    let decision = PortId::from("decision");
-    let receipt = PortId::from("receipt");
-    let failure = descriptor::<TruthReviewWriteFailureV1>(
-        &ArtifactSchema {
-            id: "truth.review_write_failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?;
-    let request_schema = OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: request.reference.clone(),
-        owner: request.owner.clone(),
-        v2_contract_fingerprint: request.fingerprint()?,
-        inputs: BTreeMap::from([(
-            case.clone(),
-            descriptor::<TruthReviewRequestInputV1>(
-                &request.inputs[&case],
-                WireRole::DeserializeInput,
-            )?,
-        )]),
-        outputs: BTreeMap::from([(
-            task.clone(),
-            descriptor::<TruthReviewTaskIdentityV1>(
-                &request.outputs[&task],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: failure.clone(),
-    }
-    .seal(&request)?;
-    let submit_schema = OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: submit.reference.clone(),
-        owner: submit.owner.clone(),
-        v2_contract_fingerprint: submit.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                task.clone(),
-                descriptor::<TruthReviewTaskIdentityV1>(
-                    &submit.inputs[&task],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                decision.clone(),
-                descriptor::<TruthReviewerDecisionInputV1>(
-                    &submit.inputs[&decision],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            receipt.clone(),
-            descriptor::<TruthReviewRecordedV1>(
-                &submit.outputs[&receipt],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure,
-    }
-    .seal(&submit)?;
-    Ok(BTreeMap::from([
-        (request.reference, request_schema),
-        (submit.reference, submit_schema),
-    ]))
+    use crate::review_write_contract::{RequestTruthReviewV1, SubmitTruthReviewV1};
+    let entries = [
+        typed_owner_schema::<RequestTruthReviewV1>()?,
+        named_owner_schema!(SubmitTruthReviewV1, task, decision)?,
+    ];
+    Ok(entries
+        .into_iter()
+        .map(|entry| (entry.schema.operation.clone(), entry))
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1853,42 +1398,7 @@ pub fn validate_pg_truth_review_write_request(
 /// Strict structural schema, not an installed route or write admission.
 pub fn pg_verified_truth_commit_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 {
-    use crate::verified_commit_contract::{
-        CommitVerifiedTruthV1, VerifiedTruthCommitFailureV1, VerifiedTruthCommitInputV1,
-        VerifiedTruthCommitReceiptV1,
-    };
-
-    let contract = CommitVerifiedTruthV1::contract();
-    let decision = PortId::from("decision");
-    let receipt = PortId::from("receipt");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            decision.clone(),
-            descriptor::<VerifiedTruthCommitInputV1>(
-                &contract.inputs[&decision],
-                WireRole::DeserializeInput,
-            )?,
-        )]),
-        outputs: BTreeMap::from([(
-            receipt.clone(),
-            descriptor::<VerifiedTruthCommitReceiptV1>(
-                &contract.outputs[&receipt],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: descriptor::<VerifiedTruthCommitFailureV1>(
-            &ArtifactSchema {
-                id: "truth.verified_commit_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?,
-    }
-    .seal(&contract)
+    typed_owner_schema::<crate::verified_commit_contract::CommitVerifiedTruthV1>()
 }
 
 pub fn decode_verified_truth_commit(
@@ -1951,6 +1461,41 @@ pub fn validate_pg_verified_truth_commit_request(
 #[cfg(test)]
 mod verified_commit_wire_tests {
     use super::*;
+
+    #[test]
+    fn truth_source_schema_rejects_missing_duplicate_and_unknown_outputs() {
+        use crate::source_observation_contract::{ObserveTruthSourceV1, HTML_PORT, OUTPUT_PORT};
+        use operation_protocol::{PortDirection, PortIssue};
+
+        let observation =
+            || OutputField::<ObserveTruthSourceV1>::new(OUTPUT_PORT, |dto| &dto.observation);
+        let html = || OutputField::<ObserveTruthSourceV1>::new(HTML_PORT, |dto| &dto.html_snapshot);
+        let unknown = OutputField::<ObserveTruthSourceV1>::new("extra", |dto| &dto.html_snapshot);
+        for (error, port, issue) in [
+            (
+                owner_schema_with_outputs([observation()]).unwrap_err(),
+                HTML_PORT,
+                PortIssue::Missing,
+            ),
+            (
+                owner_schema_with_outputs([observation(), html(), html()]).unwrap_err(),
+                HTML_PORT,
+                PortIssue::Duplicate,
+            ),
+            (
+                owner_schema_with_outputs([observation(), html(), unknown]).unwrap_err(),
+                "extra",
+                PortIssue::Unexpected,
+            ),
+        ] {
+            assert!(matches!(error,
+                OwnerSchemaErrorV3::Port {operation, direction: PortDirection::Output,
+                    port: actual, issue: reason}
+                if operation == ObserveTruthSourceV1::contract().reference
+                    && actual.as_str() == port && reason == issue
+            ));
+        }
+    }
 
     #[test]
     fn schema_rejects_caller_verified_flags_and_duplicate_fields() {

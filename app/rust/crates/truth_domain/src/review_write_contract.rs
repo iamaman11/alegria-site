@@ -35,6 +35,11 @@ pub enum TruthReviewWriteFailureV1 {
     ResultTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for TruthReviewWriteFailureV1 {
+    const SCHEMA_ID: &'static str = "truth.review_write_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl TruthReviewWriteFailureV1 {
     pub const fn code(self) -> &'static str {
         match self {
