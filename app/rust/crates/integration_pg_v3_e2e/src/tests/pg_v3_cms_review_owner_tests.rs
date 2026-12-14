@@ -11,7 +11,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         PersistMonitoringObservationsV1, QueryMonitoringObservationsV1,
         MonitoringPersistReceiptV1, MonitoringObservationPageV1, MonitoringEvidenceBasisV1,
         ResolveMonitoringRevisionV1, MonitoringRevisionRequestV1, MonitoringRevisionObservationV1,
-        MonitoringRevisionAssociationV1,
+        MonitoringRevisionAssociationV1, DataForSeoProjectionRequestV1, ProjectDataForSeoReceiptV1,
+        MonitoringPersistRequestV1 as PaidProjectionOutput, MonitoringProviderSourceV1,
     };
     use editorial_core::cms_review_contracts::{
         CheckCmsReviewDecision, CmsApprovedRevisionV1, CmsCheckedDecisionV1,
@@ -430,7 +431,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .bind(policy_start).bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
     // SQL-only exact Start/Child fixture for the paid budget boundary.
     // No Temporal provider child or provider POST is executed here.
-    {
+    let (archived_run,archived_dispatch,archived_hash,archived_time)={
         use serde_json::{json,Value};
         struct PaidNode {
             child_run:String,
@@ -546,7 +547,34 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .bind(7_i64).bind(&nodes[0].command).bind(owner_content_hash(&nodes[0].command))
             .fetch_one(&policy_start_pg).await.is_err());
         eprintln!("CI_PG_DATAFORSEO_INSTALLED_BUDGET=PASS sql_fixture all_three_operations no_grants run_day_caps exact_history unknown_not_reposted");
-    }
+        // Complete the already reserved SERP attempt using synthetic provider
+        // bytes via the existing restricted owner functions. Keep its full
+        // admitted cost so the later budget-denial scenarios are unchanged.
+        let node=&nodes[0];
+        let task="monitoring-archive-fixture";
+        let post_raw=serde_json::to_vec(&json!({"status_code":20000,"tasks":[{"status_code":20100,"id":task,"cost":0.006}]})).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.record_dataforseo_paid_task_v2($1,$2,$3,$4,$5,$6)")
+            .bind(first).bind(&node.command).bind(&node.dispatch).bind(task).bind(&post_raw).bind(node.cap)
+            .fetch_one(&pool).await.unwrap());
+        let raw=serde_json::to_vec(&json!({"status_code":20000,"tasks":[{"status_code":20000,"id":task,"cost":0.0,
+            "data":{"keyword":"fixture kitchen","language_code":"en","location_code":2840,"depth":10,"device":"mobile","os":"android"},
+            "result":[{"items":[{"type":"organic","rank_group":2,"rank_absolute":3,"title":"Fixture","url":"https://example.org/","description":"Discovery only"}]}]}]})).unwrap();
+        let hash=owner_content_hash(&raw);
+        let typed=serde_json::to_vec(&json!({"schema_revision":2,"target":{"device":"mobile","os":"android"},
+            "source_status":"serp_discovery_only","provider_task_id":task,"provider_response_hash":hash,
+            "input_hash":owner_content_hash(&node.command),"provider_reported_cost_usd_micros":node.cap,
+            "organic_results":[{"rank":2,"title":"Fixture","source_url":"https://example.org/","domain_norm":"example.org","snippet":"Discovery only"}]})).unwrap();
+        let receipt=serde_json::to_vec(&json!({"dispatch_execution_key":node.dispatch,
+            "outputs":{"organic_serp":{"schema":{"id":"dataforseo.google_organic.discovery","revision":2},
+                "scope":{"tenant_id":tenant,"run_id":run},"provenance":"ci-sql-only-archived-serp","payload":typed}},
+            "receipt_bytes":typed})).unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(first).bind(&node.command).bind(&node.dispatch).bind(task).bind(&raw).bind(&typed).bind(&receipt).bind(node.cap)
+            .fetch_one(&pool).await.unwrap());
+        let time:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM committed_at))::bigint FROM pipeline.dataforseo_paid_owner_receipts_v2 WHERE admission_id=$1")
+            .bind(first).fetch_one(&pg.pool).await.unwrap();
+        (run,node.dispatch.clone(),hash,time)
+    };
     // Real normalized wire DTO; still a private SQL transaction test.
     let draft: EditorialDraftInputV1 = serde_json::from_slice(
         br###"{"page_node_key":"native-cms-page","draft_key":"native-cms-draft","title":"Review","meta_description":"Terms","draft":{"body_markdown":"# Review\n\n## Coverage\n\nCurrent\n","locale":"en","truth_snapshot_ref":"truth-2","schema_markup_json":"{\"@type\":\"Article\"}","sections":[{"role":"overview","heading":"Coverage","body_markdown":"Current","support_refs":[],"required":true}],"expected_required_sections":["overview"],"blocks":[{"role":"overview","block_type":"prose","heading":"Coverage","markdown":"Current","support_refs":[],"required":true}],"claims":[],"traceability":[],"verified_support":[],"supported_fragments":[]}}"###,
@@ -1128,7 +1156,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..80) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..84) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -1147,10 +1175,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
             assert_eq!(policy.rows_affected(),1);
         }
-        let granted = !matches!(case,7|21|39|41|42|70|79);
-        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77|78);
+        let granted = !matches!(case,7|21|39|41|42|70|79|82);
+        let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77|78|80|81);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
-        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=79).contains(&case);
+        let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=83).contains(&case);
         let paid=(70..=74).contains(&case);
         let installed=google || monitoring || paid;
         let run_id=Uuid::new_v4();
@@ -1161,6 +1189,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(policy_start).bind(context).execute(&pg.pool).await.unwrap();
         }
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            80..=83=>{
+                let request:DataForSeoProjectionRequestV1=serde_json::from_value(serde_json::json!({
+                    "scope":{"tenant_id":tenant,"context_key":context},"source_run_id":archived_run,
+                    "source_dispatch_key":archived_dispatch,
+                    "selection":{"kind":"organic_rank","url":if case==83 {"https://absent.example/"} else {"https://example.org/"}}
+                })).unwrap();
+                (ProjectDataForSeoReceiptV1::contract(),BTreeMap::from([("input".into(),serde_json::to_vec(&request).unwrap())]))
+            },
             78|79=>{
                 let input:MonitoringRevisionRequestV1=serde_json::from_value(serde_json::json!({
                     "scope":{"tenant_id":tenant,"context_key":context},
@@ -1635,6 +1671,19 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 assert_eq!(bound,parent_run);
             }
         }
+        if (80..=83).contains(&case) {
+            let counts:(i64,i64,i64)=sqlx::query_as("SELECT
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1),
+                (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 at JOIN pipeline.dataforseo_paid_owner_admissions_v2 a USING(admission_id) WHERE a.run_id=$1),
+                (SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1)")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(counts,(0,0,0),"archive projection is a read, not a new provider attempt or write");
+            if case==83 {
+                assert!(result.is_err());
+                assert_owner_failure_code(&history,"monitoring.evidence_invalid");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
+            }
+        }
         if case==40 {
             assert!(result.is_err());
             assert_owner_failure_code(&history,"monitoring.conflicting_measurement");
@@ -1661,6 +1710,19 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             assert_eq!(artifact.scope,run.plan.scope);
             assert_eq!(output.produced_evidence[&"result".into()].payload_hash,owner_content_hash(&artifact.payload));
             match case {
+                80|81=>{
+                    let input:DataForSeoProjectionRequestV1=serde_json::from_slice(&inputs[&PortId::from("input")]).unwrap();
+                    let value:PaidProjectionOutput=serde_json::from_slice(&artifact.payload).unwrap();
+                    input.validate_output(&value).unwrap();
+                    assert_eq!(value.identity.subject,"https://example.org/");
+                    assert_eq!(value.identity.segment,"dataforseo:organic:mobile:android:2840:en:depth=10:keyword=fixture kitchen");
+                    let row=&value.measurements[0];
+                    assert_eq!(row.sample.value,2.0);
+                    assert_eq!(row.sample.observed_at_utc_seconds,archived_time);
+                    assert_eq!(row.provider_source,Some(MonitoringProviderSourceV1::DataForSeoSerp {
+                        run_id:archived_run.to_string(),dispatch_key:archived_dispatch.clone(),provider_response_hash:archived_hash.clone()
+                    }));
+                },
                 78=>{
                     let input:MonitoringRevisionRequestV1=serde_json::from_slice(&inputs[&PortId::from("input")]).unwrap();
                     let value:MonitoringRevisionObservationV1=serde_json::from_slice(&artifact.payload).unwrap();

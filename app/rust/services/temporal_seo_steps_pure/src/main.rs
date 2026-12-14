@@ -393,10 +393,12 @@ impl AlegriaOwnerOperationV1Workflow {
             .any(|bound| matches!(&bound.source, ArtifactBinding::Produced { .. }))
             && supports_produced(&invocation.checked_dispatch.operation)
             && ctx.patched(PRODUCED_HISTORY_PATCH);
-        let (catalog, installed) = checked_invocation(&invocation, produced_enabled)
-            .map_err(|error| match public_diagnostic(&error) {
-                Some(diagnostic) => diagnostic_failure(diagnostic),
-                None => invalid_input(error),
+        let (catalog, installed) =
+            checked_invocation(&invocation, produced_enabled).map_err(|error| {
+                match public_diagnostic(&error) {
+                    Some(diagnostic) => diagnostic_failure(diagnostic),
+                    None => invalid_input(error),
+                }
             })?;
         if (produced_enabled || exact_multi_port_owner(&invocation.checked_dispatch.operation))
             && ctx.info().workflow_id()
@@ -1020,9 +1022,16 @@ mod tests {
         assert_eq!(diagnostic.item_index, None);
 
         let mut malformed = request.clone();
-        malformed.external_inputs.get_mut(&selection).unwrap().payload = b"{}".to_vec();
+        malformed
+            .external_inputs
+            .get_mut(&selection)
+            .unwrap()
+            .payload = b"{}".to_vec();
         let denied = verify_owner_validation_with_produced(&malformed, true).unwrap_err();
-        assert_eq!(validation_diagnostic(&denied).code, "monitoring.wire_invalid");
+        assert_eq!(
+            validation_diagnostic(&denied).code,
+            "monitoring.wire_invalid"
+        );
 
         let mut external = request.clone();
         external.produced_input_ports.clear();
