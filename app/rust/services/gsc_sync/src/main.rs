@@ -11,6 +11,7 @@ use google_contracts::{
 };
 use gsc_sync::admission::{prepare_invocation, validate_preflight};
 use gsc_sync::transport::{OwnerCredential, PreparedGoogleRequest};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, OperationContract,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
@@ -72,7 +73,7 @@ fn export_catalog(build: &str) -> Result<String> {
 
 fn terminal(failure: Failure) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        failure.to_string(),
+        failure.temporal_message(),
     )))
 }
 
@@ -94,7 +95,7 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
 
 fn workflow_error(error: Failure) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other(error.to_string()),
+        std::io::Error::other(error.temporal_message()),
     ))
 }
 

@@ -652,8 +652,23 @@ impl AlegriaOwnerValidateV1Workflow {
             validate_pg_owner_v2_preflight(&request)
         };
         validation.map_err(|error| {
+            use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+            use planning_contracts::SitePlanCommitFailureV1;
+            use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1;
+
+            let message = if let Some(failure) = error.downcast_ref::<SitePlanCommitFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<KnowledgeSchemaFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) =
+                error.downcast_ref::<knowledge_schema_owner::InvocationFailure>()
+            {
+                failure.temporal_message()
+            } else {
+                error.to_string()
+            };
             temporalio_sdk::WorkflowTermination::failed_application(
-                ApplicationFailure::non_retryable(std::io::Error::other(error.to_string())),
+                ApplicationFailure::non_retryable(std::io::Error::other(message)),
             )
         })
     }

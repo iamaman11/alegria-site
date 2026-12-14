@@ -1541,8 +1541,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if google {
             assert!(result.is_err(),"Google without authority or credentials must refuse");
             let expected_failure=if matches!(case,42|43) {"google.admission_denied"} else {"google.credential_unavailable"};
-            assert!(std::str::from_utf8(&history).unwrap().contains(expected_failure),
-                "Google operation must reach the correct owner failure");
+            assert_owner_failure_code(&history,expected_failure);
             let grants:(i64,i64)=sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                         (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
@@ -1553,6 +1552,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 (SELECT count(*) FROM pipeline.google_owner_results_v1 WHERE run_id=$1)")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0),"missing credentials cannot reserve or send");
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
         }
         if paid {
             assert!(result.is_err(),"paid provider must refuse before any POST");

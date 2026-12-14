@@ -5,6 +5,7 @@ use anyhow::{ensure, Context, Result};
 use editorial_core::cms_content::CmsContentFailureV1;
 use editorial_core::media_library::MediaLibraryFailureV1;
 use editorial_core::site_design::DesignFailureV1;
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
     decode_unique_schema_json, Operation, OperationContract, OperationRef, OwnerInvocationV1,
@@ -61,6 +62,17 @@ impl From<DesignFailureV1> for InvocationFailure {
 impl From<MediaLibraryFailureV1> for InvocationFailure {
     fn from(failure: MediaLibraryFailureV1) -> Self {
         Self::Media(failure)
+    }
+}
+
+impl InvocationFailure {
+    pub(crate) fn temporal_message(&self) -> String {
+        match self {
+            Self::Storage(failure) => failure.temporal_message(),
+            Self::Content(failure) => failure.diagnostic_message(),
+            Self::Design(failure) => failure.diagnostic_message(),
+            Self::Media(failure) => failure.diagnostic_message(),
+        }
     }
 }
 
@@ -404,7 +416,7 @@ impl KnowledgeSchemaOwner {
             request,
             access,
         } = prepare_invocation(invocation)
-            .map_err(|failure| super::activity_terminal(&failure.to_string()))?;
+            .map_err(|failure| super::activity_terminal(&failure.temporal_message()))?;
         let checked = &invocation.checked_dispatch;
         let run = KnowledgeSchemaRun {
             run_id: Uuid::parse_str(&checked.scope.run_id)
@@ -504,14 +516,14 @@ impl PgFailure for Failure {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn activity_failure(failure: Failure) -> ActivityError {
     eprintln!("KNOWLEDGE_PG_OWNER_FAILURE={failure}");
     if failure.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            failure.to_string(),
+            failure.temporal_message(),
         )))
     } else {
         terminal(failure)

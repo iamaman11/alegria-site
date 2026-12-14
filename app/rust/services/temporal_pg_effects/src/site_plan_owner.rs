@@ -2,6 +2,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
@@ -268,7 +269,7 @@ impl SitePlanOwner {
                     }
                     ProofFailure::GovernancePending | ProofFailure::DatabaseUnavailable => {
                         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                            Failure::PersistenceUnavailable.to_string(),
+                            Failure::PersistenceUnavailable.temporal_message(),
                         )))
                     }
                 }
@@ -287,7 +288,7 @@ impl SitePlanOwner {
             let failure = error.failure();
             if error.retryable() {
                 ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                    failure.to_string(),
+                    failure.temporal_message(),
                 )))
             } else {
                 terminal(failure)
@@ -328,7 +329,7 @@ impl SitePlanOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 #[cfg(test)]

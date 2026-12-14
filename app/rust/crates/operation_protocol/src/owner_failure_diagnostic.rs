@@ -14,6 +14,20 @@ pub struct OwnerFailureDiagnosticV1 {
     pub item_index: Option<u32>,
 }
 
+/// A typed failure with a public code selected by its owner. Implementations
+/// must return a fixed code without input, provider text or credentials.
+pub trait PublicOwnerFailure {
+    fn public_code(&self) -> &'static str;
+
+    fn temporal_message(&self) -> String {
+        OwnerFailureDiagnosticV1 {
+            code: self.public_code().into(),
+            item_index: None,
+        }
+        .temporal_message()
+    }
+}
+
 impl OwnerFailureDiagnosticV1 {
     /// Common ValidateOnly refusal for owners without a more specific public
     /// code. The underlying error may contain arbitrary user-supplied values.

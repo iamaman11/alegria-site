@@ -1372,6 +1372,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
         }).collect::<Vec<_>>();
         assert_eq!(children.len(),2);
+        if case==0 {
+            let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+            fs::write(&files.history,validation_history).unwrap();
+            let validation_replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                .output().unwrap();
+            assert!(validation_replay.status.success(),"site plan ValidateOnly SDK replay failed: {}",
+                String::from_utf8_lossy(&validation_replay.stderr));
+            assert!(String::from_utf8_lossy(&validation_replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+        }
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
         assert_eq!(scheduled_temporal_activities(&history),vec!["execute_site_plan_owner_v1".to_string()]);
@@ -1405,10 +1417,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         } else {
             assert!(result.is_err(),"stale or unadmitted change set must fail");
             if case==1 {
-                assert!(std::str::from_utf8(&history).unwrap().contains("StaleSnapshot"));
+                assert_owner_failure_code(&history,"planning.site_plan.commit.stale_snapshot");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             }
             if case==4 {
-                assert!(std::str::from_utf8(&history).unwrap().contains("ScopeDenied"));
+                assert_owner_failure_code(&history,"planning.site_plan.commit.scope_denied");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             }
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
@@ -2742,13 +2756,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         } else { "read_scoped_observation_owner_v1".to_string() }]);
         if case=="workspace_read_unowned_topic" {
             assert!(completed.is_err(),"workspace must not read an unregistered topic");
-            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.admission_denied"));
+            assert_owner_failure_code(&history,"knowledge.schema.admission_denied");
         } else if case=="project_conflict" || case=="topic_conflict" {
             assert!(completed.is_err(),"stale metadata revision must fail");
-            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
+            assert_owner_failure_code(&history,"knowledge.schema.revision_conflict");
         } else if case=="schema_conflict" {
             assert!(completed.is_err(),"stale schema must fail");
-            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
+            assert_owner_failure_code(&history,"knowledge.schema.revision_conflict");
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0);
@@ -3468,6 +3482,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     operation_dag_parent_workflow_id_v2(&denied_id));
                 assert!(timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&denied_id,
+                    json!({"view":"diagnostics"})).await;
+                assert_eq!(observed["status"],"observed","{observed}");
+                let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                assert_eq!(failures.len(),1,"{observed}");
+                assert_eq!(failures[0]["operation"],json!(ReadSitePlan::contract().reference));
+                assert_eq!(failures[0]["phase"],"execution");
+                assert_eq!(failures[0]["diagnostic"]["code"],"knowledge.schema.admission_denied");
+                assert!(failures[0]["diagnostic"]["item_index"].is_null());
+                gate_a_pg_evidence(&ReadSitePlan::contract().reference,"signed_get_run_typed_refusal");
                 eprintln!("CI_NATIVE_EMPTY_SITE_PLAN=PASS owned_empty no_provision foreign_topic_denied exact_history");
 
                 // Author a first real plan using the observed empty snapshot.

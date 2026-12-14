@@ -16,34 +16,48 @@ pub mod wire;
 pub const OWNER_ID: &str = "google";
 pub const MAX_ROWS: u32 = 25_000;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GoogleFailureV1 {
-    #[error("google.invalid_input")]
     InvalidInput,
-    #[error("google.admission_denied")]
     AdmissionDenied,
-    #[error("google.credential_unavailable")]
     CredentialUnavailable,
-    #[error("google.quota_exceeded")]
     QuotaExceeded,
-    #[error("google.no_data")]
     NoData,
-    #[error("google.provider_unavailable")]
     ProviderUnavailable,
-    #[error("google.provider_rejected")]
     ProviderRejected,
-    #[error("google.invalid_response")]
     InvalidResponse,
-    #[error("google.response_too_large")]
     ResponseTooLarge,
-    #[error("google.outcome_unknown")]
     OutcomeUnknown,
-    #[error("google.ledger_unavailable")]
     LedgerUnavailable,
 }
+
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for GoogleFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::InvalidInput => "google.invalid_input",
+            Self::AdmissionDenied => "google.admission_denied",
+            Self::CredentialUnavailable => "google.credential_unavailable",
+            Self::QuotaExceeded => "google.quota_exceeded",
+            Self::NoData => "google.no_data",
+            Self::ProviderUnavailable => "google.provider_unavailable",
+            Self::ProviderRejected => "google.provider_rejected",
+            Self::InvalidResponse => "google.invalid_response",
+            Self::ResponseTooLarge => "google.response_too_large",
+            Self::OutcomeUnknown => "google.outcome_unknown",
+            Self::LedgerUnavailable => "google.ledger_unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for GoogleFailureV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+        formatter.write_str(self.public_code())
+    }
+}
+
+impl std::error::Error for GoogleFailureV1 {}
 
 impl operation_protocol::OwnerFailureSchema for GoogleFailureV1 {
     const SCHEMA_ID: &'static str = "google.failure";

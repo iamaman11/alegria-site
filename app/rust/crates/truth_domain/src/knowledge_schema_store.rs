@@ -150,9 +150,9 @@ impl KnowledgeSchemaFailureV1 {
     }
 }
 
-impl fmt::Display for KnowledgeSchemaFailureV1 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for KnowledgeSchemaFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
             Self::InvalidInput => "knowledge.schema.invalid_input",
             Self::AdmissionDenied => "knowledge.schema.admission_denied",
             Self::GovernancePending => "knowledge.schema.governance_pending",
@@ -163,7 +163,14 @@ impl fmt::Display for KnowledgeSchemaFailureV1 {
             Self::WireInvalid => "knowledge.schema.wire_invalid",
             Self::ResultTooLarge => "knowledge.schema.result_too_large",
             Self::OwnerNotInstalled => "knowledge.schema.owner_not_installed",
-        })
+        }
+    }
+}
+
+impl fmt::Display for KnowledgeSchemaFailureV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+        formatter.write_str(self.public_code())
     }
 }
 

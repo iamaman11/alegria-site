@@ -342,6 +342,21 @@ impl operation_protocol::OwnerFailureSchema for SitePlanCommitFailureV1 {
     const SCHEMA_REVISION: u32 = 1;
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for SitePlanCommitFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::InvalidChanges => "planning.site_plan.commit.invalid_changes",
+            Self::StaleSnapshot => "planning.site_plan.commit.stale_snapshot",
+            Self::ScopeDenied => "planning.site_plan.commit.scope_denied",
+            Self::UrlConflict => "planning.site_plan.commit.url_conflict",
+            Self::PublishedIdentityChanged => {
+                "planning.site_plan.commit.published_identity_changed"
+            }
+            Self::PersistenceUnavailable => "planning.site_plan.commit.persistence_unavailable",
+        }
+    }
+}
+
 impl std::fmt::Display for SitePlanCommitFailureV1 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "planning.site_plan.commit: {self:?}")
