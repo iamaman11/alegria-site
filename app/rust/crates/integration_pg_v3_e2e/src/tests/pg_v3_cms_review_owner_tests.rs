@@ -931,10 +931,15 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         let fixture_authority:serde_json::Value=sqlx::query_scalar("SELECT pipeline.read_google_owner_authority_v2($1,$2,$3,$4,$5,$6)")
             .bind(fixture_run).bind(&fixture_parent).bind(&fixture_start_bytes).bind(fixture_contract.reference.id.as_str())
             .bind(&fixture_input).bind("provider").fetch_one(&fixture_pool).await.unwrap();
-        let fixture_permit:Uuid=sqlx::query_scalar("SELECT send_permit FROM pipeline.begin_google_owner_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        let begin=|| sqlx::query_as::<_,(Option<Uuid>,Option<Vec<u8>>,Option<String>)>(
+            "SELECT send_permit,result_bytes,result_sha256 FROM pipeline.begin_google_owner_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(fixture_run).bind(&fixture_parent).bind(&fixture_child).bind(&fixture_dispatch).bind(&fixture_start_bytes)
-            .bind(fixture_contract.reference.id.as_str()).bind(&fixture_input).bind(&fixture_authority).bind("provider")
-            .fetch_one(&fixture_pool).await.unwrap();
+            .bind(fixture_contract.reference.id.as_str()).bind(&fixture_input).bind(&fixture_authority).bind("provider");
+        let (permit,bytes,sha)=begin().fetch_one(&fixture_pool).await.unwrap();
+        let fixture_permit=permit.expect("first Google ledger claim returns a permit");
+        assert!(bytes.is_none() && sha.is_none());
+        assert_eq!(begin().fetch_one(&fixture_pool).await.unwrap(),(None,None,None),
+            "an unconfirmed claim is uncertain and cannot send again");
         let fixture_observation=google_contracts::response::decode_response(&fixture_contract.reference,&fixture_input,
             200,raw,observed_at,google_contracts::ProviderSourceV1::GoogleResponse).unwrap();
         let fixture_payload=fixture_observation.encode().unwrap();
@@ -951,9 +956,42 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             })]),
             receipt_bytes:serde_json::to_vec(&fixture_receipt).unwrap()
         };
-        let _:String=sqlx::query_scalar("SELECT pipeline.confirm_google_owner_v2($1,$2,$3,$4,$5)")
-            .bind(fixture_run).bind(&fixture_dispatch).bind(fixture_permit).bind(serde_json::to_vec(&fixture_result).unwrap())
-            .bind("provider").fetch_one(&fixture_pool).await.unwrap();
+        let expected=serde_json::to_vec(&fixture_result).unwrap();
+        let confirm=|bytes:Vec<u8>| sqlx::query_scalar::<_,String>(
+            "SELECT pipeline.confirm_google_owner_v2($1,$2,$3,$4,$5)")
+            .bind(fixture_run).bind(&fixture_dispatch).bind(fixture_permit).bind(bytes).bind("provider");
+        let fixture_sha=confirm(expected.clone()).fetch_one(&fixture_pool).await.unwrap();
+        let (permit,bytes,sha)=begin().fetch_one(&fixture_pool).await.unwrap();
+        assert_eq!(permit,None,"confirmed recovery must never issue another send permit");
+        assert_eq!(sha.as_deref(),Some(fixture_sha.as_str()));
+        let bytes=bytes.expect("the owner role reopens the durable receipt");
+        assert_eq!(bytes,expected);
+        let reopened:operation_protocol::OwnerResultV1=serde_json::from_slice(&bytes).unwrap();
+        let reopened_payload=&reopened.outputs[&PortId::from("output")];
+        assert_eq!(owner_content_hash(&reopened_payload.payload),fixture_hash);
+        let reopened_observation=google_contracts::response::GoogleResult::decode_observation(
+            &fixture_contract.reference,&fixture_input,&reopened_payload.payload).unwrap();
+        assert_eq!(reopened_observation.evidence().response_hash,owner_content_hash(raw));
+        if fixture_contract.reference==google_contracts::SearchPerformanceV1::contract().reference {
+            let google_contracts::response::GoogleResult::SearchPerformance(observation)=&reopened_observation
+                else {panic!("expected a Search Console observation")};
+            let domain=observation.request.property.provider_id().unwrap();
+            assert_eq!(observation.request.dates.start_date,"2026-10-01");
+            assert_eq!(observation.request.dates.end_date,"2026-10-07");
+            if domain=="sc-domain:empty-gsc.example" {
+                assert!(observation.rows.is_empty());
+            } else {
+                assert_eq!(domain,"sc-domain:fixture-gsc.example");
+                assert_eq!(observation.rows.len(),1);
+                let row=&observation.rows[0];
+                assert_eq!((row.clicks,row.impressions,row.ctr,row.position),(0.0,10.0,0.0,3.5));
+            }
+        }
+        let mut conflicting_bytes=bytes.clone();
+        conflicting_bytes.push(b' ');
+        let conflict=confirm(conflicting_bytes).fetch_one(&fixture_pool).await.unwrap_err();
+        assert_eq!(conflict.as_database_error().unwrap().code().as_deref(),Some("AV001"));
+        assert_eq!(confirm(bytes).fetch_one(&fixture_pool).await.unwrap(),fixture_sha);
         (fixture_run,fixture_dispatch,fixture_hash)
     };
     let (speed_run,speed_dispatch,speed_hash)=google_receipt_fixture(
@@ -1008,6 +1046,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         serde_json::json!({"kind":"domain","domain":"fixture-gsc.example"}),
         br#"{"responseAggregationType":"byProperty","rows":[{"clicks":0,"impressions":10,"ctr":0,"position":3.5}]}"#,
         "2026-12-07T00:00:02Z").await;
+    eprintln!("CI_SEARCH_CONSOLE_LEDGER=PASS fixture_only independent_receipt_readback no_second_send");
     let (ga_run,ga_dispatch,ga_hash)=google_receipt_fixture(
         google_contracts::AnalyticsReportV1::contract(),
         br#"{"property_id":"456","dates":{"start_date":"2026-10-01","end_date":"2026-10-07"},"dimensions":[],"metrics":["totalUsers","sessions"],"offset":0,"limit":10}"#,
