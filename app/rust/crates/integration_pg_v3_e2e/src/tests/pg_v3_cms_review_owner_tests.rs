@@ -1182,6 +1182,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         let paid=(70..=74).contains(&case);
         let installed=google || monitoring || paid;
         let run_id=Uuid::new_v4();
+        // CMS receipts are keyed by execution_key derived from the grant,
+        // not run_id. Observe the actual immutable ledger in this scope
+        // before an ungranted request, decision or selection.
+        let cms_receipts_before=if matches!(case,7|10|11) {
+            Some(sqlx::query_scalar::<_,i64>(
+                "SELECT count(*) FROM pipeline.cms_review_receipts_v1 WHERE tenant_id=$1 AND context_key=$2")
+                .bind(tenant).bind(context).fetch_one(&pg.pool).await.unwrap())
+        } else {None};
         if case==74 {
             sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1
                 SET revision=revision+1,dataforseo_max_day_cost_usd_micros=20000
@@ -1764,9 +1772,15 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if matches!(case,7|10|11) {
             assert!(result.is_err(),"ungranted CMS operation must fail");
             assert_owner_failure_code(&history,"cms.review.authority_missing");
-            let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.cms_review_receipts_v1 WHERE run_id=$1")
+            let count:i64=sqlx::query_scalar(
+                "SELECT count(*) FROM pipeline.cms_review_receipts_v1 WHERE tenant_id=$1 AND context_key=$2")
+                .bind(tenant).bind(context).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(Some(count),cms_receipts_before,"ungranted CMS operation changed immutable receipts");
+            let grants:(i64,i64)=sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
+                        (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-            assert_eq!(count,0);
+            assert_eq!(grants,(0,0));
             gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
         }
         let mut replay_histories=vec![history];
