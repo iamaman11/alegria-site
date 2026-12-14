@@ -10,6 +10,7 @@ use editorial_core::operation_owner_schema_json::{
     cms_review_owner_schemas, prepare_pg_cms_invocation, validate_pg_cms_request,
     PreparedCmsEffectV1,
 };
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
     OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
@@ -404,7 +405,7 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, ActivityError> {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
@@ -413,7 +414,7 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            Failure::PersistenceUnavailable.to_string(),
+            Failure::PersistenceUnavailable.temporal_message(),
         )))
     } else {
         terminal(Failure::AuthorityMissing)

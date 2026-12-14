@@ -1154,7 +1154,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .bind("ga4:457").bind(ga_segment).bind("analytics_users")
         .bind(&grouped_row).fetch_one(&pg.pool).await.is_err());
 
-    for case in [0,1,2,6,7,9].into_iter().chain(20..24)
+    for case in [0,1,2,6,7,9,10,11].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
         .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..87) {
         if case==23 {
@@ -1175,7 +1175,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
             assert_eq!(policy.rows_affected(),1);
         }
-        let granted = !matches!(case,7|21|39|41|42|70|79|82);
+        let granted = !matches!(case,7|10|11|21|39|41|42|70|79|82);
         let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77|78|80|81);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
         let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=86).contains(&case);
@@ -1451,11 +1451,11 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 let command=GoogleCommand::decode(&contract.reference,&serde_json::to_vec(&input).unwrap()).unwrap();
                 (contract,BTreeMap::from([("input".into(),command.canonical_input().unwrap())]))
             },
-            0=>(RequestCmsReview::contract(),BTreeMap::from([
+            0|10=>(RequestCmsReview::contract(),BTreeMap::from([
                 ("revision".into(),revision_bytes.clone()),
                 ("assessment".into(),serde_json::to_vec(&assessment).unwrap()),
             ])),
-            1=>{
+            1|11=>{
                 let request=request.clone().unwrap();
                 let input:CmsDecisionCheckInputV1=serde_json::from_value(serde_json::json!({
                     "request":request,"decision":{
@@ -1759,6 +1759,14 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0);
+        }
+        if matches!(case,7|10|11) {
+            assert!(result.is_err(),"ungranted CMS operation must fail");
+            assert_owner_failure_code(&history,"cms.review.authority_missing");
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.cms_review_receipts_v1 WHERE run_id=$1")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(count,0);
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
         }
         let mut replay_histories=vec![history];
         if succeeds || publishing || google || monitoring || paid {
