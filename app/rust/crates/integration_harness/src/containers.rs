@@ -71,7 +71,9 @@ async fn start_with_readiness<T>(
     started: Instant,
     startup: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let value = startup.await?;
+    let value = startup
+        .await
+        .with_context(|| format!("start {stage} integration fixture"))?;
     eprintln!(
         "CI_HARNESS_READY stage={} elapsed_ms={}",
         stage,

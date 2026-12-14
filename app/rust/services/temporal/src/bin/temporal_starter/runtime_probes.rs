@@ -132,18 +132,6 @@ fn env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn required_retrieval_collections() -> [&'static str; 7] {
-    [
-        "raw_chunks_4",
-        "raw_chunks_ctx",
-        "kb_canonical_4",
-        "verified_rules_4",
-        "editorial_topics_4",
-        "seo_keyword_clusters_4",
-        "whole_page_advisory_prototypes",
-    ]
-}
-
 fn required_graph_projections() -> [&'static str; 7] {
     [
         "keyword_cluster",

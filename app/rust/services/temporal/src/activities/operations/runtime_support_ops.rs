@@ -261,7 +261,7 @@ pub(crate) async fn seo_preflight_impl(
             message: format!("active context is missing for `{}`", input.context_key),
         });
     }
-    let required_collections = required_retrieval_collections();
+    let required_collections = qdrant_client_adapter::REQUIRED_RETRIEVAL_COLLECTIONS;
     // The initial gate probes capabilities only. Materialization gates also
     // read actual Qdrant points for THIS scope and run, including per-page
     // gates; skip_provider_probes skips costly Voyage/Neo4j probes, not truth.

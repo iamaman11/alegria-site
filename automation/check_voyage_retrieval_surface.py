@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from pathlib import Path
+import re
 import sys
+from pathlib import Path
 
+from bootstrap_retrieval_contract_collections import REQUIRED_COLLECTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 STARTER = ROOT / "app" / "rust" / "services" / "temporal" / "src" / "bin" / "temporal_starter"
@@ -48,6 +50,15 @@ def main() -> int:
     retrieval_gate = read(RETRIEVAL_GATE)
     failures: list[str] = []
 
+    if "qdrant_client_adapter::REQUIRED_RETRIEVAL_COLLECTIONS" not in ops_runtime:
+        failures.append("Temporal Worker must use the shared retrieval collections")
+    vector = read(ROOT / "app/rust/crates/vector_qdrant/src/lib.rs")
+    inventory = re.search(
+        r"pub const REQUIRED_RETRIEVAL_COLLECTIONS:[^=]+=\s*\[([^\]]*)\];", vector
+    )
+    if not inventory or re.findall(r'"([^"]+)"', inventory[1]) != REQUIRED_COLLECTIONS:
+        failures.append("Rust retrieval collections differ from the Python bootstrap")
+
     for needle in [
         "apply_qdrant: bool",
         "VoyageClient",
@@ -55,8 +66,7 @@ def main() -> int:
         "VOYAGE_CONTEXT_MODEL",
         "VOYAGE_RERANK_MODEL",
         "connect_qdrant",
-        "raw_chunks_4",
-        "raw_chunks_ctx",
+        "qdrant_client_adapter::REQUIRED_RETRIEVAL_COLLECTIONS",
         "kb.qdrant_points",
         "qdrant_point_id_v1(\"ontology\", \"concept\", &concept_key)",
         "\"ontology_voyage@1\"",

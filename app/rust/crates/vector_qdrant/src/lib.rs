@@ -13,6 +13,18 @@ use std::env;
 pub mod projection_commands;
 pub mod source_text_search;
 
+/// Required by the starter and Worker. Test containers bootstrap this same
+/// inventory. Physical presence alone does not establish projection readiness.
+pub const REQUIRED_RETRIEVAL_COLLECTIONS: [&str; 7] = [
+    "raw_chunks_4",
+    "raw_chunks_ctx",
+    "kb_canonical_4",
+    "verified_rules_4",
+    "editorial_topics_4",
+    "seo_keyword_clusters_4",
+    "whole_page_advisory_prototypes",
+];
+
 pub type AlegriaQdrantClient = Qdrant;
 
 #[derive(Debug, Clone)]

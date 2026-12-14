@@ -437,12 +437,19 @@ async fn postgres_harness_bootstraps_schema() {
 #[tokio::test]
 async fn qdrant_harness_accepts_client_probe() {
     let harness = QdrantHarness::start().await.unwrap();
-    let exists = harness
-        .client
-        .collection_exists("raw_chunks_4")
-        .await
-        .unwrap();
-    assert!(!exists);
+    use vector_qdrant::{verify_dense_collection, CountPointsBuilder, Distance, REQUIRED_RETRIEVAL_COLLECTIONS};
+    let mut names: Vec<_> = harness.client.list_collections().await.unwrap()
+        .collections.into_iter().map(|c| c.name).collect();
+    names.sort();
+    let mut expected = REQUIRED_RETRIEVAL_COLLECTIONS;
+    expected.sort();
+    assert_eq!(names, expected);
+    for name in expected {
+        verify_dense_collection(&harness.client, name, 1024, Distance::Cosine).await.unwrap();
+        let count = harness.client.count(CountPointsBuilder::new(name).exact(true))
+            .await.unwrap().result.expect("Qdrant count result");
+        assert_eq!(count.count, 0, "fresh fixture collection {name}");
+    }
     assert!(harness.qdrant_url.starts_with("http://127.0.0.1:"));
 }
 
