@@ -726,6 +726,16 @@ mod tests {
         assert_eq!(report.execution, "not_started");
         assert_eq!(report.owner_admission, "not_issued");
 
+        let mut forged = run.clone();
+        forged
+            .owner_commands
+            .get_mut(&node.instance)
+            .unwrap()
+            .command_bytes = b"{}".to_vec();
+        assert!(routes.validate_run_routes(&forged).is_err());
+        let mut forged = run.clone();
+        forged.admitted.get_mut(artifact).unwrap().payload = b"{}".to_vec();
+        assert!(routes.validate_run_routes(&forged).is_err());
         let (single, _) =
             crate::compile_unadmitted_inline_step_v1(&routes, "tenant", id, &operation, &payload)
                 .unwrap();

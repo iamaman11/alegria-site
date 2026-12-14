@@ -1328,6 +1328,73 @@ mod tests {
     }
 
     #[test]
+    fn native_command_binding_survives_assembly_and_requires_exact_installed_port() {
+        let mut entry = registered_test_owner();
+        let port = PortId::from("query");
+        let input = operation_protocol::ArtifactSchema {
+            id: "test.owner.query".into(),
+            revision: 1,
+        };
+        entry.contract.inputs.insert(port.clone(), input.clone());
+        entry.contract.effects.insert("test.new_effect".into());
+        entry.contract.idempotency = IdempotencyPolicy::AtMostOnce;
+        entry.route.contract_hash = entry.contract.fingerprint().unwrap();
+        let operation = entry.contract.reference.clone();
+        let schema = OwnerOperationSchemaV3 {
+            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+            operation: operation.clone(),
+            owner: entry.contract.owner.clone(),
+            v2_contract_fingerprint: entry.contract.fingerprint().unwrap(),
+            inputs: BTreeMap::from([(
+                port.clone(),
+                OwnerDtoDescriptorV3 {
+                    schema_id: input.id,
+                    revision: input.revision,
+                    format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+                    descriptor_bytes: br#"{"type":"object"}"#.to_vec(),
+                },
+            )]),
+            outputs: BTreeMap::new(),
+            failure: OwnerDtoDescriptorV3 {
+                schema_id: "test.owner.failure".into(),
+                revision: 1,
+                format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+                descriptor_bytes: br#"{"type":"object"}"#.to_vec(),
+            },
+        }
+        .seal(&entry.contract)
+        .unwrap();
+        let document = json!({
+            "schema_revision": 3,
+            "entries": [{
+                "contract": entry.contract,
+                "route": entry.route,
+                "parameter_schema": {"type": "object"},
+                "owner_schema": schema,
+                "native_effect_admission": "local_policy_v1",
+                "native_command_input_port": port,
+            }],
+        });
+        let assembled = assemble_v3_owner_catalog(
+            &[serde_json::to_vec(&document).unwrap()],
+            std::slice::from_ref(&operation),
+            &entry.route.build_id,
+        )
+        .unwrap();
+        let bundle = decode_trusted_catalog(&assembled).unwrap();
+        assert_eq!(bundle.routes.native_command_input(&operation), Some(&port));
+        let mut wrong = document.clone();
+        wrong["entries"][0]["native_command_input_port"] = json!("foreign");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&wrong).unwrap()).is_err());
+        let mut missing_policy = document.clone();
+        missing_policy["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("native_effect_admission");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&missing_policy).unwrap()).is_err());
+    }
+
+    #[test]
     fn native_exports_assemble_exactly_and_reject_incomplete_or_forged_inventory() {
         let first = registered_test_owner();
         let mut second = registered_test_owner();

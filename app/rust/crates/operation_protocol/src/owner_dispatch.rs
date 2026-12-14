@@ -660,6 +660,27 @@ impl TrustedRouteCatalog {
         if run.pinned_routes != expected {
             return Err(RouteCatalogError::UntrustedRouteSnapshot);
         }
+        // Independently check the same installed command binding on a
+        // supplied Start, not only on a recipe built by our compiler.
+        for node in &run.plan.nodes {
+            let Some(port) = self.native_command_input(&node.operation) else {
+                continue;
+            };
+            let Some(ArtifactBinding::External { artifact }) = node.inputs.get(port) else {
+                return Err(RouteCatalogError::InvalidInvocation);
+            };
+            let input = run
+                .admitted
+                .get(artifact)
+                .ok_or(RouteCatalogError::InvalidInvocation)?;
+            let command = run
+                .owner_commands
+                .get(&node.instance)
+                .ok_or(RouteCatalogError::InvalidInvocation)?;
+            if command.operation != node.operation || command.command_bytes != input.payload {
+                return Err(RouteCatalogError::InvalidInvocation);
+            }
+        }
         Ok(())
     }
 
