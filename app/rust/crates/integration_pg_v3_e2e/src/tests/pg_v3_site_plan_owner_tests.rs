@@ -4335,6 +4335,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                                 "edits":{"kind":"literal","value":edit.edits}},"after":[]}));
                         steps.push(json!({"id":"save","operation":CommitSitePlan::contract().reference,
                             "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}));
+                        steps.push(step("persisted", ReadSitePlan::contract().reference,
+                            json!(edit.read), vec!["save"]));
                         steps.push(step("inventory", ReadSiteInventory::contract().reference,
                             json!(edit.inventory), vec!["save"]));
                         let id = Uuid::new_v4().to_string();
@@ -4356,11 +4358,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         (
                             serde_json::from_slice(&receipt.artifacts[&"produced:read:output".into()].payload).unwrap(),
                             serde_json::from_slice(&receipt.artifacts[&"produced:save:receipt".into()].payload).unwrap(),
+                            serde_json::from_slice(&receipt.artifacts[&"produced:persisted:output".into()].payload).unwrap(),
                             serde_json::from_slice(&receipt.artifacts[&"produced:inventory:output".into()].payload).unwrap(),
                         )
                     },
                 )).await;
-                eprintln!("CI_NATIVE_MIXED_SITE=PASS topics=2 locales=1 pages=8 stable_move independent_inventory");
+                eprintln!("CI_NATIVE_MIXED_SITE=PASS topics=2 locales=1 pages=8 stable_move independent_inventory persisted_topic_readback");
                 Box::pin(async {
                     let materials: [AuthoredSourceImportV1; 2] = serde_json::from_str(include_str!(
                         "../../../../../../examples/green-card-ru/sources.json"

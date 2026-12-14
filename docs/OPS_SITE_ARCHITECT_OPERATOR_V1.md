@@ -117,7 +117,9 @@ cargo run --locked --manifest-path app/rust/Cargo.toml -p cli_tools -- \
 
 В `cli_tools mcp-site-architect` вызовите `tools/list`. Если ответ содержит `nextCursor`, передайте его в `params.cursor` следующего запроса. Инструмент `site_architect_plan_preview` и полные схемы входа и результата находятся на второй странице. Обе страницы укладываются в 40 КиБ каждая.
 
-Передайте в `arguments.current` сам объект снимка из [примера](site_plan_snapshot_v1.json), а в `arguments.edits` — [объект правок](site_plan_edits_v1.json). Пути к файлам инструмент не принимает. На тех же данных он возвращает тот же результат, что и CLI. В `structuredContent.changes` проверьте изменения страниц, связи и конфликты. При `isError: true` проверьте `structuredContent.code` и при наличии `diagnostic`. Предпросмотр выполняется в памяти без запуска Temporal и без разрешения на запись.
+В `site_architect_plan_preview` область задают `site_key`, `topic_key`, `market` и `locale`. Дополнительные поля предметной области отклоняются. Для сохранения используйте отдельные операции через установленный оператор. Вход `current` для `planning.site_plan.author` свяжите с выходом `planning.site_plan.read`, а вход `changes` для `planning.site_plan.commit` с результатом `planning.site_plan.author`. Повторно прочитайте сохранённый план.
+
+Для локальной проверки передайте в `arguments.current` сам объект снимка из [примера](site_plan_snapshot_v1.json), а в `arguments.edits` — [объект правок](site_plan_edits_v1.json). Пути к файлам инструмент не принимает. На тех же данных он возвращает тот же результат, что и CLI. В `structuredContent.changes` проверьте изменения страниц, связи и конфликты. При `isError: true` проверьте `structuredContent.code` и при наличии `diagnostic`. Предпросмотр выполняется в памяти без запуска Temporal и без разрешения на запись.
 
 Если ошибка проявилась после чтения снимка, проверьте код и индекс вместе.
 

@@ -78,7 +78,7 @@ impl TopicContextIdentity {
     }
 }
 
-pub const ALLOWED_APPLICANT_PROFILES: &[&str] = &["standard", "minor", "student", "family"];
+const ALLOWED_APPLICANT_PROFILES: &[&str] = &["standard", "minor", "student", "family"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedSeoScope {

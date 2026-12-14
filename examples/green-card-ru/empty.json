@@ -1,10 +1,9 @@
 {
   "scope": {
-    "market": "green-card-ru",
-    "locale": "ru-RU",
-    "country_code": "US",
-    "visa_type": "immigrant",
-    "applicant_profile": "standard"
+    "market": "us",
+    "locale": "ru-ru",
+    "site_key": "moving-to-us",
+    "topic_key": "green-card"
   },
   "tree": {
     "keyword_clusters": [],

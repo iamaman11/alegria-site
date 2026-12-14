@@ -85,17 +85,17 @@ fn mcp_plan_preview_page() -> Value {
     json!({"tools": [{
         "name": PLAN_PREVIEW_TOOL,
         "title": "Preview site plan edits",
-        "description": format!("Compare local current (planning.site_plan.read@1 output) and edits. Returns page and link changes without saving, publishing or checking snapshot freshness. On failure inspect the zero-based diagnostic.item_index. For visa scopes, allowed applicant_profile values are {}.", truth_domain::site_scope::ALLOWED_APPLICANT_PROFILES.join(", ")),
-        "inputSchema": mcp_input_dto_schema::<seo_steps::site_plan_author::AuthorSitePlanInputV1>(),
+        "description": "Preview edits to a topic snapshot from planning.site_plan.read@1. Identify the topic by site_key, topic_key, market and locale. No save, publication or freshness check. On failure inspect diagnostic.code and the zero-based diagnostic.item_index.",
+        "inputSchema": mcp_input_dto_schema::<seo_steps::site_plan_author::preview::TopicPlanPreviewInputV1>(),
         "outputSchema": output,
         "annotations": {"readOnlyHint":true, "openWorldHint":false}
     }, source_preview::descriptor()]})
 }
 
 fn mcp_plan_preview(args: Value) -> (Value, bool) {
-    use seo_steps::site_plan_author::AuthorSitePlanInputV1;
+    use seo_steps::site_plan_author::preview::TopicPlanPreviewInputV1;
 
-    let input = match serde_json::from_value::<AuthorSitePlanInputV1>(args) {
+    let input = match serde_json::from_value::<TopicPlanPreviewInputV1>(args) {
         Ok(input) => input,
         Err(error) => return (mcp_bad_arguments(error), true),
     };

@@ -84,7 +84,8 @@ def exercise(server):
     assert preview(fresh(immigration), foreign, True) == {
         "code": "planning.unknown_link_page", "item_index": 0}
 
-    first = preview(empty, create)
+    assert empty == fresh(immigration)
+    first = guides
     assert (len(first["pages"]), len(first["links"])) == (5, 10)
     assert sum(link["after"]["required"] for link in first["links"]) == 8
 
@@ -92,28 +93,13 @@ def exercise(server):
     invalid["links"][1]["to"]["key"] = "work"
     assert preview(empty, invalid, True) == {"code": "planning.invalid_link", "item_index": 1}
     bad_scope = deepcopy(empty)
-    bad_scope["scope"]["applicant_profile"] = "general"
+    bad_scope["scope"]["topic_key"] = "invalid topic"
     assert preview(bad_scope, create, True) == {"code": "planning.invalid_scope", "item_index": None}
     assert preview(empty, create) == first
 
-    saved = fixture("readback")
-    paths = {p["page_node_key"]: p["canonical_url_path"] for p in saved["tree"]["page_nodes"]}
-    assert paths == {p["key"]: p["after"]["url_path"] for p in first["pages"]}
-    revision = preview(saved, fixture("revise"))
-    assert len(revision["pages"]) == 2
-    for change in revision["pages"]:
-        before = change["before"]
-        assert paths.get(change["key"]) == (before["url_path"] if before else None)
-        paths[change["key"]] = change["after"]["url_path"]
-    assert set(paths.values()) == {"/", "/paths/", "/paths/family/", "/paths/work/", "/process/", "/renew/"}
-    links = {link["key"] for link in saved["links"]["links"]}
-    for change in revision["links"]:
-        if change["before"]:
-            links.remove(change["key"])
-        if change["after"]:
-            links.add(change["key"])
-    assert len(links) == 13
-    print(json.dumps({"paths": paths, "links": sorted(links)}, indent=2))
+    # Only the signed workflow has a persisted snapshot for the second edit.
+    print(json.dumps({"previews": {immigration["topic_key"]: guides, housing["topic_key"]: homes},
+                      "write_started": False}, indent=2))
 
 
 if __name__ == "__main__":

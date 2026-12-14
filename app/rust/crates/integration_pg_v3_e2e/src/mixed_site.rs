@@ -22,7 +22,14 @@ pub async fn verify(
     project: SiteProjectV1,
     [immigration, housing]: [SiteTopicV1; 2],
     [create, rent, revise]: [SitePlanEditsV1; 3],
-    run: impl AsyncFn(Edit) -> (SiteSnapshotV1, SitePlanReceiptV1, SiteInventoryPageV1),
+    run: impl AsyncFn(
+        Edit,
+    ) -> (
+        SiteSnapshotV1,
+        SitePlanReceiptV1,
+        SiteSnapshotV1,
+        SiteInventoryPageV1,
+    ),
 ) {
     let inventory = SiteInventoryRequestV1 {
         tenant_id: tenant.into(),
@@ -69,8 +76,12 @@ pub async fn verify(
             edits,
             inventory: inventory.clone(),
         };
-        let (before, saved, after) = run(request).await;
+        let (before, saved, persisted, after) = run(request).await;
         read.validate_snapshot(&before).unwrap();
+        read.validate_snapshot(&persisted).unwrap();
+        assert!(matches!(persisted.scope, PlanningScopeV1::Topic(_)));
+        assert_eq!(persisted.tree.page_nodes.len(), saved.page_count as usize);
+        assert_eq!(persisted.links.links.len(), saved.link_count as usize);
         assert_eq!(before.tree.page_nodes.len(), if new_topic { 0 } else { 5 });
         assert_eq!(saved.scope_signature, read.scope.signature().unwrap());
         assert_eq!(
@@ -91,6 +102,11 @@ pub async fn verify(
             };
             assert_eq!(row.scope.topic_key, owner.topic_key);
             assert!(current.insert(row.url_path.clone(), row).is_none());
+        }
+        for page in &persisted.tree.page_nodes {
+            let row = &current[&page.canonical_url_path];
+            assert_eq!(row.page_key, page.page_node_key);
+            assert_eq!(row.scope.topic_key, topic.topic_key);
         }
         // Every existing row must survive a change in the other topic intact.
         for (path, old) in previous {

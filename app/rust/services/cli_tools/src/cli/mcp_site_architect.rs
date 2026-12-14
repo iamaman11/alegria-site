@@ -1702,6 +1702,9 @@ mod site_architect_mcp_tests {
         let page = list(first["nextCursor"].clone());
         let tool = &page["result"]["tools"][0];
         assert_eq!(tool["name"], PLAN_PREVIEW_TOOL);
+        for field in ["visa_type", "country_code", "applicant_profile", "VisaPlanningScopeV1"] {
+            assert!(!tool.to_string().contains(field), "unexpected field {field}");
+        }
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"]["properties"]["edits"].is_object());
@@ -1727,11 +1730,20 @@ mod site_architect_mcp_tests {
         assert_eq!(report["snapshot_verified"], false);
         assert_eq!(report["changes"]["pages"].as_array().unwrap().len(), 2);
         assert_eq!(report["changes"]["links"].as_array().unwrap().len(), 2);
+        for scope in [
+            json!({"market":"example","locale":"en","country_code":"US",
+                "visa_type":"immigrant","applicant_profile":"standard"}),
+            json!({"market":"example","locale":"en","site_key":"example",
+                "topic_key":"guides","applicant_profile":"standard"}),
+        ] {
+            let mut input = args.clone();
+            input["current"]["scope"] = scope;
+            let rejected = tool_call(PLAN_PREVIEW_TOOL, input);
+            assert_eq!(rejected["result"]["isError"], true);
+            assert_eq!(rejected["result"]["structuredContent"]["code"], "invalid_tool_arguments");
+        }
         let mut invalid = args.clone();
-        invalid["current"]["scope"] = json!({
-            "market":"example","locale":"ru-RU","country_code":"US",
-            "visa_type":"immigrant","applicant_profile":"private-unsupported"
-        });
+        invalid["current"]["scope"]["topic_key"] = json!("private-unsupported!");
         let refused = tool_call(PLAN_PREVIEW_TOOL, invalid);
         assert_eq!(refused["result"]["isError"], true);
         let failure = &refused["result"]["structuredContent"];
