@@ -89,9 +89,9 @@ fn terminal(code: &'static str) -> ActivityError {
 fn workflow_error(
     _: truth_domain::verified_support_contract::KnowledgeFailureV1,
 ) -> WorkflowTermination {
-    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        diagnostic_error("knowledge.vector_search.invalid_request"),
-    ))
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(diagnostic_error(
+        "knowledge.vector_search.invalid_request",
+    )))
 }
 
 #[derive(sqlx::FromRow)]
