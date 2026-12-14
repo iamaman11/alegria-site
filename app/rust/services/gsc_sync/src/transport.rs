@@ -2,6 +2,7 @@
 //! command is exposed here. The native owner must acquire its exact
 //! History-bound durable grant before consuming PreparedGoogleRequest.
 use crate::admission::PreparedInvocation;
+use google_connection::{AccessError, GoogleConnection, Service};
 use google_contracts::response::{decode_response, GoogleResult, MAX_PROVIDER_RESPONSE_BYTES};
 use google_contracts::wire::{CredentialClass, HttpMethod};
 use google_contracts::{GoogleFailureV1 as Failure, ProviderSourceV1};
@@ -23,8 +24,10 @@ impl<'a> OwnerCredential<'a> {
     fn select(self, expected: CredentialClass) -> Result<ProviderCredential<'a>, Failure> {
         match (self, expected) {
             (Self::SearchConsoleRead(value), CredentialClass::SearchConsoleRead)
-            | (Self::SearchConsoleWrite(value), CredentialClass::SearchConsoleWrite)
             | (Self::AnalyticsRead(value), CredentialClass::AnalyticsRead) => {
+                Ok(ProviderCredential::GoogleReadBearer(value))
+            }
+            (Self::SearchConsoleWrite(value), CredentialClass::SearchConsoleWrite) => {
                 Ok(ProviderCredential::Bearer(value))
             }
             (Self::PageSpeedKey(value), CredentialClass::PageSpeedKey)
@@ -36,7 +39,104 @@ impl<'a> OwnerCredential<'a> {
     }
 }
 
+#[derive(Debug)]
+pub enum ExecutionError {
+    Provider(Failure),
+    Access(AccessError),
+}
+
+/// Validate configuration before the SQL claim. Only the first committed
+/// permit may perform an OAuth exchange. Confirmed replays never touch it.
+pub enum RequestPlan<'a> {
+    Local(Box<PreparedGoogleRequest>),
+    Read {
+        service: Service,
+        connection: &'a GoogleConnection,
+        invocation: &'a PreparedInvocation<'a>,
+        limit: usize,
+        timeout: Duration,
+    },
+}
+
+impl<'a> RequestPlan<'a> {
+    pub fn prepare(
+        invocation: &'a PreparedInvocation<'a>,
+        connection: &'a GoogleConnection,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Self, ExecutionError> {
+        let read = |service| {
+            connection
+                .configured(service)
+                .map_err(ExecutionError::Access)?;
+            Ok(Self::Read {
+                service,
+                connection,
+                invocation,
+                limit,
+                timeout,
+            })
+        };
+        let local =
+            |name| std::env::var(name).map_err(|_| ExecutionError::Access(AccessError::Missing));
+        let secret;
+        let credential = match invocation.credential_class() {
+            CredentialClass::SearchConsoleRead => return read(Service::SearchConsole),
+            CredentialClass::AnalyticsRead => return read(Service::Analytics),
+            CredentialClass::SearchConsoleWrite => {
+                secret = local("GSC_WRITE_ACCESS_TOKEN")?;
+                OwnerCredential::SearchConsoleWrite(&secret)
+            }
+            CredentialClass::PageSpeedKey => {
+                secret = local("PAGESPEED_API_KEY")?;
+                OwnerCredential::PageSpeedKey(&secret)
+            }
+            CredentialClass::CruxKey => {
+                secret = local("CRUX_API_KEY")?;
+                OwnerCredential::CruxKey(&secret)
+            }
+        };
+        PreparedGoogleRequest::prepare(invocation, credential, limit, timeout)
+            .map(|ready| Self::Local(Box::new(ready)))
+            .map_err(ExecutionError::Provider)
+    }
+
+    pub async fn execute_after_claim(self) -> Result<GoogleResult, ExecutionError> {
+        match self {
+            Self::Local(request) => request.execute_after_claim().await,
+            Self::Read {
+                service,
+                connection,
+                invocation,
+                limit,
+                timeout,
+            } => {
+                let token = connection
+                    .token(service)
+                    .await
+                    .map_err(ExecutionError::Access)?;
+                let credential = match service {
+                    Service::SearchConsole => OwnerCredential::SearchConsoleRead(token.bearer()),
+                    Service::Analytics => OwnerCredential::AnalyticsRead(token.bearer()),
+                };
+                let request =
+                    PreparedGoogleRequest::prepare(invocation, credential, limit, timeout)
+                        .map_err(ExecutionError::Provider)?;
+                let result = request.execute_after_claim().await;
+                if matches!(
+                    result,
+                    Err(ExecutionError::Access(AccessError::Unauthorized))
+                ) {
+                    connection.invalidate(&token).await;
+                }
+                result
+            }
+        }
+    }
+}
+
 pub struct PreparedGoogleRequest {
+    oauth_read: bool,
     operation: OperationRef,
     exact_input: Vec<u8>,
     transport: SingleProviderRequest,
@@ -73,6 +173,10 @@ impl PreparedGoogleRequest {
         )
         .map_err(|_| Failure::CredentialUnavailable)?;
         Ok(Self {
+            oauth_read: matches!(
+                call.credential_class(),
+                CredentialClass::SearchConsoleRead | CredentialClass::AnalyticsRead
+            ),
             operation: operation.clone(),
             exact_input: exact_input.to_vec(),
             transport,
@@ -84,18 +188,30 @@ impl PreparedGoogleRequest {
     /// owner must first acquire a durable permit for this exact input.
     /// Never resend after an ambiguous effect, including invalid success
     /// response evidence on the mutating operation.
-    pub async fn execute_after_claim(self) -> Result<GoogleResult, Failure> {
-        let response = self.transport.execute().await.map_err(|error| {
-            if self.mutating {
-                Failure::OutcomeUnknown
-            } else {
-                match error {
-                    SingleJsonPostError::ResponseTooLarge => Failure::ResponseTooLarge,
-                    SingleJsonPostError::InvalidConfiguration => Failure::CredentialUnavailable,
-                    _ => Failure::OutcomeUnknown,
+    pub async fn execute_after_claim(self) -> Result<GoogleResult, ExecutionError> {
+        let response = self
+            .transport
+            .execute()
+            .await
+            .map_err(|error| {
+                if self.mutating {
+                    Failure::OutcomeUnknown
+                } else {
+                    match error {
+                        SingleJsonPostError::ResponseTooLarge => Failure::ResponseTooLarge,
+                        SingleJsonPostError::InvalidConfiguration => Failure::CredentialUnavailable,
+                        _ => Failure::OutcomeUnknown,
+                    }
                 }
+            })
+            .map_err(ExecutionError::Provider)?;
+        if self.oauth_read {
+            match response.status {
+                401 => return Err(ExecutionError::Access(AccessError::Unauthorized)),
+                403 => return Err(ExecutionError::Access(AccessError::Forbidden)),
+                _ => (),
             }
-        })?;
+        }
         let observed_at = chrono::Utc::now().to_rfc3339();
         let result = decode_response(
             &self.operation,
@@ -106,9 +222,9 @@ impl PreparedGoogleRequest {
             ProviderSourceV1::GoogleResponse,
         );
         if self.mutating && result.is_err() {
-            return Err(Failure::OutcomeUnknown);
+            return Err(ExecutionError::Provider(Failure::OutcomeUnknown));
         }
-        result
+        result.map_err(ExecutionError::Provider)
     }
 }
 

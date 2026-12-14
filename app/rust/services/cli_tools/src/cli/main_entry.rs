@@ -152,6 +152,7 @@ async fn main() -> Result<()> {
             database_url,
             context_key,
         } => seo_support_bundle_inspect(database_url, &context_key).await?,
+        Command::GoogleAccessCheck { service, live } => google_access_check(service, live).await?,
         Command::SeoPostPublishFeedbackProbe {
             analytics_addr,
             require_gsc,
