@@ -2780,7 +2780,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let complete=corpus.assemble(tenant,[&report]).unwrap();
         let read_contract=ReadSourceMatrix::contract();
         let (native_run,native_dispatch)=native_matrix_locator.unwrap();
-        for (selection,expected) in [
+        for (index,case) in [
             (SourceMatrixSelectionV1::Exact {analysis_revision:native_report.analysis_revision.clone()},
                 SourceMatrixReadResultV1::Found {report:Box::new(native_report.clone()),computation_run_id:native_run,dispatch_key:native_dispatch}),
             (SourceMatrixSelectionV1::Exact {analysis_revision:report.analysis_revision.clone()},
@@ -2796,9 +2796,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 SourceMatrixReadResultV1::Assembled {progress:Box::new(complete)}),
             (SourceMatrixSelectionV1::Assemble {corpus,revisions:vec!["f".repeat(64)]},
                 SourceMatrixReadResultV1::AssemblyNotFound {missing_revisions:vec!["f".repeat(64)]}),
-        ] {
-            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),selection};
-            let bytes=serde_json::to_vec(&input).unwrap();
+        ].into_iter().map(Some).chain(std::iter::once(None)).enumerate() {
+            let (bytes,expected)=match case {
+                Some((selection,expected))=>{
+                    let input=SourceMatrixReadV1 {scope:peer.scope.clone(),selection};
+                    (serde_json::to_vec(&input).unwrap(),Some(expected))
+                }
+                None=>(b"{}".to_vec(),None),
+            };
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
                 &read_contract.reference,&bytes).unwrap();
@@ -2811,11 +2816,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 RawValue::from_value(&run,&PayloadConverter::serde_json()),
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
-                .await.unwrap().unwrap();
-            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                .await.unwrap();
+            let Some(expected)=expected else {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            };
+            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
             let output:SourceMatrixReadResultV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
             gate_a_pg_child_readback(&client,&read_contract.reference,&receipt).await;
             assert_eq!(output,expected);
+            if index==0 {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+            }
         }
         gate_a_pg_evidence(&matrix_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_MATRIX_RECEIPT=PASS exact_input immutable retry independent_read missing no_provider");
@@ -7010,6 +7023,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut current_only=rank_preparation.clone();current_only.freshness=RerankSourceFreshnessV1::CurrentOnly;
         let mut missing_rank=rank_preparation.clone();missing_rank.sections[0].section_id="999".into();
         for (case,contract,bytes) in [
+            ("knowledge_owner_invalid_wire",ImportAuthoredSource::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareSourceEmbeddings::contract(),b"{}".to_vec()),
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
@@ -7051,6 +7066,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
+            if case=="knowledge_owner_invalid_wire" {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            }
             if matches!(case,"rank_unassessed_denied"|"rank_missing_denied") {
                 assert!(completed.is_err(),"{case}");
                 continue;
@@ -7223,6 +7243,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            if matches!(case,"import"|"prepare") {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+            }
         }
         let count:(i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
@@ -8573,6 +8596,8 @@ async fn verify_knowledge_owner_replays(
         _=>None,
     }).collect::<Vec<_>>();
     assert_eq!(children.len(),2);
+    assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+    assert!(children[1].starts_with("alegria-owner-operation-v2-"));
     let validation=gate_a_validation_history(client,run,&parent_run,&children[0]).await;
     let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
     let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
