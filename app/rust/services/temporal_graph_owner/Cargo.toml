@@ -7,9 +7,8 @@ edition = "2021"
 anyhow = { workspace = true }
 futures = { workspace = true }
 graph_neo4j = { path = "../../crates/graph_neo4j" }
-operation_protocol = { path = "../../crates/operation_protocol" }
+operation_protocol = { path = "../../crates/operation_protocol", features = ["owner-schema"] }
 projection_contracts = { path = "../../crates/projection_contracts" }
-schemars = "1.2.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }

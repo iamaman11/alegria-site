@@ -5759,7 +5759,6 @@ dependencies = [
  "graph_neo4j",
  "operation_protocol",
  "projection_contracts",
- "schemars 1.2.3",
  "serde",
  "serde_json",
  "sqlx",

@@ -35,6 +35,11 @@ pub enum GraphFailureV1 {
     WireInvalid,
 }
 
+impl operation_protocol::OwnerFailureSchema for GraphFailureV1 {
+    const SCHEMA_ID: &'static str = "graph.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 fn valid_key(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max
