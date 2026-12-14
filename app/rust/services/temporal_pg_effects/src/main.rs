@@ -658,6 +658,9 @@ impl AlegriaOwnerValidateV1Workflow {
             use planning_contracts::SitePlanCommitFailureV1;
             use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1;
             use truth_domain::observation_contract::ObservationFailureV1;
+            use truth_domain::review_write_contract::TruthReviewWriteFailureV1;
+            use truth_domain::verified_commit_contract::VerifiedTruthCommitFailureV1;
+            use truth_domain::verified_support_contract::KnowledgeFailureV1;
 
             let message = if let Some(failure) = error.downcast_ref::<SitePlanCommitFailureV1>() {
                 failure.temporal_message()
@@ -668,6 +671,12 @@ impl AlegriaOwnerValidateV1Workflow {
             } else if let Some(failure) = error.downcast_ref::<ObservationFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<CmsReviewFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<TruthReviewWriteFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<VerifiedTruthCommitFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<KnowledgeFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) =
                 error.downcast_ref::<knowledge_schema_owner::InvocationFailure>()
@@ -700,8 +709,11 @@ impl AlegriaOwnerOperationV1Workflow {
             == truth_review_request_owner::OPERATION_ID
         {
             truth_review_request_owner::prepare_invocation(&invocation).map_err(|failure| {
+                use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
                 temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                    ApplicationFailure::non_retryable(std::io::Error::other(
+                        failure.temporal_message(),
+                    )),
                 )
             })?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
@@ -724,8 +736,11 @@ impl AlegriaOwnerOperationV1Workflow {
         {
             truth_review_request_owner::prepare_submit_invocation(&invocation).map_err(
                 |failure| {
+                    use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
                     temporalio_sdk::WorkflowTermination::failed_application(
-                        ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                        ApplicationFailure::non_retryable(std::io::Error::other(
+                            failure.temporal_message(),
+                        )),
                     )
                 },
             )?;
@@ -822,8 +837,11 @@ impl AlegriaOwnerOperationV1Workflow {
         if invocation.checked_dispatch.operation.id.as_str() == verified_support_owner::OPERATION_ID
         {
             verified_support_owner::prepare_invocation(&invocation).map_err(|failure| {
+                use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
                 temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.to_string())),
+                    ApplicationFailure::non_retryable(std::io::Error::other(
+                        failure.temporal_message(),
+                    )),
                 )
             })?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));
@@ -932,8 +950,11 @@ impl AlegriaOwnerOperationV1Workflow {
             == verified_truth_commit_owner::OPERATION_ID
         {
             verified_truth_commit_owner::prepare_invocation(&invocation).map_err(|failure| {
+                use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
                 temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                    ApplicationFailure::non_retryable(std::io::Error::other(
+                        failure.temporal_message(),
+                    )),
                 )
             })?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));

@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
     OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
@@ -515,7 +516,7 @@ impl ReviewRequestOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(failure.code())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
@@ -526,7 +527,7 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
         // A retry can only recover the same atomic receipt. No new request
         // or alternate task is issued if the original commit is ambiguous.
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            Failure::OutcomeUnknown.code(),
+            Failure::OutcomeUnknown.temporal_message(),
         )))
     } else {
         terminal(Failure::AdmissionDenied)

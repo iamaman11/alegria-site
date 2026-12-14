@@ -30,9 +30,9 @@ impl operation_protocol::OwnerFailureSchema for KnowledgeFailureV1 {
     const SCHEMA_REVISION: u32 = 1;
 }
 
-impl fmt::Display for KnowledgeFailureV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let code = match self {
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for KnowledgeFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
             Self::InvalidQuery => "knowledge.invalid_query",
             Self::InvalidMatches => "knowledge.invalid_matches",
             Self::InvalidMentions => "knowledge.invalid_mentions",
@@ -45,8 +45,14 @@ impl fmt::Display for KnowledgeFailureV1 {
             Self::InvalidSupport => "knowledge.invalid_support",
             Self::ReadDenied => "knowledge.read_denied",
             Self::DatabaseUnavailable => "knowledge.database_unavailable",
-        };
-        formatter.write_str(code)
+        }
+    }
+}
+
+impl fmt::Display for KnowledgeFailureV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+        formatter.write_str(self.public_code())
     }
 }
 

@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
@@ -306,12 +307,12 @@ impl VerifiedCommitOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(failure.code())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn retry_unknown() -> ActivityError {
     ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-        Failure::OutcomeUnknown.code(),
+        Failure::OutcomeUnknown.temporal_message(),
     )))
 }
 

@@ -58,6 +58,12 @@ impl TruthReviewWriteFailureV1 {
     }
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for TruthReviewWriteFailureV1 {
+    fn public_code(&self) -> &'static str {
+        self.code()
+    }
+}
+
 impl std::fmt::Display for TruthReviewWriteFailureV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.code())
