@@ -1674,8 +1674,9 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         else if paid { "DataForSeoActivities::materialize_installed_paid_v1".to_string() }
         else { "execute_cms_review_owner_v1".to_string() }]);
         if matches!(case,22|23|27) {
-            let history_text=std::str::from_utf8(&history).unwrap();
-            assert!(history_text.contains("browser_network_not_admitted"));
+            assert!(result.is_err());
+            assert_owner_failure_code(&history,"publishing.browser_network_not_admitted");
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             eprintln!("CI_TEMPORAL_BROWSER_LIVE_EGRESS_DENIED case={case}=PASS");
         }
         if matches!(case,20|24|25|26) && result.is_err() {

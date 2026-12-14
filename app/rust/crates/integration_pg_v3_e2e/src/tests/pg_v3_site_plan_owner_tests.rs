@@ -3336,7 +3336,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(attempts,0);
-            verify_publication_owner_history(&client,&run_id.to_string(),id,revision,false,
+            verify_publication_owner_history(&client,&run_id.to_string(),id,revision,PublicationHistoryOutcome::InvalidInput,
                 &publishing_bin,&files.history).await;
         }
     }).await;
@@ -4245,7 +4245,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(inspection.content_hash,png_hash);
                 assert_eq!(inspection.dimensions,Some(MediaDimensionsV1{width:1,height:1}));
                 assert!(!files.media_root.join("media-assets-v1").exists());
-                Box::pin(verify_publication_owner_history(&client,&inspect_id,"media.asset.inspect",2,true,
+                Box::pin(verify_publication_owner_history(&client,&inspect_id,"media.asset.inspect",2,PublicationHistoryOutcome::Success,
                     &publishing_bin,&files.history)).await;
 
                 let site_context="site|ci-native-travel";
@@ -4282,7 +4282,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(physical_run).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(counts,(1,0,0));
                 assert!(!files.media_root.join("public").exists());
-                Box::pin(verify_publication_owner_history(&client,&physical_id,"media.asset.materialize",2,true,
+                Box::pin(verify_publication_owner_history(&client,&physical_id,"media.asset.materialize",2,PublicationHistoryOutcome::Success,
                     &publishing_bin,&files.history)).await;
 
                 // Two exact physical nodes, even with identical inputs,
@@ -4582,7 +4582,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 let variant_reference=observed["result"]["dispatch_references"]["one_step"].clone();
                 assert_eq!(variant_reference,json!({"run_id":rendition_id,"dispatch_key":rendition_dispatch}));
-                Box::pin(verify_publication_owner_history(&client,&rendition_id,"media.asset.rendition",1,true,
+                Box::pin(verify_publication_owner_history(&client,&rendition_id,"media.asset.rendition",1,PublicationHistoryOutcome::Success,
                     &publishing_bin,&files.history)).await;
                 eprintln!("CI_NATIVE_IMAGE_RENDITION=PASS original immutable output exact_history");
 
@@ -4960,7 +4960,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             assert_eq!(file.byte_length,bytes.len() as u64);
                             assert_eq!(file.content_hash,owner_content_hash(&bytes));
                         }
-                        Box::pin(verify_publication_owner_history(&client,&prepare_id,"publishing.release.prepare",1,true,
+                        Box::pin(verify_publication_owner_history(&client,&prepare_id,"publishing.release.prepare",1,PublicationHistoryOutcome::Success,
                             &publishing_bin,&files.history)).await;
                         let check_request=json!({"prepared":{"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
                             "build_run_id":prepare_id,"dispatch_key":dispatch,"snapshot_hash":prepared.snapshot_hash},
@@ -4995,7 +4995,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             }).collect();
                         assert_eq!(observations,json!(exact_public),
                             "admission must bind the actual Astro transport bytes, not private files");
-                        Box::pin(verify_publication_owner_history(&client,&check_id,"publishing.release.check_astro",1,true,
+                        Box::pin(verify_publication_owner_history(&client,&check_id,"publishing.release.check_astro",1,PublicationHistoryOutcome::Success,
                             &publishing_bin,&files.history)).await;
                         let mut reservation=pg.pool.begin().await.unwrap();
                         let run=Uuid::new_v4();
@@ -5239,6 +5239,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                                         (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
                                 .bind(run).fetch_one(&pg.pool).await.unwrap();
                             assert_eq!(counts,(1,0));
+                            Box::pin(verify_publication_owner_history(&client,id,operation,1,
+                                PublicationHistoryOutcome::RefusedEffect("publishing.authority_missing"),
+                                &publishing_bin,&files.history)).await;
                         }
                         eprintln!("CI_NATIVE_ASTRO_OWNER_RECONCILE=PASS exact_history original_nonce reconcile_only foreign_dispatch_denied no_result");
                         assert!(!files.media_root.join("public").exists());
@@ -6050,7 +6053,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(attempts,(1,1));
                 eprintln!("CI_NATIVE_ASTRO_PREVIEW=PASS signed_mcp exact_postgres real_astro binary_readback private_dispatch");
-                Box::pin(verify_publication_owner_history(&client,&preview_id,"publishing.preview.build",1,true,
+                Box::pin(verify_publication_owner_history(&client,&preview_id,"publishing.preview.build",1,PublicationHistoryOutcome::Success,
                     &publishing_bin,&files.history)).await;
 
                 // The same exact artifact must also render in the existing
@@ -6127,7 +6130,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(page.byte_length,html.len() as u64);
                     assert_eq!(page.request.byte_offset,offset);
                     if offset==0 {
-                        Box::pin(verify_publication_owner_history(&client,&id,"publishing.preview.read",1,true,
+                        Box::pin(verify_publication_owner_history(&client,&id,"publishing.preview.read",1,PublicationHistoryOutcome::Success,
                             &publishing_bin,&files.history)).await;
                     }
                     actual_html.push_str(&page.html_chunk);
@@ -6175,7 +6178,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(result.loaded_resources>=1);
                     assert_eq!(result.request_failure_count,0);
                     if width==390 {
-                        Box::pin(verify_publication_owner_history(&client,&id,"quality.browser.observe_private",1,true,
+                        Box::pin(verify_publication_owner_history(&client,&id,"quality.browser.observe_private",1,PublicationHistoryOutcome::Success,
                             &publishing_bin,&files.history)).await;
                     }
                 }
@@ -8803,10 +8806,17 @@ async fn verify_signed_knowledge_owner_replays(
     verify_knowledge_owner_replays(client,&run,parent_id,worker_bin,history_path).await;
 }
 
+#[derive(Clone, Copy)]
+enum PublicationHistoryOutcome {
+    Success,
+    InvalidInput,
+    RefusedEffect(&'static str),
+}
+
 // Replay the actual native publication owner history, never run Astro,
 // browser or storage activities during replay.
 async fn verify_publication_owner_history(
-    client:&Client,run_id:&str,id:&str,revision:u32,success:bool,
+    client:&Client,run_id:&str,id:&str,revision:u32,outcome:PublicationHistoryOutcome,
     worker_bin:&std::path::Path,history_path:&std::path::Path,
 ) {
     use temporalio_client::WorkflowDescribeOptions;
@@ -8826,15 +8836,19 @@ async fn verify_publication_owner_history(
         Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
         _=>None,
     }).collect::<Vec<_>>();
-    assert_eq!(children.len(),if success {2} else {1});
+    let reached_execution=!matches!(outcome,PublicationHistoryOutcome::InvalidInput);
+    assert_eq!(children.len(),if reached_execution {2} else {1});
     assert!(children[0].starts_with("alegria-owner-validate-v1-"));
     let mut histories=Vec::new();
-    if success {
+    if reached_execution {
         assert!(children[1].starts_with("alegria-owner-operation-v2-"));
         histories.push(gate_a_validation_history(client,&run,&parent_run,&children[0]).await);
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
         assert_eq!(scheduled_temporal_activities(&history),vec!["execute_publishing_owner_v1".to_string()]);
+        if let PublicationHistoryOutcome::RefusedEffect(code)=outcome {
+            assert_owner_failure_code(&history,code);
+        }
         histories.push(history);
     } else {
         assert!(!events.iter().any(|e|matches!(&e.attributes,
@@ -8856,11 +8870,18 @@ async fn verify_publication_owner_history(
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"));
     }
     gate_a_pg_evidence(operation,"validate_only_readback_and_replay");
-    if success {
-        gate_a_pg_evidence(operation,"execution_replay_after_typed_fixture_checks");
-    } else {
-        gate_a_pg_evidence(operation,"invalid_input_validate_only_no_execution");
-        gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+    match outcome {
+        PublicationHistoryOutcome::Success=>{
+            gate_a_pg_evidence(operation,"execution_replay_after_typed_fixture_checks");
+        }
+        PublicationHistoryOutcome::InvalidInput=>{
+            gate_a_pg_evidence(operation,"invalid_input_validate_only_no_execution");
+            gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+        }
+        PublicationHistoryOutcome::RefusedEffect(_)=>{
+            gate_a_pg_evidence(operation,"native_effect_refused_execution_replay");
+            gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+        }
     }
 }
 
