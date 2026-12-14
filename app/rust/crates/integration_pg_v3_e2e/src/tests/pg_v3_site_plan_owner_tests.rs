@@ -2350,6 +2350,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(ledger,(if case=="compute_reuse" {1} else {0},0));
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if diagnostic.is_some() {
                 "native_effect_refused_execution_replay"
             } else {
@@ -2634,7 +2635,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (ListSiteProjects::contract(),project_list.clone(),"project_empty"),
         (CommitSiteProject::contract(),project_commit(project.clone()),"project_create"),
         (CommitSiteProject::contract(),project_commit(project_v2.clone()),"project_update"),
-        (ListSiteProjects::contract(),project_list.clone(),"project_list"),
         (ListSiteProjects::contract(),serde_json::to_vec(&SiteProjectListV1 {
             tenant_id:tenant.into(),site_key:Some(project.site_key.clone()),revision:Some(1),
             after:None,limit:10}).unwrap(),"project_exact_1"),
@@ -2642,10 +2642,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             tenant_id:tenant.into(),site_key:Some(project.site_key.clone()),revision:Some(99),
             after:None,limit:10}).unwrap(),"project_missing_revision"),
         (CommitSiteProject::contract(),project_commit(project.clone()),"project_conflict"),
+        (ListSiteProjects::contract(),project_list.clone(),"project_list"),
         (ListSiteTopics::contract(),topic_list.clone(),"topic_empty"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_create"),
         (CommitSiteTopic::contract(),topic_commit(new_topic_v2.clone()),"topic_update"),
-        (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
         (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
             tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
             revision:Some(1),after:None,limit:10}).unwrap(),"topic_exact_1"),
@@ -2653,6 +2653,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
             revision:Some(99),after:None,limit:10}).unwrap(),"topic_missing_revision"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_conflict"),
+        (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
         (ReadKnowledgeSchema::contract(),new_schema_read,"workspace_read_new_topic"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"workspace_read_unowned_topic"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
@@ -2668,8 +2669,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_1"),
         (CommitKnowledgeSchema::contract(),schema_commit(schema_v2.clone()),"schema_commit_2"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Exact {revision:1}),"schema_exact_1"),
-        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_2"),
         (CommitKnowledgeSchema::contract(),schema_commit(schema_v1.clone()),"schema_conflict"),
+        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_2"),
     ] {
         let is_project=case.starts_with("project_");
         let is_topic=case.starts_with("topic_");
@@ -2950,6 +2951,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(bound,parent_run);
             }
         }
+        if matches!(case,"project_conflict"|"topic_conflict"|"schema_conflict"|"workspace_read_unowned_topic") {
+            // Exact failure code was checked in native History above; both owner replays passed.
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
+        }
         if is_topic || is_workspace_read {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if matches!(case,"topic_conflict"|"workspace_read_unowned_topic") {
@@ -2980,6 +2985,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             });
             eprintln!("CI_AUTHORED_KNOWLEDGE_SCHEMA_NATIVE=PASS case={case}");
         } else {
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
             eprintln!("CI_PG_SCOPED_OBSERVATION=PASS case={case} no_approval_no_grant");
         }
@@ -7841,6 +7847,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             assert!(replay.status.success(),"graph PG replay: {}",String::from_utf8_lossy(&replay.stderr));
                             assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
                         }
+                        gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
                         gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
                     }
                     "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
