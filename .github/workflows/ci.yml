@@ -3496,25 +3496,13 @@ jobs:
           import json, os, re, subprocess, sys
           from pathlib import Path
           sys.path.insert(0, "automation")
-          from run_scoped_cargo_feedback import gate_a_fixture_observations
+          from run_scoped_cargo_feedback import public_web_acceptance_observations
 
           lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
           if sum(bool(re.fullmatch(r"test result: ok\. 1 passed; 0 failed;.*", line)) for line in lines) != 1:
               raise SystemExit("public Web acceptance requires exactly one successful native test")
           markers = [line for line in lines if line.startswith("CI_GATE_A_OPERATION=")]
-          report = gate_a_fixture_observations("pg_effect_v3", markers, successful=True)
-          expected = {
-              "web.public_page.fetch@1": "public_https_native_child_sql_receipt_both_replays",
-              "web.site.crawl@1": "public_https_native_child_sql_receipt_both_replays",
-              "monitoring.availability.observe@1": "public_https_native_child_sql_receipt_both_replays",
-              "evidence.raw_source.register@1": "verified_archive_registration_sql_receipt_both_replays",
-          }
-          observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
-          for operation, proof in expected.items():
-              if not {proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay"} <= observed.get(operation, set()):
-                  raise SystemExit(f"missing real public Web acceptance proof: {operation}")
-          if set(observed) != set(expected):
-              raise SystemExit("unexpected operation in public Web acceptance")
+          report = public_web_acceptance_observations(markers)
           report.update(source_sha=os.environ["GITHUB_SHA"], run_id=os.environ["GITHUB_RUN_ID"],
                         source_tree=subprocess.check_output(
                             ["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),

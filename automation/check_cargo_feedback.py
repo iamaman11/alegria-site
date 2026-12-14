@@ -28,7 +28,7 @@ from run_scoped_cargo_feedback import (
     run_precompiled_e2e_suite, scoped_suite_expected_test_count, scoped_suite_for_ci,
     selected_preparations, suite_runtime_environment,
     stage_selected_runtime_binaries, gate_a_fixture_observations,
-    GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
+    public_web_acceptance_observations, GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
 )
 
 
@@ -882,6 +882,38 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                         prebuilt_executable=broad,
                         prebuilt_outbox_executable=outbox,
                     )
+
+    def test_public_web_proofs_use_current_revision_and_keep_refusals_separate(self) -> None:
+        public = "public_https_native_child_sql_receipt_both_replays"
+        registration = "verified_archive_registration_sql_receipt_both_replays"
+        operations = {
+            "web.public_page.fetch@1": public,
+            "web.site.crawl@1": public,
+            "monitoring.availability.observe@2": public,
+            "evidence.raw_source.register@1": registration,
+        }
+        lines = [
+            f"CI_GATE_A_OPERATION={op} evidence={kind}"
+            for op, proof in operations.items()
+            for kind in (proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay")
+        ]
+        pdf = "web.public_pdf.fetch@1"
+        refusal = f"CI_GATE_A_OPERATION={pdf} evidence=unadmitted_no_effect_execution_replay"
+        report = public_web_acceptance_observations(lines + [refusal])
+        self.assertEqual(report["public_operations"], sorted(operations))
+        self.assertIn(pdf, {row["operation"] for row in report["operations"]})
+        self.assertTrue(all(not row["live_acceptance"] for row in report["operations"]))
+        with self.assertRaisesRegex(ValueError, "missing or unexpected"):
+            public_web_acceptance_observations(lines + [refusal, f"CI_GATE_A_OPERATION={pdf} evidence={public}"])
+        with self.assertRaisesRegex(ValueError, "missing or unexpected"):
+            public_web_acceptance_observations(lines[1:])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            public_web_acceptance_observations(lines[:1] + lines[2:])
+        with self.assertRaisesRegex(ValueError, "unknown operation"):
+            public_web_acceptance_observations([
+                line.replace("monitoring.availability.observe@2", "monitoring.availability.observe@1")
+                for line in lines
+            ])
 
     def test_gate_a_pure_fixture_records_require_paired_canonical_operations(self) -> None:
         operations = [

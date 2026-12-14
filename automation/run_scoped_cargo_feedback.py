@@ -271,6 +271,33 @@ def gate_a_fixture_observations(
     }
 
 
+def public_web_acceptance_observations(marker_lines: list[str]) -> dict:
+    """Check only explicit public success proofs, retaining all refusal diagnostics."""
+    report = gate_a_fixture_observations("pg_effect_v3", marker_lines, successful=True)
+    public = "public_https_native_child_sql_receipt_both_replays"
+    registration = "verified_archive_registration_sql_receipt_both_replays"
+    expected = {
+        "web.public_page.fetch@1": public,
+        "web.site.crawl@1": public,
+        "monitoring.availability.observe@2": public,
+        "evidence.raw_source.register@1": registration,
+    }
+    observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
+    proofs = {
+        (operation, kind)
+        for operation, kinds in observed.items()
+        for kind in kinds & {public, registration}
+    }
+    if proofs != set(expected.items()):
+        raise ValueError("missing or unexpected real public Web acceptance proof")
+    for operation, proof in expected.items():
+        required = {proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay"}
+        if not required <= observed[operation]:
+            raise ValueError(f"incomplete real public Web acceptance proof: {operation}")
+    report["public_operations"] = sorted(expected)
+    return report
+
+
 def cargo_commands_for_ci(
     report: dict, *, delegate_workspace_unit_tests_to_verify: bool,
 ) -> tuple[list[list[str]], bool]:
