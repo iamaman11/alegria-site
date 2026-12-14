@@ -5369,9 +5369,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     operation_dag_parent_workflow_id_v2(&conflict_id));
                 assert!(timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
-                let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                    .to_json().await.unwrap();
-                assert!(std::str::from_utf8(&history).unwrap().contains("UrlConflict"));
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&conflict_id,
+                    json!({"view":"diagnostics"})).await;
+                assert_eq!(observed["status"],"observed","{observed}");
+                let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                assert_eq!(failures.len(),1,"{observed}");
+                assert_eq!(failures[0]["instance"],"save");
+                assert_eq!(failures[0]["operation"],json!(CommitSitePlan::contract().reference));
+                assert_eq!(failures[0]["phase"],"execution");
+                assert_eq!(failures[0]["diagnostic"]["code"],"planning.site_plan.commit.url_conflict");
+                assert!(failures[0]["diagnostic"]["item_index"].is_null());
                 let counts:(i64,i64,i64)=sqlx::query_as(
                     "SELECT
                      (SELECT count(*) FROM site.page_nodes p JOIN site.site_scopes s USING(scope_signature)
@@ -5495,9 +5502,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             operation_dag_parent_workflow_id_v2(&id));
                         assert!(timeout(Duration::from_secs(90),
                             handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
-                        let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                            .to_json().await.unwrap();
-                        assert!(std::str::from_utf8(&history).unwrap().contains("UrlConflict"));
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,
+                            json!({"view":"diagnostics"})).await;
+                        assert_eq!(observed["status"],"observed","{observed}");
+                        let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                        assert_eq!(failures.len(),1,"{observed}");
+                        assert_eq!(failures[0]["instance"],"save");
+                        assert_eq!(failures[0]["operation"],json!(CommitSitePlan::contract().reference));
+                        assert_eq!(failures[0]["phase"],"execution");
+                        assert_eq!(failures[0]["diagnostic"]["code"],"planning.site_plan.commit.url_conflict");
+                        assert!(failures[0]["diagnostic"]["item_index"].is_null());
                     }
                 }
                 let actual:(String,String,String,i64)=sqlx::query_as(
