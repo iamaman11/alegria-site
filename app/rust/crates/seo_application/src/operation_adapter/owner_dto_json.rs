@@ -2,6 +2,10 @@
 //! No dynamic JSON is admitted to the production owner-schema factory.
 
 use super::*;
+use operation_protocol::{
+    owner_schema_json::{descriptor, WireRole},
+    ArtifactSchema, ArtifactTypeId, Operation, OwnerDtoDescriptorV3, PortId,
+};
 use serde_json::Value;
 
 fn descriptor_json(descriptor: &OwnerDtoDescriptorV3) -> Value {
@@ -195,24 +199,23 @@ fn dto_field_type_and_variant_changes_produce_different_structural_descriptors()
         revision: 1,
     };
     assert_ne!(
-        descriptor_from_dto::<OldDto>(&artifact, DtoWireRole::InputDeserialize)
+        descriptor::<OldDto>(&artifact, WireRole::DeserializeInput)
             .unwrap()
             .descriptor_bytes,
-        descriptor_from_dto::<NewDto>(&artifact, DtoWireRole::InputDeserialize)
+        descriptor::<NewDto>(&artifact, WireRole::DeserializeInput)
             .unwrap()
             .descriptor_bytes
     );
     assert_ne!(
-        descriptor_from_dto::<OldEnum>(&artifact, DtoWireRole::InputDeserialize)
+        descriptor::<OldEnum>(&artifact, WireRole::DeserializeInput)
             .unwrap()
             .descriptor_bytes,
-        descriptor_from_dto::<NewEnum>(&artifact, DtoWireRole::InputDeserialize)
+        descriptor::<NewEnum>(&artifact, WireRole::DeserializeInput)
             .unwrap()
             .descriptor_bytes
     );
-    let descriptor = descriptor_json(
-        &descriptor_from_dto::<OldDto>(&artifact, DtoWireRole::InputDeserialize).unwrap(),
-    );
+    let descriptor =
+        descriptor_json(&descriptor::<OldDto>(&artifact, WireRole::DeserializeInput).unwrap());
     assert!(descriptor["required"]
         .as_array()
         .unwrap()
@@ -237,10 +240,8 @@ fn direction_sensitive_serde_wire_is_reflected_in_generated_input_and_output() {
         id: ArtifactTypeId::from("test.directional"),
         revision: 1,
     };
-    let decoded =
-        descriptor_from_dto::<DirectionalDto>(&artifact, DtoWireRole::InputDeserialize).unwrap();
-    let encoded =
-        descriptor_from_dto::<DirectionalDto>(&artifact, DtoWireRole::OutputSerialize).unwrap();
+    let decoded = descriptor::<DirectionalDto>(&artifact, WireRole::DeserializeInput).unwrap();
+    let encoded = descriptor::<DirectionalDto>(&artifact, WireRole::SerializeOutput).unwrap();
     assert_ne!(decoded.descriptor_bytes, encoded.descriptor_bytes);
     let decode_json = descriptor_json(&decoded);
     let encode_json = descriptor_json(&encoded);
