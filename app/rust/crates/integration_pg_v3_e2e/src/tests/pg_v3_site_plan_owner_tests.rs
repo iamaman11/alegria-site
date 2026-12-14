@@ -1791,7 +1791,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let reference=EmbeddingReferenceV1::from_result(
             &input_a,&result,origin.as_ref().unwrap(),tenant).unwrap();
         let discovery_target=reference.clone();
+        let embedding_fixture_reference=reference.clone();
+        let embedding_fixture_result=result.clone();
+        let embedding_compute_contract=contract.clone();
         let read=ReadEmbeddingResult::contract();
+        let embedding_read_contract=read.clone();
         let index=truth_domain::vector_sources::IndexSourceVectors::contract();
         for contract in [&read,&index] {
             let entry=exported["entries"].as_array().unwrap().iter().find(|e|
@@ -2198,7 +2202,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let grpc=qdrant.get_host_port_ipv4(6334.tcp()).await.unwrap();
         let http=qdrant.get_host_port_ipv4(6333.tcp()).await.unwrap();
         let collection="knowledge_multimodal_v1_voyage-multimodal-3.5_1024";
-        let put=|suffix:&str,body:serde_json::Value| {
+        let put=|collection:&str,suffix:&str,body:serde_json::Value| {
             let url=format!("http://127.0.0.1:{http}/collections/{collection}{suffix}");
             let response=Command::new("curl")
                 .args(["--fail-with-body","--silent","--show-error","--max-time","15","-X","PUT",
@@ -2208,7 +2212,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let result:serde_json::Value=serde_json::from_slice(&response.stdout).unwrap();
             assert_eq!(result["status"],"ok");
         };
-        put("",serde_json::json!({"vectors":{"size":1024,"distance":"Dot"}}));
+        put(collection,"",serde_json::json!({"vectors":{"size":1024,"distance":"Dot"}}));
         let doc_ref:MultimodalReferenceV1=serde_json::from_value(document_manifest.clone()).unwrap();
         let query_ref:MultimodalReferenceV1=serde_json::from_value(query_manifest.clone()).unwrap();
         let mut unit=vec![0.0_f32;1024];unit[0]=1.0;
@@ -2226,7 +2230,24 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }
             })
         }).collect();
-        put("/points?wait=true",serde_json::json!({"points":points}));
+        put(collection,"/points?wait=true",serde_json::json!({"points":points}));
+        // Independent text-embedding receipt fixture: the existing SQL ledger
+        // confirms identity, while exact coordinates live only in Qdrant.
+        let embedding_collection=truth_domain::vector_sources::source_vector_collection(embedding_fixture_reference.profile);
+        put(&embedding_collection,"",serde_json::json!({"vectors":{"size":256,"distance":"Dot"}}));
+        let address=&embedding_fixture_reference.points[0];
+        let identity=&embedding_fixture_reference.items[0];
+        let point_id=truth_domain::vector_embedding_contract::embedding_result_point_id(&address.origin,address.ordinal).unwrap();
+        embedding_fixture_reference.verify(&embedding_fixture_result,tenant).unwrap();
+        put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":[{
+            "id":point_id,"vector":embedding_fixture_result.items[0].vector,
+            "payload":{"kind":"knowledge.paid_embedding.v1","origin":address.origin,
+                "ordinal":address.ordinal.to_string(),"tenant_id":tenant,
+                "site_key":embedding_fixture_reference.scope.site_key,"topic_key":embedding_fixture_reference.scope.topic_key,
+                "model":embedding_fixture_reference.profile.model.id(),
+                "dimension":embedding_fixture_reference.profile.dimension.size().to_string(),
+                "mode":"query","text_hash":identity.text_hash}
+        }]}));
         let vector_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{vector_owner}:{password}@"),1);
         let mut mm_worker=ChildGuard {child:Command::new(&vector_bin)
@@ -2256,7 +2277,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ]);
         let mut forged_query=query_ref.clone();
         forged_query.result_sha256="e".repeat(64);
+        let mut forged_embedding=embedding_fixture_reference.clone();
+        forged_embedding.result_sha256="b".repeat(64);
         for (case,contract,inputs,diagnostic) in [
+            ("embedding_reuse",&embedding_compute_contract,single(input_a.clone()),None),
+            ("embedding_missing_key",&embedding_compute_contract,single(input_c.clone()),Some("knowledge.embeddings.transport_unavailable")),
+            ("embedding_read",&embedding_read_contract,single(serde_json::to_vec(&embedding_fixture_reference).unwrap()),None),
+            ("embedding_forged",&embedding_read_contract,single(serde_json::to_vec(&forged_embedding).unwrap()),Some("knowledge.embedding_reference.receipt_denied")),
             ("compute_reuse",&mm_contract,single(serde_json::to_vec(&mm_request).unwrap()),None),
             ("compute_missing_key",&mm_contract,single(serde_json::to_vec(&fresh).unwrap()),
                 Some("knowledge.multimodal.compute.transport_unavailable")),
@@ -2309,6 +2336,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
                 assert_eq!(output.schema,contract.outputs[&"output".into()]);
                 match case {
+                    "embedding_reuse"=>{
+                        let actual:EmbeddingReferenceV1=serde_json::from_slice(&output.payload).unwrap();
+                        assert_eq!(actual,embedding_fixture_reference);
+                        let billing:serde_json::Value=serde_json::from_slice(&receipt.owner_results[&"one".into()].receipt_bytes).unwrap();
+                        assert_eq!(billing["calculated_cost_usd_micros"],0);
+                        assert_eq!(billing["reserved_cost_usd_micros"],0);
+                        assert_eq!(billing["used_tokens"],0);
+                        assert_eq!(billing["reused_from_dispatch_key"],embedding_fixture_reference.origin);
+                    }
+                    "embedding_read"=>{
+                        let actual:EmbeddingSetV1=serde_json::from_slice(&output.payload).unwrap();
+                        embedding_fixture_reference.verify(&actual,tenant).unwrap();
+                        assert_eq!(actual,embedding_fixture_result);
+                    }
                     "compute_reuse"=>{
                         let actual:MultimodalReferenceV1=serde_json::from_slice(&output.payload).unwrap();
                         assert_eq!(actual,doc_ref);
@@ -2350,7 +2391,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let ledger:(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(reserved_cost),0)::bigint
                 FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-            assert_eq!(ledger,(if case=="compute_reuse" {1} else {0},0));
+            assert_eq!(ledger,(if matches!(case,"compute_reuse"|"embedding_reuse") {1} else {0},0));
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if diagnostic.is_some() {
                 "native_effect_refused_execution_replay"
