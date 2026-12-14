@@ -1056,6 +1056,99 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
         None,
     ));
 
+    // Peer analysis is a pure two-port operation: the supplied vectors are
+    // unverified artifacts, not provider receipts or accepted knowledge.
+    use truth_domain::knowledge_model::KnowledgeScopeV1;
+    use truth_domain::vector_embedding_contract::{
+        EmbeddedItemV1, EmbeddingDimensionV1, EmbeddingIdentityV1, EmbeddingModeV1,
+        EmbeddingModelV1, EmbeddingProfileV1, EmbeddingSetV1,
+    };
+    use truth_domain::vector_similarity::{
+        AnalyzePeerSimilarity, SimilarityInputV1, SimilarityPolicyV1,
+    };
+
+    let peer = |key: &str, x: f32, y: f32| {
+        let mut vector = vec![0.0; 256];
+        vector[0] = x;
+        vector[1] = y;
+        EmbeddedItemV1 {
+            identity: EmbeddingIdentityV1 {
+                key: key.into(),
+                text_hash: owner_content_hash(key.as_bytes()),
+                source: None,
+                context: None,
+            },
+            vector,
+        }
+    };
+    let similarity = SimilarityInputV1 {
+        embeddings: EmbeddingSetV1 {
+            scope: KnowledgeScopeV1 {
+                tenant_id: tenant.into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            profile: EmbeddingProfileV1 {
+                model: EmbeddingModelV1::Voyage4Large,
+                dimension: EmbeddingDimensionV1::D256,
+                mode: EmbeddingModeV1::Peer,
+            },
+            items: vec![
+                peer("a", 1.0, 0.0),
+                peer("b", 1.0, 1.0),
+                peer("c", 0.0, 1.0),
+                peer("d", -1.0, 0.0),
+            ],
+        },
+        policy: SimilarityPolicyV1 {
+            threshold_bps: 7000,
+        },
+    };
+    let expected = AnalyzePeerSimilarity::evaluate(&similarity).unwrap();
+    assert_eq!(
+        expected.groups,
+        vec![
+            vec!["a".to_owned(), "b".to_owned()],
+            vec!["c".to_owned()],
+            vec!["d".to_owned()],
+        ]
+    );
+    assert_eq!(expected.pairs.len(), 2);
+    assert_eq!(expected.pairs[1].left, "b");
+    assert_eq!(expected.pairs[1].right, "c");
+    let similarity_ports = |input: &SimilarityInputV1| {
+        BTreeMap::from([
+            (
+                PortId::from("embeddings"),
+                serde_json::to_vec(&input.embeddings).unwrap(),
+            ),
+            (
+                PortId::from("policy"),
+                serde_json::to_vec(&input.policy).unwrap(),
+            ),
+        ])
+    };
+    independent_cases.push((
+        AnalyzePeerSimilarity::contract().reference,
+        similarity_ports(&similarity),
+        Some(serde_json::to_vec(&expected).unwrap()),
+        "alegria-semantic-pure-owner-v1",
+        None,
+    ));
+    let mut invalid_policy = similarity.clone();
+    invalid_policy.policy.threshold_bps = 10_001;
+    let mut foreign_scope = similarity.clone();
+    foreign_scope.embeddings.scope.tenant_id = "foreign-tenant".into();
+    for invalid in [invalid_policy, foreign_scope] {
+        independent_cases.push((
+            AnalyzePeerSimilarity::contract().reference,
+            similarity_ports(&invalid),
+            None,
+            "alegria-semantic-pure-owner-v1",
+            None,
+        ));
+    }
+
     let mut independent_runs = Vec::new();
     for (operation, inputs, expected, queue, kind) in independent_cases {
         let contract = installed.routes.catalog().contract(&operation).unwrap();

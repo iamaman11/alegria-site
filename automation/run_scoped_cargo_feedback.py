@@ -208,6 +208,13 @@ def gate_a_fixture_observations(
             op for op, path in matrix["declared_rust_contracts"].items()
             if path in required_paths
         }
+        if suite == "semantic_pure_native_v2":
+            # The similarity file defines one pure peer operation, a
+            # Qdrant matrix effect and a PostgreSQL matrix reader.
+            peer = "knowledge.vector_similarity.analyze@1"
+            if matrix["declared_rust_contracts"].get(peer) != "app/rust/crates/truth_domain/src/vector_similarity.rs":
+                raise ValueError("Gate A pure peer similarity contract missing")
+            expected.add(peer)
         if suite == "seo_steps_native_v2":
             # The CMS file contains both pure and effect contracts. Only its
             # pure decision check belongs in this suite; the other contracts
