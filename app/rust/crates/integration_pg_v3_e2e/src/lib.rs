@@ -220,8 +220,8 @@ mod tests {
         if replayed.lock().unwrap().contains(&dispatch.operation) {
             return;
         }
-        let parent = client
-            .get_workflow_handle::<UntypedWorkflow>(invocation.parent.workflow_id.clone());
+        let parent =
+            client.get_workflow_handle::<UntypedWorkflow>(invocation.parent.workflow_id.clone());
         let description = parent
             .describe(WorkflowDescribeOptions::builder().build())
             .await
@@ -256,15 +256,15 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(validations.len(), 1);
-        let validation_history = gate_a_validation_history(
-            client,
-            &run,
-            &invocation.parent.run_id,
-            validations[0],
-        )
-        .await;
-        for history in [validation_history.as_slice(), execution_history] {
-            let path = env::temp_dir().join(format!("alegria-ci-read-replay-{}.json", Uuid::new_v4()));
+        let validation_history =
+            gate_a_validation_history(client, &run, &invocation.parent.run_id, validations[0])
+                .await;
+        for (phase, history) in [
+            ("validation", validation_history.as_slice()),
+            ("execution", execution_history),
+        ] {
+            let path =
+                env::temp_dir().join(format!("alegria-ci-read-replay-{}.json", Uuid::new_v4()));
             fs::write(&path, history).unwrap();
             let result = Command::new(pg_v3_effect_worker_binary())
                 .arg("--replay-owner-history")
@@ -277,14 +277,27 @@ mod tests {
                 .env("TEMPORAL_URL", "http://127.0.0.1:1")
                 .output();
             fs::remove_file(path).unwrap();
-            let result = result.expect("offline replay process");
-            assert!(result.status.success(), "native read replay failed");
-            assert!(String::from_utf8_lossy(&result.stdout)
-                .contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+            let operation = &dispatch.operation;
+            let result = result.unwrap_or_else(|error| {
+                panic!("cannot start {phase} replay for {operation:?}: {error}")
+            });
+            assert!(
+                result.status.success(),
+                "{phase} replay failed for {operation:?}: {}",
+                result.status
+            );
+            assert!(
+                String::from_utf8_lossy(&result.stdout)
+                    .contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"),
+                "{phase} replay marker missing for {operation:?}"
+            );
         }
         replayed.lock().unwrap().insert(dispatch.operation.clone());
         gate_a_pg_evidence(&dispatch.operation, "validate_only_readback_and_replay");
-        gate_a_pg_evidence(&dispatch.operation, "native_read_scope_and_execution_replay");
+        gate_a_pg_evidence(
+            &dispatch.operation,
+            "native_read_scope_and_execution_replay",
+        );
     }
 
     // Read the immutable validation request directly from the actual Child

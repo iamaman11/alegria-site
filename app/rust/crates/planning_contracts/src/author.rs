@@ -1,10 +1,11 @@
 //! Author a structural change set against an observed planning snapshot.
 //! No demand evidence, provider calls, database access or publication.
+pub mod preview;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{
-    ArtifactSchema, IdempotencyPolicy, Operation, OperationContract, OperationRef,
-    OwnerPureOperation,
+    IdempotencyPolicy, Operation, OperationContract, OperationRef, OwnerPureOperation, TypedPort,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -222,62 +223,111 @@ fn parent_key(
         .map(Option::unwrap_or_default)
 }
 
-impl SitePlanEditsV1 {
-    /// Validate independently supplied edits even when current is Produced.
-    pub fn validate(&self) -> Result<(), AuthorPlanFailureV1> {
+/// Location is local diagnostic context, outside the versioned failure DTO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditLocation {
+    Page(u32),
+    Link(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthorError {
+    pub failure: AuthorPlanFailureV1,
+    pub location: Option<EditLocation>,
+}
+
+impl From<AuthorPlanFailureV1> for AuthorError {
+    fn from(failure: AuthorPlanFailureV1) -> Self {
+        Self {
+            failure,
+            location: None,
+        }
+    }
+}
+
+impl PageEditV1 {
+    fn validate(&self) -> Result<(), AuthorPlanFailureV1> {
         use AuthorPlanFailureV1 as F;
+        match self {
+            PageEditV1::Create {
+                key,
+                url_path,
+                parent,
+                menu_group,
+                ..
+            } => {
+                if !business_key(key) || !text_key(menu_group, 128) {
+                    return Err(F::InvalidPage);
+                }
+                slug(url_path)?;
+                if let Some(parent) = parent {
+                    parent.validate()?;
+                }
+            }
+            PageEditV1::Move {
+                page,
+                url_path,
+                parent,
+                menu_group,
+            } => {
+                page.validate()?;
+                if !text_key(menu_group, 128) {
+                    return Err(F::InvalidPage);
+                }
+                slug(url_path)?;
+                if let Some(parent) = parent {
+                    parent.validate()?;
+                }
+            }
+            PageEditV1::Retire { page } => {
+                page.validate()?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl LinkEditV1 {
+    fn validate(&self) -> Result<(), AuthorPlanFailureV1> {
+        use AuthorPlanFailureV1 as F;
+        let (from, to) = match self {
+            LinkEditV1::Add { from, to } | LinkEditV1::Remove { from, to } => (from, to),
+        };
+        from.validate()?;
+        to.validate()?;
+        if from == to {
+            return Err(F::InvalidLink);
+        }
+
+        Ok(())
+    }
+}
+
+impl SitePlanEditsV1 {
+    pub fn validate(&self) -> Result<(), AuthorPlanFailureV1> {
+        self.validate_located().map_err(|error| error.failure)
+    }
+
+    /// Check external edits even when the current snapshot is deferred.
+    pub fn validate_located(&self) -> Result<(), AuthorError> {
         if self.pages.len() > 64
             || self.links.len() > 128
             || (self.pages.is_empty() && self.links.is_empty())
         {
-            return Err(F::InvalidBudget);
+            return Err(AuthorPlanFailureV1::InvalidBudget.into());
         }
-        for edit in &self.pages {
-            match edit {
-                PageEditV1::Create {
-                    key,
-                    url_path,
-                    parent,
-                    menu_group,
-                    ..
-                } => {
-                    if !business_key(key) || !text_key(menu_group, 128) {
-                        return Err(F::InvalidPage);
-                    }
-                    slug(url_path)?;
-                    if let Some(parent) = parent {
-                        parent.validate()?;
-                    }
-                }
-                PageEditV1::Move {
-                    page,
-                    url_path,
-                    parent,
-                    menu_group,
-                } => {
-                    page.validate()?;
-                    if !text_key(menu_group, 128) {
-                        return Err(F::InvalidPage);
-                    }
-                    slug(url_path)?;
-                    if let Some(parent) = parent {
-                        parent.validate()?;
-                    }
-                }
-                PageEditV1::Retire { page } => {
-                    page.validate()?;
-                }
-            }
+        for (index, edit) in self.pages.iter().enumerate() {
+            edit.validate().map_err(|failure| AuthorError {
+                failure,
+                location: Some(EditLocation::Page(index as u32)),
+            })?;
         }
-        for edit in &self.links {
-            let (from, to) = match edit {
-                LinkEditV1::Add { from, to } | LinkEditV1::Remove { from, to } => (from, to),
-            };
-            from.validate()?;
-            to.validate()?;
-            if from == to {
-                return Err(F::InvalidLink);
-            }
+        for (index, edit) in self.links.iter().enumerate() {
+            edit.validate().map_err(|failure| AuthorError {
+                failure,
+                location: Some(EditLocation::Link(index as u32)),
+            })?;
         }
         Ok(())
     }
@@ -285,11 +335,13 @@ impl SitePlanEditsV1 {
 
 pub struct AuthorSitePlan;
 
-fn schema(id: &str) -> ArtifactSchema {
-    ArtifactSchema {
-        id: id.into(),
-        revision: 1,
-    }
+impl AuthorSitePlan {
+    pub const CURRENT: TypedPort<SiteSnapshotV1> =
+        TypedPort::new("current", "planning.site_snapshot", 1);
+    pub const EDITS: TypedPort<SitePlanEditsV1> =
+        TypedPort::new("edits", "planning.site_plan.edits", 1);
+    pub const CHANGES: TypedPort<SiteChangesV1> =
+        TypedPort::new("changes", "planning.site_changes", 1);
 }
 
 impl Operation for AuthorSitePlan {
@@ -304,11 +356,8 @@ impl Operation for AuthorSitePlan {
                 revision: 1,
             },
             owner: "seo_steps".into(),
-            inputs: BTreeMap::from([
-                ("current".into(), schema("planning.site_snapshot")),
-                ("edits".into(), schema("planning.site_plan.edits")),
-            ]),
-            outputs: BTreeMap::from([("changes".into(), schema("planning.site_changes"))]),
+            inputs: BTreeMap::from([Self::CURRENT.declaration(), Self::EDITS.declaration()]),
+            outputs: BTreeMap::from([Self::CHANGES.declaration()]),
             invalidates: BTreeSet::new(),
             effects: BTreeSet::new(),
             idempotency: IdempotencyPolicy::Pure,
@@ -330,8 +379,20 @@ fn live_link(link: &PlannedLinkV1) -> bool {
 
 impl OwnerPureOperation for AuthorSitePlan {
     fn evaluate(input: &Self::Input) -> Result<Self::Output, Self::Failure> {
+        Self::evaluate_located(input).map_err(|error| error.failure)
+    }
+}
+
+impl AuthorSitePlan {
+    pub fn evaluate_located(input: &AuthorSitePlanInputV1) -> Result<SiteChangesV1, AuthorError> {
+        input.edits.validate_located()?;
+        Self::evaluate_validated(input).map_err(Into::into)
+    }
+
+    fn evaluate_validated(
+        input: &AuthorSitePlanInputV1,
+    ) -> Result<SiteChangesV1, AuthorPlanFailureV1> {
         use AuthorPlanFailureV1 as F;
-        input.edits.validate()?;
         let current = &input.current;
         let scope = current.scope.signature().map_err(|_| F::Reconcile {
             reason: SiteReconcileFailureV1::InvalidScope,
@@ -641,6 +702,13 @@ mod tests {
     #[test]
     fn authors_without_demand_and_reuses_canonical_writer() {
         let changes = first();
+        let diff = preview::preview(&changes);
+        assert_eq!(diff.pages.len(), 3);
+        assert!(diff
+            .pages
+            .iter()
+            .all(|change| change.before.is_none() && change.after.is_some()));
+        assert_eq!(diff.links.len(), 3);
         assert_eq!(changes.tree.page_nodes.len(), 3);
         assert!(changes.tree.keyword_clusters.is_empty());
         assert_eq!(changes.links.links.len(), 3);
@@ -682,6 +750,17 @@ mod tests {
             },
         })
         .unwrap();
+        let diff = preview::preview(&changes);
+        let moved = diff.pages.iter().find(|row| row.key == key).unwrap();
+        assert_eq!(moved.before.unwrap().url_path, "/cities/");
+        assert_eq!(moved.after.unwrap().url_path, "/destinations/cities/");
+        assert!(diff
+            .links
+            .iter()
+            .any(|change| change.after.is_some_and(|link| link.from == key
+                && link.to == old_parent
+                && link.status == "expired")));
+        assert!(diff.pages.iter().all(|row| row.before != row.after));
         let page = changes
             .tree
             .page_nodes

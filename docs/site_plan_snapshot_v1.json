@@ -1,0 +1,16 @@
+{
+  "scope": {
+    "market": "global",
+    "locale": "ru",
+    "site_key": "example",
+    "topic_key": "services"
+  },
+  "tree": {
+    "keyword_clusters": [],
+    "page_nodes": [],
+    "page_blueprints": [],
+    "cannibalization_conflicts": []
+  },
+  "links": { "links": [] },
+  "published_page_keys": []
+}

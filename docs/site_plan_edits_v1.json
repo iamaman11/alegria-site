@@ -1,0 +1,23 @@
+{
+  "pages": [
+    {
+      "action": "create",
+      "key": "services",
+      "url_path": "/services/",
+      "parent": null,
+      "kind": "section",
+      "intent": "informational",
+      "menu_group": "services"
+    },
+    {
+      "action": "create",
+      "key": "consulting",
+      "url_path": "/services/consulting/",
+      "parent": { "kind": "authored", "key": "services" },
+      "kind": "detail",
+      "intent": "commercial",
+      "menu_group": "services"
+    }
+  ],
+  "links": []
+}

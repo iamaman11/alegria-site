@@ -174,6 +174,36 @@ pub struct ArtifactSchema {
     pub revision: u32,
 }
 
+/// A compile-time link between a port declaration and its wire DTO.
+/// Only the ordinary (PortId, ArtifactSchema) pair is part of the contract.
+pub struct TypedPort<T> {
+    pub name: &'static str,
+    artifact: &'static str,
+    revision: u32,
+    value: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> TypedPort<T> {
+    pub const fn new(name: &'static str, artifact: &'static str, revision: u32) -> Self {
+        Self {
+            name,
+            artifact,
+            revision,
+            value: std::marker::PhantomData,
+        }
+    }
+
+    pub fn declaration(&self) -> (PortId, ArtifactSchema) {
+        (
+            self.name.into(),
+            ArtifactSchema {
+                id: self.artifact.into(),
+                revision: self.revision,
+            },
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]

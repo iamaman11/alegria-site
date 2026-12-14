@@ -580,7 +580,67 @@ fn site_architect_release_operations() -> Result<Vec<OperationRef>> {
     Ok(expected.into_iter().collect())
 }
 
+fn site_architect_plan_preview(
+    current_file: &str,
+    edits_file: &str,
+) -> std::result::Result<Value, Value> {
+    use seo_steps::operation_owner_schema_json::{preview_site_plan_changes, SeoStepsPureWireError};
+    use seo_steps::site_plan_author::preview::preview;
+
+    if site_architect_reused_stdin(&[current_file, edits_file]) {
+        return Err(site_architect_stdin_conflict());
+    }
+    let read = |file: &str| {
+        site_architect_open_input(file)
+            .and_then(|input| site_architect_bounded_bytes(input, SITE_ARCHITECT_SAVED_MAX_BYTES))
+            .map_err(|_| site_architect_problem(
+                "plan_input_unavailable",
+                "Cannot read the snapshot or edits.",
+                "Pass readable current and edits files.",
+            ))
+    };
+    let current = read(current_file)?;
+    let edits = read(edits_file)?;
+    if current.len().saturating_add(edits.len()) > SITE_ARCHITECT_SAVED_MAX_BYTES as usize {
+        return Err(site_architect_problem(
+            "plan_input_too_large",
+            "Snapshot and edits exceed the offline input budget.",
+            "Supply at most 512 KiB combined.",
+        ));
+    }
+    let changes = preview_site_plan_changes(current, edits).map_err(|error| {
+        let code = match error {
+            SeoStepsPureWireError::InputTooLarge => "plan_input_too_large",
+            SeoStepsPureWireError::OutputTooLarge => "plan_output_too_large",
+            SeoStepsPureWireError::DiagnosedFailure { .. } => "plan_edit_rejected",
+            _ => "invalid_plan_input",
+        };
+        json!({
+            "status": "invalid",
+            "code": code,
+            "write_started": false,
+            "diagnostic": error.diagnostic(),
+            "next_action": "review_snapshot_and_edits",
+        })
+    })?;
+    Ok(json!({
+        "status": "offline_preview_only",
+        "schema_revision": 1,
+        "snapshot_verified": false,
+        "write_started": false,
+        "changes": preview(&changes),
+    }))
+}
+
 fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
+    if let SiteArchitectCommand::PlanPreview { current_file, edits_file } = &action {
+        let (report, code) = match site_architect_plan_preview(current_file, edits_file) {
+            Ok(report) => (report, 0),
+            Err(problem) => (problem, 2),
+        };
+        site_architect_print(&report)?;
+        return Ok(code);
+    }
     if let SiteArchitectCommand::Version = &action {
         site_architect_print(&json!(site_architect_product_identity()))?;
         return Ok(0);
@@ -636,6 +696,7 @@ fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
     let catalog = &installed;
 
     match action {
+        SiteArchitectCommand::PlanPreview { .. } => unreachable!("previewed without loading owners"),
         SiteArchitectCommand::Version => unreachable!("handled without loading owners"),
         SiteArchitectCommand::CatalogAudit { .. } => unreachable!("audited before loading installed catalog"),
         SiteArchitectCommand::CatalogAssemble { .. } => {
@@ -830,6 +891,15 @@ fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
 #[cfg(test)]
 mod site_architect_cli_tests {
     use super::*;
+
+    #[test]
+    fn site_plan_preview_never_reuses_stdin_or_discloses_file_paths() {
+        let conflict = site_architect_plan_preview("-", "-").unwrap_err();
+        assert_eq!(conflict["code"], "stdin_reused");
+        let problem = site_architect_plan_preview("missing-private-snapshot", "-").unwrap_err();
+        assert_eq!(problem["code"], "plan_input_unavailable");
+        assert!(!problem.to_string().contains("missing-private-snapshot"));
+    }
 
     #[test]
     fn release_inventory_keeps_internal_routes_out_of_product_action_count() {

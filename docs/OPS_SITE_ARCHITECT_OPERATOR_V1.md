@@ -49,6 +49,42 @@ python automation/manage_operation.py find KnowledgeSchemaFailureV1
 `KnowledgeSchemaFailureV1` и файл контракта. Имена в исходниках помогают найти код.
 Для соединения операций проверяйте схему установленной версии, происхождение данных и права.
 
+### Как проверить правки до записи
+
+Из корня репозитория запустите пример с пустым сайтом. Для него нужны Rust и зависимости CLI. PostgreSQL, Temporal и учётная запись сайта не требуются.
+
+```sh
+cargo run --locked --manifest-path app/rust/Cargo.toml -p cli_tools -- \
+  site-architect plan-preview \
+  --current-file docs/site_plan_snapshot_v1.json \
+  --edits-file docs/site_plan_edits_v1.json
+```
+
+Команда вычисляет изменения для раздела `/services/` и страницы `/services/consulting/`. Для своего проекта передайте сохранённый результат `planning.site_plan.read@1.output` типа `SiteSnapshotV1` и правки типа `SitePlanEditsV1`. Обзорный снимок `site.state.read` имеет другой тип. Один файл можно передать через `-` из stdin. Общий предел — 512 КиБ.
+
+- `offline_preview_only` означает расчёт по локальным данным. Актуальность снимка не проверяется. Команда не сохраняет план и не публикует страницы.
+- В `changes.pages` и `changes.links` сопоставляются стабильные ключи. Для нового элемента `before` равен `null`. При переносе меняются поля того же элемента. Вывод ограничен URL, иерархией, меню, состоянием страниц и связями. Проверьте также списки исключаемых страниц, страниц без связей и конфликтов.
+- Если заменить путь второй страницы на `services/consulting/` без начального слеша, команда вернёт код выхода 2, `planning.invalid_path` и `item_index: 1`. Индекс начинается с нуля. Коды `planning.invalid_link`, `planning.invalid_link_page` и `planning.invalid_link_path` с индексом относятся к массиву `links`. Для ошибок всего плана индекс отсутствует.
+- При запуске через Temporal публичный код и доступный индекс отказа операции `planning.site_plan.author@1` ищите в `failure_observations[].diagnostic` через `site_architect_diagnostics` с исходным `request_id`. При неизвестном результате сохранения сначала проверьте исходный запуск и квитанцию.
+
+### Как посмотреть типы и связи ревизии
+
+```sh
+python automation/manage_operation.py explain planning.site_plan.author@1
+python automation/manage_operation.py check
+```
+
+Если есть экспорт владельца V3, подготовьте структурный отчёт и укажите его при проверке.
+
+```sh
+cli_tools site-architect catalog-audit --catalog-file owner.json > audit.json
+python automation/manage_operation.py explain planning.site_plan.author@1 --audit audit.json
+python automation/manage_operation.py check planning.site_plan.author@1 --audit audit.json
+python automation/manage_operation.py diff previous-audit.json candidate-audit.json
+```
+
+`explain` показывает кандидатов матрицы, путь к Rust-коду и DTO. С отчётом добавляются входы, выходы, владелец, хеши и совпадения схем внутри отчёта. Список для одного владельца может не содержать источников из других модулей. `check` без ID проверяет всю матрицу и при наличии отчёта требует покрытия всех выбранных ревизий. `diff` использует правила сравнения каталогов выпуска. Передавайте сопоставимые отчёты, каждый от одной сборки. Эти команды не подтверждают права запуска или готовность сервиса.
+
 ## Как добавить или изменить операцию
 
 1. Опишите вход, выход, отказ и версию в Rust через `Operation`. Правила проверки данных держите рядом с типом. При несовместимом изменении введите новую версию. Проверьте рецепты и доступность старого обработчика до переключения.
@@ -61,7 +97,7 @@ python automation/manage_operation.py find KnowledgeSchemaFailureV1
    | [SEO](../app/rust/crates/seo_steps/src/operation_owner_schema_json.rs) | Для одного входа в `OPERATIONS` добавьте `leaf!(Тип, "идентификатор схемы отказа")`. Тип отказа берётся из реализации операции. |
    | [Проверка фактов](../app/rust/crates/truth_domain/src/operation_owner_schema_json.rs) | В `LEAVES` укажите `leaf!(Тип, decode_input)`. Для вложенных словарей используйте `decode_unique_input`, чтобы проверка и запуск одинаково отклоняли повторные ключи. |
 
-   Если нужно несколько входов, опишите и проверьте каждый именованный вход отдельно. Примеры есть в `named_ports` для SEO и `AdjudicateFactsV1` для проверки фактов. Проверьте, что через вызов с одним входом запустить такую операцию нельзя.
+   Если нужно несколько входов, опишите и проверьте каждый именованный вход отдельно. В SEO объявите `TypedPort<T>` в домене и добавьте регистрацию в `OPERATIONS`. Вариант `Dispatch::External` требует всех внешних данных, `Dispatch::Deferred` задаёт отдельную проверку доступных входов до получения результатов других шагов. Пример — [модуль составления плана](../app/rust/crates/seo_steps/src/operation_owner_schema_json/site_author.rs). Другой пример — `AdjudicateFactsV1` для проверки фактов. Проверьте, что через вызов с одним входом запустить такую операцию нельзя.
 
 3. Проверьте привязку к утверждённой матрице. `bind` показывает найденную реализацию и разницу. Для нового утверждённого кандидата используйте `--candidate ID`, для перехода версии — `--previous ID@REV`. После проверки повторите с `--write`. Переход меняет выбор версии в матрице, сохранённые планы остаются прежними.
 4. Запустите проверки ниже. Для тестов Rust нужны зависимости рабочей области и `protoc`. Они проверяют обработку входа без доступа к сайту. Реальные записи, внешние эффекты и повторы истории проверяются отдельно в штатной среде интеграционных тестов.

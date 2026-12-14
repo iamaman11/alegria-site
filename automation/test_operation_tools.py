@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from check_site_architect_action_matrix import MATRIX, describe_typed_rust_operation
-from manage_operation import describe_binding, propose, save, validated_details
+from manage_operation import compare_audits, describe_binding, inspect_operations, propose, save, validated_details
 from report_operation_acceptance import coverage, inspect_run, read_feedback, REPO
 from run_scoped_cargo_feedback import GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE
 
@@ -34,6 +34,44 @@ impl Operation for Example {
 }
 """
         self.assertNotIn("failure_import", describe_typed_rust_operation(source, "example.test"))
+
+    def test_inspection_requires_exact_audit_revision_and_reports_structural_matches_only(self):
+        def row(name, inputs, outputs):
+            return {"operation": {"id": f"planning.site_plan.{name}", "revision": 1},
+                    "owner": "example", "build_id": "a" * 40, "contract_hash": "b" * 64,
+                    "schema_hash": "c" * 64, "route_declared": True, "inputs": inputs,
+                    "outputs": outputs, "failure": dto("failure")}
+
+        def dto(name, revision=1):
+            return {"schema_id": "planning." + name, "revision": revision, "format": "json_schema2020_12"}
+
+        operation = "planning.site_plan.author@1"
+        audit = {"schema_revision": 1, "status": "structurally_valid_only", "operations": [
+            row("read", {}, {"output": dto("snapshot"), "older": dto("snapshot", 2)}),
+            row("author", {"current": dto("snapshot")}, {"changes": dto("changes")}),
+            row("commit", {"changes": dto("changes")}, {}),
+        ]}
+        report = inspect_operations(self.data, operation, audit)
+        self.assertEqual(report["runtime_readiness"], "not_checked")
+        self.assertEqual(report["source"]["implementation"], "AuthorSitePlan")
+        self.assertEqual(report["schema_matches"], {
+            "inputs": {"current": ["planning.site_plan.read@1.output"]},
+            "outputs": {"changes": ["planning.site_plan.commit@1.changes"]},
+        })
+        self.assertEqual(inspect_operations(self.data, operation, None)["status"], "source_only")
+        with self.assertRaisesRegex(ValueError, "absent from structural audit"):
+            inspect_operations(self.data, None, audit)
+        self.assertEqual(len(compare_audits(audit, audit)["unchanged"]), 3)
+        changed = copy.deepcopy(audit)
+        changed["operations"][1]["inputs"]["current"]["revision"] = 2
+        with self.assertRaisesRegex(ValueError, "same revision changed"):
+            compare_audits(audit, changed)
+        changed["operations"][1]["build_id"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "one build"):
+            compare_audits(audit, changed)
+        audit["operations"][1]["operation"]["revision"] = 2
+        with self.assertRaisesRegex(ValueError, "absent from structural audit"):
+            inspect_operations(self.data, operation, audit)
 
     def test_preview_binding_and_shared_revision_are_not_mutations(self):
         original = copy.deepcopy(self.data)

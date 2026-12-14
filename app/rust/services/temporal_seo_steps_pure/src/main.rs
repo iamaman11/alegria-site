@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
@@ -29,17 +30,10 @@ use seo_steps::monitoring_projection::{
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
-    execute_cms_decision_check_ports, execute_monitoring_page_ports, execute_publishing_pure_ports,
-    execute_seo_steps_pure, execute_site_author_ports, execute_site_reconcile_ports,
-    seo_steps_owner_schemas, validate_monitoring_page_ports, validate_seo_steps_pure_input,
-    validate_site_author_ports,
+    execute_seo_steps_pure, registration, seo_steps_owner_schemas, validate_monitoring_page_ports,
+    validate_seo_steps_pure_input, Registration, SeoStepsPureWireError,
 };
-use seo_steps::owner_pure_operations::{
-    owner_pure_contracts, BuildSeoOpportunities, CheckCmsReviewDecision, PrepareOpportunityInput,
-};
-use seo_steps::publishing_operations::{DetectPublishingRebuildImpact, ValidatePublishingPreview};
-use seo_steps::site_plan_author::AuthorSitePlan;
-use seo_steps::site_reconcile_operation::ReconcileSite;
+use seo_steps::owner_pure_operations::owner_pure_contracts;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{activities, workflow, workflow_methods};
@@ -64,50 +58,44 @@ fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
 }
 
 fn contract(operation: &OperationRef) -> Result<OperationContract> {
-    owner_pure_contracts()?
-        .contract(operation)
-        .cloned()
-        .context("unregistered SEO steps pure operation")
+    Ok(registration(operation)
+        .context("unregistered SEO steps pure operation")?
+        .contract
+        .clone())
 }
 
 fn supports_produced(operation: &OperationRef) -> bool {
-    operation == &PrepareOpportunityInput::contract().reference
-        || operation == &BuildSeoOpportunities::contract().reference
-        || operation == &AuthorSitePlan::contract().reference
-        || operation == &CompareMonitoringPages::contract().reference
-        || projection_producer(operation).is_some()
-}
-
-fn publishing_pure_owner(operation: &OperationRef) -> bool {
-    operation == &ValidatePublishingPreview::contract().reference
-        || operation == &DetectPublishingRebuildImpact::contract().reference
+    registration(operation).is_some_and(Registration::supports_produced)
 }
 
 fn exact_multi_port_owner(operation: &OperationRef) -> bool {
-    operation == &ReconcileSite::contract().reference
-        || operation == &AuthorSitePlan::contract().reference
-        || operation == &CheckCmsReviewDecision::contract().reference
-        || operation == &CompareMonitoringPages::contract().reference
-        || projection_producer(operation).is_some()
-        || publishing_pure_owner(operation)
+    registration(operation).is_some_and(Registration::has_named_ports)
 }
 
-/// The command is deliberately *only* an empty owner-authored settings DTO;
-/// all actual operation input is the immutable typed artifact on port input.
-/// No untrusted run can choose another owner, effect, route, or provider URL.
+fn public_diagnostic(error: &anyhow::Error) -> Option<OwnerFailureDiagnosticV1> {
+    error
+        .downcast_ref::<SeoStepsPureWireError>()
+        .and_then(SeoStepsPureWireError::diagnostic)
+}
+
+fn diagnostic_failure(diagnostic: OwnerFailureDiagnosticV1) -> WorkflowTermination {
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+        std::io::Error::other(diagnostic.temporal_message()),
+    ))
+}
+
+fn validation_diagnostic(error: &anyhow::Error) -> OwnerFailureDiagnosticV1 {
+    public_diagnostic(error).unwrap_or_else(OwnerFailureDiagnosticV1::validation_rejected)
+}
+
+/// Empty owner settings and exact port coverage are checked before dispatch.
 fn verify_owner_validation_with_produced(
     request: &OwnerValidationRequestV1,
     produced_enabled: bool,
 ) -> Result<()> {
-    request.validate_shape()?;
-    let installed = contract(&request.operation)?;
-    ensure!(
-        request.owner == installed.owner
-            && request.contract_hash == installed.fingerprint()?
-            && request.input_schemas == installed.inputs
-            && request.command_bytes == b"{}",
-        "SEO steps ValidateOnly rejects foreign contract or settings"
-    );
+    let entry =
+        registration(&request.operation).context("unregistered SEO steps pure operation")?;
+    request.verify_contract(&entry.contract, b"{}")?;
     // ValidateOnly checks the binding shape. The actual Produced bytes and
     // their reciprocal server History can only be verified at execution.
     ensure!(
@@ -148,7 +136,7 @@ fn verify_owner_validation_with_produced(
         )?;
         return Ok(());
     }
-    if exact_multi_port_owner(&request.operation) {
+    if entry.has_named_ports() {
         ensure!(
             request.parent.workflow_id
                 == operation_dag_parent_workflow_id_v2(&request.scope.run_id),
@@ -164,27 +152,12 @@ fn verify_owner_validation_with_produced(
                 request.produced_input_ports.is_empty() || request.produced_input_ports.len() == 2,
                 "monitoring comparison requires two Produced or two external pages"
             );
-            return validate_monitoring_page_ports(&inputs, &request.scope.tenant_id)
-                .map_err(|error| anyhow::anyhow!("invalid monitoring page input: {error:?}"));
         }
-        if request.operation == AuthorSitePlan::contract().reference {
-            validate_site_author_ports(&inputs)
-                .map_err(|error| anyhow::anyhow!("invalid typed authoring input: {error:?}"))?;
-            return Ok(());
-        }
-        if request.operation == CheckCmsReviewDecision::contract().reference {
-            execute_cms_decision_check_ports(&inputs)
-        } else if publishing_pure_owner(&request.operation) {
-            execute_publishing_pure_ports(&request.operation, &inputs).map(|(_, bytes)| bytes)
-        } else {
-            execute_site_reconcile_ports(&inputs)
-        }
-        .map_err(|error| anyhow::anyhow!("invalid typed multi-port input: {error:?}"))?;
+        entry.validate_named(&inputs, &request.scope.tenant_id)?;
     } else {
         for (port, external) in &request.external_inputs {
             ensure!(port == &PortId::from("input"), "foreign SEO steps port");
-            validate_seo_steps_pure_input(&request.operation, &external.payload)
-                .map_err(|error| anyhow::anyhow!("invalid SEO steps typed input: {error:?}"))?;
+            validate_seo_steps_pure_input(&request.operation, &external.payload)?;
         }
     }
     Ok(())
@@ -293,31 +266,16 @@ fn execute_checked(
             &source,
             &observation.artifact.payload,
         )?;
-        ("output", Ok(serde_json::to_vec(&output)?))
+        ("output", serde_json::to_vec(&output)?)
     } else if exact_multi_port_owner(&checked.operation) {
         let inputs = invocation
             .bound_inputs
             .iter()
             .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
             .collect();
-        if checked.operation == CompareMonitoringPages::contract().reference {
-            (
-                "output",
-                execute_monitoring_page_ports(&inputs, &checked.scope.tenant_id),
-            )
-        } else if checked.operation == AuthorSitePlan::contract().reference {
-            ("changes", execute_site_author_ports(&inputs))
-        } else if checked.operation == CheckCmsReviewDecision::contract().reference {
-            ("decision", execute_cms_decision_check_ports(&inputs))
-        } else if publishing_pure_owner(&checked.operation) {
-            let (port, output) = execute_publishing_pure_ports(&checked.operation, &inputs)
-                .map_err(|error| {
-                    anyhow::anyhow!("publishing pure execution rejected: {error:?}")
-                })?;
-            (port, Ok(output))
-        } else {
-            ("changes", execute_site_reconcile_ports(&inputs))
-        }
+        registration(&checked.operation)
+            .context("unregistered SEO steps pure operation")?
+            .execute_named(&inputs, &checked.scope.tenant_id)?
     } else {
         let source = invocation
             .bound_inputs
@@ -325,11 +283,9 @@ fn execute_checked(
             .context("SEO steps owner requires one typed input artifact")?;
         (
             "output",
-            execute_seo_steps_pure(&checked.operation, &source.artifact.payload),
+            execute_seo_steps_pure(&checked.operation, &source.artifact.payload)?,
         )
     };
-    let output_bytes = output_bytes
-        .map_err(|error| anyhow::anyhow!("SEO steps pure execution rejected: {error:?}"))?;
     ensure!(
         output_bytes.len() <= operation_protocol::DAG_MAX_RESULT_BYTES,
         "SEO steps output exceeds result budget"
@@ -399,13 +355,8 @@ impl AlegriaOwnerValidateV1Workflow {
         {
             return Err(invalid_input("unexpected SEO ValidateOnly identity"));
         }
-        verify_owner_validation_with_produced(&request, produced_enabled).map_err(|_| {
-            let diagnostic =
-                operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::validation_rejected();
-            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                std::io::Error::other(diagnostic.temporal_message()),
-            ))
-        })?;
+        verify_owner_validation_with_produced(&request, produced_enabled)
+            .map_err(|error| diagnostic_failure(validation_diagnostic(&error)))?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
     }
 }
@@ -455,7 +406,12 @@ impl AlegriaOwnerOperationV1Workflow {
             )
             .await?;
         }
-        execute_checked(&invocation, catalog, &installed).map_err(invalid_input)
+        execute_checked(&invocation, catalog, &installed).map_err(|error| {
+            match public_diagnostic(&error) {
+                Some(diagnostic) => diagnostic_failure(diagnostic),
+                None => invalid_input(error),
+            }
+        })
     }
 }
 
@@ -699,9 +655,15 @@ mod tests {
     };
     use seo_steps::owner_pure_operations::{
         AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
-        AssessEditorialPageAdmissibility, BuildInformationArchitecture, ExtractProceduralRules,
-        NormalizeEditorialDraft, NormalizeSerpQueries, RecommendInternalLinks, RedactEditorialPii,
+        AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
+        CheckCmsReviewDecision, ExtractProceduralRules, NormalizeEditorialDraft,
+        NormalizeSerpQueries, PrepareOpportunityInput, RecommendInternalLinks, RedactEditorialPii,
     };
+    use seo_steps::publishing_operations::{
+        DetectPublishingRebuildImpact, ValidatePublishingPreview,
+    };
+    use seo_steps::site_plan_author::AuthorSitePlan;
+    use seo_steps::site_reconcile_operation::ReconcileSite;
     use std::collections::BTreeSet;
 
     fn sample_operations() -> [(OperationRef, &'static [u8]); 16] {
@@ -845,6 +807,124 @@ mod tests {
         }
     }
 
+    const CURRENT: &[u8] = br#"{
+        "scope":{"market":"global","locale":"en","site_key":"example","topic_key":"guides"},
+        "tree":{"keyword_clusters":[],"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},
+        "links":{"links":[]},"published_page_keys":[]}"#;
+    const EDITS: &[u8] = br#"{"pages":[
+        {"action":"create","key":"guides","url_path":"/guides/","kind":"section","intent":"informational","menu_group":"guides"}
+    ],"links":[]}"#;
+
+    fn author_request(edits: &[u8]) -> OwnerValidationRequestV1 {
+        let operation = AuthorSitePlan::contract();
+        let mut request =
+            valid_owner_validation(&NormalizeSerpQueries::contract().reference, edits);
+        request.contract_hash = operation.fingerprint().unwrap();
+        request.operation = operation.reference;
+        request.owner = operation.owner;
+        request.input_schemas = operation.inputs;
+        let mut artifact = request
+            .external_inputs
+            .remove(&PortId::from("input"))
+            .unwrap();
+        artifact.schema = request.input_schemas[&PortId::from("edits")].clone();
+        request.external_inputs.insert("edits".into(), artifact);
+        request.produced_input_ports.insert("current".into());
+        request
+    }
+
+    #[test]
+    fn author_checks_deferred_inputs_and_preserves_safe_coordinates() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let request = author_request(EDITS);
+        assert!(verify_owner_validation(&request).is_err());
+        verify_owner_validation_with_produced(&request, true).unwrap();
+        let mut missing = request.clone();
+        missing.produced_input_ports.clear();
+        assert!(verify_owner_validation_with_produced(&missing, true).is_err());
+        let mut foreign = request.clone();
+        foreign.operation.revision += 1;
+        assert!(verify_owner_validation_with_produced(&foreign, true).is_err());
+        let mut wrong = request.clone();
+        wrong
+            .external_inputs
+            .get_mut(&PortId::from("edits"))
+            .unwrap()
+            .schema = wrong.input_schemas[&PortId::from("current")].clone();
+        assert!(verify_owner_validation_with_produced(&wrong, true).is_err());
+
+        let invalid = br#"{"pages":[
+            {"action":"retire","page":{"kind":"authored","key":"other"}},
+            {"action":"create","key":"page","url_path":"private-value","kind":"section","intent":"informational","menu_group":"nav"}
+        ],"links":[]}"#;
+        let mut bad = author_request(invalid);
+        let error = verify_owner_validation_with_produced(&bad, true).unwrap_err();
+        let diagnostic = validation_diagnostic(&error);
+        assert_eq!(diagnostic.code, "planning.invalid_path");
+        assert_eq!(diagnostic.item_index, Some(1));
+        let message = diagnostic.temporal_message();
+        assert!(!message.contains("private-value"));
+        assert_eq!(
+            OwnerFailureDiagnosticV1::from_temporal_message(&message),
+            Some(diagnostic.clone())
+        );
+        let mut snapshot = bad.external_inputs[&PortId::from("edits")].clone();
+        snapshot.schema = bad.input_schemas[&PortId::from("current")].clone();
+        snapshot.payload = CURRENT.to_vec();
+        bad.produced_input_ports.clear();
+        bad.external_inputs.insert("current".into(), snapshot);
+        assert_eq!(
+            validation_diagnostic(&verify_owner_validation(&bad).unwrap_err()),
+            diagnostic
+        );
+        let duplicate = author_request(br#"{"pages":[],"pages":[],"links":[]}"#);
+        let error = verify_owner_validation_with_produced(&duplicate, true).unwrap_err();
+        assert_eq!(
+            validation_diagnostic(&error),
+            OwnerFailureDiagnosticV1::validation_rejected()
+        );
+    }
+
+    #[test]
+    fn author_dispatch_requires_exact_ports_and_produces_a_repeatable_change_set() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let contract = AuthorSitePlan::contract();
+        let entry = registration(&contract.reference).unwrap();
+        let mut ports = BTreeMap::from([(PortId::from("edits"), EDITS.to_vec())]);
+        assert!(entry.execute_named(&ports, "tenant-a").is_err());
+        ports.insert("extra".into(), CURRENT.to_vec());
+        assert!(entry.validate_named(&ports, "tenant-a").is_err());
+        assert!(entry.execute_named(&ports, "tenant-a").is_err());
+        let mut invocation =
+            admitted_one_node_invocation(&NormalizeSerpQueries::contract().reference, b"{}");
+        invocation.checked_dispatch.operation = contract.reference;
+        invocation.checked_dispatch.owner = contract.owner;
+        let template = invocation
+            .bound_inputs
+            .remove(&PortId::from("input"))
+            .unwrap();
+        for (port, payload) in [("current", CURRENT), ("edits", EDITS)] {
+            let id = ArtifactId::from(port);
+            let mut input = template.clone();
+            input.artifact_id = id.clone();
+            input.source = ArtifactBinding::External { artifact: id };
+            input.artifact.schema = contract.inputs[&PortId::from(port)].clone();
+            input.artifact.payload = payload.to_vec();
+            invocation.bound_inputs.insert(port.into(), input);
+        }
+        reseal_invocation(&mut invocation);
+        let output = verify_owner_invocation(&invocation).unwrap();
+        assert_eq!(
+            output.receipt_bytes,
+            verify_owner_invocation(&invocation).unwrap().receipt_bytes
+        );
+        let changes = &output.outputs[&PortId::from("changes")];
+        assert_eq!(changes.schema, contract.outputs[&PortId::from("changes")]);
+        let result: seo_steps::site_reconcile_operation::SiteChangesV1 =
+            serde_json::from_slice(&changes.payload).unwrap();
+        assert_eq!(result.tree.page_nodes[0].canonical_url_path, "/guides/");
+    }
+
     #[test]
     fn probe_projection_requires_produced_observation_and_scoped_selection() {
         TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
@@ -900,7 +980,14 @@ mod tests {
         let op = NormalizeSerpQueries::contract().reference;
         let request = valid_owner_validation(&op, br#"{"run_id":"  ","queries":[]}"#);
         let err = verify_owner_validation(&request).unwrap_err();
-        assert!(err.to_string().contains("DomainFailure"));
+        assert!(matches!(
+            err.downcast_ref::<SeoStepsPureWireError>(),
+            Some(SeoStepsPureWireError::DomainFailure { .. })
+        ));
+        assert_eq!(
+            validation_diagnostic(&err),
+            OwnerFailureDiagnosticV1::validation_rejected()
+        );
     }
 
     fn reseal_invocation(invocation: &mut OwnerInvocationV1) {

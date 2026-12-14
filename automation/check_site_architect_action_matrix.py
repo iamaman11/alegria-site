@@ -80,16 +80,21 @@ def describe_typed_rust_operation(source: str, operation_id: str, revision: int 
         constant_id = any(constants.get(name) == operation_id for name in linked_constants)
         if direct_id or constant_id:
             matching.append(match)
+    # Resolve co-located revisions only when every candidate has an unambiguous
+    # literal reference. Never infer a revision from a file or type name.
+    versioned_ref = re.compile(
+        rf'\bOperationRef\s*\{{\s*id\s*:\s*"{re.escape(operation_id)}"'
+        r'\.into\(\)\s*,\s*revision\s*:\s*([1-9][0-9]*)\s*,?\s*\}',
+    )
+    if len(matching) > 1:
+        versions = [versioned_ref.findall(match["body"]) for match in matching]
+        if all(len(found) == 1 for found in versions):
+            matching = [match for match, found in zip(matching, versions)
+                        if found == [str(revision)]]
     if len(matching) != 1:
         raise ValueError(f"expected exactly one matching Operation impl, found {len(matching)}")
     body = matching[0]["body"]
-    # Explicit non-V1 revisions must be tied to the literal operation ID
-    # in the actual OperationRef, not inferred from a type or file name.
-    explicit = re.findall(
-        rf'\bOperationRef\s*\{{\s*id\s*:\s*"{re.escape(operation_id)}"'
-        r'\.into\(\)\s*,\s*revision\s*:\s*([1-9][0-9]*)\s*,?\s*\}',
-        body,
-    )
+    explicit = versioned_ref.findall(body)
     if explicit and explicit != [str(revision)]:
         raise ValueError(f"explicit OperationRef revision differs from {revision}")
     if revision != 1 and not explicit:
