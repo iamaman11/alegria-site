@@ -1,0 +1,85 @@
+{
+  "pages": [
+    {
+      "action": "create",
+      "key": "home",
+      "url_path": "/",
+      "kind": "home",
+      "parent": null,
+      "intent": "navigational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "services",
+      "url_path": "/services/",
+      "kind": "section",
+      "parent": {
+        "kind": "authored",
+        "key": "home"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "consulting",
+      "url_path": "/services/consulting/",
+      "kind": "detail",
+      "parent": {
+        "kind": "authored",
+        "key": "services"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "support",
+      "url_path": "/services/support/",
+      "kind": "detail",
+      "parent": {
+        "kind": "authored",
+        "key": "services"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "contact",
+      "url_path": "/contact/",
+      "kind": "contact",
+      "parent": {
+        "kind": "authored",
+        "key": "home"
+      },
+      "intent": "navigational",
+      "menu_group": "main"
+    }
+  ],
+  "links": [
+    {
+      "action": "add",
+      "from": {
+        "kind": "authored",
+        "key": "consulting"
+      },
+      "to": {
+        "kind": "authored",
+        "key": "contact"
+      }
+    },
+    {
+      "action": "add",
+      "from": {
+        "kind": "authored",
+        "key": "support"
+      },
+      "to": {
+        "kind": "authored",
+        "key": "contact"
+      }
+    }
+  ]
+}

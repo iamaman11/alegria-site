@@ -1693,6 +1693,42 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
+    fn five_page_preview_reuses_navigation_and_recovers_after_a_link_error() {
+        let current: Value = serde_json::from_str(include_str!(
+            "../../../../../../docs/site_plan_snapshot_v1.json"
+        )).unwrap();
+        let edits: Value = serde_json::from_str(include_str!(
+            "../../../../../../docs/site_plan_five_pages_v1.json"
+        )).unwrap();
+        let mut args = json!({"current":current,"edits":edits});
+        let preview = |input: &Value| {
+            tool_call(PLAN_PREVIEW_TOOL, input.clone())["result"]["structuredContent"].clone()
+        };
+        let report = preview(&args);
+        assert_eq!(report["write_started"], false);
+        let changes = &report["changes"];
+        assert_eq!(changes["pages"].as_array().unwrap().len(), 5);
+        assert_eq!(changes["orphan_page_keys"], json!([]));
+        assert_eq!(changes["conflict_keys"], json!([]));
+        let links = changes["links"].as_array().unwrap();
+        assert_eq!(links.len(), 10);
+        assert_eq!(links.iter().filter(|link| link["after"]["required"] == true).count(), 8);
+        for source in ["/services/consulting/", "/services/support/"] {
+            assert!(links.iter().any(|link| {
+                let after = &link["after"];
+                after["from_path"] == source && after["to_path"] == "/contact/"
+                    && after["role"] == "contextual" && after["required"] == false
+            }));
+        }
+        args["edits"]["links"][1]["to"]["key"] = json!("support");
+        let rejected = preview(&args);
+        assert_eq!(rejected["diagnostic"], json!({"code":"planning.invalid_link","item_index":1}));
+        assert_eq!(rejected["write_started"], false);
+        args["edits"]["links"][1]["to"]["key"] = json!("contact");
+        assert_eq!(preview(&args), report);
+    }
+
+    #[test]
     fn mcp_initialization_and_catalog_are_protocol_clean() {
         let lines = concat!(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n",
