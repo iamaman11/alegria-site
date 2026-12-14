@@ -57,6 +57,61 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
     next_action: page.length ? "inspect_exact_revision_with_get_operation" : "broaden_filters_or_restart_paging" }};
 }
 
+type DiagnosticRun = z.infer<typeof diagnosticRun>;
+type Failure = DiagnosticRun["failure_observations"][number];
+
+function editPath({operation, diagnostic}: Failure): string | null {
+  if (operation.id !== "planning.site_plan.author" || operation.revision !== 1
+      || !diagnostic || diagnostic.item_index === null) return null;
+  switch (diagnostic.code) {
+    case "planning.invalid_path":
+    case "planning.invalid_page":
+      return `edits.pages[${diagnostic.item_index}]`;
+    case "planning.invalid_link":
+    case "planning.invalid_link_path":
+    case "planning.invalid_link_page":
+      return `edits.links[${diagnostic.item_index}]`;
+    default:
+      return null;
+  }
+}
+
+// Infer only plan dependencies. A trace does not prove which steps ran or wrote data.
+function failureContext({trace, failure_observations}: DiagnosticRun) {
+  if (!failure_observations.length) return [];
+  const producers = new Map<string, {instance: string, port: string} | null>();
+  const consumers = new Map<string, Set<string>>();
+  for (const {instance, outputs} of trace.steps) {
+    consumers.set(instance, new Set());
+    for (const [port, artifact] of Object.entries(outputs)) {
+      producers.set(artifact, producers.has(artifact) ? null : {instance, port});
+    }
+  }
+  for (const {instance, inputs} of trace.steps) {
+    for (const artifact of Object.values(inputs)) {
+      const producer = producers.get(artifact);
+      if (producer) consumers.get(producer.instance)!.add(instance);
+    }
+  }
+  return trace.steps.flatMap(({instance, inputs}) => {
+    const failures = failure_observations.filter(f => f.instance === instance);
+    if (!failures.length) return [];
+    const reachable = new Set([instance]);
+    for (const source of reachable) {
+      for (const target of consumers.get(source)!) reachable.add(target);
+    }
+    reachable.delete(instance);
+    return [{
+      instance,
+      events: failures.map(f => ({event_id: f.event_id, edit_path: editPath(f)})),
+      inputs: Object.entries(inputs).map(([port, artifact]) => ({
+        port, artifact, producer: producers.get(artifact) ?? null,
+      })),
+      dependent_steps: [...reachable],
+    }];
+  });
+}
+
 // Keep the identity of the actual authenticated read, including failed reads.
 // Never copy arbitrary provider output, document bodies or receipts here.
 export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse {
@@ -69,7 +124,7 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
       : run.status === "completed_history_observed_owner_unverified" ? "inspect_receipt_and_verify_effect"
       : run.failure_observations.length && run.execution_children_initiated === 0
         ? "inspect_failed_operation_and_input" : "reconcile_original_run_and_effects_before_retry";
-    return {...reply, result: {...run, ...base, next_action }};
+    return {...reply, result: {...run, ...base, failure_context: failureContext(run), next_action }};
   }
   if (reply.action === "get_operation") {
     const row = declarationSchema.parse(reply.result.operation);

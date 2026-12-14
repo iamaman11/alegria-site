@@ -317,6 +317,10 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(runCheck.action, "get_run");
       assert.equal(runCheck.result.request_id, request_id);
       assert.equal(runCheck.result.failure_observations[0].diagnostic.item_index, 0);
+      assert.deepEqual(runCheck.result.failure_context, [{
+        instance:"one_step", events:[{event_id:6,edit_path:null}],
+        inputs:[{port:"input",artifact:"material",producer:null}], dependent_steps:[],
+      }]);
       assert.equal(runCheck.result.next_action, "inspect_failed_operation_and_input");
       assert.equal(runCheck.result.receipt, undefined);
       assert.equal(runCheck.result.trace.history_span_ms, 47);
