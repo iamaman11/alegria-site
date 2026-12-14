@@ -238,10 +238,12 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
             .to_json().await.unwrap();
         assert_eq!(scheduled_temporal_activities(&history),vec!["execute_web_owner_v1".to_string()]);
+        let diagnostic=owner_failure_diagnostic(&history).expect("canonical Web owner refusal");
+        assert!(matches!(diagnostic.code.as_str(),
+            "web.owner.governance_or_read_pending"|"web.owner.admission_denied"),
+            "expected missing independent PostgreSQL governance denial: {diagnostic:?}");
+        assert_eq!(diagnostic.item_index,None);
         let history_text=std::str::from_utf8(&history).unwrap();
-        assert!(history_text.contains("web.owner.governance_or_read_pending")
-            || history_text.contains("web.owner.admission_denied"),
-            "expected missing independent PostgreSQL governance denial");
         assert!(!history_text.contains("web.owner.page_capture_failed"));
         assert!(!history_text.contains("web.owner.site_crawl_failed"));
         assert!(!history_text.contains("monitoring.availability.failed"));
@@ -267,6 +269,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     }
     for run in &sql_fixtures {
         gate_a_pg_evidence(&run.plan.nodes[0].operation, "unadmitted_no_effect_execution_replay");
+        gate_a_pg_evidence(&run.plan.nodes[0].operation,"typed_owner_diagnostic_readback");
     }
     eprintln!("CI_TEMPORAL_WEB_BOTH_OPERATIONS_NO_ADMISSION=PASS");
 

@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
     OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
@@ -140,7 +141,7 @@ fn failure_message<T: Serialize>(code: &str, failure: &T) -> String {
 }
 
 fn terminal(failure: Lifecycle) -> ActivityError {
-    let message = failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure));
+    let message = failure.temporal_message();
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
         message,
     )))
@@ -149,10 +150,7 @@ fn terminal(failure: Lifecycle) -> ActivityError {
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
     let failure = Lifecycle::InvalidRequest;
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other(failure_message(
-            failure.code(),
-            &WebPageFetchFailureV1::Owner(failure),
-        )),
+        std::io::Error::other(failure.temporal_message()),
     ))
 }
 
@@ -163,7 +161,7 @@ fn read_error(error: sqlx::Error) -> ActivityError {
     {
         let failure = Lifecycle::GovernanceOrReadPending;
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure)),
+            failure.temporal_message(),
         )))
     } else {
         terminal(Lifecycle::AdmissionDenied)
@@ -691,8 +689,8 @@ mod tests {
             serde_json::to_vec(&SiteCrawlFailureV1::Owner(failure)).unwrap()
         );
         assert_eq!(
-            failure_message(failure.code(), &WebPageFetchFailureV1::Owner(failure)),
-            "web.owner.outcome_unknown {\"owner\":\"outcome_unknown\"}"
+            failure.temporal_message(),
+            "alegria.owner.failure.v1:web.owner.outcome_unknown:-"
         );
         assert!(!failure.retryable());
         assert!(Lifecycle::GovernanceOrReadPending.retryable());
