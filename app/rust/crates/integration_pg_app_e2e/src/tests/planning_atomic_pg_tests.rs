@@ -960,6 +960,25 @@ async fn planning_atomic_global_reconcile_late_navigation_failure_rolls_back_eve
 #[tokio::test]
 #[serial]
 async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
+    verify_native_plan_commit(None).await;
+    eprintln!("CI_PG_SITE_PLAN_ATOMIC_RECEIPT=PASS");
+}
+
+#[cfg(feature = "e2e")]
+#[tokio::test]
+#[serial]
+async fn planning_atomic_native_authored_site_round_trip() {
+    let changes = seo_steps::operation_owner_schema_json::preview_site_plan_changes(
+        include_bytes!("../../../../../../examples/green-card-ru/empty.json").to_vec(),
+        include_bytes!("../../../../../../examples/green-card-ru/create.json").to_vec(),
+    ).unwrap();
+    verify_native_plan_commit(Some(changes)).await;
+}
+
+#[cfg(feature = "e2e")]
+async fn verify_native_plan_commit(
+    authored: Option<seo_steps::site_reconcile_operation::SiteChangesV1>,
+) {
     use infrastructure::adapters::sqlx_seo_adapter::commit_site_plan;
     use operation_protocol::{
         AdmittedArtifactV1, ArtifactBinding, ContractCatalog, ExecutionPlan, ExternalArtifact,
@@ -1097,19 +1116,28 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     let writer_pg = pool_for(writer);
     let foreign_pg = pool_for(foreign);
 
-    let scope = PlanningScopeV1::Visa(seo_steps::owner_pure_operations::VisaPlanningScopeV1 {
-        market: "planning-site".into(),
-        locale: "ru-RU".into(),
-        country_code: "ES".into(),
-        visa_type: "tourist".into(),
-        applicant_profile: "standard".into(),
-        raw_scope_tuple: None,
-        scope_signature: None,
-    });
+    let scope = match &authored {
+        Some(plan) => plan.source.current.scope.clone(),
+        None => PlanningScopeV1::Visa(seo_steps::owner_pure_operations::VisaPlanningScopeV1 {
+            market: "planning-site".into(),
+            locale: "ru-RU".into(),
+            country_code: "ES".into(),
+            visa_type: "tourist".into(),
+            applicant_profile: "standard".into(),
+            raw_scope_tuple: None,
+            scope_signature: None,
+        }),
+    };
     let signature = scope.signature().unwrap();
     let PlanningScopeV1::Visa(visa) = &scope else { unreachable!() };
-    sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES ($1,'ES','tourist','BY')")
-        .bind(context).execute(&pg.pool).await.unwrap();
+    if authored.is_some() {
+        // The default family catalog has no US immigrant category. Seed only
+        // this disposable database, independently from user-provided edits.
+        sqlx::query("INSERT INTO kb.visa_families(key,label_ru) VALUES ('immigrant','Иммиграционная') ON CONFLICT DO NOTHING")
+            .execute(&pg.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code) VALUES ($1,$2,$3,'BY')")
+        .bind(context).bind(&visa.country_code).bind(&visa.visa_type).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES ($1,$2)")
         .bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query(
@@ -1122,25 +1150,30 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
         VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.site_plan.commit'],524288,1,600)")
         .bind(policy_start).bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
-    let tree = BuildInformationArchitecture::evaluate(&IaBuildInputV1 {
-        scope: scope.clone(),
-        keyword_clusters: Vec::new(),
-    }).unwrap();
-    let changes = ReconcileSite::evaluate(&SiteReconcileInputV1 {
-        tree,
-        links: LinkPlanOutputV1 { links: Vec::new() },
-        current: SiteSnapshotV1 {
-            scope,
-            tree: IaBuildOutputV1 {
-                keyword_clusters: Vec::new(),
-                page_nodes: Vec::new(),
-                page_blueprints: Vec::new(),
-                cannibalization_conflicts: Vec::new(),
-            },
+    let is_authored = authored.is_some();
+    let changes = if let Some(plan) = authored {
+        plan
+    } else {
+        let tree = BuildInformationArchitecture::evaluate(&IaBuildInputV1 {
+            scope: scope.clone(),
+            keyword_clusters: Vec::new(),
+        }).unwrap();
+        ReconcileSite::evaluate(&SiteReconcileInputV1 {
+            tree,
             links: LinkPlanOutputV1 { links: Vec::new() },
-            published_page_keys: Vec::new(),
-        },
-    }).unwrap();
+            current: SiteSnapshotV1 {
+                scope,
+                tree: IaBuildOutputV1 {
+                    keyword_clusters: Vec::new(),
+                    page_nodes: Vec::new(),
+                    page_blueprints: Vec::new(),
+                    cannibalization_conflicts: Vec::new(),
+                },
+                links: LinkPlanOutputV1 { links: Vec::new() },
+                published_page_keys: Vec::new(),
+            },
+        }).unwrap()
+    };
     let changes_bytes = serde_json::to_vec(&changes).unwrap();
     let contract = CommitSitePlan::contract();
     let mut catalog = ContractCatalog::default();
@@ -1155,8 +1188,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         build_id: "a".repeat(40),
     }).unwrap();
     let input_schema = contract.inputs[&"changes".into()].clone();
-    let mut runs = Vec::new();
-    for case in 0..3 {
+    let make_run = |changes_bytes: &[u8]| {
         let run_id = Uuid::new_v4();
         let run_scope = RunScope { tenant_id: tenant.into(), run_id: run_id.to_string() };
         let plan = ExecutionPlan {
@@ -1181,7 +1213,7 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
             schema_revision: OPERATION_DAG_RUN_SCHEMA_REVISION_V6,
             admitted: BTreeMap::from([("source".into(), AdmittedArtifactV1 {
                 schema: input_schema.clone(), scope: run_scope, provenance: "ci-planning-fixture".into(),
-                payload: changes_bytes.clone(),
+                payload: changes_bytes.to_vec(),
             })]),
             owner_commands: BTreeMap::from([("commit".into(), OwnerCommandWireV1 {
                 operation: contract.reference.clone(), owner: contract.owner.clone(),
@@ -1194,6 +1226,11 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
         let parent_run = format!("ci-plan-parent-{run_id}");
         // This fixture proves the SQL transaction with exact Start bytes;
         // reciprocal server History is covered by the native Temporal suite.
+        (run_id, parent_run, bytes)
+    };
+    let mut runs = Vec::new();
+    for case in 0..3 {
+        let (run_id, parent_run, bytes) = make_run(&changes_bytes);
         if case<2 {
             assert!(sqlx::query_scalar::<_,bool>(
                 "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,'ci-native-principal',$3)")
@@ -1223,8 +1260,9 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
     sqlx::query("ALTER TABLE system.sync_outbox DROP CONSTRAINT native_site_plan_fault")
         .execute(&pg.pool).await.unwrap();
     let receipt=commit_site_plan(&writer_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.unwrap();
-    assert_eq!(receipt.page_count,2);
-    assert_eq!(receipt.link_count,2);
+    let (page_count, link_count) = if is_authored { (5, 10) } else { (2, 2) };
+    assert_eq!(receipt.page_count,page_count);
+    assert_eq!(receipt.link_count,link_count);
     let saved=commit_site_plan(&writer_pg,*run_id,"commit",tenant,parent_run,parent_bytes,&changes_bytes).await.unwrap();
     assert_eq!(receipt,saved);
     let (stale_run, stale_parent, stale_bytes)=&runs[1];
@@ -1236,6 +1274,40 @@ async fn planning_atomic_native_commit_rechecks_snapshot_and_receipt() {
                 (SELECT count(*) FROM site.navigation_items WHERE scope_signature=$1),
                 (SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE scope_signature=$1)"
     ).bind(&signature).fetch_one(&pg.pool).await.unwrap();
-    assert_eq!(counts,(2,2,2,1));
-    eprintln!("CI_PG_SITE_PLAN_ATOMIC_RECEIPT=PASS");
+    assert_eq!(counts,(page_count.into(),link_count.into(),page_count.into(),1));
+    if !is_authored {
+        return;
+    }
+    let read = || async {
+        let sqlx::types::Json(snapshot): sqlx::types::Json<SiteSnapshotV1> =
+            sqlx::query_scalar("SELECT pipeline.site_plan_snapshot_rows_v1($1)")
+                .bind(&signature).fetch_one(&writer_pg).await.unwrap();
+        snapshot
+    };
+    let current = read().await;
+    let moved_key = current.tree.page_nodes.iter()
+        .find(|p| p.canonical_url_path == "/apply/").unwrap().page_node_key.clone();
+    let revision = seo_steps::operation_owner_schema_json::preview_site_plan_changes(
+        serde_json::to_vec(&current).unwrap(),
+        include_bytes!("../../../../../../examples/green-card-ru/revise.json").to_vec(),
+    ).unwrap();
+    // The standalone MCP exercise must start from the same stored snapshot.
+    let replay = seo_steps::operation_owner_schema_json::preview_site_plan_changes(
+        include_bytes!("../../../../../../examples/green-card-ru/readback.json").to_vec(),
+        include_bytes!("../../../../../../examples/green-card-ru/revise.json").to_vec(),
+    ).unwrap();
+    assert_eq!(revision, replay);
+    let update = serde_json::to_vec(&revision).unwrap();
+    let (id, parent, bytes) = make_run(&update);
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,'ci-native-principal',$3)")
+        .bind(id).bind(context).bind(&bytes).fetch_one(&policy_start_pg).await.unwrap());
+    let committed = commit_site_plan(&writer_pg,id,"commit",tenant,&parent,&bytes,&update).await.unwrap();
+    let after = read().await;
+    assert!(after.tree.page_nodes.iter().any(|page| page.canonical_url_path == "/renew/"));
+    assert_eq!((committed.page_count,committed.link_count),(6,13));
+    assert_eq!((after.tree.page_nodes.len(),after.links.links.len()),(6,13));
+    assert!(after.tree.page_nodes.iter().any(|page|
+        page.canonical_url_path=="/process/" && page.page_node_key==moved_key));
+    assert!(!after.tree.page_nodes.iter().any(|page|page.canonical_url_path=="/apply/"));
 }

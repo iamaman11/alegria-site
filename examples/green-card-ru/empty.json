@@ -1,0 +1,19 @@
+{
+  "scope": {
+    "market": "green-card-ru",
+    "locale": "ru-RU",
+    "country_code": "US",
+    "visa_type": "immigrant",
+    "applicant_profile": "standard"
+  },
+  "tree": {
+    "keyword_clusters": [],
+    "page_nodes": [],
+    "page_blueprints": [],
+    "cannibalization_conflicts": []
+  },
+  "links": {
+    "links": []
+  },
+  "published_page_keys": []
+}

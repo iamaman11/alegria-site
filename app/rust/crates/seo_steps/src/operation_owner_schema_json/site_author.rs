@@ -123,6 +123,7 @@ fn author_failure(error: AuthorError) -> WireError {
 }
 
 fn diagnostic(error: &AuthorError) -> OwnerFailureDiagnosticV1 {
+    use crate::site_reconcile_operation::SiteReconcileFailureV1 as R;
     use AuthorPlanFailureV1 as F;
     let code = match (error.location, error.failure) {
         (Some(EditLocation::Link(_)), F::InvalidPath) => "planning.invalid_link_path",
@@ -137,7 +138,14 @@ fn diagnostic(error: &AuthorError) -> OwnerFailureDiagnosticV1 {
         (_, F::ProtectedPage) => "planning.protected_page",
         (_, F::ProtectedLink) => "planning.protected_link",
         (_, F::EmptyPlan) => "planning.empty_plan",
-        (_, F::Reconcile { .. }) => "planning.reconcile_failed",
+        (_, F::Reconcile { reason }) => match reason {
+            R::InvalidScope => "planning.invalid_scope",
+            R::InvalidTree => "planning.invalid_tree",
+            R::InvalidLinks => "planning.invalid_links",
+            R::InvalidSnapshot => "planning.invalid_snapshot",
+            R::PublishedIdentityChanged => "planning.published_identity_changed",
+            R::ReconcileRejected => "planning.reconcile_failed",
+        },
     };
     OwnerFailureDiagnosticV1 {
         code: code.into(),

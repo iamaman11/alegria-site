@@ -38,15 +38,22 @@ fn site_architect_preview_data(current: Vec<u8>, edits: Vec<u8>) -> std::result:
             SeoStepsPureWireError::DiagnosedFailure { .. } => "plan_edit_rejected",
             _ => "invalid_plan_input",
         };
+        let diagnostic = error.diagnostic();
+        let next_action = match diagnostic.as_ref().map(|d| d.code.as_str()) {
+            Some("planning.invalid_scope") => "check_current_scope",
+            Some("planning.invalid_snapshot") => "reload_current_snapshot",
+            Some("planning.published_identity_changed") => "preserve_published_page_identity",
+            _ => "review_snapshot_and_edits",
+        };
         json!(PlanPreviewFailure {
             status: "invalid",
             code,
             write_started: false,
-            diagnostic: error.diagnostic().map(|d| PlanPreviewDiagnostic {
+            diagnostic: diagnostic.map(|d| PlanPreviewDiagnostic {
                 code: d.code,
                 item_index: d.item_index,
             }),
-            next_action: "review_snapshot_and_edits",
+            next_action,
         })
     })?;
     Ok(json!(PlanPreviewReport {
@@ -78,7 +85,7 @@ fn mcp_plan_preview_page() -> Value {
     json!({"tools": [{
         "name": PLAN_PREVIEW_TOOL,
         "title": "Preview site plan edits",
-        "description": "Compare local current (planning.site_plan.read@1 output) and edits. Returns page and link changes without saving, publishing or checking snapshot freshness. On failure inspect the zero-based diagnostic.item_index.",
+        "description": format!("Compare local current (planning.site_plan.read@1 output) and edits. Returns page and link changes without saving, publishing or checking snapshot freshness. On failure inspect the zero-based diagnostic.item_index. For visa scopes, allowed applicant_profile values are {}.", truth_domain::site_scope::ALLOWED_APPLICANT_PROFILES.join(", ")),
         "inputSchema": mcp_input_dto_schema::<seo_steps::site_plan_author::AuthorSitePlanInputV1>(),
         "outputSchema": output,
         "annotations": {"readOnlyHint":true, "openWorldHint":false}

@@ -1,0 +1,85 @@
+{
+  "pages": [
+    {
+      "action": "create",
+      "key": "home",
+      "url_path": "/",
+      "kind": "home",
+      "parent": null,
+      "intent": "navigational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "paths",
+      "url_path": "/paths/",
+      "kind": "section",
+      "parent": {
+        "kind": "authored",
+        "key": "home"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "family",
+      "url_path": "/paths/family/",
+      "kind": "detail",
+      "parent": {
+        "kind": "authored",
+        "key": "paths"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "work",
+      "url_path": "/paths/work/",
+      "kind": "detail",
+      "parent": {
+        "kind": "authored",
+        "key": "paths"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "apply",
+      "url_path": "/apply/",
+      "kind": "article",
+      "parent": {
+        "kind": "authored",
+        "key": "home"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    }
+  ],
+  "links": [
+    {
+      "action": "add",
+      "from": {
+        "kind": "authored",
+        "key": "family"
+      },
+      "to": {
+        "kind": "authored",
+        "key": "apply"
+      }
+    },
+    {
+      "action": "add",
+      "from": {
+        "kind": "authored",
+        "key": "work"
+      },
+      "to": {
+        "kind": "authored",
+        "key": "apply"
+      }
+    }
+  ]
+}

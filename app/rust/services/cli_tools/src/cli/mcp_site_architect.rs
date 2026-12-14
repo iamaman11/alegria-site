@@ -1680,6 +1680,18 @@ mod site_architect_mcp_tests {
         assert_eq!(report["snapshot_verified"], false);
         assert_eq!(report["changes"]["pages"].as_array().unwrap().len(), 2);
         assert_eq!(report["changes"]["links"].as_array().unwrap().len(), 2);
+        let mut invalid = args.clone();
+        invalid["current"]["scope"] = json!({
+            "market":"example","locale":"ru-RU","country_code":"US",
+            "visa_type":"immigrant","applicant_profile":"private-unsupported"
+        });
+        let refused = tool_call(PLAN_PREVIEW_TOOL, invalid);
+        assert_eq!(refused["result"]["isError"], true);
+        let failure = &refused["result"]["structuredContent"];
+        assert_eq!(failure["write_started"], false);
+        assert_eq!(failure["diagnostic"], json!({"code":"planning.invalid_scope","item_index":null}));
+        assert_eq!(failure["next_action"], "check_current_scope");
+        assert!(!refused.to_string().contains("private-unsupported"));
         let mut missing = args.clone();
         missing["edits"]["links"] = json!([{
             "action":"add","from":{"kind":"authored","key":"cities"},

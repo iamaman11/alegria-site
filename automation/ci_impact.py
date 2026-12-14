@@ -673,7 +673,7 @@ SUITE_OWNERS = {
     },
     "planning_atomicity": {
         "paths": PLANNING_ATOMICITY_PATHS,
-        "prefixes": (),
+        "prefixes": ("examples/green-card-ru/",),
         "lock_crates": {"infrastructure", "seo_application"},
         "on_unknown_global_input": True,
         "command": (
@@ -1924,7 +1924,7 @@ E2E_SHARD_RUNS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("one_step_grant_pg_v1", "one_step_grant_pg_", 1),
     ),
     "pg_app_cms": (("cms_review_revision", "cms_revision_", 4),),
-    "pg_app_planning": (("planning_atomicity", "planning_atomic_", 7),),
+    "pg_app_planning": (("planning_atomicity", "planning_atomic_", 8),),
     "pg_app_delivery": (
         ("draft_qa_pg_persistence", "draft_qa_persistence_rolls_back_late_failure_and_rejects_missing_draft", 1),
         ("publishing_a17", "publishing_a17_", 1),
