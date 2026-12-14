@@ -7594,6 +7594,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }};
         let site_bytes=serde_json::to_vec(&site_query).unwrap();
         for (case,contract,bytes) in [
+            ("graph_invalid_wire",PrepareKnowledgeGraph::contract(),b"{}".to_vec()),
+            ("graph_invalid_wire",PreparePageInventory::contract(),b"{}".to_vec()),
+            ("graph_invalid_wire",PrepareTopicGraph::contract(),b"{}".to_vec()),
+            ("graph_invalid_wire",PrepareSiteGraph::contract(),b"{}".to_vec()),
+            ("graph_invalid_wire",CompareGraphRevisions::contract(),b"{}".to_vec()),
             ("inventory_first",PreparePageInventory::contract(),inventory_bytes.clone()),
             ("inventory_foreign",PreparePageInventory::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
             ("graph_empty",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
@@ -7686,7 +7691,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
         ] {
-            let bytes=if contract.reference==CompareGraphRevisions::contract().reference {
+            let bytes=if case=="graph_invalid_wire" {bytes}
+            else if contract.reference==CompareGraphRevisions::contract().reference {
                 let observed=graph_final.as_ref().unwrap().projection.clone();
                 let mut baseline=if case=="graph_identical" {observed.clone()} else {graph_first.as_ref().unwrap().projection.clone()};
                 if case=="graph_forged_manifest" {baseline.content_hash="0".repeat(64);}
@@ -7715,6 +7721,38 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
+            if case=="graph_invalid_wire" {
+                assert!(completed.is_err());
+                let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+                let children=events.iter().filter_map(|e|match &e.attributes {
+                    Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                        a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                    _=>None,
+                }).collect::<Vec<_>>();
+                assert_eq!(children.len(),1);
+                assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+                assert!(!events.iter().any(|e|matches!(&e.attributes,
+                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                        if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+                let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+                let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                assert!(scheduled_temporal_activities(&history).is_empty());
+                assert_owner_failure_code(&history,"knowledge.schema.wire_invalid");
+                fs::write(&files.history,history).unwrap();
+                let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                    .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+                    .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+                    .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
+                    .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+                    .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                    .output().unwrap();
+                assert!(replay.status.success(),"graph source refusal replay: {}",String::from_utf8_lossy(&replay.stderr));
+                assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+                gate_a_pg_evidence(&contract.reference,"invalid_input_validate_only_no_execution");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
+                gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+                continue;
+            }
             if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
                 assert!(completed.is_err());
                 continue;
@@ -7819,36 +7857,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::Supersedes));
                         assert_ne!(snapshot.projection.revision,graph_first.as_ref().unwrap().projection.revision);
                         graph_final=Some(snapshot);
-                        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
-                            .await.unwrap().run_id().to_owned();
-                        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                            .into_events().await.unwrap();
-                        let children=events.iter().filter_map(|e|match &e.attributes {
-                            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
-                                a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
-                            _=>None,
-                        }).collect::<Vec<_>>();
-                        assert_eq!(children.len(),2);
-                        let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
-                        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
-                        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                            .to_json().await.unwrap();
-                        assert_eq!(scheduled_temporal_activities(&history),
-                            vec!["execute_knowledge_schema_owner_v1".to_string()]);
-                        for bytes in [validation,history] {
-                            fs::write(&files.history,bytes).unwrap();
-                            let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
-                                .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
-                                .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
-                                .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
-                                .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
-                                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
-                                .output().unwrap();
-                            assert!(replay.status.success(),"graph PG replay: {}",String::from_utf8_lossy(&replay.stderr));
-                            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
-                        }
-                        gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
-                        gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
                     }
                     "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
                     _=>panic!("unexpected graph history case"),
@@ -8102,6 +8110,39 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            // Replay one representative successful run per source contract.
+            if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
+                let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
+                    .await.unwrap().run_id().to_owned();
+                let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let children=events.iter().filter_map(|e|match &e.attributes {
+                    Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                        a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                    _=>None,
+                }).collect::<Vec<_>>();
+                assert_eq!(children.len(),2);
+                let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+                let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+                let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                assert_eq!(scheduled_temporal_activities(&history),
+                    vec!["execute_knowledge_schema_owner_v1".to_string()]);
+                for bytes in [validation,history] {
+                    fs::write(&files.history,bytes).unwrap();
+                    let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                        .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+                        .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+                        .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
+                        .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+                        .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                        .output().unwrap();
+                    assert!(replay.status.success(),"graph PG replay: {}",String::from_utf8_lossy(&replay.stderr));
+                    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+                }
+                gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+                gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+            }
         }
         let count:(i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
