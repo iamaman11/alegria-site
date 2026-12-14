@@ -65,7 +65,10 @@ test("failed steps resolve plan dependencies once and only locate unambiguous ed
     validation_children_started:1, execution_children_started:0, execution_children_initiated:1,
     history_receipt_plan_consistency_verified:false, owner_receipt_independently_verified:false,
     failure_observations:[failure(1,"planning.invalid_link_path"),failure(2,"planning.invalid_page"),
-      failure(3,"planning.duplicate_edit")],
+      failure(3,"planning.duplicate_edit"),failure(4,"planning.unknown_page"),
+      failure(5,"planning.unknown_link_page"),failure(6,"planning.protected_link"),
+      failure(7,"planning.protected_page"),failure(8,"planning.reconcile_failed"),
+      {...failure(9,"planning.protected_link"),diagnostic:{code:"planning.protected_link",item_index:null}}],
     trace:{plan_hash:contract_hash,history_span_ms:4,steps:[
       step("author",{current:"snapshot",edits:"changes"},{changes:"plan"}),
       step("commit",{plan:"plan"},{out:"saved"}),
@@ -81,7 +84,10 @@ test("failed steps resolve plan dependencies once and only locate unambiguous ed
     inputs:[{port:"current",artifact:"snapshot",producer:{instance:"read",port:"out"}},
       {port:"edits",artifact:"changes",producer:null}],
     events:[{event_id:1,edit_path:"edits.links[0]"},{event_id:2,edit_path:"edits.pages[1]"},
-      {event_id:3,edit_path:null}],
+      {event_id:3,edit_path:"edits.pages[2]"},{event_id:4,edit_path:"edits.pages[3]"},
+      {event_id:5,edit_path:"edits.links[4]"},{event_id:6,edit_path:"edits.links[5]"},
+      {event_id:7,edit_path:"edits.pages[6]"},{event_id:8,edit_path:null},
+      {event_id:9,edit_path:null}],
   }]);
   operation.revision = 2;
   const revised = result(diagnose(reply, 5));

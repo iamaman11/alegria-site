@@ -1680,6 +1680,18 @@ mod site_architect_mcp_tests {
         assert_eq!(report["snapshot_verified"], false);
         assert_eq!(report["changes"]["pages"].as_array().unwrap().len(), 2);
         assert_eq!(report["changes"]["links"].as_array().unwrap().len(), 2);
+        let mut missing = args.clone();
+        missing["edits"]["links"] = json!([{
+            "action":"add","from":{"kind":"authored","key":"cities"},
+            "to":{"kind":"authored","key":"missing-private-key"}
+        }]);
+        let refused = tool_call(PLAN_PREVIEW_TOOL, missing);
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(refused["result"]["structuredContent"]["write_started"], false);
+        assert_eq!(refused["result"]["structuredContent"]["diagnostic"],
+            json!({"code":"planning.unknown_link_page","item_index":0}));
+        assert!(!refused.to_string().contains("missing-private-key"));
+        assert_eq!(tool_call(PLAN_PREVIEW_TOOL, args.clone())["result"]["structuredContent"], *report);
         args["edits"]["pages"][1]["url_path"] = json!("private-value");
         let rejected = tool_call(PLAN_PREVIEW_TOOL, args.clone());
         assert_eq!(rejected["result"]["isError"], true);

@@ -886,6 +886,36 @@ mod tests {
     }
 
     #[test]
+    fn author_resolves_missing_link_targets_only_with_the_snapshot() {
+        TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
+        let edits = br#"{"pages":[
+            {"action":"create","key":"home","url_path":"/","kind":"home","intent":"navigational","menu_group":"main"}
+        ],"links":[
+            {"action":"add","from":{"kind":"authored","key":"home"},
+             "to":{"kind":"authored","key":"private-missing-key"}}
+        ]}"#;
+        let mut request = author_request(edits);
+        verify_owner_validation_with_produced(&request, true).unwrap();
+        let current = PortId::from(AuthorSitePlan::CURRENT.name);
+        let mut snapshot =
+            request.external_inputs[&PortId::from(AuthorSitePlan::EDITS.name)].clone();
+        snapshot.schema = request.input_schemas[&current].clone();
+        snapshot.payload = CURRENT.to_vec();
+        request.produced_input_ports.clear();
+        request.external_inputs.insert(current, snapshot);
+        let error = verify_owner_validation(&request).unwrap_err();
+        let diagnostic = validation_diagnostic(&error);
+        assert_eq!(diagnostic.code, "planning.unknown_link_page");
+        assert_eq!(diagnostic.item_index, Some(0));
+        let message = diagnostic.temporal_message();
+        assert!(!message.contains("private-missing-key"));
+        assert_eq!(
+            OwnerFailureDiagnosticV1::from_temporal_message(&message),
+            Some(diagnostic)
+        );
+    }
+
+    #[test]
     fn author_dispatch_requires_exact_ports_and_produces_a_repeatable_change_set() {
         TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
         let contract = AuthorSitePlan::contract();

@@ -66,10 +66,15 @@ function editPath({operation, diagnostic}: Failure): string | null {
   switch (diagnostic.code) {
     case "planning.invalid_path":
     case "planning.invalid_page":
+    case "planning.duplicate_edit":
+    case "planning.unknown_page":
+    case "planning.protected_page":
       return `edits.pages[${diagnostic.item_index}]`;
     case "planning.invalid_link":
     case "planning.invalid_link_path":
     case "planning.invalid_link_page":
+    case "planning.unknown_link_page":
+    case "planning.protected_link":
       return `edits.links[${diagnostic.item_index}]`;
     default:
       return null;

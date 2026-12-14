@@ -147,6 +147,7 @@ fn diagnostic(error: &AuthorError) -> OwnerFailureDiagnosticV1 {
     let code = match (error.location, error.failure) {
         (Some(EditLocation::Link(_)), F::InvalidPath) => "planning.invalid_link_path",
         (Some(EditLocation::Link(_)), F::InvalidPage) => "planning.invalid_link_page",
+        (Some(EditLocation::Link(_)), F::UnknownPage) => "planning.unknown_link_page",
         (_, F::InvalidBudget) => "planning.invalid_budget",
         (_, F::InvalidPage) => "planning.invalid_page",
         (_, F::InvalidPath) => "planning.invalid_path",
