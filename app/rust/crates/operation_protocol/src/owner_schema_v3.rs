@@ -122,6 +122,12 @@ pub enum OwnerSchemaErrorV3 {
     ContractFingerprintMismatch,
     #[error("owner schema input/output ports or artifact identities do not match V2")]
     PortDescriptorMismatch,
+    #[error("operation {id}@{revision} requires exactly one {direction:?} port for this schema generator, got {actual}", id = .operation.id.as_str(), revision = .operation.revision)]
+    PortCount {
+        operation: OperationRef,
+        direction: PortDirection,
+        actual: usize,
+    },
     #[error("operation {id}@{revision} {direction:?} port {name:?}: {issue:?}", id = .operation.id.as_str(), revision = .operation.revision, name = .port.as_str())]
     Port {
         operation: OperationRef,

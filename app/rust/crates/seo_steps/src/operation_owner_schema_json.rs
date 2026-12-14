@@ -403,6 +403,7 @@ pub fn execute_publishing_pure_ports(
     Err(SeoStepsPureWireError::InvalidInput)
 }
 
+/// The CMS check is a two-port pure evaluation, never a persisted decision.
 pub fn execute_cms_decision_check_ports(
     ports: &BTreeMap<PortId, Vec<u8>>,
 ) -> Result<Vec<u8>, SeoStepsPureWireError> {
@@ -599,6 +600,11 @@ mod tests {
         use operation_protocol::{PortDirection, PortIssue};
 
         let expected = AuthorSitePlan::contract();
+        assert!(matches!(
+            typed_owner_schema::<AuthorSitePlan>(),
+            Err(OwnerSchemaErrorV3::PortCount { operation, direction: PortDirection::Input, actual: 2 })
+                if operation == expected.reference
+        ));
         let correct = named_owner_schema!(AuthorSitePlan, current, edits).unwrap();
         correct.validate(&expected).unwrap();
         assert_eq!(

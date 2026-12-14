@@ -347,6 +347,24 @@ mod generation {
         seal::<O>(&contract, ports, failure)
     }
 
+    fn single_port(
+        contract: &OperationContract,
+        direction: PortDirection,
+    ) -> Result<(&PortId, &ArtifactSchema), OwnerSchemaErrorV3> {
+        let ports = match direction {
+            PortDirection::Input => &contract.inputs,
+            PortDirection::Output => &contract.outputs,
+        };
+        ports
+            .first_key_value()
+            .filter(|_| ports.len() == 1)
+            .ok_or_else(|| OwnerSchemaErrorV3::PortCount {
+                operation: contract.reference.clone(),
+                direction,
+                actual: ports.len(),
+            })
+    }
+
     /// Seal the single input and output ports against the actual owner contract.
     pub fn owner_schema<O>(
         failure: OwnerDtoDescriptorV3,
@@ -357,14 +375,7 @@ mod generation {
         O::Output: JsonSchema,
     {
         let contract = O::contract();
-        if contract.inputs.len() != 1 {
-            return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-        }
-        let (input_port, input_schema) = contract
-            .inputs
-            .iter()
-            .next()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        let (input_port, input_schema) = single_port(&contract, PortDirection::Input)?;
         let input = descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?;
         seal::<O>(
             &contract,
@@ -381,14 +392,7 @@ mod generation {
     where
         O::Output: JsonSchema,
     {
-        if contract.outputs.len() != 1 {
-            return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-        }
-        let (output_port, output_schema) = contract
-            .outputs
-            .iter()
-            .next()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
+        let (output_port, output_schema) = single_port(contract, PortDirection::Output)?;
         OwnerOperationSchemaV3 {
             schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
             operation: contract.reference.clone(),

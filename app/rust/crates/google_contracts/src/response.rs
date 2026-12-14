@@ -43,27 +43,6 @@ impl GoogleResult {
         result.encode()?;
         Ok(result)
     }
-
-    pub fn encode(&self) -> Result<Vec<u8>, Failure> {
-        fn bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
-            operation_protocol::enforce_json_budget(
-                value,
-                operation_protocol::DAG_MAX_RESULT_BYTES,
-                "Google result",
-            )
-            .map_err(|_| Failure::ResponseTooLarge)?;
-            serde_json::to_vec(value).map_err(|_| Failure::InvalidResponse)
-        }
-        match self {
-            Self::SearchPerformance(value) => bounded(value),
-            Self::InspectUrl(value) => bounded(value),
-            Self::ListSitemaps(value) => bounded(value),
-            Self::SubmitSitemap(value) => bounded(value),
-            Self::AnalyticsReport(value) => bounded(value),
-            Self::PageSpeed(value) => bounded(value),
-            Self::Crux(value) => bounded(value),
-        }
-    }
 }
 
 fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Failure> {

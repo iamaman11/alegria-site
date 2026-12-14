@@ -219,6 +219,16 @@ impl GoogleOperation {
     }
 }
 
+fn encode_result<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
+    operation_protocol::enforce_json_budget(
+        value,
+        operation_protocol::DAG_MAX_RESULT_BYTES,
+        "Google result",
+    )
+    .map_err(|_| Failure::ResponseTooLarge)?;
+    serde_json::to_vec(value).map_err(|_| Failure::InvalidResponse)
+}
+
 macro_rules! google_operations {
     ($($variant:ident => $op:ty),+ $(,)?) => {
         #[derive(Debug, Clone)]
@@ -256,6 +266,10 @@ macro_rules! google_operations {
         }
 
         impl GoogleResult {
+            pub fn encode(&self) -> Result<Vec<u8>, Failure> {
+                match self { $(Self::$variant(value) => encode_result(value)),+ }
+            }
+
             pub fn evidence(&self) -> &ProviderEvidenceV1 {
                 match self { $(Self::$variant(value) => &value.evidence),+ }
             }
