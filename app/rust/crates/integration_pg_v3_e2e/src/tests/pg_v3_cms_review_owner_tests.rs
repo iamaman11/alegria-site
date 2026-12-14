@@ -139,6 +139,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     for entry in paid_entries {
         assert_eq!(entry["native_effect_admission"],"local_policy_v1");
         let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        assert_eq!(contract.inputs.len(),1);
+        assert_eq!(entry["native_command_input_port"],serde_json::to_value(contract.inputs.keys().next().unwrap()).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
         assert_eq!(route.build_id,build);
         catalog.register_contract(contract.clone()).unwrap();
@@ -427,7 +429,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             'google.search_console.sitemaps.read','google.search_console.sitemap.submit',
             'google.analytics_data.report.read','google.pagespeed.audit','google.crux.metrics.read',
             'dataforseo.google_organic.paid_task_post','dataforseo.keyword_ideas.paid_task_post',
-            'dataforseo.keyword_metrics.paid_task_post'],524288,4,600,10000,15000)")
+            'dataforseo.keyword_metrics.paid_task_post','dataforseo.competitor_domains.paid_task_post',
+            'dataforseo.backlinks_summary.paid_task_post'],524288,4,600,10000,15000)")
         .bind(policy_start).bind(context).bind(tenant).execute(&pg.pool).await.unwrap();
     // SQL-only exact Start/Child fixture for the paid budget boundary.
     // No Temporal provider child or provider POST is executed here.
@@ -2581,6 +2584,101 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 } else {
                     eprintln!("CI_NATIVE_GOOGLE_MONITORING_REFUSAL=PASS projection={projection} produced_preflight provider_refused no_measurement");
                 }
+            }
+        }).await;
+
+        // The remaining two paid research contracts must also work through
+        // the normal native compiler. The shared daily budget still has
+        // only 5000 micros available after the earlier SQL-only fixture.
+        // Neither request may reach provider configuration or a POST.
+        Box::pin(async {
+            use operation_protocol::OwnerInvocationV1;
+            for operation in ["dataforseo.competitor_domains.discover","dataforseo.backlinks_summary.read"] {
+                let id=Uuid::new_v4();
+                let paid_scope=json!({"tenant_id":tenant,"run_id":id.to_string()});
+                let input=if operation=="dataforseo.competitor_domains.discover" {
+                    json!({"schema_revision":1,"scope":paid_scope,"domain":"example.org",
+                        "location_code":2840,"language_code":"en","item_types":["organic"],
+                        "limit":10,"offset":0,"max_rank_group":10,"exclude_top_domains":true,
+                        "max_cost_usd_micros":10000})
+                } else {
+                    json!({"schema_revision":1,"scope":paid_scope,"target":{"kind":"domain","value":"example.org"},
+                        "include_subdomains":true,"include_indirect_links":false,
+                        "exclude_internal_backlinks":true,"status":"live","rank_scale":"one_hundred",
+                        "max_cost_usd_micros":10000})
+                };
+                let contract=&paid_contracts[operation];
+                let recipe=json!({"steps":[{"id":"source","operation":contract.reference,
+                    "inputs":{"input":{"kind":"literal","value":input}},"after":[]}]});
+                let started=start(id,&recipe);
+                assert!(started.status.success(),"Research {operation} Start: {}",
+                    String::from_utf8_lossy(&started.stderr));
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&id.to_string()));
+                let result=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                assert!(result.is_err(),"over-budget research must refuse");
+                let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
+                    .await.unwrap().run_id().to_owned();
+                let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let parent_start=events.iter().find_map(|e|match &e.attributes {
+                    Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+                }).unwrap();
+                let run:OperationDagRunV6=serde_json::from_slice(
+                    &parent_start.input.as_ref().unwrap().payloads[0].data).unwrap();
+                assert_eq!(run.plan.nodes.len(),1);
+                assert_eq!(run.plan.nodes[0].operation,contract.reference);
+                let children=events.iter().filter_map(|e|match &e.attributes {
+                    Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                        a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                    _=>None,
+                }).collect::<Vec<_>>();
+                assert_eq!(children.len(),2);
+                let validation=children.iter().find(|id|id.starts_with("alegria-owner-validate-v1-")).unwrap();
+                let validation_history=gate_a_validation_history(&client,&run,&parent_run,validation).await;
+                let execution=children.iter().find(|id|id.starts_with("alegria-owner-operation-v2-")).unwrap();
+                let child=client.get_workflow_handle::<UntypedWorkflow>(execution.clone());
+                let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                let decoded:History=serde_json::from_slice(&history).unwrap();
+                let Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=&decoded.events[0].attributes
+                    else {panic!("expected research Child Start")};
+                let invocation:OwnerInvocationV1=serde_json::from_slice(
+                    &a.input.as_ref().unwrap().payloads[0].data).unwrap();
+                assert_eq!(invocation.parent.run_id,parent_run);
+                assert_eq!(invocation.checked_dispatch.operation,contract.reference);
+                assert_eq!(invocation.checked_dispatch.plan_hash,run.plan.hash);
+                let bound=&invocation.bound_inputs[&PortId::from("input")].artifact.payload;
+                assert_eq!(&invocation.command_bytes,bound);
+                assert_eq!(&run.owner_commands[&"source".into()].command_bytes,bound);
+                assert_eq!(serde_json::from_slice::<Value>(bound).unwrap(),input);
+                assert_eq!(scheduled_temporal_activities(&history),
+                    vec!["DataForSeoActivities::materialize_installed_paid_v1".to_string()]);
+                assert_owner_failure_code(&history,"dataforseo.paid.budget_denied");
+                let counts:(i64,i64,i64)=sqlx::query_as("SELECT
+                    (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 at
+                        JOIN pipeline.dataforseo_paid_owner_admissions_v2 a USING(admission_id) WHERE a.run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1)")
+                    .bind(id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts,(0,0,0));
+                for bytes in [validation_history,history] {
+                    fs::write(&files.history,bytes).unwrap();
+                    let replay=Command::new(&paid_bin).arg("--replay-history").arg(&files.history)
+                        .env("WORKER_BUILD_ID",&build)
+                        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+                        .env_remove("DATABASE_URL").env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
+                        .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
+                        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+                    assert!(replay.status.success(),"Research {operation} replay: {}",
+                        String::from_utf8_lossy(&replay.stderr));
+                    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_DATAFORSEO_OWNER_REPLAY=PASS"));
+                }
+                gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+                gate_a_pg_evidence(&contract.reference,"native_effect_refused_execution_replay");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
+                eprintln!("CI_NATIVE_DATAFORSEO_RESEARCH_REFUSAL=PASS operation={operation} exact_command budget_refused no_send both_replays");
             }
         }).await;
 
