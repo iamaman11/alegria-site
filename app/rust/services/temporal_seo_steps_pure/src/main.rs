@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
-use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+use operation_protocol::owner_failure_diagnostic::{OwnerFailureDiagnosticV1, PublicOwnerFailure};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
@@ -22,11 +22,11 @@ use operation_protocol::{
 };
 use seo_steps::monitoring_projection::{
     execute_projection, projection_producer, validate_projection_selection,
-    MonitoringProjectionSourceIdentityV1,
+    MonitoringProjectionSourceIdentityV1, ProjectHttpProbe,
 };
 #[cfg(test)]
 use seo_steps::monitoring_projection::{
-    ProjectAnalytics, ProjectCrux, ProjectHttpProbe, ProjectPageSpeed, ProjectSearchConsole,
+    ProjectAnalytics, ProjectCrux, ProjectPageSpeed, ProjectSearchConsole,
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
@@ -72,7 +72,15 @@ fn exact_multi_port_owner(operation: &OperationRef) -> bool {
     registration(operation).is_some_and(Registration::has_named_ports)
 }
 
+type MonitoringFailure = <ProjectHttpProbe as Operation>::Failure;
+
 fn public_diagnostic(error: &anyhow::Error) -> Option<OwnerFailureDiagnosticV1> {
+    if let Some(failure) = error.downcast_ref::<MonitoringFailure>() {
+        return Some(OwnerFailureDiagnosticV1 {
+            code: failure.public_code().into(),
+            item_index: None,
+        });
+    }
     error
         .downcast_ref::<SeoStepsPureWireError>()
         .and_then(SeoStepsPureWireError::diagnostic)
@@ -117,18 +125,18 @@ fn verify_owner_validation_with_produced(
         );
     }
     if projection_producer(&request.operation).is_some() {
-        ensure!(
-            request.produced_input_ports.len() == 1
-                && request
-                    .produced_input_ports
-                    .contains(&PortId::from("observation"))
-                && request.external_inputs.len() == 1,
-            "Monitoring projection requires a Produced observation and external selection"
-        );
+        if request.produced_input_ports.len() != 1
+            || !request
+                .produced_input_ports
+                .contains(&PortId::from("observation"))
+            || request.external_inputs.len() != 1
+        {
+            return Err(MonitoringFailure::AdmissionDenied.into());
+        }
         let selection = request
             .external_inputs
             .get(&PortId::from("selection"))
-            .context("Monitoring projection selection missing")?;
+            .ok_or(MonitoringFailure::AdmissionDenied)?;
         validate_projection_selection(
             &request.operation,
             &selection.payload,
@@ -202,17 +210,18 @@ fn checked_invocation(
         let selection = invocation
             .bound_inputs
             .get(&PortId::from("selection"))
-            .context("Monitoring selection missing")?;
+            .ok_or(MonitoringFailure::AdmissionDenied)?;
         let observation = invocation
             .bound_inputs
             .get(&PortId::from("observation"))
-            .context("Monitoring observation missing")?;
-        ensure!(
-            matches!(&selection.source, ArtifactBinding::External { .. })
-                && matches!(&observation.source, ArtifactBinding::Produced { .. })
-                && observation.produced_evidence.is_some(),
-            "Monitoring projection requires exact Produced observation"
-        );
+            .ok_or(MonitoringFailure::AdmissionDenied)?;
+        if !matches!(&selection.source, ArtifactBinding::External { .. })
+            || selection.produced_evidence.is_some()
+            || !matches!(&observation.source, ArtifactBinding::Produced { .. })
+            || observation.produced_evidence.is_none()
+        {
+            return Err(MonitoringFailure::AdmissionDenied.into());
+        }
         validate_projection_selection(
             &checked.operation,
             &selection.artifact.payload,
@@ -254,7 +263,7 @@ fn execute_checked(
         let evidence = observation
             .produced_evidence
             .as_ref()
-            .context("Monitoring producer evidence missing")?;
+            .ok_or(MonitoringFailure::AdmissionDenied)?;
         let source = MonitoringProjectionSourceIdentityV1 {
             run_id: observation.artifact.scope.run_id.clone(),
             dispatch_key: evidence.dispatch_execution_key.clone(),
@@ -384,8 +393,11 @@ impl AlegriaOwnerOperationV1Workflow {
             .any(|bound| matches!(&bound.source, ArtifactBinding::Produced { .. }))
             && supports_produced(&invocation.checked_dispatch.operation)
             && ctx.patched(PRODUCED_HISTORY_PATCH);
-        let (catalog, installed) =
-            checked_invocation(&invocation, produced_enabled).map_err(invalid_input)?;
+        let (catalog, installed) = checked_invocation(&invocation, produced_enabled)
+            .map_err(|error| match public_diagnostic(&error) {
+                Some(diagnostic) => diagnostic_failure(diagnostic),
+                None => invalid_input(error),
+            })?;
         if (produced_enabled || exact_multi_port_owner(&invocation.checked_dispatch.operation))
             && ctx.info().workflow_id()
                 != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
@@ -956,9 +968,20 @@ mod tests {
     }
 
     #[test]
-    fn probe_projection_requires_produced_observation_and_scoped_selection() {
+    fn projections_require_produced_observation_and_scoped_selection() {
         TRUSTED_SEO_STEPS.get_or_init(|| trusted_owner_catalog(&"a".repeat(40)).unwrap());
-        let installed = ProjectHttpProbe::contract();
+        for (installed, metric) in [
+            (ProjectHttpProbe::contract(), "availability"),
+            (ProjectPageSpeed::contract(), "performance"),
+            (ProjectCrux::contract(), "lcp_ms"),
+            (ProjectSearchConsole::contract(), "clicks"),
+            (ProjectAnalytics::contract(), "sessions"),
+        ] {
+            verify_projection_preflight(installed, metric);
+        }
+    }
+
+    fn verify_projection_preflight(installed: OperationContract, metric: &str) {
         let mut request = valid_owner_validation(
             &NormalizeSerpQueries::contract().reference,
             br#"{"run_id":"fixture","queries":[]}"#,
@@ -974,9 +997,11 @@ mod tests {
             .remove(&PortId::from("input"))
             .unwrap();
         artifact.schema = installed.inputs[&selection].clone();
-        artifact.payload =
-            br#"{"scope":{"tenant_id":"tenant-a","context_key":"site"},"metric":"availability"}"#
-                .to_vec();
+        artifact.payload = serde_json::to_vec(&serde_json::json!({
+            "scope": {"tenant_id": "tenant-a", "context_key": "site"},
+            "metric": metric,
+        }))
+        .unwrap();
         request.external_inputs.insert(selection.clone(), artifact);
         request.produced_input_ports.insert(observation.clone());
         assert!(verify_owner_validation_with_produced(&request, true).is_ok());
@@ -984,9 +1009,20 @@ mod tests {
 
         let mut foreign = request.clone();
         foreign.external_inputs.get_mut(&selection).unwrap().payload =
-            br#"{"scope":{"tenant_id":"foreign","context_key":"site"},"metric":"availability"}"#
-                .to_vec();
-        assert!(verify_owner_validation_with_produced(&foreign, true).is_err());
+            serde_json::to_vec(&serde_json::json!({
+                "scope": {"tenant_id": "foreign", "context_key": "site"},
+                "metric": metric,
+            }))
+            .unwrap();
+        let denied = verify_owner_validation_with_produced(&foreign, true).unwrap_err();
+        let diagnostic = validation_diagnostic(&denied);
+        assert_eq!(diagnostic.code, "monitoring.admission_denied");
+        assert_eq!(diagnostic.item_index, None);
+
+        let mut malformed = request.clone();
+        malformed.external_inputs.get_mut(&selection).unwrap().payload = b"{}".to_vec();
+        let denied = verify_owner_validation_with_produced(&malformed, true).unwrap_err();
+        assert_eq!(validation_diagnostic(&denied).code, "monitoring.wire_invalid");
 
         let mut external = request.clone();
         external.produced_input_ports.clear();

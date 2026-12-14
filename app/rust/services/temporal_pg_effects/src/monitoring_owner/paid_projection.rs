@@ -2,7 +2,7 @@
 //! the measurement authority. Never performs a provider request.
 use std::collections::BTreeMap;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::Result;
 use dataforseo_contracts::{
     demand::{
         DiscoverKeywordIdeasV1, KeywordIdeasResultV1, KeywordMetricsResultV1, QueryKeywordMetricsV1,
@@ -212,18 +212,18 @@ pub(super) fn preflight(
     contract: &OperationContract,
 ) -> Result<()> {
     request.verify_contract(contract, b"{}")?;
-    ensure!(
-        request.produced_input_ports.len() == 1
-            && request
-                .produced_input_ports
-                .contains(&PortId::from("observation"))
-            && request.external_inputs.len() == 1,
-        "Paid projection requires external selection and Produced observation"
-    );
+    if request.produced_input_ports.len() != 1
+        || !request
+            .produced_input_ports
+            .contains(&PortId::from("observation"))
+        || request.external_inputs.len() != 1
+    {
+        return Err(Failure::AdmissionDenied.into());
+    }
     let input = request
         .external_inputs
         .get(&PortId::from("selection"))
-        .context("Missing paid projection selection")?;
+        .ok_or(Failure::AdmissionDenied)?;
     selection(&request.operation, &input.payload, &request.scope.tenant_id)?;
     Ok(())
 }
@@ -380,7 +380,12 @@ mod tests {
             wrong.scope.tenant_id = "foreign".into();
             request.external_inputs.get_mut(&select).unwrap().payload =
                 serde_json::to_vec(&wrong).unwrap();
-            assert!(preflight(&request, &contract).is_err());
+            assert_eq!(
+                preflight(&request, &contract)
+                    .unwrap_err()
+                    .downcast_ref::<Failure>(),
+                Some(&Failure::AdmissionDenied)
+            );
             wrong = selection.clone();
             wrong.selection = match metric {
                 DataForSeoProjectionSelectionV1::OrganicRank { .. } => {
@@ -398,7 +403,19 @@ mod tests {
             };
             request.external_inputs.get_mut(&select).unwrap().payload =
                 serde_json::to_vec(&wrong).unwrap();
-            assert!(preflight(&request, &contract).is_err());
+            assert_eq!(
+                preflight(&request, &contract)
+                    .unwrap_err()
+                    .downcast_ref::<Failure>(),
+                Some(&Failure::InvalidInput)
+            );
+            request.external_inputs.get_mut(&select).unwrap().payload = b"{}".to_vec();
+            assert_eq!(
+                preflight(&request, &contract)
+                    .unwrap_err()
+                    .downcast_ref::<Failure>(),
+                Some(&Failure::WireInvalid)
+            );
             request.external_inputs.get_mut(&select).unwrap().payload =
                 serde_json::to_vec(&selection).unwrap();
             request.produced_input_ports.clear();
