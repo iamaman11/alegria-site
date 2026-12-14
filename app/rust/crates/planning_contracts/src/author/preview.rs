@@ -1,9 +1,10 @@
 //! Read-only projection of an evaluated plan. Identity survives URL changes.
 use crate::{IaBuildOutputV1, LinkPlanOutputV1, SiteChangesV1};
+use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct SitePlanPreview<'a> {
     pub pages: Vec<Change<'a, Page<'a>>>,
     pub links: Vec<Change<'a, Link<'a>>>,
@@ -12,14 +13,14 @@ pub struct SitePlanPreview<'a> {
     pub conflict_keys: &'a [String],
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Change<'a, T> {
     pub key: &'a str,
     pub before: Option<T>,
     pub after: Option<T>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Page<'a> {
     pub url_path: &'a str,
     pub parent_key: &'a str,
@@ -28,7 +29,7 @@ pub struct Page<'a> {
     pub lifecycle: &'a str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Link<'a> {
     pub from: &'a str,
     pub to: &'a str,

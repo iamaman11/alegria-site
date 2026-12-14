@@ -67,6 +67,12 @@ cargo run --locked --manifest-path app/rust/Cargo.toml -p cli_tools -- \
 - Если заменить путь второй страницы на `services/consulting/` без начального слеша, команда вернёт код выхода 2, `planning.invalid_path` и `item_index: 1`. Индекс начинается с нуля. Коды `planning.invalid_link`, `planning.invalid_link_page` и `planning.invalid_link_path` с индексом относятся к массиву `links`. Для ошибок всего плана индекс отсутствует.
 - При запуске через Temporal публичный код и доступный индекс отказа операции `planning.site_plan.author@1` ищите в `failure_observations[].diagnostic` через `site_architect_diagnostics` с исходным `request_id`. При неизвестном результате сохранения сначала проверьте исходный запуск и квитанцию.
 
+### Предпросмотр через локальный MCP
+
+В `cli_tools mcp-site-architect` вызовите `tools/list`. Если ответ содержит `nextCursor`, передайте его в `params.cursor` следующего запроса. Инструмент `site_architect_plan_preview` и полные схемы входа и результата находятся на второй странице. Обе страницы укладываются в 40 КиБ каждая.
+
+Передайте в `arguments.current` сам объект снимка из [примера](site_plan_snapshot_v1.json), а в `arguments.edits` — [объект правок](site_plan_edits_v1.json). Пути к файлам инструмент не принимает. На тех же данных он возвращает тот же результат, что и CLI. В `structuredContent.changes` проверьте изменения страниц, связи и конфликты. При `isError: true` проверьте `structuredContent.code` и при наличии `diagnostic`. Предпросмотр выполняется в памяти без запуска Temporal и без разрешения на запись.
+
 ### Как посмотреть типы и связи ревизии
 
 ```sh

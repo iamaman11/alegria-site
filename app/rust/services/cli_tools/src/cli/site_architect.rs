@@ -584,9 +584,6 @@ fn site_architect_plan_preview(
     current_file: &str,
     edits_file: &str,
 ) -> std::result::Result<Value, Value> {
-    use seo_steps::operation_owner_schema_json::{preview_site_plan_changes, SeoStepsPureWireError};
-    use seo_steps::site_plan_author::preview::preview;
-
     if site_architect_reused_stdin(&[current_file, edits_file]) {
         return Err(site_architect_stdin_conflict());
     }
@@ -608,28 +605,7 @@ fn site_architect_plan_preview(
             "Supply at most 512 KiB combined.",
         ));
     }
-    let changes = preview_site_plan_changes(current, edits).map_err(|error| {
-        let code = match error {
-            SeoStepsPureWireError::InputTooLarge => "plan_input_too_large",
-            SeoStepsPureWireError::OutputTooLarge => "plan_output_too_large",
-            SeoStepsPureWireError::DiagnosedFailure { .. } => "plan_edit_rejected",
-            _ => "invalid_plan_input",
-        };
-        json!({
-            "status": "invalid",
-            "code": code,
-            "write_started": false,
-            "diagnostic": error.diagnostic(),
-            "next_action": "review_snapshot_and_edits",
-        })
-    })?;
-    Ok(json!({
-        "status": "offline_preview_only",
-        "schema_revision": 1,
-        "snapshot_verified": false,
-        "write_started": false,
-        "changes": preview(&changes),
-    }))
+    site_architect_preview_data(current, edits)
 }
 
 fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
