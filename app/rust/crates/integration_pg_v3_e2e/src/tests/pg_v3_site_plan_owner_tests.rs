@@ -4340,6 +4340,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
                     .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(count,1);
+                verify_signed_knowledge_owner_replays(&client,operation_dag_parent_workflow_id_v2(&import_id),
+                    &ImportSuppliedPdf::contract().reference,&worker_bin,&files.history).await;
                 eprintln!("CI_NATIVE_SUPPLIED_PDF_IMPORT=PASS materialization native_registration catalog_read missing_receipt wrong_format tamper_denied");
 
                 // Real Office packages through the same media and Knowledge
@@ -4432,6 +4434,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
                             .bind(Uuid::parse_str(id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                         assert_eq!(count,expected);
+                    }
+                    if format=="docx" {
+                        verify_signed_knowledge_owner_replays(&client,operation_dag_parent_workflow_id_v2(&import_run),
+                            &operation,&worker_bin,&files.history).await;
                     }
                     eprintln!("CI_NATIVE_SUPPLIED_OFFICE_IMPORT=PASS format={format} materialization native_registration catalog_read wrong_format tamper_denied");
                 }
@@ -7024,6 +7030,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut missing_rank=rank_preparation.clone();missing_rank.sections[0].section_id="999".into();
         for (case,contract,bytes) in [
             ("knowledge_owner_invalid_wire",ImportAuthoredSource::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ImportSuppliedPdf::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ImportSuppliedOffice::contract(),b"{}".to_vec()),
             ("knowledge_owner_invalid_wire",PrepareSourceEmbeddings::contract(),b"{}".to_vec()),
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
@@ -8531,10 +8539,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
 }
 
-// Native mixed-owner test only. The graph executable installs the canonical
-// constraints explicitly and owns all Bolt access; the PG harness does not
-// compile a Neo4j driver or reproduce any schema DDL.
-#[allow(clippy::too_many_arguments)]
 // Common one-node proof for the local PostgreSQL knowledge owner. The caller
 // checks the typed business result before replaying a successful execution.
 async fn verify_knowledge_owner_refusal(
@@ -8620,6 +8624,35 @@ async fn verify_knowledge_owner_replays(
     gate_a_pg_evidence(&run.plan.nodes[0].operation,"execution_replay_after_typed_fixture_checks");
 }
 
+// Recover the actual signed parent Start before using the same one-node replay
+// proof. The caller has already checked the materialized document and receipt.
+async fn verify_signed_knowledge_owner_replays(
+    client: &Client,
+    parent_id: String,
+    operation: &operation_protocol::OperationRef,
+    worker_bin: &std::path::Path,
+    history_path: &std::path::Path,
+) {
+    let parent=client.get_workflow_handle::<UntypedWorkflow>(parent_id.clone());
+    let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let starts=events.iter().filter_map(|event|match &event.attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(start))=>Some(start),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(starts.len(),1);
+    let inputs=&starts[0].input.as_ref().unwrap().payloads;
+    assert_eq!(inputs.len(),1);
+    let run:operation_protocol::OperationDagRunV6=serde_json::from_slice(&inputs[0].data).unwrap();
+    assert_eq!(run.plan.nodes.len(),1);
+    assert_eq!(&run.plan.nodes[0].operation,operation);
+    verify_knowledge_owner_replays(client,&run,parent_id,worker_bin,history_path).await;
+}
+
+// Native mixed-owner test only. The graph executable installs the canonical
+// constraints explicitly and owns all Bolt access; the PG harness does not
+// compile a Neo4j driver or reproduce any schema DDL.
+#[allow(clippy::too_many_arguments)]
 async fn verify_native_graph_composition(
     pool:&sqlx::PgPool,policy:&sqlx::PgPool,client:&Client,temporal:&TemporalHarness,
     routes:&operation_protocol::TrustedRouteCatalog,bin:&std::path::Path,build:&str,
