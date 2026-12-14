@@ -35,6 +35,24 @@ pub enum GraphFailureV1 {
     WireInvalid,
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for GraphFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::InvalidScope => "graph.invalid_scope",
+            Self::InvalidIdentity => "graph.invalid_identity",
+            Self::InvalidSnapshot => "graph.invalid_snapshot",
+            Self::InvalidQuery => "graph.invalid_query",
+            Self::ResultTooLarge => "graph.result_too_large",
+            Self::ProjectionUnavailable => "graph.projection_unavailable",
+            Self::ProjectionStale => "graph.projection_stale",
+            Self::ProjectionIncomplete => "graph.projection_incomplete",
+            Self::AdmissionDenied => "graph.admission_denied",
+            Self::HistoryUnverified => "graph.history_unverified",
+            Self::WireInvalid => "graph.wire_invalid",
+        }
+    }
+}
+
 impl operation_protocol::OwnerFailureSchema for GraphFailureV1 {
     const SCHEMA_ID: &'static str = "graph.failure";
     const SCHEMA_REVISION: u32 = 1;
@@ -1153,6 +1171,32 @@ fn dependency_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_graph_diagnostics_round_trip() {
+        use operation_protocol::owner_failure_diagnostic::{
+            OwnerFailureDiagnosticV1, PublicOwnerFailure,
+        };
+        for failure in [
+            GraphFailureV1::InvalidScope,
+            GraphFailureV1::InvalidIdentity,
+            GraphFailureV1::InvalidSnapshot,
+            GraphFailureV1::InvalidQuery,
+            GraphFailureV1::ResultTooLarge,
+            GraphFailureV1::ProjectionUnavailable,
+            GraphFailureV1::ProjectionStale,
+            GraphFailureV1::ProjectionIncomplete,
+            GraphFailureV1::AdmissionDenied,
+            GraphFailureV1::HistoryUnverified,
+            GraphFailureV1::WireInvalid,
+        ] {
+            let diagnostic =
+                OwnerFailureDiagnosticV1::from_temporal_message(&failure.temporal_message())
+                    .unwrap();
+            assert_eq!(diagnostic.code, failure.to_string());
+            assert_eq!(diagnostic.item_index, None);
+        }
+    }
 
     fn node(kind: GraphNodeKindV1, key: &str) -> GraphNodeV1 {
         GraphNodeV1 {

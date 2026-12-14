@@ -8406,6 +8406,20 @@ async fn verify_native_graph_composition(
     ]}));
     cases.push(("saved_links",links_recipe(&links_selection)));
     cases.push(("forged_links",links_recipe(&forged_links)));
+    // Test the same installed graph contracts with invalid wire payloads.
+    let mut invalid_operations=BTreeSet::new();
+    let invalid_cases=cases.iter().filter_map(|(_,recipe)| {
+        if recipe.steps.len()!=1 || !invalid_operations.insert(recipe.steps[0].operation.clone()) {
+            return None;
+        }
+        let mut invalid=(*recipe).clone();
+        let port=if invalid.steps[0].operation==MaterializeGraphProjection::contract().reference {"input"} else {"selection"};
+        *invalid.steps[0].inputs.get_mut(&operation_protocol::PortId::from(port)).unwrap()=literal(b"{}".to_vec());
+        Some(("invalid_input",invalid))
+    }).collect::<Vec<_>>();
+    assert_eq!(invalid_operations.len(),7);
+    cases.extend(invalid_cases);
+    let mut replayed_validation=BTreeSet::new();
     for (name,recipe) in cases {
         let run_id=Uuid::new_v4();
         let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
@@ -8419,6 +8433,33 @@ async fn verify_native_graph_composition(
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
         let completed=timeout(Duration::from_secs(120),
             handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+        if name=="invalid_input" {
+            assert!(completed.is_err());
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let children=events.iter().filter_map(|e|match &e.attributes {
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                    a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),1);
+            assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+            assert!(!events.iter().any(|e|matches!(&e.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+            let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+            let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+            assert!(scheduled_temporal_activities(&history).is_empty());
+            assert_owner_failure_code(&history,"graph.wire_invalid");
+            fs::write(history_path,history).unwrap();
+            let replay=Command::new(bin).arg("--replay-history").arg(history_path).output().unwrap();
+            assert!(replay.status.success(),"graph refusal replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
+            let operation=&run.plan.nodes[0].operation;
+            gate_a_pg_evidence(operation,"invalid_input_validate_only_no_execution");
+            gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+            gate_a_pg_evidence(operation,"validate_only_readback_and_replay");
+            continue;
+        }
         if name=="forged_links" {
             assert!(completed.is_err(),"unknown page revision must be rejected");
             assert!(worker.child.try_wait().unwrap().is_none());
@@ -8431,6 +8472,22 @@ async fn verify_native_graph_composition(
         Box::pin(observe_native_receipt(client,&receipt)).await;
         assert_eq!(receipt.order.len(),recipe.steps.len());
         assert_eq!(receipt.owner_results.len(),recipe.steps.len());
+        if run.plan.nodes.len()==1 && replayed_validation.insert(run.plan.nodes[0].operation.clone()) {
+            let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let validations=events.iter().filter_map(|e|match &e.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-validate-v1-")=>Some(a.workflow_id.as_str()),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(validations.len(),1);
+            let validation=gate_a_validation_history(client,&run,&parent_run,validations[0]).await;
+            fs::write(history_path,validation).unwrap();
+            let replay=Command::new(bin).arg("--replay-history").arg(history_path).output().unwrap();
+            assert!(replay.status.success(),"graph validation replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
+            gate_a_pg_evidence(&run.plan.nodes[0].operation,"validate_only_readback_and_replay");
+        }
         let attestations:i64=sqlx::query_scalar(
             "SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
             .bind(run_id).fetch_one(pool).await.unwrap();
@@ -8518,6 +8575,9 @@ async fn verify_native_graph_composition(
                 assert!(replay.status.success(),"graph replay failed: {}",String::from_utf8_lossy(&replay.stderr));
                 assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
             }
+        }
+        if run.plan.nodes.len()==1 {
+            gate_a_pg_evidence(&run.plan.nodes[0].operation,"execution_replay_after_typed_fixture_checks");
         }
         assert!(worker.child.try_wait().unwrap().is_none());
         eprintln!("CI_NATIVE_GRAPH_OWNER=PASS case={name} exact_history typed_receipt no_direct_data_transfer");

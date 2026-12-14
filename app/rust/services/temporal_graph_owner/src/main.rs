@@ -5,6 +5,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use graph_neo4j::{site_graph, Graph};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
     decode_unique_schema_json, named_owner_schema, ArtifactBinding, Operation, OperationContract,
@@ -216,7 +217,9 @@ fn validate_request(
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(failure))
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        failure.temporal_message(),
+    )))
 }
 
 fn provider_error(error: anyhow::Error) -> ActivityError {
@@ -224,7 +227,9 @@ fn provider_error(error: anyhow::Error) -> ActivityError {
         return terminal(*failure);
     }
     // Never log source bodies, connection strings or provider credentials.
-    ActivityError::application(ApplicationFailure::new(Failure::ProjectionUnavailable))
+    ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+        Failure::ProjectionUnavailable.temporal_message(),
+    )))
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
@@ -236,7 +241,9 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
     if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
-        ActivityError::application(ApplicationFailure::new(Failure::ProjectionUnavailable))
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+            Failure::ProjectionUnavailable.temporal_message(),
+        )))
     } else {
         terminal(Failure::AdmissionDenied)
     }
@@ -559,7 +566,9 @@ impl AlegriaOwnerValidateV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
         validate_request(&request).map_err(|failure| {
-            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(failure))
+            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                std::io::Error::other(failure.temporal_message()),
+            ))
         })
     }
 }
