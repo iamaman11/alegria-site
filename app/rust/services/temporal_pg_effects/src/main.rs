@@ -657,6 +657,7 @@ impl AlegriaOwnerValidateV1Workflow {
             use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
             use planning_contracts::monitoring::MonitoringFailureV1;
             use planning_contracts::SitePlanCommitFailureV1;
+            use source_section_contracts::raw_source_registration::RawSourceRegistrationFailureV1;
             use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1;
             use truth_domain::observation_contract::ObservationFailureV1;
             use truth_domain::review_write_contract::TruthReviewWriteFailureV1;
@@ -674,6 +675,8 @@ impl AlegriaOwnerValidateV1Workflow {
             } else if let Some(failure) = error.downcast_ref::<CmsReviewFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<EditorialEffectFailureV1>() {
+                failure.temporal_message()
+            } else if let Some(failure) = error.downcast_ref::<RawSourceRegistrationFailureV1>() {
                 failure.temporal_message()
             } else if let Some(failure) = error.downcast_ref::<TruthReviewWriteFailureV1>() {
                 failure.temporal_message()
@@ -930,8 +933,11 @@ impl AlegriaOwnerOperationV1Workflow {
         }
         if invocation.checked_dispatch.operation.id.as_str() == raw_source_owner::OPERATION_ID {
             raw_source_owner::prepare_invocation(&invocation).map_err(|failure| {
+                use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
                 temporalio_sdk::WorkflowTermination::failed_application(
-                    ApplicationFailure::non_retryable(std::io::Error::other(failure.code())),
+                    ApplicationFailure::non_retryable(std::io::Error::other(
+                        failure.temporal_message(),
+                    )),
                 )
             })?;
             let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(90));

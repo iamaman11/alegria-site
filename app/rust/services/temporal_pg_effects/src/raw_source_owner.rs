@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, operation_dag_parent_workflow_id_v2,
     owner_child_workflow_id_v2, owner_content_hash, owner_schema_json::typed_owner_schema,
@@ -653,7 +654,7 @@ impl RawSourceOwner {
 
 fn terminal(failure: Failure) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        failure.code(),
+        failure.temporal_message(),
     )))
 }
 
@@ -663,7 +664,7 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            Failure::OutcomeUnknown.code(),
+            Failure::OutcomeUnknown.temporal_message(),
         )))
     } else {
         terminal(Failure::AdmissionDenied)

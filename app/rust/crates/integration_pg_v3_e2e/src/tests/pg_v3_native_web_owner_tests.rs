@@ -578,15 +578,17 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             .to_json().await.unwrap();
         assert_eq!(scheduled_temporal_activities(&history),
             vec!["execute_raw_source_registration_owner_v1".to_string()]);
-        assert!(std::str::from_utf8(&history).unwrap().contains("raw_source.history_unverified"),
-            "registration must refuse forged successful Web History, not merely fail startup");
-        fs::write(&files.history,history).unwrap();
-        let replay=Command::new(&pg_worker_bin).arg("--replay-owner-history").arg(&files.history)
-            .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
-            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
-        assert!(replay.status.success(),"native raw owner SDK replay failed: {}",
-            String::from_utf8_lossy(&replay.stderr));
-        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        assert_owner_failure_code(&history,"raw_source.history_unverified");
+        let validation=gate_a_validation_history(&client,&native,&native_parent_run,&children[0]).await;
+        for bytes in [validation,history] {
+            fs::write(&files.history,bytes).unwrap();
+            let replay=Command::new(&pg_worker_bin).arg("--replay-owner-history").arg(&files.history)
+                .env_remove("PG_RAW_SOURCE_DATABASE_URL_FILE").env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+                .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+            assert!(replay.status.success(),"native raw owner SDK replay failed: {}",
+                String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+        }
         let receipts:i64=sqlx::query_scalar(
             "SELECT count(*) FROM pipeline.raw_source_registration_receipts_v1 WHERE run_id=$1")
             .bind(native_id).fetch_one(&pg.pool).await.unwrap();
@@ -598,6 +600,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             },
             "forged_capture_no_receipt_execution_replay",
         );
+        gate_a_pg_evidence(&register_contract.reference,"validate_only_readback_and_replay");
+        gate_a_pg_evidence(&register_contract.reference,"typed_owner_diagnostic_readback");
         eprintln!("CI_TEMPORAL_PG_RAW_SOURCE_FORGED_CAPTURE_DENIED=PASS");
 
         let register_bytes=serde_json::to_vec(&register_run).unwrap();
