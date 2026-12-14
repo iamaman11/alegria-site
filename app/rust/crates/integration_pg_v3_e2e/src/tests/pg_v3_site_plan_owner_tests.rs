@@ -2184,6 +2184,64 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(paid,0);
         eprintln!("CI_MULTIMODAL_READ_SEARCH_SQL=PASS exact_receipt exact_query_policy confirmed_document_corpus no_paid_dispatch");
 
+        // Synthetic provider result, real installed-policy SQL receipt fence.
+        // Confirm a new exact peer manifest, then exercise immutable matrix
+        // storage and an independent Temporal PG reader.
+        use truth_domain::vector_similarity::{AnalyzeSourceMatrix,SourceMatrixRequestV1,SimilarityPolicyV1};
+        let mut peer=request_a.clone();peer.profile.mode=EmbeddingModeV1::Peer;
+        peer.corpus=EmbeddingCorpusV1::Text {items:vec![
+            EmbeddingTextV1 {key:"peer-a".into(),text:"oak table peer receipt".into(),source:None},
+            EmbeddingTextV1 {key:"peer-b".into(),text:"oak chair peer receipt".into(),source:None},
+        ]};
+        let peer_bytes=serde_json::to_vec(&peer).unwrap();
+        let peer_run=Uuid::new_v4();let peer_parent=Uuid::new_v4().to_string();
+        let peer_child=Uuid::new_v4().to_string();
+        let peer_dispatch=blake3::hash(peer_run.as_bytes()).to_hex().to_string();
+        let (peer_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &peer_run.to_string(),&ComputeEmbeddings::contract().reference,&peer_bytes).unwrap();
+        let peer_start=serde_json::to_vec(&peer_plan).unwrap();
+        let peer_instance=peer_plan.plan.nodes[0].instance.as_str();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(peer_run).bind(topic.context_key()).bind("ci-native-principal")
+            .bind(&peer_start).fetch_one(&policy_start_pg).await.unwrap());
+        let identities=peer.identities(tenant).unwrap();
+        let mut tx=vector_owner_pg.begin().await.unwrap();
+        let existing:Vec<serde_json::Value>=sqlx::query_scalar("SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
+            .bind(peer_run).bind(&peer_parent).bind(&peer_start).bind(peer_instance)
+            .bind(&peer_bytes).bind(sqlx::types::Json(serde_json::to_value(&identities).unwrap()))
+            .fetch_all(&mut *tx).await.unwrap();
+        assert!(existing.is_empty());
+        let (state,nonce):(String,Option<Uuid>)=sqlx::query_as(
+            "SELECT state,send_permit FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(peer_run).bind(peer_instance).bind(&peer_parent).bind(&peer_child).bind(&peer_dispatch)
+            .bind(&peer_start).bind(&peer_bytes).bind("voyage-4").bind(true).bind(sqlx::types::Json(&peer))
+            .fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state,"started");
+        let peer_set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
+            items:identities.into_iter().enumerate().map(|(i,identity)| {
+                let mut vector=vec![0.0;256];vector[i]=1.0;EmbeddedItemV1 {identity,vector}
+            }).collect()};
+        let peer_reference=EmbeddingReferenceV1::from_result(&peer_bytes,&peer_set,&peer_dispatch,tenant).unwrap();
+        let manifest=serde_json::to_vec(&peer_reference).unwrap();
+        assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(peer_run).bind(peer_instance).bind(nonce.unwrap()).bind(&peer_dispatch)
+            .bind(&peer_reference.result_sha256).bind(10_i64).bind(10_i64).bind(&manifest)
+            .fetch_one(&vector_owner_pg).await.unwrap(),peer_reference.result_sha256);
+        let matrix=SourceMatrixRequestV1 {references:vec![peer_reference.clone()],policy:SimilarityPolicyV1 {threshold_bps:8000}};
+        let report=matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
+        let report_bytes=serde_json::to_vec(&report).unwrap();
+        let matrix_bytes=serde_json::to_vec(&matrix).unwrap();
+        let matrix_contract=AnalyzeSourceMatrix::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&matrix_contract).unwrap()).unwrap();
+        vector_routes.register(matrix_contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
+
+        let mut native_matrix=matrix.clone();native_matrix.policy.threshold_bps=9000;
+        let native_report=native_matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
+        let mut forged_matrix=native_matrix.clone();forged_matrix.references[0].result_sha256="b".repeat(64);
+        let mut native_matrix_locator=None;
+
         // Independent native Starts: same installed parent and real worker,
         // real Qdrant gRPC read/search. Seed only deterministic vectors using
         // the server REST API as an independent test fixture, never a fake
@@ -2249,6 +2307,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 "dimension":embedding_fixture_reference.profile.dimension.size().to_string(),
                 "mode":"query","text_hash":identity.text_hash}
         }]}));
+        // Seed exact peer coordinates for the confirmed immutable manifest.
+        peer_reference.verify(&peer_set,tenant).unwrap();
+        let peer_points:Vec<_>=peer_reference.points.iter().zip(&peer_set.items).map(|(address,item)| {
+            serde_json::json!({
+                "id":truth_domain::vector_embedding_contract::embedding_result_point_id(&address.origin,address.ordinal).unwrap(),
+                "vector":item.vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","origin":address.origin,
+                    "ordinal":address.ordinal.to_string(),"tenant_id":tenant,
+                    "site_key":peer_reference.scope.site_key,"topic_key":peer_reference.scope.topic_key,
+                    "model":peer_reference.profile.model.id(),"dimension":peer_reference.profile.dimension.size().to_string(),
+                    "mode":"peer","text_hash":item.identity.text_hash}
+            })
+        }).collect();
+        put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":peer_points}));
         // Seed the derived search projection independently of the query receipt.
         // This exercises retrieval/isolation, not the authorization of indexing.
         use truth_domain::vector_sources::{
@@ -2345,6 +2417,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("policy".into(),literal(serde_json::to_vec(policy).unwrap())),
         ]);
         for (case,contract,inputs,diagnostic) in [
+            ("matrix_native",&matrix_contract,single(serde_json::to_vec(&native_matrix).unwrap()),None),
+            ("matrix_forged",&matrix_contract,single(serde_json::to_vec(&forged_matrix).unwrap()),Some("knowledge.source_search.policy_denied")),
             ("semantic",&semantic_contract,vector_inputs(&embedding_fixture_reference,&semantic_policy),None),
             ("semantic_excluded",&semantic_contract,vector_inputs(&embedding_fixture_reference,&exclude_policy),None),
             ("semantic_forged",&semantic_contract,vector_inputs(&forged_embedding,&semantic_policy),Some("knowledge.source_vectors.policy_denied")),
@@ -2408,6 +2482,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
                 assert_eq!(output.schema,contract.outputs[&"output".into()]);
                 match case {
+                    "matrix_native"=>{
+                        let actual:truth_domain::vector_similarity::SourceMatrixReportV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate_for(&native_matrix,tenant).unwrap();
+                        assert_eq!(actual,native_report);
+                        let owner=&receipt.owner_results[&"one".into()];
+                        let row:(Vec<u8>,Vec<u8>,String,String)=sqlx::query_as(
+                            "SELECT input_bytes,report_bytes,analysis_revision,dispatch_key FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
+                            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(row.0,serde_json::to_vec(&native_matrix).unwrap());
+                        assert_eq!(row.1,output.payload);
+                        assert_eq!(row.2,actual.analysis_revision);
+                        assert_eq!(row.3,owner.dispatch_execution_key);
+                        native_matrix_locator=Some((run_id,row.3));
+                    }
                     "semantic"|"semantic_excluded"|"index_inspection"=>{
                         let actual:SourceSearchCandidatesV1=serde_json::from_slice(&output.payload).unwrap();
                         actual.validate(tenant).unwrap();
@@ -2500,6 +2588,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1").output().unwrap();
                 assert!(replay.status.success(),"multimodal {case} replay: {}",String::from_utf8_lossy(&replay.stderr));
                 assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
+            }
+            if case=="matrix_forged" {
+                let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(receipts,0);
             }
             let ledger:(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(reserved_cost),0)::bigint
                 FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
@@ -2597,58 +2690,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         gate_a_pg_evidence(&discover.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_DISCOVERY_SQL=PASS fabricated_example_denied no_paid_reservation");
 
-        // Synthetic provider result, real installed-policy SQL receipt fence.
-        // Confirm a new exact peer manifest, then exercise immutable matrix
-        // storage and an independent Temporal PG reader.
-        use truth_domain::vector_similarity::{AnalyzeSourceMatrix,SourceMatrixRequestV1,SimilarityPolicyV1};
-        let mut peer=request_a.clone();peer.profile.mode=EmbeddingModeV1::Peer;
-        peer.corpus=EmbeddingCorpusV1::Text {items:vec![
-            EmbeddingTextV1 {key:"peer-a".into(),text:"oak table peer receipt".into(),source:None},
-            EmbeddingTextV1 {key:"peer-b".into(),text:"oak chair peer receipt".into(),source:None},
-        ]};
-        let peer_bytes=serde_json::to_vec(&peer).unwrap();
-        let peer_run=Uuid::new_v4();let peer_parent=Uuid::new_v4().to_string();
-        let peer_child=Uuid::new_v4().to_string();
-        let peer_dispatch=blake3::hash(peer_run.as_bytes()).to_hex().to_string();
-        let (peer_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
-            &peer_run.to_string(),&ComputeEmbeddings::contract().reference,&peer_bytes).unwrap();
-        let peer_start=serde_json::to_vec(&peer_plan).unwrap();
-        let peer_instance=peer_plan.plan.nodes[0].instance.as_str();
-        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-            .bind(peer_run).bind(topic.context_key()).bind("ci-native-principal")
-            .bind(&peer_start).fetch_one(&policy_start_pg).await.unwrap());
-        let identities=peer.identities(tenant).unwrap();
-        let mut tx=vector_owner_pg.begin().await.unwrap();
-        let existing:Vec<serde_json::Value>=sqlx::query_scalar("SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
-            .bind(peer_run).bind(&peer_parent).bind(&peer_start).bind(peer_instance)
-            .bind(&peer_bytes).bind(sqlx::types::Json(serde_json::to_value(&identities).unwrap()))
-            .fetch_all(&mut *tx).await.unwrap();
-        assert!(existing.is_empty());
-        let (state,nonce):(String,Option<Uuid>)=sqlx::query_as(
-            "SELECT state,send_permit FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(peer_run).bind(peer_instance).bind(&peer_parent).bind(&peer_child).bind(&peer_dispatch)
-            .bind(&peer_start).bind(&peer_bytes).bind("voyage-4").bind(true).bind(sqlx::types::Json(&peer))
-            .fetch_one(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        assert_eq!(state,"started");
-        let set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
-            items:identities.into_iter().enumerate().map(|(i,identity)| {
-                let mut vector=vec![0.0;256];vector[i]=1.0;EmbeddedItemV1 {identity,vector}
-            }).collect()};
-        let reference=EmbeddingReferenceV1::from_result(&peer_bytes,&set,&peer_dispatch,tenant).unwrap();
-        let manifest=serde_json::to_vec(&reference).unwrap();
-        assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(peer_run).bind(peer_instance).bind(nonce.unwrap()).bind(&peer_dispatch)
-            .bind(&reference.result_sha256).bind(10_i64).bind(10_i64).bind(&manifest)
-            .fetch_one(&vector_owner_pg).await.unwrap(),reference.result_sha256);
-        let matrix=SourceMatrixRequestV1 {references:vec![reference],policy:SimilarityPolicyV1 {threshold_bps:8000}};
-        let report=matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
-        let report_bytes=serde_json::to_vec(&report).unwrap();
-        let matrix_bytes=serde_json::to_vec(&matrix).unwrap();
-        let matrix_contract=AnalyzeSourceMatrix::contract();
-        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
-            e["contract"]==serde_json::to_value(&matrix_contract).unwrap()).unwrap();
-        vector_routes.register(matrix_contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
+        // Reuse the peer receipt prepared before the native Qdrant scenarios.
         let matrix_run=Uuid::new_v4();let matrix_parent=Uuid::new_v4().to_string();
         let matrix_dispatch=blake3::hash(matrix_run.as_bytes()).to_hex().to_string();
         let (matrix_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
@@ -2703,7 +2745,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let pending=corpus.assemble(tenant,std::iter::empty()).unwrap();
         let complete=corpus.assemble(tenant,[&report]).unwrap();
         let read_contract=ReadSourceMatrix::contract();
+        let (native_run,native_dispatch)=native_matrix_locator.unwrap();
         for (selection,expected) in [
+            (SourceMatrixSelectionV1::Exact {analysis_revision:native_report.analysis_revision.clone()},
+                SourceMatrixReadResultV1::Found {report:Box::new(native_report.clone()),computation_run_id:native_run,dispatch_key:native_dispatch}),
             (SourceMatrixSelectionV1::Exact {analysis_revision:report.analysis_revision.clone()},
                 SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()}),
             (SourceMatrixSelectionV1::Exact {analysis_revision:"f".repeat(64)},SourceMatrixReadResultV1::NotFound),
