@@ -106,27 +106,13 @@ impl InlinePureRecipe {
             if payload.len() > INLINE_RECIPE_MAX_LITERAL_BYTES {
                 return Err(InlinePureRecipeError::InvalidLiteral);
             }
-            let mut value = crate::decode_unique_schema_json(payload)
-                .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
-            let mut slot = &mut value;
-            for key in path {
-                slot = slot
-                    .as_object_mut()
-                    .and_then(|object| object.get_mut(key))
-                    .ok_or(InlinePureRecipeError::InvalidScope)?;
-            }
-            let mut scope: RunScope = serde_json::from_value(slot.clone())
-                .map_err(|_| InlinePureRecipeError::InvalidScope)?;
-            if scope.tenant_id != tenant_id || scope.run_id != schedule_id {
-                return Err(InlinePureRecipeError::InvalidScope);
-            }
-            if schedule_id != occurrence_id {
-                scope.run_id = occurrence_id.to_owned();
-                *slot =
-                    serde_json::to_value(scope).map_err(|_| InlinePureRecipeError::InvalidScope)?;
-                *payload = serde_json::to_vec(&value)
-                    .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
-            }
+            crate::owner_schema_json::bind_command_run_scope(
+                payload,
+                path,
+                tenant_id,
+                schedule_id,
+                occurrence_id,
+            )?;
         }
         Ok(recipe)
     }
@@ -801,16 +787,13 @@ mod tests {
         routes
             .register_native_command_scope_path(&operation, vec!["target".into(), "scope".into()])
             .unwrap();
-        let scoped = serde_json::json!({
-            "target": {
-                "scope": {"tenant_id": "tenant", "run_id": id},
-                "limit": 10
-            }
-        });
+        let scoped = format!(
+            r#"{{"target":{{"scope":{{"tenant_id":"tenant","run_id":"{id}"}},"limit":10}}}}"#
+        );
         recipe.steps[1].inputs.insert(
             "input".into(),
             InlinePureSource::Literal {
-                payload: serde_json::to_vec(&scoped).unwrap(),
+                payload: scoped.as_bytes().to_vec(),
             },
         );
         let next_id = "a8f2703e-454d-4c12-8f36-fef1834559d1";
@@ -819,14 +802,13 @@ mod tests {
             .unwrap();
         let (next, _) =
             compile_unadmitted_inline_recipe(&routes, "tenant", next_id, &bound).unwrap();
-        let mut expected = scoped.clone();
-        expected["target"]["scope"]["run_id"] = serde_json::json!(next_id);
+        let expected = scoped.replace(id, next_id);
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(
+            crate::decode_unique_schema_json(
                 &next.owner_commands[&"normalize".into()].command_bytes
             )
             .unwrap(),
-            expected
+            crate::decode_unique_schema_json(expected.as_bytes()).unwrap()
         );
         assert_eq!(next.plan.scope.run_id, next_id);
         assert_eq!(

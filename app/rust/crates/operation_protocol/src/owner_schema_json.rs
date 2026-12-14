@@ -1,4 +1,4 @@
-//! Narrow JSON descriptor wire boundary, not an owner DTO/payload decoder.
+//! Narrow JSON descriptor and typed command-envelope wire boundary.
 //!
 //! JSON Schema dialect and root-shape checks are a defense-in-depth ingress
 //! guard. Only the owner-local generated schema + typed codec can attest that
@@ -99,6 +99,39 @@ impl<'de> Deserialize<'de> for UniqueJson {
 pub fn decode_unique_schema_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     let UniqueJson(value) = serde_json::from_slice(bytes)?;
     Ok(value)
+}
+
+/// Check the exact owner-declared scope in an already bounded command.
+/// Only its typed RunScope.run_id may change. The caller still compiles and
+/// validates the complete owner DTO, and separately authorizes execution.
+pub(crate) fn bind_command_run_scope(
+    payload: &mut Vec<u8>,
+    path: &[String],
+    tenant_id: &str,
+    schedule_id: &str,
+    occurrence_id: &str,
+) -> Result<(), crate::InlinePureRecipeError> {
+    use crate::{InlinePureRecipeError as Failure, RunScope};
+
+    let mut value = decode_unique_schema_json(payload).map_err(|_| Failure::InvalidLiteral)?;
+    let mut slot = &mut value;
+    for key in path {
+        slot = slot
+            .as_object_mut()
+            .and_then(|object| object.get_mut(key))
+            .ok_or(Failure::InvalidScope)?;
+    }
+    let mut scope: RunScope =
+        serde_json::from_value(slot.clone()).map_err(|_| Failure::InvalidScope)?;
+    if scope.tenant_id != tenant_id || scope.run_id != schedule_id {
+        return Err(Failure::InvalidScope);
+    }
+    if schedule_id != occurrence_id {
+        scope.run_id = occurrence_id.to_owned();
+        *slot = serde_json::to_value(scope).map_err(|_| Failure::InvalidScope)?;
+        *payload = serde_json::to_vec(&value).map_err(|_| Failure::InvalidLiteral)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_json_schema_2020_12(bytes: &[u8]) -> Result<(), &'static str> {
