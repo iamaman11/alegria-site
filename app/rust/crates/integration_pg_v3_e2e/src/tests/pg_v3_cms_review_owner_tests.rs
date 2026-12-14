@@ -1156,7 +1156,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
 
     for case in [0,1,2,6,7,9,10,11].into_iter().chain(20..24)
         .chain(std::iter::once(27)).chain(std::iter::once(25))
-        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..87) {
+        .chain([24,26].into_iter().filter(|_|public_browser)).chain(28..92) {
         if case==23 {
             // DBA policy deliberately excludes the requested host. No public
             // network request is made by either live-mode refusal case.
@@ -1175,7 +1175,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(publishing_writer).bind(tenant).execute(&pg.pool).await.unwrap();
             assert_eq!(policy.rows_affected(),1);
         }
-        let granted = !matches!(case,7|10|11|21|39|41|42|70|79|82);
+        let pure_projection=(87..=91).contains(&case);
+        let granted = !pure_projection && !matches!(case,7|10|11|21|39|41|42|70|79|82);
         let succeeds = case<3 || matches!(case,20|24|25|26|35|36|37|38|44|45|48|49|50|54|55|56|60|61|62|65|66|67|69|75|77|78|80|81);
         let google=(28..=34).contains(&case) || matches!(case,42|43);
         let monitoring=(35..=41).contains(&case) || (44..=69).contains(&case) || (75..=86).contains(&case);
@@ -1197,6 +1198,25 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(policy_start).bind(context).execute(&pg.pool).await.unwrap();
         }
         let (contract,inputs):(operation_protocol::OperationContract,BTreeMap<PortId,Vec<u8>>)=match case {
+            87..=91=>{
+                let (operation,metric)=match case {
+                    87=>("monitoring.projection.http_probe","availability"),
+                    88=>("monitoring.projection.page_speed","performance"),
+                    89=>("monitoring.projection.crux","lcp_ms"),
+                    90=>("monitoring.projection.search_console","clicks"),
+                    _=>("monitoring.projection.analytics","sessions"),
+                };
+                let entry=seo_entries.iter().find(|e|e["contract"]["reference"]["id"]==operation).unwrap();
+                let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+                assert!(contract.effects.is_empty(),"projection must remain pure");
+                let input=serde_json::json!({"scope":{"tenant_id":tenant,"context_key":context},"metric":metric});
+                // Even a correctly scoped selection cannot convert a caller
+                // literal into evidence from an independent provider.
+                (contract,BTreeMap::from([
+                    ("selection".into(),serde_json::to_vec(&input).unwrap()),
+                    ("observation".into(),b"{}".to_vec()),
+                ]))
+            },
             84..=86=>{
                 let operation=match case {
                     84=>"monitoring.projection.dataforseo_rank",
@@ -1552,7 +1572,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     .bind(serde_json::to_vec(&run).unwrap())
                     .fetch_one(&policy_start_pg).await.unwrap());
             }
-        } else {
+        } else if !pure_projection {
         sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
             (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
             VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')")
@@ -1604,7 +1624,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         assert_eq!(payloads.len(),1);
         let bytes=&payloads[0].data;
         assert_eq!(*bytes,serde_json::to_vec(&run).unwrap());
-        if !installed {
+        if !installed && !pure_projection {
         let sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
             .bind(bytes).fetch_one(&pg.pool).await.unwrap();
         sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
@@ -1627,8 +1647,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=&e.attributes else {return None;};
             a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
         }).collect::<Vec<_>>();
-        if (84..=86).contains(&case) {
-            assert!(result.is_err(),"literal paid observation must fail before execution");
+        if (84..=91).contains(&case) {
+            assert!(result.is_err(),"literal provider observation must fail before execution");
             assert_eq!(children.len(),1);
             assert!(children[0].starts_with("alegria-owner-validate-v1-"));
             assert!(!events.iter().any(|e|matches!(&e.attributes,
@@ -1659,12 +1679,26 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0,0,0));
             fs::write(&files.history,history).unwrap();
-            let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+            let mut replay=Command::new(if pure_projection {&seo_bin} else {&worker_bin});
+            replay.arg(if pure_projection {"--replay-history"} else {"--replay-owner-history"})
+                .arg(&files.history).env("WORKER_BUILD_ID",&build)
+                .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
                 .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env_remove("DATABASE_URL")
                 .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE").env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
-                .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+                .env("TEMPORAL_URL","http://127.0.0.1:1");
+            let replay=replay.output().unwrap();
             assert!(replay.status.success(),"native projection refusal replay failed: {}",String::from_utf8_lossy(&replay.stderr));
-            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains(if pure_projection {
+                "CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"
+            } else {"CI_TEMPORAL_PG_OWNER_REPLAY=PASS"}));
+            if pure_projection {
+                let attempts:(i64,i64,i64)=sqlx::query_as("SELECT
+                    (SELECT count(*) FROM pipeline.google_owner_attempts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.web_owner_attempts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1)")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(attempts,(0,0,0));
+            }
             gate_a_pg_evidence(&contract.reference,"invalid_input_validate_only_no_execution");
             gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
