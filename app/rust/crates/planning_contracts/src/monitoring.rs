@@ -966,15 +966,39 @@ mod tests {
         };
 
         for (failure, code) in [
-            (MonitoringFailureV1::InvalidInput, "monitoring.invalid_input"),
+            (
+                MonitoringFailureV1::InvalidInput,
+                "monitoring.invalid_input",
+            ),
             (MonitoringFailureV1::WireInvalid, "monitoring.wire_invalid"),
-            (MonitoringFailureV1::AdmissionDenied, "monitoring.admission_denied"),
-            (MonitoringFailureV1::GovernancePending, "monitoring.governance_pending"),
-            (MonitoringFailureV1::ConflictingMeasurement, "monitoring.conflicting_measurement"),
-            (MonitoringFailureV1::DatabaseUnavailable, "monitoring.database_unavailable"),
-            (MonitoringFailureV1::EvidenceInvalid, "monitoring.evidence_invalid"),
-            (MonitoringFailureV1::ResultTooLarge, "monitoring.result_too_large"),
-            (MonitoringFailureV1::OwnerNotInstalled, "monitoring.owner_not_installed"),
+            (
+                MonitoringFailureV1::AdmissionDenied,
+                "monitoring.admission_denied",
+            ),
+            (
+                MonitoringFailureV1::GovernancePending,
+                "monitoring.governance_pending",
+            ),
+            (
+                MonitoringFailureV1::ConflictingMeasurement,
+                "monitoring.conflicting_measurement",
+            ),
+            (
+                MonitoringFailureV1::DatabaseUnavailable,
+                "monitoring.database_unavailable",
+            ),
+            (
+                MonitoringFailureV1::EvidenceInvalid,
+                "monitoring.evidence_invalid",
+            ),
+            (
+                MonitoringFailureV1::ResultTooLarge,
+                "monitoring.result_too_large",
+            ),
+            (
+                MonitoringFailureV1::OwnerNotInstalled,
+                "monitoring.owner_not_installed",
+            ),
         ] {
             assert_eq!(failure.to_string(), code);
             let diagnostic =
