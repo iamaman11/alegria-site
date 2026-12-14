@@ -949,11 +949,40 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
             for op in operations for kind in (GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE)
         ]
+        projections = {
+            "monitoring.projection.http_probe@2",
+            "monitoring.projection.page_speed@1",
+            "monitoring.projection.crux@1",
+            "monitoring.projection.search_console@1",
+            "monitoring.projection.analytics@1",
+        }
+        lines.extend(
+            f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
+            for op in sorted(projections) for kind in (
+                GATE_A_NEGATIVE_PURE, "typed_owner_diagnostic_readback",
+                "validate_only_readback_and_replay",
+            )
+        )
         observed = gate_a_fixture_observations("seo_steps_native_v2", lines, successful=True)
         self.assertEqual(observed["status"], "passed_fixture_suite")
-        self.assertEqual({row["operation"] for row in observed["operations"]}, set(operations))
+        self.assertEqual({row["operation"] for row in observed["operations"]},
+                         set(operations) | projections)
         self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]),
-                         len(operations) - 1)
+                         len(operations) + len(projections) - 1)
+        for row in observed["operations"]:
+            if row["operation"] in projections:
+                self.assertNotIn(GATE_A_POSITIVE_PURE, row["evidence"])
+        for kind in (GATE_A_NEGATIVE_PURE, "typed_owner_diagnostic_readback",
+                     "validate_only_readback_and_replay"):
+            incomplete = [line for line in lines if line != (
+                "CI_GATE_A_OPERATION=monitoring.projection.http_probe@2 evidence=" + kind + "\n"
+            )]
+            with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+                gate_a_fixture_observations("seo_steps_native_v2", incomplete, successful=True)
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("seo_steps_native_v2", lines + [
+                "CI_GATE_A_OPERATION=monitoring.projection.http_probe@2 evidence=" + GATE_A_POSITIVE_PURE,
+            ], successful=True)
         for operation in (
             "design.site_spec.validate@2", "quality.browser.audit@1",
             "quality.technical.audit@2", "monitoring.series.compare@1",

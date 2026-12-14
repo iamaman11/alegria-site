@@ -202,6 +202,7 @@ def gate_a_fixture_observations(
         observations.setdefault(operation, set()).add(evidence)
     required_paths = GATE_A_PURE_SUITE_PATHS.get(suite)
     expected = None
+    produced_only = set()
     if required_paths is not None:
         expected = {
             op for op, path in matrix["declared_rust_contracts"].items()
@@ -216,19 +217,38 @@ def gate_a_fixture_observations(
                 raise ValueError("Gate A CMS decision check contract missing")
             expected.add(review)
             expected.update(GATE_A_INTERNAL_OPERATIONS)
+            # These contracts accept only a server-attested Produced input.
+            # Independent refusal is mandatory here; positive composition
+            # evidence belongs to the provider/owner integration suite.
+            produced_only = {
+                op for op, path in matrix["declared_rust_contracts"].items()
+                if path in {
+                    "app/rust/crates/seo_steps/src/monitoring_projection.rs",
+                    "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
+                }
+            }
+            if not produced_only or produced_only & expected:
+                raise ValueError("Gate A SEO projection contract partition invalid")
         if not expected:
             raise ValueError(f"Gate A pure suite has no canonical contracts: {suite}")
     required = len(expected) if expected is not None else None
     if successful and required is not None:
         positive = {op for op, evidence in observations.items() if GATE_A_POSITIVE_PURE in evidence}
         negative = {op for op, evidence in observations.items() if GATE_A_NEGATIVE_PURE in evidence}
-        if (positive != negative or len(positive) != required
-                or (expected is not None and positive != expected)):
+        expected_negative = expected | produced_only
+        replayed = {op for op, evidence in observations.items()
+                    if "validate_only_readback_and_replay" in evidence}
+        diagnosed = {op for op, evidence in observations.items()
+                     if "typed_owner_diagnostic_readback" in evidence}
+        if (positive != expected or negative != expected_negative
+                or not produced_only <= replayed or not produced_only <= diagnosed):
             raise ValueError(
                 f"Gate A pure evidence incomplete: {suite} positive={len(positive)} "
                 f"negative={len(negative)} required={required} "
-                f"without_positive={sorted(negative - positive)} "
-                f"without_negative={sorted(positive - negative)}"
+                f"without_positive={sorted(expected - positive)} "
+                f"without_negative={sorted(expected_negative - negative)} "
+                f"projection_without_replay={sorted(produced_only - replayed)} "
+                f"projection_without_diagnostic={sorted(produced_only - diagnosed)}"
             )
     return {
         "status": "passed_fixture_suite" if successful else "failed_suite_diagnostic_only",
