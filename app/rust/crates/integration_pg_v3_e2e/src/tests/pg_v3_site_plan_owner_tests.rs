@@ -8385,7 +8385,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
                 }
                 gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
-                gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+                gate_a_pg_evidence(&contract.reference,"execution_replay_after_typed_fixture_checks");
+                if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
+                    gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+                }
             }
         }
         let count:(i64,i64)=sqlx::query_as(
