@@ -1,6 +1,8 @@
 //! Authoritative, bounded observation of already recorded knowledge.
 //! It does not adjudicate candidates or confer publishing admissibility.
-use operation_protocol::{owner_failure_diagnostic::PublicOwnerFailure, Operation, OperationContract};
+use operation_protocol::{
+    owner_failure_diagnostic::PublicOwnerFailure, Operation, OperationContract,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;

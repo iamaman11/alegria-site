@@ -357,10 +357,16 @@ mod tests {
             (Failure::ReadDenied, "observation.read_denied"),
             (Failure::NotFound, "observation.not_found"),
             (Failure::GovernancePending, "observation.governance_pending"),
-            (Failure::DatabaseUnavailable, "observation.database_unavailable"),
+            (
+                Failure::DatabaseUnavailable,
+                "observation.database_unavailable",
+            ),
             (Failure::EvidenceInvalid, "observation.evidence_invalid"),
             (Failure::ResultTooLarge, "observation.result_too_large"),
-            (Failure::OwnerNotInstalled, "observation.owner_not_installed"),
+            (
+                Failure::OwnerNotInstalled,
+                "observation.owner_not_installed",
+            ),
         ] {
             assert_eq!(failure.to_string(), code);
             let diagnostic =
