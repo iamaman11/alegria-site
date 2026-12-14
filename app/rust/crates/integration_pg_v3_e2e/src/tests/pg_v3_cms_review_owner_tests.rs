@@ -2484,7 +2484,98 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             let observed:Value=serde_json::from_slice(&observed.stdout).unwrap();
             assert_eq!(observed["history_receipt_plan_consistency_verified"],true);
             assert_eq!(observed["receipt"],serde_json::to_value(&receipt).unwrap());
-            eprintln!("CI_NATIVE_HTTPS_MONITORING_COMPOSITION=PASS one_probe two_projections two_confirmed_pg_receipts no_grant");
+            // Read the exact sealed parent Start and attest every actual
+            // projection Child. Produced-only contracts cannot be executed
+            // as one-node literal requests; do not emit independent markers.
+            Box::pin(async {
+                use operation_protocol::{
+                    canonical_owner_result_hash, owner_child_workflow_id_v2,
+                    owner_validation_child_workflow_id_v1, OwnerInvocationV1,
+                    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+                    TemporalExecutionIdentityV4,
+                };
+                let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
+                    .await.unwrap().run_id().to_owned();
+                let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let start=events.iter().find_map(|event|match &event.attributes {
+                    Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),
+                    _=>None,
+                }).unwrap();
+                let run:OperationDagRunV6=serde_json::from_slice(
+                    &start.input.as_ref().unwrap().payloads[0].data).unwrap();
+                assert_eq!(run.plan.hash,receipt.plan_hash);
+                assert_eq!(run.plan.scope.run_id,web_id.to_string());
+                let parent=TemporalExecutionIdentityV4 {
+                    workflow_id:operation_dag_parent_workflow_id_v2(&web_id.to_string()),
+                    run_id:parent_run,
+                };
+                let artifact=operation_protocol::ArtifactId::from("produced:probe:output");
+                for project in ["availability","latency"] {
+                    let instance=operation_protocol::OperationInstanceId::from(project);
+                    let validation_id=owner_validation_child_workflow_id_v1(&parent,&run.plan.hash,&instance);
+                    let validation=client.get_workflow_handle::<UntypedWorkflow>(validation_id);
+                    let validation_history=validation.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                        .to_json().await.unwrap();
+                    let decoded:temporalio_common::protos::temporal::api::history::v1::History=
+                        serde_json::from_slice(&validation_history).unwrap();
+                    let Some(Attributes::WorkflowExecutionStartedEventAttributes(start))=&decoded.events[0].attributes
+                        else {panic!("expected projection validation Start")};
+                    let request:OwnerValidationRequestV1=serde_json::from_slice(
+                        &start.input.as_ref().unwrap().payloads[0].data).unwrap();
+                    request.verify_against_run(&run).unwrap();
+                    assert_eq!(request.parent,parent);
+                    assert_eq!(request.instance,instance);
+                    assert_eq!(request.operation,projection_op);
+                    assert_eq!(request.produced_input_ports,BTreeSet::from([PortId::from("observation")]));
+                    assert!(scheduled_temporal_activities(&validation_history).is_empty());
+                    let result:OwnerValidationResultV1=validation.get_result(WorkflowGetResultOptions::default())
+                        .await.unwrap().to_value(&PayloadConverter::serde_json());
+                    result.verify_success(&request).unwrap();
+
+                    let expected=&receipt.owner_results[&instance];
+                    let child=client.get_workflow_handle::<UntypedWorkflow>(
+                        owner_child_workflow_id_v2(&expected.dispatch_execution_key));
+                    let execution_history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                        .to_json().await.unwrap();
+                    let decoded:temporalio_common::protos::temporal::api::history::v1::History=
+                        serde_json::from_slice(&execution_history).unwrap();
+                    let Some(Attributes::WorkflowExecutionStartedEventAttributes(start))=&decoded.events[0].attributes
+                        else {panic!("expected projection execution Start")};
+                    let invocation:OwnerInvocationV1=serde_json::from_slice(
+                        &start.input.as_ref().unwrap().payloads[0].data).unwrap();
+                    assert_eq!(invocation.parent,parent);
+                    assert_eq!(invocation.checked_dispatch.operation,projection_op);
+                    assert_eq!(invocation.checked_dispatch.instance,instance);
+                    assert_eq!(invocation.checked_dispatch.execution_key,expected.dispatch_execution_key);
+                    assert_eq!(invocation.checked_dispatch.plan_hash,receipt.plan_hash);
+                    let bound=&invocation.bound_inputs[&PortId::from("observation")];
+                    assert_eq!(bound.artifact_id,artifact);
+                    assert_eq!(bound.artifact,receipt.artifacts[&artifact]);
+                    assert_eq!(bound.produced_evidence.as_ref(),Some(&receipt.produced_evidence[&artifact]));
+                    let actual:OwnerResultV1=child.get_result(WorkflowGetResultOptions::default())
+                        .await.unwrap().to_value(&PayloadConverter::serde_json());
+                    assert_eq!(canonical_owner_result_hash(&actual).unwrap(),
+                        canonical_owner_result_hash(expected).unwrap());
+                    let output=operation_protocol::ArtifactId::from(format!("produced:{project}:output").as_str());
+                    assert_eq!(actual.outputs[&PortId::from("output")],receipt.artifacts[&output]);
+                    for history in [validation_history,execution_history] {
+                        fs::write(&files.history,history).unwrap();
+                        let replay=Command::new(&seo_bin).arg("--replay-history").arg(&files.history)
+                            .env("WORKER_BUILD_ID",&build)
+                            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+                            .env_remove("DATABASE_URL").env_remove("WEB_OWNER_DATABASE_URL")
+                            .env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+                            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+                        assert!(replay.status.success(),"HTTPS projection {project} replay: {}",String::from_utf8_lossy(&replay.stderr));
+                        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+                    }
+                }
+                gate_a_pg_evidence(&projection_op,"composed_child_history_result_readback");
+                gate_a_pg_evidence(&projection_op,"validate_only_readback_and_replay");
+                gate_a_pg_evidence(&projection_op,"execution_replay_after_typed_fixture_checks");
+            }).await;
+            eprintln!("CI_NATIVE_HTTPS_MONITORING_COMPOSITION=PASS one_probe two_projections two_confirmed_pg_receipts both_projection_replays no_grant");
         }
     }
     for role in [monitoring_writer,monitoring_reader] {
