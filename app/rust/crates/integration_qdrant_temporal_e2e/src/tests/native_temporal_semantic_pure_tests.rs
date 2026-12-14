@@ -458,10 +458,11 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 .into_events()
                 .await
                 .unwrap();
+            use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
             let expected_reason = if index == 3 {
-                "PageDisallowsExtraction"
+                "acquisition.page_disallows_extraction"
             } else {
-                "BlockDisallowsExtraction"
+                "acquisition.block_disallows_extraction"
             };
             assert!(rejected_history
                 .iter()
@@ -470,7 +471,12 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                         attributes
                             .failure
                             .as_ref()
-                            .is_some_and(|failure| failure.message.contains(expected_reason)),
+                            .and_then(|failure| {
+                                OwnerFailureDiagnosticV1::from_temporal_message(&failure.message)
+                            })
+                            .is_some_and(|diagnostic| {
+                                diagnostic.code == expected_reason && diagnostic.item_index.is_none()
+                            }),
                     _ => false,
                 }));
             continue;

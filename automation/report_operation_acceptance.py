@@ -34,12 +34,17 @@ NEGATIVE = {
     "admitted_vector_transport_refused_no_send_both_replays",
     "admitted_delivery_unavailable_no_external_attempt_both_replays",
 }
-VALIDATION_REPLAY = {GATE_A_POSITIVE_PURE, "validate_only_readback_and_replay"}
+VALIDATION_REPLAY = {"validate_only_readback_and_replay", "stub_discovery_validate_only_denied_replay"}
 EXECUTION_REPLAY = {
-    GATE_A_POSITIVE_PURE, "sql_receipt_readback_and_execution_replay",
-    "native_read_scope_and_execution_replay", "execution_replay_after_typed_fixture_checks",
+    "sql_receipt_readback_and_execution_replay", "native_read_scope_and_execution_replay",
+    "execution_replay_after_typed_fixture_checks", "native_effect_refused_execution_replay",
+    "unadmitted_no_effect_execution_replay", "forged_capture_no_receipt_execution_replay",
+    "forged_discovery_no_receipt_execution_replay",
 }
-BOTH = {kind for kind in GATE_A_EVIDENCE_KINDS if kind.endswith("_both_replays")}
+# A refusal can prove deterministic replay, never successful execution.
+BOTH = {kind for kind in GATE_A_EVIDENCE_KINDS if kind.endswith("_both_replays")} | {
+    "paid_budget_denial_native_history_both_replays_no_provider_call",
+}
 SIGNALS = {
     "independent_result": POSITIVE,
     "refusal": NEGATIVE,

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use acquisition::operation_owner_schema_json::{
     acquisition_owner_schemas, execute_acquisition_pure, validate_acquisition_pure_input,
+    AcquisitionPureWireError,
 };
 use acquisition::operations::{acquisition_pure_contracts, SectionHtml};
 use anyhow::{ensure, Context, Result};
@@ -61,6 +62,29 @@ fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
             "Acquisition pure owner denied typed input: {reason}"
         )),
     ))
+}
+
+fn validation_diagnostic(
+    error: &anyhow::Error,
+) -> operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1 {
+    use acquisition::operations::PrepareEntitySpanInputFailure;
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+
+    let code = match error.downcast_ref::<PrepareEntitySpanInputFailure>() {
+        Some(PrepareEntitySpanInputFailure::PageDisallowsExtraction) => {
+            "acquisition.page_disallows_extraction"
+        }
+        Some(PrepareEntitySpanInputFailure::BlockDisallowsExtraction) => {
+            "acquisition.block_disallows_extraction"
+        }
+        Some(PrepareEntitySpanInputFailure::InvalidBlockId) => "acquisition.invalid_block_id",
+        Some(PrepareEntitySpanInputFailure::BlankRawText) => "acquisition.blank_raw_text",
+        None => return OwnerFailureDiagnosticV1::validation_rejected(),
+    };
+    OwnerFailureDiagnosticV1 {
+        code: code.into(),
+        item_index: None,
+    }
 }
 
 fn contract(operation: &OperationRef) -> Result<OperationContract> {
@@ -118,8 +142,12 @@ fn verify_owner_validation_with_produced(
             installed.inputs.contains_key(port),
             "foreign Acquisition port"
         );
-        validate_acquisition_pure_input(&request.operation, &external.payload)
-            .map_err(|error| anyhow::anyhow!("invalid Acquisition typed input: {error:?}"))?;
+        validate_acquisition_pure_input(&request.operation, &external.payload).map_err(
+            |error| match error {
+                AcquisitionPureWireError::PreparationRejected(reason) => anyhow::Error::new(reason),
+                _ => anyhow::anyhow!("invalid Acquisition typed input: {error:?}"),
+            },
+        )?;
     }
     Ok(())
 }
@@ -257,9 +285,8 @@ impl AlegriaOwnerValidateV1Workflow {
                 "unexpected Acquisition ValidateOnly identity",
             ));
         }
-        verify_owner_validation_with_produced(&request, produced_enabled).map_err(|_| {
-            let diagnostic =
-                operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::validation_rejected();
+        verify_owner_validation_with_produced(&request, produced_enabled).map_err(|error| {
+            let diagnostic = validation_diagnostic(&error);
             WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
                 std::io::Error::other(diagnostic.temporal_message()),
             ))
@@ -1021,25 +1048,40 @@ mod tests {
         )
         .unwrap();
 
-        for (field, denied_value, expected_failure) in [
-            ("/page/title", "Login", "PageDisallowsExtraction"),
+        for (field, denied_value, expected_failure, code) in [
+            (
+                "/page/title",
+                "Login",
+                "PageDisallowsExtraction",
+                "acquisition.page_disallows_extraction",
+            ),
             (
                 "/block/block_role",
                 "navigation",
                 "BlockDisallowsExtraction",
+                "acquisition.block_disallows_extraction",
             ),
-            ("/block/dom_block_id", "  ", "InvalidBlockId"),
-            ("/block/text", "  ", "BlankRawText"),
+            (
+                "/block/dom_block_id",
+                "  ",
+                "InvalidBlockId",
+                "acquisition.invalid_block_id",
+            ),
+            (
+                "/block/text",
+                "  ",
+                "BlankRawText",
+                "acquisition.blank_raw_text",
+            ),
         ] {
             let mut denied = valid.clone();
             *denied.pointer_mut(field).unwrap() =
                 serde_json::Value::String(denied_value.to_owned());
             let input = serde_json::to_vec(&denied).unwrap();
             let request = validation_for(&operation, &input);
-            assert!(verify_owner_validation(&request)
-                .unwrap_err()
-                .to_string()
-                .contains(expected_failure));
+            let err = verify_owner_validation(&request).unwrap_err();
+            assert!(err.to_string().contains(expected_failure));
+            assert_eq!(validation_diagnostic(&err).code, code);
             assert!(format!(
                 "{:?}",
                 execute_acquisition_pure(&operation, &input).unwrap_err()

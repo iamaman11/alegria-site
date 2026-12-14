@@ -66,6 +66,22 @@ class OperationTools(unittest.TestCase):
         composed = {self.op: {"job": ["composed_child_history_result_readback"]}}
         self.assertEqual(coverage(self.data, composed)["signals"]["independent_result"], 0)
 
+    def test_replay_of_a_refusal_is_not_a_positive_result(self):
+        for kind, validation, execution in (
+            ("native_effect_refused_execution_replay", 0, 1),
+            ("unadmitted_no_effect_execution_replay", 0, 1),
+            ("forged_capture_no_receipt_execution_replay", 0, 1),
+            ("forged_discovery_no_receipt_execution_replay", 0, 1),
+            ("stub_discovery_validate_only_denied_replay", 1, 0),
+            ("paid_budget_denial_native_history_both_replays_no_provider_call", 1, 1),
+        ):
+            with self.subTest(kind=kind):
+                signals = coverage(self.data, {self.op: {"job": [kind]}})["signals"]
+                self.assertEqual(signals, {
+                    "independent_result": 0, "refusal": 1, "typed_diagnostic": 0,
+                    "validation_replay": validation, "execution_replay": execution,
+                })
+
     def test_refuse_failed_process_or_claim_of_live_execution(self):
         entry = {"operation": self.op, "in_canonical_matrix": True, "live_acceptance": False,
                  "evidence": [GATE_A_NEGATIVE_PURE]}
