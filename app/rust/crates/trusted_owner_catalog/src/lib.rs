@@ -143,6 +143,8 @@ struct TrustedRegistrationV1 {
     /// An owner-authored transport binding for its sole literal input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_command_input_port: Option<PortId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_command_scope_path: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -943,6 +945,9 @@ fn register_trusted_entry(
     if let Some(port) = entry.native_command_input_port {
         catalog.register_native_command_input(&operation, port)?;
     }
+    if let Some(path) = entry.native_command_scope_path {
+        catalog.register_native_command_scope_path(&operation, path)?;
+    }
     Ok(())
 }
 
@@ -1119,6 +1124,7 @@ mod tests {
             owner_schema: None,
             native_effect_admission: None,
             native_command_input_port: None,
+            native_command_scope_path: None,
         }
     }
 

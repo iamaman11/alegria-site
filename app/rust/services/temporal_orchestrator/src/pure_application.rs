@@ -337,6 +337,21 @@ impl PureApplication {
         Ok(PreparedRun(run))
     }
 
+    pub(super) fn prepare_scheduled_execution(
+        &self,
+        schedule_id: &RequestId,
+        occurrence_id: &RequestId,
+        recipe: &InlinePureRecipe,
+    ) -> Result<PreparedRun, PureApplicationError> {
+        let recipe = recipe.bind_scheduled_scope(
+            &self.catalog.routes,
+            self.tenant.as_str(),
+            schedule_id.as_str(),
+            occurrence_id.as_str(),
+        )?;
+        self.prepare_execution(occurrence_id, &PureRequest::Recipe(recipe))
+    }
+
     pub(super) fn prepare(
         &self,
         request_id: &RequestId,

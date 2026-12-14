@@ -557,6 +557,7 @@ pub struct TrustedRouteCatalog {
     contracts: ContractCatalog,
     routes: BTreeMap<OperationRef, PinnedOwnerRouteV1>,
     native_command_inputs: BTreeMap<OperationRef, PortId>,
+    native_command_scope_paths: BTreeMap<OperationRef, Vec<String>>,
 }
 
 impl TrustedRouteCatalog {
@@ -609,6 +610,37 @@ impl TrustedRouteCatalog {
 
     pub fn native_command_input(&self, operation: &OperationRef) -> Option<&PortId> {
         self.native_command_inputs.get(operation)
+    }
+
+    /// The owner declares the exact object path of a typed RunScope within
+    /// its command input. Only the authenticated schedule adapter may rebind
+    /// that scope when compiling a new occurrence.
+    pub fn register_native_command_scope_path(
+        &mut self,
+        operation: &OperationRef,
+        path: Vec<String>,
+    ) -> Result<(), RouteCatalogError> {
+        if self.native_command_input(operation).is_none()
+            || !(1..=4).contains(&path.len())
+            || path.iter().any(|key| {
+                key.is_empty()
+                    || key.len() > 64
+                    || !key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            || self.native_command_scope_paths.contains_key(operation)
+        {
+            return Err(RouteCatalogError::InvalidRoute);
+        }
+        self.native_command_scope_paths.insert(operation.clone(), path);
+        Ok(())
+    }
+
+    pub fn native_command_scope_path(&self, operation: &OperationRef) -> Option<&[String]> {
+        self.native_command_scope_paths
+            .get(operation)
+            .map(Vec::as_slice)
     }
 
     pub fn catalog(&self) -> &ContractCatalog {

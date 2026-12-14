@@ -409,6 +409,11 @@ async fn dispatch(
                     }
                     let compiled = if mode == ValidationMode::Owners {
                         application.prepare(&request_id, &request)
+                    } else if timing.is_some() {
+                        let pure_application::PureRequest::Recipe(recipe) = &request else {
+                            return invalid();
+                        };
+                        application.prepare_scheduled_execution(&request_id, &request_id, recipe)
                     } else {
                         application.prepare_execution(&request_id, &request)
                     };

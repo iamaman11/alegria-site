@@ -78,6 +78,60 @@ pub enum InlinePureRecipeError {
     ContractMismatch,
 }
 
+impl InlinePureRecipe {
+    /// Compile-time transport rebinding for an independently attested
+    /// schedule occurrence. Preserve all business input fields and the
+    /// tenant. Never accept a caller-selected scope path or foreign scope.
+    pub fn bind_scheduled_scope(
+        &self,
+        installed: &TrustedRouteCatalog,
+        tenant_id: &str,
+        schedule_id: &str,
+        occurrence_id: &str,
+    ) -> Result<Self, InlinePureRecipeError> {
+        if !valid_scope(tenant_id, schedule_id) || !valid_scope(tenant_id, occurrence_id) {
+            return Err(InlinePureRecipeError::InvalidScope);
+        }
+        let mut recipe = self.clone();
+        for step in &mut recipe.steps {
+            let Some(path) = installed.native_command_scope_path(&step.operation) else {
+                continue;
+            };
+            let port = installed
+                .native_command_input(&step.operation)
+                .ok_or(InlinePureRecipeError::InvalidBinding)?;
+            let Some(InlinePureSource::Literal { payload }) = step.inputs.get_mut(port) else {
+                return Err(InlinePureRecipeError::InvalidBinding);
+            };
+            if payload.len() > INLINE_RECIPE_MAX_LITERAL_BYTES {
+                return Err(InlinePureRecipeError::InvalidLiteral);
+            }
+            let mut value = crate::decode_unique_schema_json(payload)
+                .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
+            let mut slot = &mut value;
+            for key in path {
+                slot = slot
+                    .as_object_mut()
+                    .and_then(|object| object.get_mut(key))
+                    .ok_or(InlinePureRecipeError::InvalidScope)?;
+            }
+            let mut scope: RunScope = serde_json::from_value(slot.clone())
+                .map_err(|_| InlinePureRecipeError::InvalidScope)?;
+            if scope.tenant_id != tenant_id || scope.run_id != schedule_id {
+                return Err(InlinePureRecipeError::InvalidScope);
+            }
+            if schedule_id != occurrence_id {
+                scope.run_id = occurrence_id.to_owned();
+                *slot = serde_json::to_value(scope)
+                    .map_err(|_| InlinePureRecipeError::InvalidScope)?;
+                *payload = serde_json::to_vec(&value)
+                    .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
+            }
+        }
+        Ok(recipe)
+    }
+}
+
 fn valid_step_id(id: &OperationInstanceId) -> bool {
     !id.as_str().is_empty()
         && id.as_str().len() <= MAX_STEP_ID_BYTES
@@ -742,6 +796,49 @@ mod tests {
         assert_eq!(
             single.owner_commands[&"one_step".into()].command_bytes,
             payload
+        );
+
+        routes
+            .register_native_command_scope_path(&operation, vec!["target".into(), "scope".into()])
+            .unwrap();
+        let scoped = serde_json::json!({
+            "target": {
+                "scope": {"tenant_id": "tenant", "run_id": id},
+                "limit": 10
+            }
+        });
+        recipe.steps[1].inputs.insert(
+            "input".into(),
+            InlinePureSource::Literal {
+                payload: serde_json::to_vec(&scoped).unwrap(),
+            },
+        );
+        let next_id = "a8f2703e-454d-4c12-8f36-fef1834559d1";
+        let bound = recipe
+            .bind_scheduled_scope(&routes, "tenant", id, next_id)
+            .unwrap();
+        let (next, _) = compile_unadmitted_inline_recipe(&routes, "tenant", next_id, &bound).unwrap();
+        let mut expected = scoped.clone();
+        expected["target"]["scope"]["run_id"] = serde_json::json!(next_id);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &next.owner_commands[&"normalize".into()].command_bytes
+            )
+            .unwrap(),
+            expected
+        );
+        assert_eq!(next.plan.scope.run_id, next_id);
+        assert_eq!(
+            recipe
+                .bind_scheduled_scope(&routes, "foreign", id, next_id)
+                .unwrap_err(),
+            InlinePureRecipeError::InvalidScope
+        );
+        assert_eq!(
+            recipe
+                .bind_scheduled_scope(&routes, "tenant", next_id, id)
+                .unwrap_err(),
+            InlinePureRecipeError::InvalidScope
         );
     }
 

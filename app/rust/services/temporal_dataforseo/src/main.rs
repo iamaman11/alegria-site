@@ -1409,31 +1409,36 @@ fn export_catalog(build: &str) -> Result<String> {
         "DataForSEO owner requires immutable build SHA"
     );
     let mut entries = Vec::new();
-    for (contract, owner_schema, input_port) in [
+    for (contract, owner_schema, input_port, scope_path) in [
         (
             DataForSeoGoogleOrganicSearchV2::contract(),
             dataforseo_contracts::dataforseo_owner_schema_v3()?,
             INPUT_PORT,
+            &["scope"][..],
         ),
         (
             DiscoverKeywordIdeasV1::contract(),
             dataforseo_contracts::demand::keyword_ideas_schema_v3()?,
             "input",
+            &["target", "scope"][..],
         ),
         (
             QueryKeywordMetricsV1::contract(),
             dataforseo_contracts::demand::keyword_metrics_schema_v3()?,
             "input",
+            &["target", "scope"][..],
         ),
         (
             DiscoverCompetitorDomainsV1::contract(),
             dataforseo_contracts::research::competitor_domains_schema_v3()?,
             "input",
+            &["scope"][..],
         ),
         (
             ReadBacklinksSummaryV1::contract(),
             dataforseo_contracts::research::backlinks_summary_schema_v3()?,
             "input",
+            &["scope"][..],
         ),
     ] {
         let route = operation_protocol::PinnedOwnerRouteV1 {
@@ -1454,6 +1459,7 @@ fn export_catalog(build: &str) -> Result<String> {
             "owner_schema": owner_schema,
             "native_effect_admission": "local_policy_v1",
             "native_command_input_port": input_port,
+            "native_command_scope_path": scope_path,
         }));
     }
     Ok(serde_json::to_string(&json!({
@@ -1478,8 +1484,12 @@ fn verify_installed_catalog(build: &str) -> Result<()> {
             serde_json::from_value(entry["owner_schema"].clone())?;
         let command_port: PortId =
             serde_json::from_value(entry["native_command_input_port"].clone())?;
+        let scope_path: Vec<String> =
+            serde_json::from_value(entry["native_command_scope_path"].clone())?;
         ensure!(
             bundle.routes.native_command_input(&contract.reference) == Some(&command_port)
+                && bundle.routes.native_command_scope_path(&contract.reference)
+                    == Some(scope_path.as_slice())
                 && bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route]
                 && bundle.native_start_mode(&contract.reference)
