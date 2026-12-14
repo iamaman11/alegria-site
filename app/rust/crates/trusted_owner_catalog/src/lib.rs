@@ -1357,7 +1357,7 @@ mod tests {
                     schema_id: input.id,
                     revision: input.revision,
                     format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-                    descriptor_bytes: br#"{"type":"object"}"#.to_vec(),
+                    descriptor_bytes: br#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"target":{"type":"object","properties":{"scope":{"type":"object","properties":{"tenant_id":{"type":"string"},"run_id":{"type":"string"}}}}}}}"#.to_vec(),
                 },
             )]),
             outputs: BTreeMap::new(),
@@ -1365,7 +1365,7 @@ mod tests {
                 schema_id: "test.owner.failure".into(),
                 revision: 1,
                 format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-                descriptor_bytes: br#"{"type":"object"}"#.to_vec(),
+                descriptor_bytes: b"false".to_vec(),
             },
         }
         .seal(&entry.contract)
