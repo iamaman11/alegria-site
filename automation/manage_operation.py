@@ -19,14 +19,43 @@ import tempfile
 import audit_operation_inventory as ledger
 from assemble_site_architect_release_catalog import compare_release_audits
 from check_site_architect_action_matrix import (
-    ACTION_ID, MATRIX, ROOT, LIFECYCLE_GROUPS, audit_operations, validate,
+    ACTION_ID, MATRIX, ROOT, LIFECYCLE_GROUPS, audit_operations, describe_typed_rust_operation, validate,
 )
 
 
-def propose(current: dict, operation: str, source: str, *, candidate: str | None = None,
+def discover_source(operation: str, root: Path = ROOT) -> str:
+    """Find one typed source using the matrix checker's exact revision rules."""
+    if not ACTION_ID.fullmatch(operation):
+        raise ValueError("use the exact operation.id@revision")
+    name, revision = operation.rsplit("@", 1)
+    matches: list[str] = []
+    rust = (root / "app/rust").resolve()
+    for group in ("crates", "services"):
+        for path in (rust / group).glob("*/src/**/*.rs"):
+            if not path.resolve().is_relative_to(rust):
+                continue
+            code = path.read_text(encoding="utf-8")
+            if f'"{name}"' not in code:
+                continue
+            try:
+                describe_typed_rust_operation(code, name, int(revision))
+            except ValueError:
+                continue
+            matches.append(path.relative_to(root).as_posix())
+    if not matches:
+        raise ValueError(f"{operation}: no matching typed Rust implementation. "
+                         "Pass the source path explicitly to diagnose its declaration.")
+    if len(matches) > 1:
+        raise ValueError(f"{operation}: ambiguous Rust implementation: " + ", ".join(sorted(matches)))
+    return matches[0]
+
+
+def propose(current: dict, operation: str, source: str | None = None, *, candidate: str | None = None,
             previous: str | None = None) -> dict:
     if not ACTION_ID.fullmatch(operation):
         raise ValueError("use the exact operation.id@revision")
+    if source is None:
+        source = discover_source(operation)
     path = (ROOT / source).resolve()
     if not path.is_relative_to((ROOT / "app/rust").resolve()) or path.suffix != ".rs" or not path.is_file():
         raise ValueError("expected an existing Rust source file under app/rust")
@@ -164,7 +193,7 @@ def main() -> int:
     diff.add_argument("candidate", type=Path)
     bind = commands.add_parser("bind", help="check a proposed source change and print its diff")
     bind.add_argument("operation")
-    bind.add_argument("source")
+    bind.add_argument("source", nargs="?", help="Rust path, auto-detected by exact ID and revision if omitted")
     destination = bind.add_mutually_exclusive_group()
     destination.add_argument("--candidate", help="new approved lifecycle candidate ID")
     destination.add_argument("--previous", help="exact operation@revision being superseded")

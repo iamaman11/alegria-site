@@ -6,7 +6,9 @@ import tempfile
 import unittest
 
 from check_site_architect_action_matrix import MATRIX, describe_typed_rust_operation
-from manage_operation import compare_audits, describe_binding, inspect_operations, propose, save, validated_details
+from manage_operation import (
+    compare_audits, describe_binding, discover_source, inspect_operations, propose, save, validated_details,
+)
 from report_operation_acceptance import coverage, inspect_run, read_feedback, REPO
 from run_scoped_cargo_feedback import GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE
 
@@ -75,6 +77,7 @@ impl Operation for Example {
 
     def test_preview_binding_and_shared_revision_are_not_mutations(self):
         original = copy.deepcopy(self.data)
+        self.assertEqual(self.data, propose(self.data, self.op))
         self.assertEqual(self.data, propose(self.data, self.op, self.path))
         old = "knowledge.vector_candidates.search@1"
         new = old.replace("@1", "@2")
@@ -85,6 +88,32 @@ impl Operation for Example {
         with self.assertRaises(ValueError):
             validated_details(changed)  # a new revision still needs real Rust code
         self.assertEqual(self.data, original)
+
+    def test_auto_binding_matches_only_one_exact_typed_revision(self):
+        source = '''impl Operation for Example {
+    type Input = Request;
+    type Output = Response;
+    type Failure = Failure;
+    fn contract() -> OperationContract {
+        pure(OperationRef { id: "example.lookup".into(), revision: 1 })
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for group, revision in (("crates", 1), ("services", 2)):
+                path = root / f"app/rust/{group}/example/src/lib.rs"
+                path.parent.mkdir(parents=True)
+                path.write_text(source.replace("revision: 1", f"revision: {revision}"))
+            self.assertEqual(discover_source("example.lookup@2", root), path.relative_to(root).as_posix())
+            with self.assertRaisesRegex(ValueError, "no matching"):
+                discover_source("example.lookup@3", root)
+            path.write_text(path.read_text().replace("type Input = Request", "type Input = serde_json::Value"))
+            with self.assertRaisesRegex(ValueError, "no matching"):
+                discover_source("example.lookup@2", root)
+            path.write_text(source)
+            with self.assertRaisesRegex(ValueError, "ambiguous.*crates/.*services/"):
+                discover_source("example.lookup@1", root)
 
     def test_unrelated_source_and_invalid_edits_fail(self):
         proposed = propose(self.data, "site.project.unknown@1", self.path, candidate="STATE-900")

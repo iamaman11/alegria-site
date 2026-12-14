@@ -132,12 +132,12 @@ python automation/manage_operation.py diff previous-audit.json candidate-audit.j
 
    Если нужно несколько входов, опишите и проверьте каждый именованный вход отдельно. В SEO и Truth объявите `TypedPort<T>` в домене и добавьте регистрацию в `OPERATIONS`. Вариант `Dispatch::External` требует всех внешних данных, `Dispatch::Deferred` задаёт отдельную проверку доступных входов до получения результатов других шагов. Пример — [модуль составления плана](../app/rust/crates/seo_steps/src/operation_owner_schema_json/site_author.rs). В Truth используйте [регистрацию с именованными входами](../app/rust/crates/truth_domain/src/operation_owner_schema_json/adjudication.rs). В `Dispatch::Named` укажите проверку порта, исполнение и допустимые входы от других шагов. Для `truth.adjudicate@1` таким входом служит только `assertions`. Вход `context` задаётся извне. Проверьте, что через вызов с одним входом запустить такую операцию нельзя.
 
-3. Проверьте привязку к утверждённой матрице. `bind` показывает найденную реализацию и разницу. Для нового утверждённого кандидата используйте `--candidate ID`, для перехода версии — `--previous ID@REV`. После проверки повторите с `--write`. Переход меняет выбор версии в матрице, сохранённые планы остаются прежними.
+3. Проверьте привязку к утверждённой матрице. `bind` ищет реализацию по точному ID и ревизии в исходниках Rust, показывает типы и разницу. Если подходящих файлов несколько, укажите путь вторым аргументом. Явный путь также помогает получить подробную ошибку объявления. Для нового утверждённого кандидата используйте `--candidate ID`, для перехода версии — `--previous ID@REV`. После проверки повторите с `--write`. Переход меняет выбор версии в матрице, сохранённые планы остаются прежними.
 4. Запустите проверки ниже. Для тестов Rust нужны зависимости рабочей области и `protoc`. Они проверяют обработку входа без доступа к сайту. Реальные записи, внешние эффекты и повторы истории проверяются отдельно в штатной среде интеграционных тестов.
 5. Сверьте изменения контрактов и маршрутов через существующую проверку каталога выпуска. Для внешних эффектов сохраните отдельный допуск. Регистрация в исходниках сама по себе не устанавливает обработчик.
 
 ```sh
-python automation/manage_operation.py bind site.project.commit@1 app/rust/crates/planning_contracts/src/site_project.rs
+python automation/manage_operation.py bind site.project.commit@1
 python automation/check_site_architect_action_matrix.py
 python automation/test_operation_tools.py
 cargo test --locked --manifest-path app/rust/Cargo.toml -p temporal_pg_effects projects_validate_before_a_site_or_database_exists
