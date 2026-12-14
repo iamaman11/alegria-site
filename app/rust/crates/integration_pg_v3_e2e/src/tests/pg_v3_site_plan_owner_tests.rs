@@ -2702,19 +2702,24 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
                 VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.evidence.authored_source.import',
                     'postgres.evidence.sources.prepare_embeddings','knowledge.embeddings.compute',
-                    'qdrant.knowledge.source_vectors.index'],524288,4,600,100)")
+                    'qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.discover'],524288,4,600,100)")
                 .bind(policy_start).bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
             for installed in [ImportAuthoredSource::contract(),PrepareSourceEmbeddings::contract()] {
                 let route=routes.trusted_snapshot_for([&installed.reference]).unwrap().remove(0);
                 vector_routes.register(installed,route).unwrap();
             }
+            // Three independently stored sections: positive, negative, and
+            // a new candidate that discovery must find without returning examples.
+            let mut sections=Vec::new();
+            for (ordinal,text) in ["Independent source indexing warranty","Unrelated shipping schedule",
+                "Furniture warranty repair coverage"].into_iter().enumerate() {
             let material=AuthoredSourceImportV1 {
                 scope:scope.clone(),origin:AuthoredSourceOriginV1::CustomerQuestion,
-                origin_reference:"ci vector index isolated source".into(),
+                origin_reference:format!("ci vector index isolated source {ordinal}"),
                 permission:DeclaredMaterialPermissionV1::InternalResearch,
-                observed_at_utc_seconds:123,text:"Independent source indexing warranty".into(),
+                observed_at_utc_seconds:123,text:text.into(),
             };
-            let section=material.section(0).unwrap();
+            sections.push(material.section(0).unwrap());
             let import=ImportAuthoredSource::contract();
             let import_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,&import_id.to_string(),
@@ -2731,15 +2736,22 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let imported:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
             let result:AuthoredSourceReceiptV1=serde_json::from_slice(&imported.artifacts[&"result".into()].payload).unwrap();
             assert_eq!(result.source,material.summary());
+            }
 
             // Historical computation fixture, with no claimed source. The
             // confirmed SQL receipt and Qdrant point represent prior usage
             // only in CI. No fake live transport or provider key is installed.
+            let mut cached_refs=Vec::new();
+            for profile in [document_profile,EmbeddingProfileV1 {mode:EmbeddingModeV1::Query,..document_profile}] {
+            let items=if profile.mode==EmbeddingModeV1::Document {
+                sections.iter().enumerate().map(|(i,section)|EmbeddingTextV1 {
+                    key:format!("cached-{i}"),text:section.text.clone(),source:None,
+                }).collect()
+            } else {
+                vec![EmbeddingTextV1 {key:"query".into(),text:"furniture warranty".into(),source:None}]
+            };
             let cached=EmbeddingRequestV1 {
-                scope:scope.clone(),profile:document_profile,
-                corpus:EmbeddingCorpusV1::Text {items:vec![EmbeddingTextV1 {
-                    key:"cached".into(),text:section.text.clone(),source:None,
-                }]},
+                scope:scope.clone(),profile,corpus:EmbeddingCorpusV1::Text {items},
             };
             let cached_bytes=serde_json::to_vec(&cached).unwrap();
             let cached_run=Uuid::new_v4();let cached_parent=Uuid::new_v4().to_string();
@@ -2767,25 +2779,35 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .fetch_one(&mut *tx).await.unwrap();
             tx.commit().await.unwrap();
             assert_eq!(state,"started");
-            let cached_set=EmbeddingSetV1 {scope:scope.clone(),profile:document_profile,
-                items:vec![EmbeddedItemV1 {identity:identities[0].clone(),vector:embedding_fixture_result.items[0].vector.clone()}]};
+            let cached_set=EmbeddingSetV1 {scope:scope.clone(),profile,
+                items:identities.into_iter().enumerate().map(|(i,identity)| {
+                    let mut vector=vec![0.0;256];
+                    vector[if i==1 {1} else {0}]=1.0;
+                    EmbeddedItemV1 {identity,vector}
+                }).collect()};
             let cached_ref=EmbeddingReferenceV1::from_result(&cached_bytes,&cached_set,&cached_dispatch,tenant).unwrap();
             assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
                 .bind(cached_run).bind(instance).bind(nonce.unwrap()).bind(&cached_dispatch)
                 .bind(&cached_ref.result_sha256).bind(1_i64).bind(1_i64).bind(serde_json::to_vec(&cached_ref).unwrap())
                 .fetch_one(&vector_owner_pg).await.unwrap(),cached_ref.result_sha256);
-            let cached_point=truth_domain::vector_embedding_contract::embedding_result_point_id(&cached_dispatch,0).unwrap();
-            put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":[{
-                "id":cached_point,"vector":cached_set.items[0].vector,
-                "payload":{"kind":"knowledge.paid_embedding.v1","origin":cached_dispatch,"ordinal":"0",
+            let points=cached_set.items.iter().enumerate().map(|(i,item)|serde_json::json!({
+                "id":truth_domain::vector_embedding_contract::embedding_result_point_id(&cached_dispatch,i).unwrap(),
+                "vector":item.vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","origin":cached_dispatch,"ordinal":i.to_string(),
                     "tenant_id":tenant,"site_key":scope.site_key,"topic_key":scope.topic_key,
-                    "model":document_profile.model.id(),"dimension":"256","mode":"document",
-                    "text_hash":cached_ref.items[0].text_hash}
-            }]}));
+                    "model":profile.model.id(),"dimension":"256",
+                    "mode":if profile.mode==EmbeddingModeV1::Document {"document"} else {"query"},
+                    "text_hash":item.identity.text_hash}
+            })).collect::<Vec<_>>();
+            put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":points}));
+            cached_refs.push(cached_ref);
+            }
+            let cached_ref=&cached_refs[0];
+            let query_ref=&cached_refs[1];
 
             let preparation=PrepareSourceEmbeddingsV1 {
                 scope:scope.clone(),profile:document_profile,
-                documents:vec![SourceEmbeddingDocumentV1 {sections:vec![section.source.clone()]}],
+                documents:sections.iter().map(|section|SourceEmbeddingDocumentV1 {sections:vec![section.source.clone()]}).collect(),
             };
             let recipe=InlinePureRecipe {steps:vec![
                 InlinePureRecipeStep {id:"prepare".into(),operation:PrepareSourceEmbeddings::contract().reference,
@@ -2810,13 +2832,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let prepared:EmbeddingRequestV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:prepare:output".into()].payload).unwrap();
             let EmbeddingCorpusV1::Text {items}=&prepared.corpus else {panic!("expected text corpus")};
-            assert_eq!(items.len(),1);assert_eq!(items[0].text,section.text);
-            assert_eq!(items[0].source.as_ref(),Some(&section.source));
+            assert_eq!(items.len(),sections.len());
+            for (item,section) in items.iter().zip(&sections) {
+                assert_eq!(item.text,section.text);
+                assert_eq!(item.source.as_ref(),Some(&section.source));
+            }
             let reference:EmbeddingReferenceV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:compute:output".into()].payload).unwrap();
             reference.validate_source(tenant).unwrap();
-            assert_eq!(reference.items[0].source.as_ref(),Some(&section.source));
-            assert_ne!(reference.points[0],cached_ref.points[0],"new source needs its own physical point");
+            assert_eq!(reference.items.len(),sections.len());
+            for (i,section) in sections.iter().enumerate() {
+                assert_eq!(reference.items[i].source.as_ref(),Some(&section.source));
+                assert_ne!(reference.points[i],cached_ref.points[i],"new source needs its own physical point");
+            }
             let ledger:(bool,i64,i64,i64)=sqlx::query_as(
                 "SELECT source_prepared,reserved_cost,actual_cost,used_tokens FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
                 .bind(prepared_id).fetch_one(&pg.pool).await.unwrap();
@@ -2828,9 +2856,21 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             // The resulting reference is independently admitted for indexing.
             // No embedding/provider call is needed, and both actual owner
             // histories must replay with all storage credentials removed.
+            let discovery=SourceDiscoveryV1 {
+                target:query_ref.clone(),examples:vec![reference.clone()],
+                pairs:vec![DiscoveryPairV1 {
+                    positive:DiscoveryExampleV1 {reference_index:0,key:reference.items[0].key.clone()},
+                    negative:DiscoveryExampleV1 {reference_index:0,key:reference.items[1].key.clone()},
+                }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
+            };
+            discovery.validate(tenant).unwrap();
+            for (contract,bytes) in [
+                (&index,serde_json::to_vec(&reference).unwrap()),
+                (&discover,serde_json::to_vec(&discovery).unwrap()),
+            ] {
             let index_id=Uuid::new_v4();
-            let recipe=InlinePureRecipe {steps:vec![InlinePureRecipeStep {id:"one".into(),operation:index.reference.clone(),
-                inputs:single(serde_json::to_vec(&reference).unwrap()),after:BTreeSet::new()}]};
+            let recipe=InlinePureRecipe {steps:vec![InlinePureRecipeStep {id:"one".into(),operation:contract.reference.clone(),
+                inputs:single(bytes),after:BTreeSet::new()}]};
             let (run,_)=compile_unadmitted_inline_recipe(&vector_routes,tenant,&index_id.to_string(),&recipe).unwrap();
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
                 .bind(index_id).bind(&context).bind("ci-native-principal").bind(serde_json::to_vec(&run).unwrap())
@@ -2843,17 +2883,39 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap().expect("native source indexing must succeed");
             let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
-            let output:SourceVectorIndexReceiptV1=serde_json::from_slice(&receipt.artifacts[&"produced:one:output".into()].payload).unwrap();
-            assert_eq!(output.scope,scope);assert_eq!(output.profile,document_profile);
-            let point=&reference.points[0];
-            assert_eq!(output.point_ids,vec![truth_domain::vector_embedding_contract::embedding_result_point_id(&point.origin,point.ordinal).unwrap()]);
-            let point_url=format!("http://127.0.0.1:{http}/collections/{embedding_collection}/points/{}",output.point_ids[0]);
-            let response=Command::new("curl").args(["--fail-with-body","--silent","--show-error","--max-time","15"])
-                .arg(point_url).output().unwrap();
-            assert!(response.status.success());
-            let stored:serde_json::Value=serde_json::from_slice(&response.stdout).unwrap();
-            assert_eq!(stored["result"]["payload"]["source_indexed"],"true");
-            assert_eq!(stored["result"]["payload"]["source_text"],section.text);
+            let output=&receipt.artifacts[&"produced:one:output".into()].payload;
+            if contract.reference==index.reference {
+                let output:SourceVectorIndexReceiptV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(output.scope,scope);assert_eq!(output.profile,document_profile);
+                let ids=reference.points.iter().map(|point|
+                    truth_domain::vector_embedding_contract::embedding_result_point_id(&point.origin,point.ordinal).unwrap()
+                ).collect::<Vec<_>>();
+                let mut expected=ids.clone();expected.sort();
+                assert_eq!(output.point_ids,expected);
+                for (id,section) in ids.iter().zip(&sections) {
+                    let point_url=format!("http://127.0.0.1:{http}/collections/{embedding_collection}/points/{id}");
+                    let response=Command::new("curl").args(["--fail-with-body","--silent","--show-error","--max-time","15"])
+                        .arg(point_url).output().unwrap();
+                    assert!(response.status.success());
+                    let stored:serde_json::Value=serde_json::from_slice(&response.stdout).unwrap();
+                    assert_eq!(stored["result"]["payload"]["source_indexed"],"true");
+                    assert_eq!(stored["result"]["payload"]["source_text"],section.text);
+                }
+            } else {
+                let output:SourceSearchCandidatesV1=serde_json::from_slice(output).unwrap();
+                output.validate(tenant).unwrap();
+                assert_eq!(output.scope,scope);
+                assert_eq!(output.profile,document_profile);
+                assert_eq!(output.score_kind,SourceVectorScoreKindV1::Discovery);
+                assert_eq!(output.query.as_ref(),Some(&query_ref.items[0]));
+                assert_eq!(output.query_hash,discovery.query_hash().unwrap());
+                assert_eq!(output.hits.len(),1,"examples must not be returned");
+                let hit=&output.hits[0];
+                assert_eq!(hit.identity.source.as_ref(),Some(&sections[2].source));
+                assert_eq!(hit.identity.key,source_point_id(&scope,document_profile,&reference.items[2]).unwrap());
+                assert_eq!(hit.read,exact_source_read(&scope,sections[2].source.clone()));
+                assert!(hit.score.is_finite());
+            }
             let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
             let children=events.iter().filter_map(|event|match &event.attributes {
                 Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
@@ -2876,10 +2938,15 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let charged:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
                 .bind(index_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(charged,0);
-            gate_a_pg_child_readback(&client,&index.reference,&receipt).await;
-            gate_a_pg_evidence(&index.reference,"validate_only_readback_and_replay");
-            gate_a_pg_evidence(&index.reference,"native_read_scope_and_execution_replay");
-            eprintln!("CI_NATIVE_SOURCE_INDEX=PASS actual_pg_preparation zero_cost_reuse independent_index exact_qdrant_readback both_replays");
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+            gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+            if contract.reference==index.reference {
+                eprintln!("CI_NATIVE_SOURCE_INDEX=PASS actual_pg_preparation zero_cost_reuse independent_index exact_qdrant_readback both_replays");
+            } else {
+                eprintln!("CI_NATIVE_SOURCE_DISCOVERY=PASS confirmed_target_and_examples excluded_examples independent_hit both_replays no_paid_send");
+            }
+            }
         }).await;
         drop(mm_worker);
         drop(qdrant);
