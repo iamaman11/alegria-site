@@ -1714,8 +1714,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if paid {
             assert!(result.is_err(),"paid provider must refuse before any POST");
             let expected=match case {70=>"dataforseo.paid.admission_denied",74=>"dataforseo.paid.provider_unavailable",_=>"dataforseo.paid.budget_denied"};
-            assert!(std::str::from_utf8(&history).unwrap().contains(expected),
-                "DataForSEO native case {case} did not reach expected typed failure {expected}");
+            assert_owner_failure_code(&history,expected);
             let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT
                 (SELECT count(*) FROM pipeline.dataforseo_paid_owner_admissions_v2 WHERE run_id=$1),
                 (SELECT count(*) FROM pipeline.dataforseo_paid_owner_attempts_v2 at
@@ -1724,6 +1723,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                 (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(if case==74 {1} else {0},0,0,0));
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_NO_SEND=PASS case={case} failure={expected}");
         }
         if monitoring {

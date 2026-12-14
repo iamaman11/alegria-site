@@ -125,6 +125,21 @@ pub enum DataForSeoPaidFailureV1 {
     LedgerUnavailable,
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for DataForSeoPaidFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::AdmissionDenied => "dataforseo.paid.admission_denied",
+            Self::BudgetDenied => "dataforseo.paid.budget_denied",
+            Self::ProviderUnavailable => "dataforseo.paid.provider_unavailable",
+            Self::OutcomeUnknown => "dataforseo.paid.outcome_unknown",
+            Self::Pending => "dataforseo.paid.task_pending",
+            Self::ReadUnavailable => "dataforseo.paid.read_unavailable",
+            Self::EvidenceInvalid => "dataforseo.paid.evidence_invalid",
+            Self::LedgerUnavailable => "dataforseo.paid.ledger_unavailable",
+        }
+    }
+}
+
 impl DataForSeoPaidFailureV1 {
     pub fn retryable(self) -> bool {
         matches!(

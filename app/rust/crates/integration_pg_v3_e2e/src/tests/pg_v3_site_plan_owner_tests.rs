@@ -5170,8 +5170,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .fetch_one(&mut *reservation).await.is_err());
                         reservation.rollback().await.unwrap();
                         eprintln!("CI_NATIVE_ASTRO_VERIFICATION_SQL=PASS exact_typed_receipt repeated_proof altered_bytes_denied no_external_effect");
-                        // Even a confirmed admission and an allowed effect cannot
-                        // choose a Cloudflare destination without the installed site binding.
+                        // The site destination is installed for preparation, but
+                        // Cloudflare credentials are deliberately absent. Delivery
+                        // is unavailable; a supplied verification receipt without
+                        // an authoritative delivery is independently denied.
                         let delivery_id=Uuid::new_v4().to_string();
                         let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&delivery_id,
                             json!({"operation":{"id":"publishing.release.deliver_astro","revision":1},
@@ -5200,8 +5202,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         // owner attempt after these provider refusals. The SQL
                         // fence returns only reconciliation mode, never a new
                         // send authorization. No receipt is fabricated here.
-                        for (id,operation) in [(&delivery_id,"publishing.release.deliver_astro"),
-                            (&verify_id,"publishing.release.verify_astro")] {
+                        for (id,operation,expected_failure) in [
+                            (&delivery_id,"publishing.release.deliver_astro","publishing.delivery_unavailable"),
+                            (&verify_id,"publishing.release.verify_astro","publishing.authority_missing"),
+                        ] {
                             let run=Uuid::parse_str(id).unwrap();
                             let (instance,parent_run,child_run,dispatch,nonce,authority):
                                 (String,String,String,String,Uuid,Value)=sqlx::query_as(
@@ -5240,7 +5244,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                                 .bind(run).fetch_one(&pg.pool).await.unwrap();
                             assert_eq!(counts,(1,0));
                             Box::pin(verify_publication_owner_history(&client,id,operation,1,
-                                PublicationHistoryOutcome::RefusedEffect("publishing.authority_missing"),
+                                PublicationHistoryOutcome::RefusedEffect(expected_failure),
                                 &publishing_bin,&files.history)).await;
                         }
                         eprintln!("CI_NATIVE_ASTRO_OWNER_RECONCILE=PASS exact_history original_nonce reconcile_only foreign_dispatch_denied no_result");

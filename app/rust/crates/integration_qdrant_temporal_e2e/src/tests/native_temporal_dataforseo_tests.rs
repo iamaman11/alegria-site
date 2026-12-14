@@ -1953,7 +1953,9 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 if child.workflow_id.starts_with("alegria-owner-operation-v2-") {
                     denied=events.iter().any(|event|matches!(&event.attributes,
                         Some(Attributes::ActivityTaskFailedEventAttributes(a)) if a.failure.as_ref()
-                            .is_some_and(|f|f.message.contains("dataforseo.paid.budget_denied"))));
+                            .is_some_and(|f|
+                                operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::from_temporal_message(&f.message)
+                                    .is_some_and(|d|d.code=="dataforseo.paid.budget_denied" && d.item_index.is_none()))));
                 }
                 let bytes=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                 let file=secret("dataforseo-installed-research-history",std::str::from_utf8(&bytes).unwrap());
@@ -1969,6 +1971,8 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(count,0,"budget denial precedes admission and provider");
             let op=&run.plan.nodes[0].operation;
             eprintln!("CI_GATE_A_OPERATION={}@{} evidence=paid_budget_denial_native_history_both_replays_no_provider_call",
+                op.id.as_str(),op.revision);
+            eprintln!("CI_GATE_A_OPERATION={}@{} evidence=typed_owner_diagnostic_readback",
                 op.id.as_str(),op.revision);
             eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_RESEARCH=PASS competitors={competitors} typed_budget_denial both_replays zero_admissions");
         }
