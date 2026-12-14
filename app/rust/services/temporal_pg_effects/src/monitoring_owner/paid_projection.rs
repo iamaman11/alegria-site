@@ -9,7 +9,7 @@ use dataforseo_contracts::{
     },
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2,
 };
-use editorial_core::operation_owner_schema_json::{descriptor, WireRole};
+use operation_protocol::owner_schema_json::{descriptor, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, ArtifactBinding, Operation, OperationContract, OperationRef,
     OwnerDtoDescriptorV3, OwnerInvocationV1, OwnerOperationSchemaV3, OwnerSchemaErrorV3,

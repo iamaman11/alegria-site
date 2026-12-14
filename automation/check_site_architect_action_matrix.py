@@ -39,7 +39,7 @@ PENDING_INVENTORY_GAPS = (
     "Expand provider inventory",
 )
 OPERATION_IMPL = re.compile(
-    r"(?ms)^impl[ \t]+Operation[ \t]+for[ \t]+[A-Za-z_][A-Za-z_0-9]*[ \t]*\{"
+    r"(?ms)^impl[ \t]+Operation[ \t]+for[ \t]+(?P<implementation>[A-Za-z_][A-Za-z_0-9]*)[ \t]*\{"
     r"(?P<body>.*?)^\}[ \t]*$"
 )
 OPERATION_ID_CONST = re.compile(
@@ -62,7 +62,7 @@ def describe_typed_rust_operation(source: str, operation_id: str, revision: int 
         match["name"]: match["value"]
         for match in OPERATION_ID_CONST.finditer(source)
     }
-    matching: list[str] = []
+    matching: list[re.Match[str]] = []
     for match in OPERATION_IMPL.finditer(source):
         body = match["body"]
         direct_id = f'"{operation_id}"' in body
@@ -79,10 +79,10 @@ def describe_typed_rust_operation(source: str, operation_id: str, revision: int 
         )
         constant_id = any(constants.get(name) == operation_id for name in linked_constants)
         if direct_id or constant_id:
-            matching.append(body)
+            matching.append(match)
     if len(matching) != 1:
         raise ValueError(f"expected exactly one matching Operation impl, found {len(matching)}")
-    body = matching[0]
+    body = matching[0]["body"]
     # Explicit non-V1 revisions must be tied to the literal operation ID
     # in the actual OperationRef, not inferred from a type or file name.
     explicit = re.findall(
@@ -104,6 +104,16 @@ def describe_typed_rust_operation(source: str, operation_id: str, revision: int 
         dtos[association.lower()] = " ".join(found[0].split())
     if not re.search(r"\bfn\s+contract\s*\(\s*\)\s*->\s*OperationContract\b", body):
         raise ValueError("missing OperationContract declaration")
+    dtos["implementation"] = matching[0]["implementation"]
+    # A display hint only. The compiler resolves names and the sealed owner
+    # schema remains authoritative. Never guess between ambiguous imports.
+    if dtos["failure"] == "Failure":
+        aliases = {
+            name for statement in re.findall(r"(?m)^use\s+([^;]+);", source)
+            for name in re.findall(r"\b(\w+)\s+as\s+Failure\b", statement)
+        }
+        if len(aliases) == 1:
+            dtos["failure_import"] = aliases.pop()
     return dtos
 
 

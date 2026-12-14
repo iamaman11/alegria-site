@@ -9,7 +9,7 @@ web_capture_archive = { path = "../web_capture_archive" }
 source_html = { path = "../source_html" }
 source_pdf = { path = "../source_pdf" }
 primitives = { path = "../primitives" }
-operation_protocol = { path = "../operation_protocol" }
+operation_protocol = { path = "../operation_protocol", features = ["owner-schema"] }
 anyhow = { workspace = true }
 ego-tree = { workspace = true }
 lopdf = { workspace = true }

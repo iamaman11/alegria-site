@@ -383,13 +383,9 @@ impl ParsePdf {
 /// these can be offered as runnable siteArchitect operations.
 pub fn acquisition_pure_contracts() -> Result<ContractCatalog, PlanError> {
     let mut catalog = ContractCatalog::default();
-    catalog.register::<ClassifySourcePage>()?;
-    catalog.register::<EvaluateDomBlocks>()?;
-    catalog.register::<PrepareEntitySpanInput>()?;
-    catalog.register::<SectionHtml>()?;
-    catalog.register::<SectionText>()?;
-    catalog.register::<ParsePdf>()?;
-    catalog.register::<crate::source_version_comparison::CompareSourceVersions>()?;
+    for contract in crate::operation_owner_schema_json::contracts() {
+        catalog.register_contract(contract)?;
+    }
     Ok(catalog)
 }
 

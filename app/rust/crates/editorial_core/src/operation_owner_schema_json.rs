@@ -1,13 +1,12 @@
-//! Typed editorial owner wire codec and common owner descriptor construction.
+//! Typed editorial owner wire codec.
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
-    PlanError, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorV3,
+    OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PortId,
+    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::editorial_effect_contracts::{
@@ -42,73 +41,8 @@ pub(crate) fn decode_astro_publication_manifest(
     serde_json::from_slice(bytes).map_err(|err| format!("Astro manifest decode: {err}"))
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum WireRole {
-    DeserializeInput,
-    SerializeOutput,
-    SerializeFailure,
-}
-
-pub fn descriptor<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    role: WireRole,
-) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    let settings = SchemaSettings::draft2020_12();
-    let generator = match role {
-        WireRole::DeserializeInput => settings.for_deserialize(),
-        WireRole::SerializeOutput | WireRole::SerializeFailure => settings.for_serialize(),
-    };
-    let schema = generator.into_generator().into_root_schema_for::<T>();
-    let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
-        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-    })?;
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes,
-    })
-}
-
-pub fn owner_schema<O>(
-    failure: OwnerDtoDescriptorV3,
-) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-where
-    O: Operation,
-    O::Input: JsonSchema,
-    O::Output: JsonSchema,
-{
-    let contract = O::contract();
-    if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
-        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-    }
-    let (input_port, input_schema) = contract
-        .inputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    let (output_port, output_schema) = contract
-        .outputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            input_port.clone(),
-            descriptor::<O::Input>(input_schema, WireRole::DeserializeInput)?,
-        )]),
-        outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            output_port.clone(),
-            descriptor::<O::Output>(output_schema, WireRole::SerializeOutput)?,
-        )]),
-        failure,
-    }
-    .seal(&contract)
-}
+// Keep existing imports working for owners that also consume editorial DTOs.
+pub use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 
 /// ED-02 uses the existing descriptor generator. These effect schemas
 /// are never registered by the pure worker and grant no execution authority.

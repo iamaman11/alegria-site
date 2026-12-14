@@ -10,7 +10,7 @@ postgres_store = { path = "../../crates/postgres_store" }
 planning_contracts = { path = "../../crates/planning_contracts" }
 dataforseo_contracts = { path = "../../crates/dataforseo_contracts" }
 projection_contracts = { path = "../../crates/projection_contracts" }
-operation_protocol = { path = "../../crates/operation_protocol" }
+operation_protocol = { path = "../../crates/operation_protocol", features = ["owner-schema"] }
 truth_domain = { path = "../../crates/truth_domain" }
 source_html = { path = "../../crates/source_html" }
 source_office = { path = "../../crates/source_office" }

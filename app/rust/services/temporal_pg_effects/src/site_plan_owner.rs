@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
-use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactSchema, Operation,
     OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,

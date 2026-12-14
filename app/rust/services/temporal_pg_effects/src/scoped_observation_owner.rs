@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
-use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
     OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
