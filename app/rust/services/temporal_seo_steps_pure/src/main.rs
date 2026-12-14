@@ -16,13 +16,16 @@ use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
     OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_steps::monitoring_projection::{
     execute_projection, projection_producer, validate_projection_selection,
-    MonitoringProjectionSourceIdentityV1, ProjectAnalytics, ProjectCrux, ProjectHttpProbe,
-    ProjectPageSpeed, ProjectSearchConsole,
+    MonitoringProjectionSourceIdentityV1,
+};
+#[cfg(test)]
+use seo_steps::monitoring_projection::{
+    ProjectAnalytics, ProjectCrux, ProjectHttpProbe, ProjectPageSpeed, ProjectSearchConsole,
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
@@ -569,91 +572,29 @@ impl SeoStepsHistoryActivities {
     }
 }
 
-fn immutable_build_id(value: &str) -> bool {
-    value.len() == 40
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && value.bytes().any(|byte| byte != b'0')
+fn compiled_owner(build_id: &str) -> Result<trusted_owner_catalog::CompiledPureOwner> {
+    trusted_owner_catalog::CompiledPureOwner::new(
+        "seo_steps",
+        OWNER_QUEUE_V1,
+        build_id,
+        owner_pure_contracts()?,
+        seo_steps_owner_schemas()?,
+    )
 }
 
-/// Compile this owner's routes on its fixed Task Queue.
-/// A deployment-owned combined catalog is checked separately before use.
+#[cfg(test)]
 fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
-    ensure!(
-        immutable_build_id(build_id),
-        "WORKER_BUILD_ID must be 40-hex Git SHA"
-    );
-    let schemas = seo_steps_owner_schemas()?;
-    ensure!(
-        schemas.len() == owner_pure_contracts()?.contracts().count(),
-        "all SEO steps owner schemas are required"
-    );
-    let mut trusted = TrustedRouteCatalog::default();
-    for operation in schemas.keys().cloned() {
-        let installed = contract(&operation)?;
-        schemas
-            .get(&operation)
-            .context("compiled SEO steps structural schema missing")?
-            .validate(&installed)?;
-        trusted.register(
-            installed.clone(),
-            PinnedOwnerRouteV1 {
-                operation,
-                owner: installed.owner.clone(),
-                contract_hash: installed.fingerprint()?,
-                workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
-                task_queue: OWNER_QUEUE_V1.to_owned(),
-                build_id: build_id.to_owned(),
-            },
-        )?;
-    }
-    Ok(trusted)
+    compiled_owner(build_id)?.into_routes(None)
 }
 
-/// Export exactly this binary's compiled owner contracts, routes and DTO
-/// schemas. Printing a catalog does not install it or authorize execution:
-/// the operator must independently install it under the trusted root.
 fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
-    let routes = trusted_owner_catalog(build_id)?;
-    let schemas = seo_steps_owner_schemas()?;
-    let mut entries = Vec::with_capacity(schemas.len());
-    for operation in schemas.keys().cloned() {
-        let installed = routes
-            .catalog()
-            .contract(&operation)
-            .context("compiled SEO steps contract missing from trusted routes")?;
-        let route = routes
-            .trusted_snapshot_for([&operation])?
-            .into_iter()
-            .next()
-            .context("compiled SEO steps route missing")?;
-        let owner_schema = schemas
-            .get(&operation)
-            .context("compiled SEO steps owner DTO schema missing")?;
-        owner_schema.validate(installed)?;
-        entries.push(serde_json::json!({
-            "contract": installed,
-            "route": route,
-            "parameter_schema": {"type": "object", "additionalProperties": false},
-            "owner_schema": owner_schema,
-        }));
-    }
-    ensure!(
-        entries.len() == schemas.len(),
-        "unexpected SEO steps owner DTO schema count"
-    );
-    Ok(serde_json::json!({"schema_revision": 3, "entries": entries}))
+    compiled_owner(build_id)?.document()
 }
 
 fn install_catalog() -> Result<()> {
-    let build_id = std::env::var("WORKER_BUILD_ID")?;
-    let compiled = trusted_owner_catalog(&build_id)?;
-    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
-        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
-        bundle.verify_compiled_owner_routes(&compiled, &seo_steps_owner_schemas()?)?;
-        bundle.routes
-    } else {
-        compiled
-    };
+    let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH");
+    let catalog = compiled_owner(&std::env::var("WORKER_BUILD_ID")?)?
+        .into_routes(path.as_deref().map(Path::new))?;
     TRUSTED_SEO_STEPS
         .set(catalog)
         .map_err(|_| anyhow::anyhow!("SEO steps owner catalog already installed"))

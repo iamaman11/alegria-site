@@ -16,8 +16,8 @@ use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
     OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
@@ -29,17 +29,15 @@ use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityOptions, ApplicationFailure, Runtime, Worker, WorkerOptions,
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
-use truth_domain::knowledge_operations::{
-    AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, ValidateKnowledgeClaims,
-    ValidateKnowledgeSchema,
-};
 use truth_domain::operation_owner_schema_json::{
-    execute_truth_pure_ports, truth_pure_operation_owner_schemas, validate_knowledge_tenant,
-    validate_truth_pure_port,
+    execute_truth_pure_ports, truth_pure_contracts, truth_pure_operation_owner_schemas,
+    validate_knowledge_tenant, validate_truth_pure_port,
 };
+use truth_domain::operations::AdjudicateFactsV1;
+#[cfg(test)]
 use truth_domain::operations::{
-    AdjudicateFactsV1, BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1,
-    ResolveFactConflictV1, ValidateTruthCandidateV1,
+    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, ResolveFactConflictV1,
+    ValidateTruthCandidateV1,
 };
 use url::Url;
 
@@ -54,23 +52,8 @@ fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
     ))
 }
 
-fn owner_contracts() -> Result<operation_protocol::ContractCatalog> {
-    let mut catalog = operation_protocol::ContractCatalog::default();
-    catalog.register::<JudgeCompletenessV1>()?;
-    catalog.register::<DetectContradictionsV1>()?;
-    catalog.register::<ValidateTruthCandidateV1>()?;
-    catalog.register::<BuildFactAssertionsV1>()?;
-    catalog.register::<ResolveFactConflictV1>()?;
-    catalog.register::<AdjudicateFactsV1>()?;
-    catalog.register::<ValidateKnowledgeSchema>()?;
-    catalog.register::<ValidateKnowledgeClaims>()?;
-    catalog.register::<ClassifyKnowledgeConflicts>()?;
-    catalog.register::<AssessKnowledgeCoverage>()?;
-    Ok(catalog)
-}
-
 fn contract(operation: &OperationRef) -> Result<OperationContract> {
-    owner_contracts()?
+    truth_pure_contracts()?
         .contract(operation)
         .cloned()
         .context("unregistered Truth pure operation")
@@ -375,91 +358,29 @@ impl TruthHistoryActivities {
     }
 }
 
-fn immutable_build_id(value: &str) -> bool {
-    value.len() == 40
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && value.bytes().any(|byte| byte != b'0')
+fn compiled_owner(build_id: &str) -> Result<trusted_owner_catalog::CompiledPureOwner> {
+    trusted_owner_catalog::CompiledPureOwner::new(
+        "truth_domain",
+        OWNER_QUEUE_V1,
+        build_id,
+        truth_pure_contracts()?,
+        truth_pure_operation_owner_schemas()?,
+    )
 }
 
-/// Compile this owner's routes on its fixed Task Queue.
-/// A deployment-owned combined catalog is checked separately before use.
+#[cfg(test)]
 fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
-    ensure!(
-        immutable_build_id(build_id),
-        "WORKER_BUILD_ID must be 40-hex Git SHA"
-    );
-    let schemas = truth_pure_operation_owner_schemas()?;
-    ensure!(
-        schemas.len() == owner_contracts()?.contracts().count(),
-        "all Truth owner schemas are required"
-    );
-    let mut trusted = TrustedRouteCatalog::default();
-    for operation in schemas.keys().cloned() {
-        let installed = contract(&operation)?;
-        schemas
-            .get(&operation)
-            .context("compiled Truth structural schema missing")?
-            .validate(&installed)?;
-        trusted.register(
-            installed.clone(),
-            PinnedOwnerRouteV1 {
-                operation,
-                owner: installed.owner.clone(),
-                contract_hash: installed.fingerprint()?,
-                workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
-                task_queue: OWNER_QUEUE_V1.to_owned(),
-                build_id: build_id.to_owned(),
-            },
-        )?;
-    }
-    Ok(trusted)
+    compiled_owner(build_id)?.into_routes(None)
 }
 
-/// Export exactly this binary's compiled owner contracts, routes and DTO
-/// schemas. Printing a catalog does not install it or authorize execution:
-/// the operator must independently install it under the trusted root.
 fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
-    let routes = trusted_owner_catalog(build_id)?;
-    let schemas = truth_pure_operation_owner_schemas()?;
-    let mut entries = Vec::with_capacity(schemas.len());
-    for operation in schemas.keys().cloned() {
-        let installed = routes
-            .catalog()
-            .contract(&operation)
-            .context("compiled Truth contract missing from trusted routes")?;
-        let route = routes
-            .trusted_snapshot_for([&operation])?
-            .into_iter()
-            .next()
-            .context("compiled Truth route missing")?;
-        let owner_schema = schemas
-            .get(&operation)
-            .context("compiled Truth owner DTO schema missing")?;
-        owner_schema.validate(installed)?;
-        entries.push(serde_json::json!({
-            "contract": installed,
-            "route": route,
-            "parameter_schema": {"type": "object", "additionalProperties": false},
-            "owner_schema": owner_schema,
-        }));
-    }
-    ensure!(
-        entries.len() == schemas.len(),
-        "unexpected Truth owner DTO schema count"
-    );
-    Ok(serde_json::json!({"schema_revision": 3, "entries": entries}))
+    compiled_owner(build_id)?.document()
 }
 
 fn install_catalog() -> Result<()> {
-    let build_id = std::env::var("WORKER_BUILD_ID")?;
-    let compiled = trusted_owner_catalog(&build_id)?;
-    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
-        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
-        bundle.verify_compiled_owner_routes(&compiled, &truth_pure_operation_owner_schemas()?)?;
-        bundle.routes
-    } else {
-        compiled
-    };
+    let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH");
+    let catalog = compiled_owner(&std::env::var("WORKER_BUILD_ID")?)?
+        .into_routes(path.as_deref().map(Path::new))?;
     TRUSTED_TRUTH
         .set(catalog)
         .map_err(|_| anyhow::anyhow!("Truth owner catalog already installed"))

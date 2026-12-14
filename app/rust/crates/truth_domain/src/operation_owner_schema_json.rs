@@ -4,16 +4,16 @@
 //! hand-authored parameter JSON. Install them only through the trusted catalog;
 //! they grant no Temporal/SQL authority by their mere presence.
 
+use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
-    PlanError, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
+    ArtifactSchema, ArtifactTypeId, ContractCatalog, Operation, OperationContract, OperationRef,
+    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
+    PinnedOwnerOperationSchemaV3, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
     OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
+use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::knowledge_model::KnowledgeSchemaV1;
@@ -23,8 +23,8 @@ use crate::knowledge_operations::{
 };
 use crate::operations::{
     AdjudicateFactsPortsV1, AdjudicateFactsV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
-    CandidateValidationInputV1, DetectContradictionsV1, FactAdjudicationContextV1,
-    JudgeCompletenessV1, PureTruthOperation, ResolveFactConflictV1, ValidateTruthCandidateV1,
+    DetectContradictionsV1, FactAdjudicationContextV1, JudgeCompletenessV1, PureTruthOperation,
+    ResolveFactConflictV1, ValidateTruthCandidateV1,
 };
 
 use crate::review_write_contract::TruthReviewWriteFailureV1;
@@ -49,69 +49,13 @@ use crate::vector_sources::{
 };
 use crate::verified_support_contract::KnowledgeFailureV1;
 
-fn descriptor<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    serializing: bool,
-) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    let generator = SchemaSettings::draft2020_12();
-    let generator = if serializing {
-        generator.for_serialize()
-    } else {
-        generator.for_deserialize()
-    };
-    let root = generator.into_generator().into_root_schema_for::<T>();
-    let descriptor_bytes = serde_json::to_vec(&root).map_err(|error| {
-        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-    })?;
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
+fn infallible() -> OwnerDtoDescriptorV3 {
+    OwnerDtoDescriptorV3 {
+        schema_id: ArtifactTypeId::from("truth.infallible_failure"),
+        revision: 1,
         format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes,
-    })
-}
-
-fn pinned<O>() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-where
-    O: PureTruthOperation<Failure = Infallible>,
-    O::Input: JsonSchema,
-    O::Output: JsonSchema,
-{
-    let contract = O::contract();
-    if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
-        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
+        descriptor_bytes: b"false".to_vec(),
     }
-    let (input_port, input_schema) = contract
-        .inputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    let (output_port, output_schema) = contract
-        .outputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            input_port.clone(),
-            descriptor::<O::Input>(input_schema, false)?,
-        )]),
-        outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            output_port.clone(),
-            descriptor::<O::Output>(output_schema, true)?,
-        )]),
-        failure: OwnerDtoDescriptorV3 {
-            schema_id: ArtifactTypeId::from("truth.infallible_failure"),
-            revision: 1,
-            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-            descriptor_bytes: b"false".to_vec(),
-        },
-    }
-    .seal(&contract)
 }
 
 fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
@@ -127,26 +71,27 @@ fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErro
         inputs: BTreeMap::from([
             (
                 assertions.clone(),
-                descriptor::<BuildFactAssertionsOutputV1>(&contract.inputs[&assertions], false)?,
+                descriptor::<BuildFactAssertionsOutputV1>(
+                    &contract.inputs[&assertions],
+                    WireRole::DeserializeInput,
+                )?,
             ),
             (
                 context.clone(),
-                descriptor::<FactAdjudicationContextV1>(&contract.inputs[&context], false)?,
+                descriptor::<FactAdjudicationContextV1>(
+                    &contract.inputs[&context],
+                    WireRole::DeserializeInput,
+                )?,
             ),
         ]),
         outputs: BTreeMap::from([(
             output.clone(),
             descriptor::<<AdjudicateFactsV1 as Operation>::Output>(
                 &contract.outputs[&output],
-                true,
+                WireRole::SerializeOutput,
             )?,
         )]),
-        failure: OwnerDtoDescriptorV3 {
-            schema_id: ArtifactTypeId::from("truth.infallible_failure"),
-            revision: 1,
-            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-            descriptor_bytes: b"false".to_vec(),
-        },
+        failure: infallible(),
     }
     .seal(&contract)
 }
@@ -184,23 +129,32 @@ pub fn peer_similarity_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Ow
         inputs: BTreeMap::from([
             (
                 embeddings.clone(),
-                descriptor::<EmbeddingSetV1>(&contract.inputs[&embeddings], false)?,
+                descriptor::<EmbeddingSetV1>(
+                    &contract.inputs[&embeddings],
+                    WireRole::DeserializeInput,
+                )?,
             ),
             (
                 policy.clone(),
-                descriptor::<SimilarityPolicyV1>(&contract.inputs[&policy], false)?,
+                descriptor::<SimilarityPolicyV1>(
+                    &contract.inputs[&policy],
+                    WireRole::DeserializeInput,
+                )?,
             ),
         ]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<SimilarityReportV1>(&contract.outputs[&output], true)?,
+            descriptor::<SimilarityReportV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -219,18 +173,21 @@ pub fn embedding_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSch
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<EmbeddingRequestV1>(&contract.inputs[&input], false)?,
+            descriptor::<EmbeddingRequestV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<EmbeddingReferenceV1>(&contract.outputs[&output], true)?,
+            descriptor::<EmbeddingReferenceV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -254,18 +211,18 @@ where
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<O::Input>(&contract.inputs[&input], false)?,
+            descriptor::<O::Input>(&contract.inputs[&input], WireRole::DeserializeInput)?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<O::Output>(&contract.outputs[&output], true)?,
+            descriptor::<O::Output>(&contract.outputs[&output], WireRole::SerializeOutput)?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -294,23 +251,32 @@ pub fn multimodal_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, 
         inputs: BTreeMap::from([
             (
                 query.clone(),
-                descriptor::<MultimodalReferenceV1>(&contract.inputs[&query], false)?,
+                descriptor::<MultimodalReferenceV1>(
+                    &contract.inputs[&query],
+                    WireRole::DeserializeInput,
+                )?,
             ),
             (
                 policy.clone(),
-                descriptor::<MultimodalSearchPolicyV1>(&contract.inputs[&policy], false)?,
+                descriptor::<MultimodalSearchPolicyV1>(
+                    &contract.inputs[&policy],
+                    WireRole::DeserializeInput,
+                )?,
             ),
         ]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<MultimodalMatchesV1>(&contract.outputs[&output], true)?,
+            descriptor::<MultimodalMatchesV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -590,18 +556,21 @@ fn embedding_reference_owner_schema<T: JsonSchema>(
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<EmbeddingReferenceV1>(&contract.inputs[&input], false)?,
+            descriptor::<EmbeddingReferenceV1>(
+                &contract.inputs[&input],
+                WireRole::DeserializeInput,
+            )?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<T>(&contract.outputs[&output], true)?,
+            descriptor::<T>(&contract.outputs[&output], WireRole::SerializeOutput)?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(contract)
@@ -678,23 +647,32 @@ pub fn source_vector_search_owner_schema(
         inputs: BTreeMap::from([
             (
                 query.clone(),
-                descriptor::<EmbeddingReferenceV1>(&contract.inputs[&query], false)?,
+                descriptor::<EmbeddingReferenceV1>(
+                    &contract.inputs[&query],
+                    WireRole::DeserializeInput,
+                )?,
             ),
             (
                 policy.clone(),
-                descriptor::<SourceVectorSearchPolicyV1>(&contract.inputs[&policy], false)?,
+                descriptor::<SourceVectorSearchPolicyV1>(
+                    &contract.inputs[&policy],
+                    WireRole::DeserializeInput,
+                )?,
             ),
         ]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<SourceSearchCandidatesV1>(&contract.outputs[&output], true)?,
+            descriptor::<SourceSearchCandidatesV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -773,18 +751,21 @@ pub fn source_text_search_owner_schema() -> Result<PinnedOwnerOperationSchemaV3,
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<SourceTextSearchV1>(&contract.inputs[&input], false)?,
+            descriptor::<SourceTextSearchV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<SourceSearchCandidatesV1>(&contract.outputs[&output], true)?,
+            descriptor::<SourceSearchCandidatesV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -840,18 +821,21 @@ pub fn source_discovery_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, O
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<SourceDiscoveryV1>(&contract.inputs[&input], false)?,
+            descriptor::<SourceDiscoveryV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<SourceSearchCandidatesV1>(&contract.outputs[&output], true)?,
+            descriptor::<SourceSearchCandidatesV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -907,18 +891,24 @@ pub fn source_matrix_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Owne
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<SourceMatrixRequestV1>(&contract.inputs[&input], false)?,
+            descriptor::<SourceMatrixRequestV1>(
+                &contract.inputs[&input],
+                WireRole::DeserializeInput,
+            )?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<SourceMatrixReportV1>(&contract.outputs[&output], true)?,
+            descriptor::<SourceMatrixReportV1>(
+                &contract.outputs[&output],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<EmbeddingFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.embedding_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -999,18 +989,18 @@ pub fn rerank_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchema
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<RerankRequestV1>(&contract.inputs[&input], false)?,
+            descriptor::<RerankRequestV1>(&contract.inputs[&input], WireRole::DeserializeInput)?,
         )]),
         outputs: BTreeMap::from([(
             output.clone(),
-            descriptor::<RerankResultV1>(&contract.outputs[&output], true)?,
+            descriptor::<RerankResultV1>(&contract.outputs[&output], WireRole::SerializeOutput)?,
         )]),
         failure: descriptor::<RerankFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.rerank_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -1115,18 +1105,21 @@ pub fn knowledge_vector_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, O
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             query.clone(),
-            descriptor::<CandidateQueryV1>(&contract.inputs[&query], false)?,
+            descriptor::<CandidateQueryV1>(&contract.inputs[&query], WireRole::DeserializeInput)?,
         )]),
         outputs: BTreeMap::from([(
             matches.clone(),
-            descriptor::<CandidateMatchesV1>(&contract.outputs[&matches], true)?,
+            descriptor::<CandidateMatchesV1>(
+                &contract.outputs[&matches],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<KnowledgeFailureV1>(
             &ArtifactSchema {
                 id: "knowledge.failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -1555,16 +1548,22 @@ pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Ow
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             input.clone(),
-            descriptor::<TruthSourceLookupV1>(&contract.inputs[&input], false)?,
+            descriptor::<TruthSourceLookupV1>(
+                &contract.inputs[&input],
+                WireRole::DeserializeInput,
+            )?,
         )]),
         outputs: BTreeMap::from([
             (
                 output.clone(),
-                descriptor::<TruthSourceObservationV1>(&contract.outputs[&output], true)?,
+                descriptor::<TruthSourceObservationV1>(
+                    &contract.outputs[&output],
+                    WireRole::SerializeOutput,
+                )?,
             ),
             (
                 html.clone(),
-                descriptor::<HtmlSnapshotV1>(&contract.outputs[&html], true)?,
+                descriptor::<HtmlSnapshotV1>(&contract.outputs[&html], WireRole::SerializeOutput)?,
             ),
         ]),
         failure: descriptor::<TruthSourceReadFailureV1>(
@@ -1572,7 +1571,7 @@ pub fn pg_truth_source_owner_schema() -> Result<PinnedOwnerOperationSchemaV3, Ow
                 id: "truth.source_read_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -1601,7 +1600,7 @@ pub fn pg_truth_review_write_schemas(
             id: "truth.review_write_failure".into(),
             revision: 1,
         },
-        true,
+        WireRole::SerializeFailure,
     )?;
     let request_schema = OwnerOperationSchemaV3 {
         schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
@@ -1610,11 +1609,17 @@ pub fn pg_truth_review_write_schemas(
         v2_contract_fingerprint: request.fingerprint()?,
         inputs: BTreeMap::from([(
             case.clone(),
-            descriptor::<TruthReviewRequestInputV1>(&request.inputs[&case], false)?,
+            descriptor::<TruthReviewRequestInputV1>(
+                &request.inputs[&case],
+                WireRole::DeserializeInput,
+            )?,
         )]),
         outputs: BTreeMap::from([(
             task.clone(),
-            descriptor::<TruthReviewTaskIdentityV1>(&request.outputs[&task], true)?,
+            descriptor::<TruthReviewTaskIdentityV1>(
+                &request.outputs[&task],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: failure.clone(),
     }
@@ -1627,16 +1632,25 @@ pub fn pg_truth_review_write_schemas(
         inputs: BTreeMap::from([
             (
                 task.clone(),
-                descriptor::<TruthReviewTaskIdentityV1>(&submit.inputs[&task], false)?,
+                descriptor::<TruthReviewTaskIdentityV1>(
+                    &submit.inputs[&task],
+                    WireRole::DeserializeInput,
+                )?,
             ),
             (
                 decision.clone(),
-                descriptor::<TruthReviewerDecisionInputV1>(&submit.inputs[&decision], false)?,
+                descriptor::<TruthReviewerDecisionInputV1>(
+                    &submit.inputs[&decision],
+                    WireRole::DeserializeInput,
+                )?,
             ),
         ]),
         outputs: BTreeMap::from([(
             receipt.clone(),
-            descriptor::<TruthReviewRecordedV1>(&submit.outputs[&receipt], true)?,
+            descriptor::<TruthReviewRecordedV1>(
+                &submit.outputs[&receipt],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure,
     }
@@ -1901,18 +1915,24 @@ pub fn pg_verified_truth_commit_schema() -> Result<PinnedOwnerOperationSchemaV3,
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([(
             decision.clone(),
-            descriptor::<VerifiedTruthCommitInputV1>(&contract.inputs[&decision], false)?,
+            descriptor::<VerifiedTruthCommitInputV1>(
+                &contract.inputs[&decision],
+                WireRole::DeserializeInput,
+            )?,
         )]),
         outputs: BTreeMap::from([(
             receipt.clone(),
-            descriptor::<VerifiedTruthCommitReceiptV1>(&contract.outputs[&receipt], true)?,
+            descriptor::<VerifiedTruthCommitReceiptV1>(
+                &contract.outputs[&receipt],
+                WireRole::SerializeOutput,
+            )?,
         )]),
         failure: descriptor::<VerifiedTruthCommitFailureV1>(
             &ArtifactSchema {
                 id: "truth.verified_commit_failure".into(),
                 revision: 1,
             },
-            true,
+            WireRole::SerializeFailure,
         )?,
     }
     .seal(&contract)
@@ -1999,24 +2019,73 @@ mod verified_commit_wire_tests {
     }
 }
 
+type TruthResult<T> = Result<T, TruthPureWireError>;
+
+struct Leaf {
+    contract: OperationContract,
+    schema: fn() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>,
+    validate: fn(&[u8]) -> TruthResult<()>,
+    execute: fn(&[u8]) -> TruthResult<Vec<u8>>,
+}
+
+// The decoder is identical for preflight and execution. Only execution
+// evaluates the business rule. Nested parameter maps require unique keys.
+macro_rules! leaf {
+    ($op:ty, $decode:ident) => {
+        Leaf {
+            contract: <$op>::contract(),
+            schema: || owner_schema::<$op>(infallible()),
+            validate: |bytes| $decode::<<$op as Operation>::Input>(bytes).map(drop),
+            execute: |bytes| encode_output(&<$op>::evaluate(&$decode(bytes)?)),
+        }
+    };
+}
+
+static LEAVES: std::sync::LazyLock<Vec<Leaf>> = std::sync::LazyLock::new(|| {
+    vec![
+        leaf!(JudgeCompletenessV1, decode_input),
+        leaf!(DetectContradictionsV1, decode_input),
+        leaf!(ValidateTruthCandidateV1, decode_unique_input),
+        leaf!(BuildFactAssertionsV1, decode_unique_input),
+        leaf!(ResolveFactConflictV1, decode_unique_input),
+        leaf!(ValidateKnowledgeSchema, decode_unique_input),
+        leaf!(ValidateKnowledgeClaims, decode_unique_input),
+        leaf!(ClassifyKnowledgeConflicts, decode_unique_input),
+        leaf!(AssessKnowledgeCoverage, decode_unique_input),
+    ]
+});
+
+// Adjudication has two independent named ports and cannot run as a leaf.
+pub fn truth_pure_contracts() -> Result<ContractCatalog, operation_protocol::PlanError> {
+    let mut catalog = ContractCatalog::default();
+    for entry in LEAVES.iter() {
+        catalog.register_contract(entry.contract.clone())?;
+    }
+    catalog.register::<AdjudicateFactsV1>()?;
+    Ok(catalog)
+}
+
 pub fn truth_pure_operation_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    let schemas = [
-        pinned::<JudgeCompletenessV1>()?,
-        pinned::<DetectContradictionsV1>()?,
-        pinned::<ValidateTruthCandidateV1>()?,
-        pinned::<BuildFactAssertionsV1>()?,
-        pinned::<ResolveFactConflictV1>()?,
+    let mut schemas = BTreeMap::new();
+    for entry in LEAVES.iter() {
+        schemas.insert(entry.contract.reference.clone(), (entry.schema)()?);
+    }
+    schemas.insert(
+        AdjudicateFactsV1::contract().reference,
         pinned_adjudication()?,
-        pinned::<ValidateKnowledgeSchema>()?,
-        pinned::<ValidateKnowledgeClaims>()?,
-        pinned::<ClassifyKnowledgeConflicts>()?,
-        pinned::<AssessKnowledgeCoverage>()?,
-    ];
-    Ok(schemas
-        .into_iter()
-        .map(|schema| (schema.schema.operation.clone(), schema))
-        .collect())
+    );
+    Ok(schemas)
+}
+
+fn leaf(operation: &OperationRef, payload: &[u8]) -> TruthResult<&'static Leaf> {
+    if payload.len() > DAG_MAX_INPUT_BYTES {
+        return Err(TruthPureWireError::InputTooLarge);
+    }
+    LEAVES
+        .iter()
+        .find(|entry| &entry.contract.reference == operation)
+        .ok_or(TruthPureWireError::UnknownOperation)
 }
 
 /// The only admitted pure Truth wire failures. A source-level DTO schema
@@ -2036,38 +2105,7 @@ pub fn validate_truth_pure_input(
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<(), TruthPureWireError> {
-    if payload.len() > DAG_MAX_INPUT_BYTES {
-        return Err(TruthPureWireError::InputTooLarge);
-    }
-    if operation == &JudgeCompletenessV1::contract().reference {
-        return decode_input::<JudgeCompletenessV1>(payload);
-    }
-    if operation == &DetectContradictionsV1::contract().reference {
-        return decode_input::<DetectContradictionsV1>(payload);
-    }
-    if operation == &ValidateTruthCandidateV1::contract().reference {
-        return decode_unique_input::<CandidateValidationInputV1>(payload).map(|_| ());
-    }
-    if operation == &BuildFactAssertionsV1::contract().reference {
-        return decode_unique_input::<<BuildFactAssertionsV1 as Operation>::Input>(payload)
-            .map(|_| ());
-    }
-    if operation == &ResolveFactConflictV1::contract().reference {
-        return decode_unique_input::<<ResolveFactConflictV1 as Operation>::Input>(payload)
-            .map(|_| ());
-    }
-    if operation == &ValidateKnowledgeSchema::contract().reference {
-        return decode_unique_input::<KnowledgeSchemaV1>(payload).map(|_| ());
-    }
-    if operation == &ValidateKnowledgeClaims::contract().reference
-        || operation == &ClassifyKnowledgeConflicts::contract().reference
-    {
-        return decode_unique_input::<KnowledgeClaimSetV1>(payload).map(|_| ());
-    }
-    if operation == &AssessKnowledgeCoverage::contract().reference {
-        return decode_unique_input::<KnowledgeCoverageInputV1>(payload).map(|_| ());
-    }
-    Err(TruthPureWireError::UnknownOperation)
+    (leaf(operation, payload)?.validate)(payload)
 }
 
 /// The pure reports are caller-supplied assessments, but the schema tenant
@@ -2106,14 +2144,8 @@ pub fn validate_knowledge_tenant(
     }
 }
 
-fn decode_input<O>(payload: &[u8]) -> Result<(), TruthPureWireError>
-where
-    O: PureTruthOperation,
-    O::Input: DeserializeOwned,
-{
-    serde_json::from_slice::<O::Input>(payload)
-        .map(|_| ())
-        .map_err(|_| TruthPureWireError::InvalidInput)
+fn decode_input<T: DeserializeOwned>(payload: &[u8]) -> TruthResult<T> {
+    serde_json::from_slice(payload).map_err(|_| TruthPureWireError::InvalidInput)
 }
 
 // Reject duplicate keys recursively before decoding domain parameter maps.
@@ -2129,51 +2161,7 @@ pub fn execute_truth_pure(
     operation: &OperationRef,
     payload: &[u8],
 ) -> Result<Vec<u8>, TruthPureWireError> {
-    if payload.len() > DAG_MAX_INPUT_BYTES {
-        return Err(TruthPureWireError::InputTooLarge);
-    }
-    if operation == &JudgeCompletenessV1::contract().reference {
-        return evaluate::<JudgeCompletenessV1>(payload);
-    }
-    if operation == &DetectContradictionsV1::contract().reference {
-        return evaluate::<DetectContradictionsV1>(payload);
-    }
-    if operation == &ValidateTruthCandidateV1::contract().reference {
-        return encode_output(&ValidateTruthCandidateV1::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    if operation == &BuildFactAssertionsV1::contract().reference {
-        return encode_output(&BuildFactAssertionsV1::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    if operation == &ResolveFactConflictV1::contract().reference {
-        return encode_output(&ResolveFactConflictV1::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    if operation == &ValidateKnowledgeSchema::contract().reference {
-        return encode_output(&ValidateKnowledgeSchema::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    if operation == &ValidateKnowledgeClaims::contract().reference {
-        return encode_output(&ValidateKnowledgeClaims::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    if operation == &ClassifyKnowledgeConflicts::contract().reference {
-        return encode_output(&ClassifyKnowledgeConflicts::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    if operation == &AssessKnowledgeCoverage::contract().reference {
-        return encode_output(&AssessKnowledgeCoverage::evaluate(&decode_unique_input(
-            payload,
-        )?));
-    }
-    Err(TruthPureWireError::UnknownOperation)
+    (leaf(operation, payload)?.execute)(payload)
 }
 
 /// Validate the actual owner port, not a JSON wrapper supplied by the caller.
@@ -2232,17 +2220,6 @@ pub fn execute_truth_pure_ports(
         .get(&PortId::from("input"))
         .ok_or(TruthPureWireError::InvalidInput)?;
     execute_truth_pure(operation, input)
-}
-
-fn evaluate<O>(payload: &[u8]) -> Result<Vec<u8>, TruthPureWireError>
-where
-    O: PureTruthOperation,
-    O::Input: DeserializeOwned,
-    O::Output: Serialize,
-{
-    let input: O::Input =
-        serde_json::from_slice(payload).map_err(|_| TruthPureWireError::InvalidInput)?;
-    encode_output(&O::evaluate(&input))
 }
 
 fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError> {
@@ -2507,6 +2484,26 @@ mod wire_tests {
         .is_err());
         inputs.remove(&PortId::from("task"));
         assert!(decode_pg_truth_review_write(&submit.reference, &inputs).is_err());
+    }
+
+    #[test]
+    fn single_input_dispatch_rejects_adjudication_and_unknown_revisions() {
+        let mut rejected = vec![AdjudicateFactsV1::contract().reference];
+        for entry in LEAVES.iter() {
+            let mut unknown = entry.contract.reference.clone();
+            unknown.revision = 0;
+            rejected.push(unknown);
+        }
+        for reference in rejected {
+            assert_eq!(
+                validate_truth_pure_input(&reference, b"{}"),
+                Err(TruthPureWireError::UnknownOperation)
+            );
+            assert_eq!(
+                execute_truth_pure(&reference, b"{}"),
+                Err(TruthPureWireError::UnknownOperation)
+            );
+        }
     }
 
     #[test]

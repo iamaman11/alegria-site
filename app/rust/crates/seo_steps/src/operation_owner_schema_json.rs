@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
+    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerDtoDescriptorFormatV3,
     OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
     PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
@@ -35,14 +35,10 @@ use crate::monitoring_series::{
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
     AssessEditorialPageAdmissibility, BuildInformationArchitecture, BuildSeoOpportunities,
-    EditorialAssemblyFailureV1, EditorialContractFailureV1, EditorialDraftInputV1,
-    EditorialNormalizationFailureV1, EditorialPageAdmissibilityFailureV1, EditorialPiiFailureV1,
-    EditorialQualityFailureV1, ExtractProceduralRules, NormalizeEditorialDraft,
-    NormalizeSerpQueries, OpportunityBuildFailureV1, OwnerPureOperation, PlanningFailureV1,
-    PrepareOpportunityInput, PrepareOpportunityInputFailureV1, RecommendInternalLinks,
-    RedactEditorialPii, SerpNormalizeFailureV1,
+    ExtractProceduralRules, NormalizeEditorialDraft, NormalizeSerpQueries, OwnerPureOperation,
+    PrepareOpportunityInput, RecommendInternalLinks, RedactEditorialPii,
 };
-use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality, QualityFailureV1};
+use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality};
 use google_contracts::{
     AnalyticsReportObservationV1, CruxObservationV1, PageSpeedObservationV1,
     SearchPerformanceObservationV1,
@@ -68,6 +64,130 @@ pub enum SeoStepsPureWireError {
     },
 }
 
+type Schema = Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>;
+type Evaluate = fn(&[u8]) -> Result<Vec<u8>, SeoStepsPureWireError>;
+
+struct Registration {
+    contract: OperationContract,
+    schema: fn() -> Schema,
+    // Named ports must only be invoked through their own typed entry points.
+    single_input: Option<Evaluate>,
+}
+
+fn named_ports<O: Operation>(schema: fn() -> Schema) -> Registration {
+    Registration {
+        contract: O::contract(),
+        schema,
+        single_input: None,
+    }
+}
+
+fn leaf_schema<O: OwnerPureOperation>(failure: &str) -> Schema
+where
+    O::Input: schemars::JsonSchema,
+    O::Output: schemars::JsonSchema,
+    O::Failure: schemars::JsonSchema,
+{
+    owner_schema::<O>(descriptor::<O::Failure>(
+        &ArtifactSchema {
+            id: failure.into(),
+            revision: 1,
+        },
+        WireRole::SerializeFailure,
+    )?)
+}
+
+// Bind the same Rust type to its contract, wire schema and evaluator.
+macro_rules! leaf {
+    ($op:ty, $failure:literal) => {
+        Registration {
+            contract: <$op>::contract(),
+            schema: || leaf_schema::<$op>($failure),
+            single_input: Some(evaluate::<$op>),
+        }
+    };
+    ($op:ty, infallible $id:literal, $revision:literal) => {
+        Registration {
+            contract: <$op>::contract(),
+            schema: || {
+                owner_schema::<$op>(OwnerDtoDescriptorV3 {
+                    schema_id: $id.into(),
+                    revision: $revision,
+                    format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+                    descriptor_bytes: b"false".to_vec(),
+                })
+            },
+            single_input: Some(evaluate_infallible::<$op>),
+        }
+    };
+}
+
+static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock::new(|| {
+    vec![
+        leaf!(ValidateDesignSiteSpec, infallible "design.site_spec.failure", 2),
+        leaf!(ExtractProceduralRules, infallible "seo_steps.infallible_failure", 1),
+        leaf!(CompareMonitoringSeries, "monitoring.series.compare_failure"),
+        leaf!(AuditTechnicalQuality, "quality.audit.failure"),
+        leaf!(AuditBrowserQuality, "quality.audit.failure"),
+        leaf!(NormalizeSerpQueries, "seo_steps.serp_normalize_failure"),
+        leaf!(BuildSeoOpportunities, "seo_steps.opportunity_build_failure"),
+        leaf!(
+            PrepareOpportunityInput,
+            "seo_steps.prepare_opportunity_input_failure"
+        ),
+        leaf!(BuildInformationArchitecture, "planning.failure"),
+        leaf!(RecommendInternalLinks, "planning.failure"),
+        leaf!(RedactEditorialPii, "editorial.pii_redaction_failure"),
+        leaf!(
+            AssessEditorialContentContract,
+            "editorial.contract_assessment_failure"
+        ),
+        leaf!(
+            AssessEditorialDraftQuality,
+            "editorial.quality_assessment_failure"
+        ),
+        leaf!(
+            AssessEditorialPageAdmissibility,
+            "editorial.page_admissibility_failure"
+        ),
+        leaf!(AssembleEditorialDraft, "editorial.draft_assembly_failure"),
+        leaf!(
+            NormalizeEditorialDraft,
+            "editorial.draft_normalization_failure"
+        ),
+        named_ports::<CompareMonitoringPages>(monitoring_page_schema),
+        projection::<ProjectHttpProbe, HttpProbeProjectionSelectionV1, AvailabilityObservationV1>(),
+        projection::<ProjectPageSpeed, PageSpeedProjectionSelectionV1, PageSpeedObservationV1>(),
+        projection::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>(),
+        projection::<
+            ProjectSearchConsole,
+            SearchConsoleProjectionSelectionV1,
+            SearchPerformanceObservationV1,
+        >(),
+        projection::<ProjectAnalytics, AnalyticsProjectionSelectionV1, AnalyticsReportObservationV1>(
+        ),
+        named_ports::<ReconcileSite>(site_reconcile_schema),
+        named_ports::<AuthorSitePlan>(site_author_schema),
+        named_ports::<ValidatePublishingPreview>(|| {
+            owner_schema::<ValidatePublishingPreview>(publishing_failure_schema()?)
+        }),
+        named_ports::<DetectPublishingRebuildImpact>(publishing_rebuild_schema),
+        named_ports::<CheckCmsReviewDecision>(|| {
+            cms_review_owner_schemas()?
+                .remove(&CheckCmsReviewDecision::contract().reference)
+                .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
+        }),
+    ]
+});
+
+fn projection<O: Operation, S: schemars::JsonSchema, I: schemars::JsonSchema>() -> Registration {
+    named_ports::<O>(projection_schema::<O, S, I>)
+}
+
+pub(crate) fn contracts() -> impl Iterator<Item = OperationContract> {
+    OPERATIONS.iter().map(|entry| entry.contract.clone())
+}
+
 pub fn validate_seo_steps_pure_input(
     operation: &OperationRef,
     payload: &[u8],
@@ -85,55 +205,12 @@ pub fn execute_seo_steps_pure(
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(SeoStepsPureWireError::InputTooLarge);
     }
-    if operation == &CompareMonitoringSeries::contract().reference {
-        return evaluate::<CompareMonitoringSeries>(payload);
-    }
-    if operation == &AuditTechnicalQuality::contract().reference {
-        return evaluate::<AuditTechnicalQuality>(payload);
-    }
-    if operation == &AuditBrowserQuality::contract().reference {
-        return evaluate::<AuditBrowserQuality>(payload);
-    }
-    if operation == &ValidateDesignSiteSpec::contract().reference {
-        return evaluate_infallible::<ValidateDesignSiteSpec>(payload);
-    }
-    if operation == &ExtractProceduralRules::contract().reference {
-        return evaluate_infallible::<ExtractProceduralRules>(payload);
-    }
-    if operation == &NormalizeSerpQueries::contract().reference {
-        return evaluate::<NormalizeSerpQueries>(payload);
-    }
-    if operation == &BuildSeoOpportunities::contract().reference {
-        return evaluate::<BuildSeoOpportunities>(payload);
-    }
-    if operation == &PrepareOpportunityInput::contract().reference {
-        return evaluate::<PrepareOpportunityInput>(payload);
-    }
-    if operation == &BuildInformationArchitecture::contract().reference {
-        return evaluate::<BuildInformationArchitecture>(payload);
-    }
-    if operation == &RecommendInternalLinks::contract().reference {
-        return evaluate::<RecommendInternalLinks>(payload);
-    }
-    if operation == &RedactEditorialPii::contract().reference {
-        return evaluate::<RedactEditorialPii>(payload);
-    }
-    if operation == &AssessEditorialContentContract::contract().reference {
-        return evaluate::<AssessEditorialContentContract>(payload);
-    }
-    if operation == &AssessEditorialDraftQuality::contract().reference {
-        return evaluate::<AssessEditorialDraftQuality>(payload);
-    }
-    if operation == &AssessEditorialPageAdmissibility::contract().reference {
-        return evaluate::<AssessEditorialPageAdmissibility>(payload);
-    }
-    if operation == &AssembleEditorialDraft::contract().reference {
-        return evaluate::<AssembleEditorialDraft>(payload);
-    }
-    if operation == &NormalizeEditorialDraft::contract().reference {
-        return evaluate::<NormalizeEditorialDraft>(payload);
-    }
-    Err(SeoStepsPureWireError::UnknownOperation)
+    let evaluate = OPERATIONS
+        .iter()
+        .find(|entry| &entry.contract.reference == operation)
+        .and_then(|entry| entry.single_input)
+        .ok_or(SeoStepsPureWireError::UnknownOperation)?;
+    evaluate(payload)
 }
 
 fn evaluate_infallible<O>(payload: &[u8]) -> Result<Vec<u8>, SeoStepsPureWireError>
@@ -186,7 +263,7 @@ use crate::site_reconcile_operation::{
     CommitSitePlan, ReconcileSite, SiteChangesV1, SitePlanCommitFailureV1, SiteReconcileFailureV1,
     SiteReconcileInputV1, SiteSnapshotV1,
 };
-use editorial_core::operation_owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 
 use crate::publishing_operations::{DetectPublishingRebuildImpact, ValidatePublishingPreview};
 use editorial_core::publishing_contracts::{
@@ -698,153 +775,14 @@ pub use planning_contracts::operation_owner_schema_json::decode_site_plan_change
 
 pub fn seo_steps_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    let entries = [
-        monitoring_page_schema()?,
-        projection_schema::<
-            ProjectHttpProbe,
-            HttpProbeProjectionSelectionV1,
-            AvailabilityObservationV1,
-        >()?,
-        projection_schema::<
-            ProjectPageSpeed,
-            PageSpeedProjectionSelectionV1,
-            PageSpeedObservationV1,
-        >()?,
-        projection_schema::<ProjectCrux, CruxProjectionSelectionV1, CruxObservationV1>()?,
-        projection_schema::<
-            ProjectSearchConsole,
-            SearchConsoleProjectionSelectionV1,
-            SearchPerformanceObservationV1,
-        >()?,
-        projection_schema::<
-            ProjectAnalytics,
-            AnalyticsProjectionSelectionV1,
-            AnalyticsReportObservationV1,
-        >()?,
-        owner_schema::<CompareMonitoringSeries>(descriptor::<MonitoringSeriesFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("monitoring.series.compare_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<AuditTechnicalQuality>(descriptor::<QualityFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("quality.audit.failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<AuditBrowserQuality>(descriptor::<QualityFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("quality.audit.failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<ValidateDesignSiteSpec>(OwnerDtoDescriptorV3 {
-            schema_id: ArtifactTypeId::from("design.site_spec.failure"),
-            revision: 2,
-            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-            descriptor_bytes: b"false".to_vec(),
-        })?,
-        owner_schema::<ExtractProceduralRules>(OwnerDtoDescriptorV3 {
-            schema_id: ArtifactTypeId::from("seo_steps.infallible_failure"),
-            revision: 1,
-            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-            descriptor_bytes: b"false".to_vec(),
-        })?,
-        owner_schema::<NormalizeSerpQueries>(descriptor::<SerpNormalizeFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("seo_steps.serp_normalize_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<BuildSeoOpportunities>(descriptor::<OpportunityBuildFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("seo_steps.opportunity_build_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<PrepareOpportunityInput>(descriptor::<PrepareOpportunityInputFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("seo_steps.prepare_opportunity_input_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<BuildInformationArchitecture>(descriptor::<PlanningFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("planning.failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<RecommendInternalLinks>(descriptor::<PlanningFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("planning.failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<RedactEditorialPii>(descriptor::<EditorialPiiFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.pii_redaction_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<AssessEditorialContentContract>(descriptor::<EditorialContractFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.contract_assessment_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<AssessEditorialDraftQuality>(descriptor::<EditorialQualityFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.quality_assessment_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<AssessEditorialPageAdmissibility>(descriptor::<
-            EditorialPageAdmissibilityFailureV1,
-        >(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.page_admissibility_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        owner_schema::<AssembleEditorialDraft>(descriptor::<EditorialAssemblyFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.draft_assembly_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-        site_reconcile_schema()?,
-        site_author_schema()?,
-        owner_schema::<ValidatePublishingPreview>(publishing_failure_schema()?)?,
-        publishing_rebuild_schema()?,
-        cms_review_owner_schemas()?
-            .remove(&CheckCmsReviewDecision::contract().reference)
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?,
-        owner_schema::<NormalizeEditorialDraft>(descriptor::<EditorialNormalizationFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.draft_normalization_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )?)?,
-    ];
-    Ok(entries
-        .into_iter()
-        .map(|entry| (entry.schema.operation.clone(), entry))
-        .collect())
+    OPERATIONS
+        .iter()
+        .map(|entry| {
+            let pinned = (entry.schema)()?;
+            pinned.validate(&entry.contract)?;
+            Ok((entry.contract.reference.clone(), pinned))
+        })
+        .collect()
 }
 
 pub use editorial_core::operation_owner_schema_json::{
@@ -857,7 +795,26 @@ pub use editorial_core::operation_owner_schema_json::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner_pure_operations::EditorialDraftInputV1;
     use serde_json::Value;
+
+    #[test]
+    fn single_input_dispatch_rejects_named_ports_and_unknown_revisions() {
+        for entry in OPERATIONS.iter() {
+            if entry.single_input.is_none() {
+                assert_eq!(
+                    execute_seo_steps_pure(&entry.contract.reference, b"{}"),
+                    Err(SeoStepsPureWireError::UnknownOperation)
+                );
+            }
+            let mut unknown = entry.contract.reference.clone();
+            unknown.revision = 0;
+            assert_eq!(
+                validate_seo_steps_pure_input(&unknown, b"{}"),
+                Err(SeoStepsPureWireError::UnknownOperation)
+            );
+        }
+    }
 
     #[test]
     fn editorial_effect_schemas_do_not_install_pure_routes() {

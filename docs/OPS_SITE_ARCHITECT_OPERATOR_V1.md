@@ -52,7 +52,17 @@ python automation/manage_operation.py find KnowledgeSchemaFailureV1
 ## Как добавить или изменить операцию
 
 1. Опишите вход, выход, отказ и версию в Rust через `Operation`. Правила проверки данных держите рядом с типом. При несовместимом изменении введите новую версию. Проверьте рецепты и доступность старого обработчика до переключения.
-2. Свяжите обработчик с контрактом в его модуле. Для стандартного действия из [группы PostgreSQL](../app/rust/services/temporal_pg_effects/src/knowledge_schema_owner/operations.rs) укажите в одной строке тип операции, роль, функцию и SQL-сигнатуру. `read` получает запрос, `keyed` дополнительно получает ключ исполнения. Для записи с предварительным расчётом квитанции используйте [транзакционный обработчик](../app/rust/services/temporal_pg_effects/src/knowledge_schema_owner/transactions.rs). Для [чистых операций разбора](../app/rust/crates/acquisition/src/operation_owner_schema_json.rs) добавьте реализацию в `OPERATIONS`. Обычному вычислению без отказов достаточно `pure::<Тип>()`. Для PDF проверка должна применять тот же строгий разбор, что и исполнение.
+2. Свяжите обработчик с контрактом в его модуле. Выберите строку по типу операции.
+
+   | Модуль | Где указать реализацию |
+   | --- | --- |
+   | [PostgreSQL](../app/rust/services/temporal_pg_effects/src/knowledge_schema_owner/operations.rs) | Укажите тип операции, роль, функцию и SQL-сигнатуру. `read` получает запрос, `keyed` дополнительно получает ключ исполнения. Для записи с предварительным расчётом квитанции используйте [транзакционный обработчик](../app/rust/services/temporal_pg_effects/src/knowledge_schema_owner/transactions.rs). |
+   | [Разбор данных](../app/rust/crates/acquisition/src/operation_owner_schema_json.rs) | В `OPERATIONS` для вычисления без отказов добавьте `pure::<Тип>()`. Для PDF проверка должна применять тот же строгий разбор, что и исполнение. |
+   | [SEO](../app/rust/crates/seo_steps/src/operation_owner_schema_json.rs) | Для одного входа в `OPERATIONS` добавьте `leaf!(Тип, "идентификатор схемы отказа")`. Тип отказа берётся из реализации операции. |
+   | [Проверка фактов](../app/rust/crates/truth_domain/src/operation_owner_schema_json.rs) | В `LEAVES` укажите `leaf!(Тип, decode_input)`. Для вложенных словарей используйте `decode_unique_input`, чтобы проверка и запуск одинаково отклоняли повторные ключи. |
+
+   Если нужно несколько входов, опишите и проверьте каждый именованный вход отдельно. Примеры есть в `named_ports` для SEO и `AdjudicateFactsV1` для проверки фактов. Проверьте, что через вызов с одним входом запустить такую операцию нельзя.
+
 3. Проверьте привязку к утверждённой матрице. `bind` показывает найденную реализацию и разницу. Для нового утверждённого кандидата используйте `--candidate ID`, для перехода версии — `--previous ID@REV`. После проверки повторите с `--write`. Переход меняет выбор версии в матрице, сохранённые планы остаются прежними.
 4. Запустите проверки ниже. Для тестов Rust нужны зависимости рабочей области и `protoc`. Они проверяют обработку входа без доступа к сайту. Реальные записи, внешние эффекты и повторы истории проверяются отдельно в штатной среде интеграционных тестов.
 5. Сверьте изменения контрактов и маршрутов через существующую проверку каталога выпуска. Для внешних эффектов сохраните отдельный допуск. Регистрация в исходниках сама по себе не устанавливает обработчик.
@@ -63,6 +73,7 @@ python automation/check_site_architect_action_matrix.py
 python automation/test_operation_tools.py
 cargo test --locked --manifest-path app/rust/Cargo.toml -p temporal_pg_effects projects_validate_before_a_site_or_database_exists
 cargo test --locked --manifest-path app/rust/Cargo.toml -p acquisition operation_owner_schema_json
+cargo test --locked --manifest-path app/rust/Cargo.toml -p seo_steps -p truth_domain -p trusted_owner_catalog
 ```
 
 После полного успешного PR выполните `python automation/report_operation_acceptance.py --run RUN_ID --head FULL_SHA`.

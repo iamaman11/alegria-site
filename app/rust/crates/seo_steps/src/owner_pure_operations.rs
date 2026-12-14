@@ -35,33 +35,9 @@ pub use search_demand::*;
 /// separately installed trusted route catalog or worker readiness proof.
 pub fn owner_pure_contracts() -> Result<ContractCatalog, PlanError> {
     let mut catalog = ContractCatalog::default();
-    catalog.register::<crate::design_spec::ValidateDesignSiteSpec>()?;
-    catalog.register::<crate::quality_audit::AuditTechnicalQuality>()?;
-    catalog.register::<crate::quality_audit::AuditBrowserQuality>()?;
-    catalog.register::<crate::monitoring_series::CompareMonitoringSeries>()?;
-    catalog.register::<crate::monitoring_series::CompareMonitoringPages>()?;
-    catalog.register::<crate::monitoring_projection::ProjectHttpProbe>()?;
-    catalog.register::<crate::monitoring_projection::ProjectPageSpeed>()?;
-    catalog.register::<crate::monitoring_projection::ProjectCrux>()?;
-    catalog.register::<crate::monitoring_projection::ProjectSearchConsole>()?;
-    catalog.register::<crate::monitoring_projection::ProjectAnalytics>()?;
-    catalog.register::<ExtractProceduralRules>()?;
-    catalog.register::<NormalizeSerpQueries>()?;
-    catalog.register::<BuildSeoOpportunities>()?;
-    catalog.register::<PrepareOpportunityInput>()?;
-    catalog.register::<BuildInformationArchitecture>()?;
-    catalog.register::<crate::site_plan_author::AuthorSitePlan>()?;
-    catalog.register::<RecommendInternalLinks>()?;
-    catalog.register::<crate::site_reconcile_operation::ReconcileSite>()?;
-    catalog.register::<RedactEditorialPii>()?;
-    catalog.register::<AssessEditorialContentContract>()?;
-    catalog.register::<AssessEditorialDraftQuality>()?;
-    catalog.register::<AssessEditorialPageAdmissibility>()?;
-    catalog.register::<AssembleEditorialDraft>()?;
-    catalog.register::<NormalizeEditorialDraft>()?;
-    catalog.register::<CheckCmsReviewDecision>()?;
-    catalog.register::<crate::publishing_operations::ValidatePublishingPreview>()?;
-    catalog.register::<crate::publishing_operations::DetectPublishingRebuildImpact>()?;
+    for contract in crate::operation_owner_schema_json::contracts() {
+        catalog.register_contract(contract)?;
+    }
     Ok(catalog)
 }
 

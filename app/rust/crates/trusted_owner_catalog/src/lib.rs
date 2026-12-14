@@ -783,6 +783,84 @@ impl TrustedOwnerCatalog {
     }
 }
 
+/// A pure worker compiles this once for export or installation. Its route
+/// pins and schema pins always come from the same owner inputs.
+pub struct CompiledPureOwner {
+    routes: TrustedRouteCatalog,
+    schemas: BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
+}
+
+impl CompiledPureOwner {
+    pub fn new(
+        owner: &str,
+        queue: &str,
+        build_id: &str,
+        contracts: ContractCatalog,
+        schemas: BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
+    ) -> Result<Self> {
+        validate_build_id(build_id)?;
+        anyhow::ensure!(
+            !schemas.is_empty() && schemas.len() == contracts.contracts().count(),
+            "expected one schema per compiled operation for {owner}"
+        );
+        let mut routes = TrustedRouteCatalog::default();
+        for contract in contracts.contracts() {
+            anyhow::ensure!(
+                contract.owner.as_str() == owner
+                    && contract.idempotency == IdempotencyPolicy::Pure
+                    && contract.effects.is_empty(),
+                "unexpected owner or effect in pure operation {:?}",
+                contract.reference
+            );
+            schemas
+                .get(&contract.reference)
+                .with_context(|| format!("missing schema for {:?}", contract.reference))?
+                .validate(contract)?;
+            routes.register(
+                contract.clone(),
+                PinnedOwnerRouteV1 {
+                    operation: contract.reference.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: contract.fingerprint()?,
+                    workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
+                    task_queue: queue.to_owned(),
+                    build_id: build_id.to_owned(),
+                },
+            )?;
+        }
+        Ok(Self { routes, schemas })
+    }
+
+    /// Retain the combined routes when a deployment supplies a trust root.
+    pub fn into_routes(self, path: Option<&Path>) -> Result<TrustedRouteCatalog> {
+        let Some(path) = path else {
+            return Ok(self.routes);
+        };
+        let bundle = load_trusted_owner_bundle(path)?;
+        bundle.verify_compiled_owner_routes(&self.routes, &self.schemas)?;
+        Ok(bundle.routes)
+    }
+
+    pub fn document(&self) -> Result<Value> {
+        let mut entries = Vec::with_capacity(self.schemas.len());
+        for contract in self.routes.catalog().contracts() {
+            let route = self
+                .routes
+                .trusted_snapshot_for([&contract.reference])?
+                .into_iter()
+                .next()
+                .context("missing compiled route")?;
+            entries.push(serde_json::json!({
+                "contract": contract,
+                "route": route,
+                "parameter_schema": {"type": "object", "additionalProperties": false},
+                "owner_schema": self.schemas[&contract.reference],
+            }));
+        }
+        Ok(serde_json::json!({"schema_revision": 3, "entries": entries}))
+    }
+}
+
 fn validate_build_id(build_id: &str) -> Result<()> {
     anyhow::ensure!(
         build_id.len() == 40
@@ -1038,6 +1116,45 @@ mod tests {
             record["parameter_schema"] = schema;
         }
         serde_json::to_vec(&json!({"schema_revision":revision,"entries":[record]})).unwrap()
+    }
+
+    #[test]
+    fn pure_owner_export_requires_exact_schema_and_effect_free_contract() {
+        let entry = registered_test_owner();
+        let compile = |owner: &str, contract: &OperationContract, schemas| {
+            let mut catalog = ContractCatalog::default();
+            catalog.register_contract(contract.clone()).unwrap();
+            CompiledPureOwner::new(
+                owner,
+                &entry.route.task_queue,
+                &entry.route.build_id,
+                catalog,
+                schemas,
+            )
+        };
+        let contract = &entry.contract;
+        let owner = contract.owner.as_str();
+        let schemas = BTreeMap::from([(contract.reference.clone(), pinned_schema(contract))]);
+        let valid = compile(owner, contract, schemas.clone()).unwrap();
+        let bytes = serde_json::to_vec(&valid.document().unwrap()).unwrap();
+        decode_trusted_catalog(&bytes)
+            .unwrap()
+            .verify_compiled_owner_routes(&valid.routes, &valid.schemas)
+            .unwrap();
+
+        assert!(compile(owner, contract, BTreeMap::new()).is_err());
+        assert!(compile("other", contract, schemas.clone()).is_err());
+        let mut other = contract.clone();
+        other.reference.revision += 1;
+        assert!(compile(owner, &other, schemas).is_err());
+        let foreign = BTreeMap::from([(contract.reference.clone(), pinned_schema(&other))]);
+        assert!(compile(owner, contract, foreign).is_err());
+
+        let mut write = contract.clone();
+        write.effects.insert("test.new_effect".into());
+        write.idempotency = IdempotencyPolicy::Idempotent;
+        let matching = BTreeMap::from([(write.reference.clone(), pinned_schema(&write))]);
+        assert!(compile(owner, &write, matching).is_err());
     }
 
     #[test]
