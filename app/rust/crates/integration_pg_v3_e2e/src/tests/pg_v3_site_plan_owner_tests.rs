@@ -2691,7 +2691,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             use truth_domain::vector_sources::{
                 PrepareSourceEmbeddingsV1,SourceEmbeddingDocumentV1,SourceVectorIndexReceiptV1,
             };
-            let scope=KnowledgeScopeV1 {topic_key:"ci-vector-index-proof".into(),..schema_scope.clone()};
+            // Use a different site as well as a different topic: the site
+            // graph intentionally enumerates every owned topic of its site.
+            let scope=KnowledgeScopeV1 {site_key:"ci-vector-index-site".into(),
+                topic_key:"ci-vector-index-proof".into(),..schema_scope.clone()};
             let context=format!("topic|{}|{}",scope.site_key,scope.topic_key);
             sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
                 .bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
