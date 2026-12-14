@@ -2456,13 +2456,15 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     PersistMonitoringObservationsV1::contract().inputs[&PortId::from("input")]);
                 // Earlier independent cases set the exact egress policy.
                 // Refresh only its fixture expiry, not host/resource rights.
-                if !is_paid {
+                if let Some(index)=google_index {
+                    let (_,resource,_)=&google_cases[index];
                     let policy=sqlx::query("UPDATE pipeline.google_owner_policies_v1
                         SET expires_at=clock_timestamp()+interval '5 minutes'
-                        WHERE role_name=$1::name AND tenant_id=$2 AND context_key=$3 AND operation_id=$4")
+                        WHERE role_name=$1::name AND tenant_id=$2 AND context_key=$3 AND operation_id=$4
+                          AND resource=$5")
                         .bind(google_writer).bind(tenant).bind(context).bind(provider.reference.id.as_str())
-                        .execute(&pg.pool).await.unwrap();
-                    assert_eq!(policy.rows_affected(),1);
+                        .bind(resource).execute(&pg.pool).await.unwrap();
+                    assert_eq!(policy.rows_affected(),1,"refresh only the exact Google resource");
                 }
                 let graph=json!({"steps":[
                     {"id":"source","operation":provider.reference,"inputs":{
