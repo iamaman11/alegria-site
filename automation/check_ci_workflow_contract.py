@@ -857,8 +857,8 @@ def check() -> None:
     assert 'ALEGRIA_ASTRO_NODE=$(command -v node)' in astro_install
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
-    assert pg_runner.count("if: matrix.shard") == 7
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'") == 5
+    assert pg_runner.count("if: matrix.shard") == 8
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'") == 6
     assert pg_runner.count("if: matrix.shard == 'pg_effect_site_plan'\n") == 2
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1
@@ -884,7 +884,30 @@ def check() -> None:
     assert "run: bash automation/provision_ci_browser.sh" in browser_provision
     browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert "playwright@1.64.0" in browser_provision
-    assert 'node "$cli" install --with-deps chromium' in browser_provision
+    assert 'node "$cli" install-deps --dry-run chromium' in browser_provision
+    assert 'node "$cli" install-deps chromium' in browser_provision
+    assert 'node "$cli" install chromium' in browser_provision
+    assert 'install --with-deps' not in browser_provision
+    assert 'CI_BROWSER_PHASE_BEGIN=' in browser_provision
+    assert 'CI_BROWSER_PHASE_END=' in browser_provision
+    assert 'test "$(node "$cli" --version)" = "Version 1.64.0"' in browser_provision
+    assert 'timeout --kill-after=5s' in browser_provision
+    for job in (pg_runner, scoped_e2e):
+        restore = job.index("name: Restore exact Playwright downloads")
+        provision = job.index("name: Provision exact Playwright browser")
+        save = job.index("name: Save verified Playwright downloads (single writer)")
+        assert restore < provision < save
+        assert "uses: actions/cache/restore@v4" in job[restore:provision]
+        assert "timeout-minutes: 5" in job[provision:save]
+        save_step = job[save:].split("\n      - ", 1)[0]
+        assert "uses: actions/cache/save@v4" in save_step
+        assert "steps.qa_browser_cache.outputs.cache-hit != 'true'" in save_step
+        for step in (job[restore:provision], save_step):
+            assert "qa-chromium" in step and "qa-playwright-npm/_cacache" in step
+            assert "hashFiles('automation/provision_ci_browser.sh')" in step
+            assert "restore-keys:" not in step
+        assert "runner.os" in save_step and "runner.arch" in save_step
+    assert "matrix.shard == 'pg_effect_site_plan' && steps.qa_browser_cache" in pg_runner
     assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision
     assert "PLAYWRIGHT_BROWSERS_PATH=/usr/lib/alegria-ci-chromium" in browser_provision
     assert "sudo chown -R root:root /usr/lib/alegria-ci-chromium" in browser_provision
