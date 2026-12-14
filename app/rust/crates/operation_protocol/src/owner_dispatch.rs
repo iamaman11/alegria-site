@@ -633,7 +633,8 @@ impl TrustedRouteCatalog {
         {
             return Err(RouteCatalogError::InvalidRoute);
         }
-        self.native_command_scope_paths.insert(operation.clone(), path);
+        self.native_command_scope_paths
+            .insert(operation.clone(), path);
         Ok(())
     }
 

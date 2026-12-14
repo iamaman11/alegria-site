@@ -122,8 +122,8 @@ impl InlinePureRecipe {
             }
             if schedule_id != occurrence_id {
                 scope.run_id = occurrence_id.to_owned();
-                *slot = serde_json::to_value(scope)
-                    .map_err(|_| InlinePureRecipeError::InvalidScope)?;
+                *slot =
+                    serde_json::to_value(scope).map_err(|_| InlinePureRecipeError::InvalidScope)?;
                 *payload = serde_json::to_vec(&value)
                     .map_err(|_| InlinePureRecipeError::InvalidLiteral)?;
             }
@@ -817,7 +817,8 @@ mod tests {
         let bound = recipe
             .bind_scheduled_scope(&routes, "tenant", id, next_id)
             .unwrap();
-        let (next, _) = compile_unadmitted_inline_recipe(&routes, "tenant", next_id, &bound).unwrap();
+        let (next, _) =
+            compile_unadmitted_inline_recipe(&routes, "tenant", next_id, &bound).unwrap();
         let mut expected = scoped.clone();
         expected["target"]["scope"]["run_id"] = serde_json::json!(next_id);
         assert_eq!(
