@@ -4307,6 +4307,60 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 (scope,material,step,first_signature)
                 }).await;
                 eprintln!("CI_SITE_WORKSPACE_PHASE_END=planning");
+                // Exercise the same signed workspace entry point without provisioning
+                // any topic, schema or planning scope through test SQL.
+                Box::pin(crate::mixed_site::verify(
+                    tenant,
+                    serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/project.json")).unwrap(),
+                    serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/topics.json")).unwrap(),
+                    [
+                        serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/create.json")).unwrap(),
+                        serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/housing.json")).unwrap(),
+                        serde_json::from_str(include_str!("../../../../../../examples/green-card-ru/revise.json")).unwrap(),
+                    ],
+                    async |edit: crate::mixed_site::Edit| {
+                        let mut steps = Vec::new();
+                        let mut after = Vec::new();
+                        if let Some(project) = edit.project {
+                            steps.push(step("site", CommitSiteProject::contract().reference, json!(project), after));
+                            after = vec!["site"];
+                        }
+                        if let Some(topic) = edit.topic {
+                            steps.push(step("topic", CommitSiteTopic::contract().reference, json!(topic), after));
+                            after = vec!["topic"];
+                        }
+                        steps.push(step("read", ReadSitePlan::contract().reference, json!(edit.read), after));
+                        steps.push(json!({"id":"author","operation":AuthorSitePlan::contract().reference,
+                            "inputs":{"current":{"kind":"produced","step":"read","port":"output"},
+                                "edits":{"kind":"literal","value":edit.edits}},"after":[]}));
+                        steps.push(json!({"id":"save","operation":CommitSitePlan::contract().reference,
+                            "inputs":{"changes":{"kind":"produced","step":"author","port":"changes"}},"after":[]}));
+                        steps.push(step("inventory", ReadSiteInventory::contract().reference,
+                            json!(edit.inventory), vec!["save"]));
+                        let id = Uuid::new_v4().to_string();
+                        let accepted = signed_call(&pg.pool,address,&key,NativeMcpAction::ExecuteDag,
+                            &id,json!({"steps":steps})).await;
+                        assert_eq!(accepted["status"],"accepted","{accepted}");
+                        let handle = client.get_workflow_handle::<UntypedWorkflow>(
+                            operation_dag_parent_workflow_id_v2(&id));
+                        let completed = timeout(Duration::from_secs(90),
+                            handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                        let observed = signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,json!({})).await;
+                        let receipt: OperationDagReceiptV1 = completed
+                            .unwrap_or_else(|e| panic!("mixed site: {e:?} {:?}", observed["result"]["failures"]))
+                            .to_value(&PayloadConverter::serde_json());
+                        Box::pin(observe_native_receipt(&client,&receipt)).await;
+                        assert_eq!(receipt.order.len(),steps.len());
+                        assert_eq!(observed["result"]["history_receipt_plan_consistency_verified"], true);
+                        assert_eq!(observed["result"]["receipt"], json!(receipt));
+                        (
+                            serde_json::from_slice(&receipt.artifacts[&"produced:read:output".into()].payload).unwrap(),
+                            serde_json::from_slice(&receipt.artifacts[&"produced:save:receipt".into()].payload).unwrap(),
+                            serde_json::from_slice(&receipt.artifacts[&"produced:inventory:output".into()].payload).unwrap(),
+                        )
+                    },
+                )).await;
+                eprintln!("CI_NATIVE_MIXED_SITE=PASS topics=2 locales=1 pages=8 stable_move independent_inventory");
                 eprintln!("CI_SITE_WORKSPACE_PHASE_BEGIN=design_and_media");
                 let (versions,library,rendition,variant_bytes,dag_id,media_site)=Box::pin(async {
                 // A design belongs to the site, not a topic or one page.

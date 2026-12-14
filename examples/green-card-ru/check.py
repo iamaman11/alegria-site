@@ -46,6 +46,27 @@ def exercise(server):
         page = request("tools/list", cursor=page["nextCursor"])
 
     empty, create = fixture("empty"), fixture("create")
+    project = fixture("project")
+    immigration, housing = fixture("topics")
+
+    def fresh(topic):
+        assert topic["site_key"] == project["site_key"]
+        scope = {"site_key": project["site_key"], "topic_key": topic["topic_key"],
+                 "market": "us", "locale": project["locales"][0]}
+        return {**empty, "scope": scope}
+
+    guides = preview(fresh(immigration), create)
+    homes = preview(fresh(housing), fixture("housing"))
+    assert (len(guides["pages"]), len(guides["links"])) == (5, 10)
+    assert (len(homes["pages"]), len(homes["links"])) == (2, 2)
+    # Even the same authored keys in two subjects have different identities.
+    other = preview(fresh(housing), create)
+    assert {p["key"] for p in guides["pages"]}.isdisjoint(p["key"] for p in other["pages"])
+    foreign = deepcopy(create)
+    foreign["links"][0]["to"] = {"kind": "existing", "page_node_key": homes["pages"][0]["key"]}
+    assert preview(fresh(immigration), foreign, True) == {
+        "code": "planning.unknown_link_page", "item_index": 0}
+
     first = preview(empty, create)
     assert (len(first["pages"]), len(first["links"])) == (5, 10)
     assert sum(link["after"]["required"] for link in first["links"]) == 8

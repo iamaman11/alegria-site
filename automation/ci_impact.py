@@ -1351,6 +1351,7 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v6_tenant_ingress_tests.rs",
         },
         "prefixes": (
+            "examples/green-card-ru/",
             "app/rust/crates/integration_pg_v3_e2e/",
             "app/rust/crates/editorial_core/",
             "app/rust/crates/editorial_domain/",
