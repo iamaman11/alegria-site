@@ -22,8 +22,7 @@ use crate::knowledge_operations::{
     KnowledgeCoverageInputV1, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
 };
 use crate::operations::{
-    AdjudicateFactsPortsV1, AdjudicateFactsV1, BuildFactAssertionsOutputV1, BuildFactAssertionsV1,
-    DetectContradictionsV1, FactAdjudicationContextV1, JudgeCompletenessV1, PureTruthOperation,
+    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, PureTruthOperation,
     ResolveFactConflictV1, ValidateTruthCandidateV1,
 };
 
@@ -58,43 +57,7 @@ fn infallible() -> OwnerDtoDescriptorV3 {
     }
 }
 
-fn pinned_adjudication() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
-    let contract = AdjudicateFactsV1::contract();
-    let assertions = PortId::from("assertions");
-    let context = PortId::from("context");
-    let output = PortId::from("output");
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                assertions.clone(),
-                descriptor::<BuildFactAssertionsOutputV1>(
-                    &contract.inputs[&assertions],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-            (
-                context.clone(),
-                descriptor::<FactAdjudicationContextV1>(
-                    &contract.inputs[&context],
-                    WireRole::DeserializeInput,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<<AdjudicateFactsV1 as Operation>::Output>(
-                &contract.outputs[&output],
-                WireRole::SerializeOutput,
-            )?,
-        )]),
-        failure: infallible(),
-    }
-    .seal(&contract)
-}
+mod adjudication;
 
 /// Decode only at the existing owner wire boundary, rejecting duplicate fields.
 pub fn decode_embedding_set(bytes: &[u8]) -> Result<EmbeddingSetV1, EmbeddingFailureV1> {
@@ -2021,9 +1984,24 @@ mod verified_commit_wire_tests {
 
 type TruthResult<T> = Result<T, TruthPureWireError>;
 
-struct Leaf {
+type Ports<'a> = BTreeMap<PortId, &'a [u8]>;
+
+struct Registration {
     contract: OperationContract,
     schema: fn() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>,
+    dispatch: Dispatch,
+}
+
+enum Dispatch {
+    Single(Leaf),
+    Named {
+        validate: fn(&PortId, &[u8]) -> TruthResult<()>,
+        execute: fn(&Ports<'_>) -> TruthResult<Vec<u8>>,
+        supports_produced: fn(&PortId) -> bool,
+    },
+}
+
+struct Leaf {
     validate: fn(&[u8]) -> TruthResult<()>,
     execute: fn(&[u8]) -> TruthResult<Vec<u8>>,
 }
@@ -2032,17 +2010,20 @@ struct Leaf {
 // evaluates the business rule. Nested parameter maps require unique keys.
 macro_rules! leaf {
     ($op:ty, $decode:ident) => {
-        Leaf {
+        Registration {
             contract: <$op>::contract(),
             schema: || owner_schema::<$op>(infallible()),
-            validate: |bytes| $decode::<<$op as Operation>::Input>(bytes).map(drop),
-            execute: |bytes| encode_output(&<$op>::evaluate(&$decode(bytes)?)),
+            dispatch: Dispatch::Single(Leaf {
+                validate: |bytes| $decode::<<$op as Operation>::Input>(bytes).map(drop),
+                execute: |bytes| encode_output(&<$op>::evaluate(&$decode(bytes)?)),
+            }),
         }
     };
 }
 
-static LEAVES: std::sync::LazyLock<Vec<Leaf>> = std::sync::LazyLock::new(|| {
-    vec![
+static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock::new(|| {
+    let mut entries = vec![
+        adjudication::registration(),
         leaf!(JudgeCompletenessV1, decode_input),
         leaf!(DetectContradictionsV1, decode_input),
         leaf!(ValidateTruthCandidateV1, decode_unique_input),
@@ -2052,29 +2033,41 @@ static LEAVES: std::sync::LazyLock<Vec<Leaf>> = std::sync::LazyLock::new(|| {
         leaf!(ValidateKnowledgeClaims, decode_unique_input),
         leaf!(ClassifyKnowledgeConflicts, decode_unique_input),
         leaf!(AssessKnowledgeCoverage, decode_unique_input),
-    ]
+    ];
+    entries.sort_by(|a, b| a.contract.reference.cmp(&b.contract.reference));
+    entries
 });
 
-// Adjudication has two independent named ports and cannot run as a leaf.
+fn registration(operation: &OperationRef) -> TruthResult<&'static Registration> {
+    OPERATIONS
+        .binary_search_by(|entry| entry.contract.reference.cmp(operation))
+        .map(|index| &OPERATIONS[index])
+        .map_err(|_| TruthPureWireError::UnknownOperation)
+}
+
+pub fn truth_pure_contract(operation: &OperationRef) -> Option<&'static OperationContract> {
+    Some(&registration(operation).ok()?.contract)
+}
+
+pub fn supports_produced(operation: &OperationRef, port: &PortId) -> bool {
+    matches!(registration(operation).map(|entry| &entry.dispatch),
+        Ok(Dispatch::Named { supports_produced, .. }) if supports_produced(port))
+}
+
 pub fn truth_pure_contracts() -> Result<ContractCatalog, operation_protocol::PlanError> {
     let mut catalog = ContractCatalog::default();
-    for entry in LEAVES.iter() {
+    for entry in OPERATIONS.iter() {
         catalog.register_contract(entry.contract.clone())?;
     }
-    catalog.register::<AdjudicateFactsV1>()?;
     Ok(catalog)
 }
 
 pub fn truth_pure_operation_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let mut schemas = BTreeMap::new();
-    for entry in LEAVES.iter() {
+    for entry in OPERATIONS.iter() {
         schemas.insert(entry.contract.reference.clone(), (entry.schema)()?);
     }
-    schemas.insert(
-        AdjudicateFactsV1::contract().reference,
-        pinned_adjudication()?,
-    );
     Ok(schemas)
 }
 
@@ -2082,10 +2075,10 @@ fn leaf(operation: &OperationRef, payload: &[u8]) -> TruthResult<&'static Leaf> 
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(TruthPureWireError::InputTooLarge);
     }
-    LEAVES
-        .iter()
-        .find(|entry| &entry.contract.reference == operation)
-        .ok_or(TruthPureWireError::UnknownOperation)
+    match &registration(operation)?.dispatch {
+        Dispatch::Single(leaf) => Ok(leaf),
+        Dispatch::Named { .. } => Err(TruthPureWireError::UnknownOperation),
+    }
 }
 
 /// The only admitted pure Truth wire failures. A source-level DTO schema
@@ -2173,17 +2166,14 @@ pub fn validate_truth_pure_port(
     if payload.len() > DAG_MAX_INPUT_BYTES {
         return Err(TruthPureWireError::InputTooLarge);
     }
-    if operation == &AdjudicateFactsV1::contract().reference {
-        return match port.as_str() {
-            "assertions" => decode_unique_input::<BuildFactAssertionsOutputV1>(payload).map(|_| ()),
-            "context" => decode_unique_input::<FactAdjudicationContextV1>(payload).map(|_| ()),
-            _ => Err(TruthPureWireError::InvalidInput),
-        };
-    }
-    if port.as_str() != "input" {
+    let entry = registration(operation)?;
+    if !entry.contract.inputs.contains_key(port) {
         return Err(TruthPureWireError::InvalidInput);
     }
-    validate_truth_pure_input(operation, payload)
+    match &entry.dispatch {
+        Dispatch::Single(leaf) => (leaf.validate)(payload),
+        Dispatch::Named { validate, .. } => validate(port, payload),
+    }
 }
 
 pub fn execute_truth_pure_ports(
@@ -2197,29 +2187,19 @@ pub fn execute_truth_pure_ports(
     if size > DAG_MAX_INPUT_BYTES {
         return Err(TruthPureWireError::InputTooLarge);
     }
-    if operation == &AdjudicateFactsV1::contract().reference {
-        if inputs.len() != 2 {
-            return Err(TruthPureWireError::InvalidInput);
-        }
-        let assertions = inputs
-            .get(&PortId::from("assertions"))
-            .ok_or(TruthPureWireError::InvalidInput)?;
-        let context = inputs
-            .get(&PortId::from("context"))
-            .ok_or(TruthPureWireError::InvalidInput)?;
-        let input = AdjudicateFactsPortsV1 {
-            assertions: decode_unique_input(assertions)?,
-            context: decode_unique_input(context)?,
-        };
-        return encode_output(&AdjudicateFactsV1::evaluate(&input));
-    }
-    if inputs.len() != 1 {
+    let entry = registration(operation)?;
+    if !inputs.keys().eq(entry.contract.inputs.keys()) {
         return Err(TruthPureWireError::InvalidInput);
     }
-    let input = inputs
-        .get(&PortId::from("input"))
-        .ok_or(TruthPureWireError::InvalidInput)?;
-    execute_truth_pure(operation, input)
+    match &entry.dispatch {
+        Dispatch::Single(leaf) => (leaf.execute)(
+            inputs
+                .values()
+                .next()
+                .ok_or(TruthPureWireError::InvalidInput)?,
+        ),
+        Dispatch::Named { execute, .. } => execute(inputs),
+    }
 }
 
 fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError> {
@@ -2233,6 +2213,7 @@ fn encode_output(output: &impl Serialize) -> Result<Vec<u8>, TruthPureWireError>
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+    use crate::operations::AdjudicateFactsV1;
 
     #[test]
     fn reviewer_identity_and_both_votes_inputs_are_bound_to_confirmed_start() {
@@ -2489,7 +2470,7 @@ mod wire_tests {
     #[test]
     fn single_input_dispatch_rejects_adjudication_and_unknown_revisions() {
         let mut rejected = vec![AdjudicateFactsV1::contract().reference];
-        for entry in LEAVES.iter() {
+        for entry in OPERATIONS.iter() {
             let mut unknown = entry.contract.reference.clone();
             unknown.revision = 0;
             rejected.push(unknown);

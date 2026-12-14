@@ -9,8 +9,8 @@ use crate::site_plan_author::{
 use crate::site_reconcile_operation::SiteChangesV1;
 use operation_protocol::{
     owner_failure_diagnostic::OwnerFailureDiagnosticV1, ArtifactSchema, Operation,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PortId, TypedPort,
-    DAG_MAX_INPUT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    OwnerOperationSchemaV3, PortId, TypedPort, DAG_MAX_INPUT_BYTES,
+    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 use std::collections::BTreeMap;
 
@@ -24,14 +24,6 @@ pub(super) fn registration() -> Registration {
     )
 }
 
-fn describe<T: schemars::JsonSchema>(
-    port: TypedPort<T>,
-    role: WireRole,
-) -> Result<(PortId, OwnerDtoDescriptorV3), OwnerSchemaErrorV3> {
-    let (id, artifact) = port.declaration();
-    Ok((id, descriptor::<T>(&artifact, role)?))
-}
-
 fn schema() -> Schema {
     let contract = Author::contract();
     OwnerOperationSchemaV3 {
@@ -40,10 +32,10 @@ fn schema() -> Schema {
         owner: contract.owner.clone(),
         v2_contract_fingerprint: contract.fingerprint()?,
         inputs: BTreeMap::from([
-            describe(Author::CURRENT, WireRole::DeserializeInput)?,
-            describe(Author::EDITS, WireRole::DeserializeInput)?,
+            Author::CURRENT.descriptor(WireRole::DeserializeInput)?,
+            Author::EDITS.descriptor(WireRole::DeserializeInput)?,
         ]),
-        outputs: BTreeMap::from([describe(Author::CHANGES, WireRole::SerializeOutput)?]),
+        outputs: BTreeMap::from([Author::CHANGES.descriptor(WireRole::SerializeOutput)?]),
         failure: descriptor::<<Author as Operation>::Failure>(
             &ArtifactSchema {
                 id: "planning.site_plan.author_failure".into(),

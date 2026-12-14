@@ -10,7 +10,7 @@ use std::convert::Infallible;
 
 use operation_protocol::{
     ArtifactSchema, Operation, OperationContract, OperationId, OperationOwnerId, OperationRef,
-    PortId,
+    TypedPort,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -898,7 +898,23 @@ pub struct AdjudicateFactsPortsV1 {
     pub context: FactAdjudicationContextV1,
 }
 
+/// Keep the assertion set and the externally supplied policy context distinct.
+///
+/// ```compile_fail,E0308
+/// use operation_protocol::TypedPort;
+/// use truth_domain::operations::{AdjudicateFactsV1, BuildFactAssertionsOutputV1};
+/// let _: TypedPort<BuildFactAssertionsOutputV1> = AdjudicateFactsV1::CONTEXT;
+/// ```
 pub struct AdjudicateFactsV1;
+
+impl AdjudicateFactsV1 {
+    pub const ASSERTIONS: TypedPort<BuildFactAssertionsOutputV1> =
+        TypedPort::new("assertions", "truth.assertion_set", 1);
+    pub const CONTEXT: TypedPort<FactAdjudicationContextV1> =
+        TypedPort::new("context", "truth.adjudication_context", 1);
+    pub const OUTPUT: TypedPort<<Self as Operation>::Output> =
+        TypedPort::new("output", "truth.adjudication_preview", 1);
+}
 
 impl Operation for AdjudicateFactsV1 {
     type Input = AdjudicateFactsPortsV1;
@@ -906,28 +922,18 @@ impl Operation for AdjudicateFactsV1 {
     type Failure = Infallible;
 
     fn contract() -> OperationContract {
-        let mut contract = pure_contract(
-            "truth.adjudicate",
-            "truth.assertion_set",
-            "truth.adjudication_preview",
-        );
-        contract.inputs = BTreeMap::from([
-            (
-                PortId::from("assertions"),
-                ArtifactSchema {
-                    id: "truth.assertion_set".into(),
-                    revision: 1,
-                },
-            ),
-            (
-                PortId::from("context"),
-                ArtifactSchema {
-                    id: "truth.adjudication_context".into(),
-                    revision: 1,
-                },
-            ),
-        ]);
-        contract
+        OperationContract {
+            reference: OperationRef {
+                id: "truth.adjudicate".into(),
+                revision: 1,
+            },
+            owner: TRUTH_PURE_OWNER.into(),
+            inputs: BTreeMap::from([Self::ASSERTIONS.declaration(), Self::CONTEXT.declaration()]),
+            outputs: BTreeMap::from([Self::OUTPUT.declaration()]),
+            invalidates: BTreeSet::new(),
+            effects: BTreeSet::new(),
+            idempotency: operation_protocol::IdempotencyPolicy::Pure,
+        }
     }
 }
 

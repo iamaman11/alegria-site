@@ -197,6 +197,17 @@ mod generation {
         })
     }
 
+    impl<T: JsonSchema> crate::TypedPort<T> {
+        /// Derive the schema from the same DTO and artifact as the contract port.
+        pub fn descriptor(
+            &self,
+            role: WireRole,
+        ) -> Result<(PortId, OwnerDtoDescriptorV3), OwnerSchemaErrorV3> {
+            let (id, artifact) = self.declaration();
+            Ok((id, descriptor::<T>(&artifact, role)?))
+        }
+    }
+
     /// Seal the single input and output ports against the actual owner contract.
     pub fn owner_schema<O>(
         failure: OwnerDtoDescriptorV3,

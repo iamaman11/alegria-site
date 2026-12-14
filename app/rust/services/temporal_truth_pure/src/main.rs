@@ -14,11 +14,13 @@ use std::time::Duration;
 use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
-    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
-    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, OperationContract,
+    OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    OwnerValidationResultV1, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
+#[cfg(test)]
+use operation_protocol::{Operation, PortId};
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{activities, workflow, workflow_methods};
@@ -30,14 +32,13 @@ use temporalio_sdk::{
     WorkflowContext, WorkflowContextView, WorkflowResult, WorkflowTermination,
 };
 use truth_domain::operation_owner_schema_json::{
-    execute_truth_pure_ports, truth_pure_contracts, truth_pure_operation_owner_schemas,
-    validate_knowledge_tenant, validate_truth_pure_port,
+    execute_truth_pure_ports, supports_produced, truth_pure_contract, truth_pure_contracts,
+    truth_pure_operation_owner_schemas, validate_knowledge_tenant, validate_truth_pure_port,
 };
-use truth_domain::operations::AdjudicateFactsV1;
 #[cfg(test)]
 use truth_domain::operations::{
-    BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, ResolveFactConflictV1,
-    ValidateTruthCandidateV1,
+    AdjudicateFactsV1, BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1,
+    ResolveFactConflictV1, ValidateTruthCandidateV1,
 };
 use url::Url;
 
@@ -52,33 +53,16 @@ fn invalid_input(reason: impl std::fmt::Display) -> WorkflowTermination {
     ))
 }
 
-fn contract(operation: &OperationRef) -> Result<OperationContract> {
-    truth_pure_contracts()?
-        .contract(operation)
-        .cloned()
-        .context("unregistered Truth pure operation")
+fn contract(operation: &OperationRef) -> Result<&'static OperationContract> {
+    truth_pure_contract(operation).context("unregistered Truth pure operation")
 }
 
-/// The command is deliberately *only* an empty owner-authored settings DTO;
-/// all actual operation input is the immutable typed artifact on port input.
-/// No untrusted run can choose another owner, effect, route, or provider URL.
-fn supports_produced(operation: &OperationRef, port: &PortId) -> bool {
-    operation == &AdjudicateFactsV1::contract().reference && port.as_str() == "assertions"
-}
-
+/// Only immutable typed artifacts supply operation inputs. Owner settings are empty.
 fn verify_owner_validation_with_produced(
     request: &OwnerValidationRequestV1,
     produced_enabled: bool,
 ) -> Result<()> {
-    request.validate_shape()?;
-    let installed = contract(&request.operation)?;
-    ensure!(
-        request.owner == installed.owner
-            && request.contract_hash == installed.fingerprint()?
-            && request.input_schemas == installed.inputs
-            && request.command_bytes == b"{}",
-        "Truth ValidateOnly rejects foreign contract or settings"
-    );
+    request.verify_contract(contract(&request.operation)?, b"{}")?;
     ensure!(
         request
             .produced_input_ports
@@ -118,7 +102,7 @@ fn verify_owner_validation(request: &OwnerValidationRequestV1) -> Result<()> {
 fn checked_invocation(
     invocation: &OwnerInvocationV1,
     produced_enabled: bool,
-) -> Result<(&'static TrustedRouteCatalog, OperationContract)> {
+) -> Result<(&'static TrustedRouteCatalog, &'static OperationContract)> {
     let catalog = TRUSTED_TRUTH
         .get()
         .context("Truth owner catalog is not installed")?;
@@ -178,14 +162,15 @@ fn execute_checked(
         &checked.execution_key,
         &output_hash,
     ))?;
-    let output_schema = installed
+    ensure!(installed.outputs.len() == 1, "Truth requires one output");
+    let (output_port, output_schema) = installed
         .outputs
-        .get(&PortId::from("output"))
+        .first_key_value()
         .context("Truth output schema missing")?;
     let result = OwnerResultV1 {
         dispatch_execution_key: checked.execution_key.clone(),
         outputs: BTreeMap::from([(
-            PortId::from("output"),
+            output_port.clone(),
             AdmittedArtifactV1 {
                 schema: output_schema.clone(),
                 scope: checked.scope.clone(),
@@ -202,7 +187,7 @@ fn execute_checked(
 #[cfg(test)]
 fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
     let (catalog, installed) = checked_invocation(invocation, false)?;
-    execute_checked(invocation, catalog, &installed)
+    execute_checked(invocation, catalog, installed)
 }
 
 #[workflow]
@@ -289,7 +274,7 @@ impl AlegriaOwnerOperationV1Workflow {
             )
             .await?;
         }
-        execute_checked(&invocation, catalog, &installed).map_err(invalid_input)
+        execute_checked(&invocation, catalog, installed).map_err(invalid_input)
     }
 }
 
@@ -584,7 +569,7 @@ mod tests {
                 scope: scope.clone(),
                 instance: OperationInstanceId::from("truth-single-action"),
                 operation: operation.clone(),
-                owner: installed.owner,
+                owner: installed.owner.clone(),
                 effects: BTreeSet::new(),
                 idempotency: operation_protocol::IdempotencyPolicy::Pure,
                 input_hash: String::new(),
