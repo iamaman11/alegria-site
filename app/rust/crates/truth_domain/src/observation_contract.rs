@@ -1,6 +1,8 @@
 //! Authoritative, bounded observation of already recorded knowledge.
 //! It does not adjudicate candidates or confer publishing admissibility.
-use operation_protocol::{Operation, OperationContract};
+use operation_protocol::{
+    owner_failure_diagnostic::PublicOwnerFailure, Operation, OperationContract,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -86,9 +88,9 @@ impl ObservationFailureV1 {
     }
 }
 
-impl fmt::Display for ObservationFailureV1 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl PublicOwnerFailure for ObservationFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
             Self::InvalidInput => "observation.invalid_input",
             Self::WireInvalid => "observation.wire_invalid",
             Self::ReadDenied => "observation.read_denied",
@@ -98,7 +100,13 @@ impl fmt::Display for ObservationFailureV1 {
             Self::EvidenceInvalid => "observation.evidence_invalid",
             Self::ResultTooLarge => "observation.result_too_large",
             Self::OwnerNotInstalled => "observation.owner_not_installed",
-        })
+        }
+    }
+}
+
+impl fmt::Display for ObservationFailureV1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.public_code())
     }
 }
 

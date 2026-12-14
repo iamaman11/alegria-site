@@ -443,7 +443,7 @@ fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> Value {
 }
 
 fn mcp_site_architect_tools() -> Value {
-    json!({"tools":[
+    json!({"nextCursor":PLAN_PREVIEW_CURSOR,"tools":[
         {
             "name":"site_architect_tools", "title":"Available siteArchitect operations",
             "description":"List proposed/installed operations, typed contracts and next actions. Catalog status is not execution proof.",
@@ -1000,7 +1000,8 @@ fn mcp_site_architect_call(
     // envelope or granting any path/Temporal/provider capability.
     if matches!(
         name,
-        "site_architect_operation"
+        PLAN_PREVIEW_TOOL
+            | "site_architect_operation"
             | "site_architect_one_step"
             | "site_architect_new"
             | "site_architect_prepare_step"
@@ -1025,6 +1026,7 @@ fn mcp_site_architect_call(
     }
 
     match name {
+        PLAN_PREVIEW_TOOL => mcp_plan_preview(args),
         "site_architect_tools" => {
             let parsed: std::result::Result<serde_json::Map<String, Value>, _> =
                 serde_json::from_value(if args.is_null() { json!({}) } else { args });
@@ -1283,7 +1285,11 @@ fn mcp_site_architect_message(
                 "instructions":"Local siteArchitect: trusted catalog, typed DAG authoring, one-step launch diagnostics, saved receipts, optional independently credentialed Temporal History, and local Windows Docker startup diagnostics. This stdio server does not issue user authorization, consume one-use grants, or start Temporal workflows."})
         }
         "ping" => json!({}),
-        "tools/list" => mcp_site_architect_tools(),
+        "tools/list" => match request.get("params").and_then(|params| params.get("cursor")) {
+            None => mcp_site_architect_tools(),
+            Some(Value::String(cursor)) if cursor == PLAN_PREVIEW_CURSOR => mcp_plan_preview_page(),
+            Some(_) => return Some(mcp_error(id, -32602, "Invalid tools/list cursor")),
+        },
         "tools/call" => {
             let params = request.get("params").cloned().unwrap_or(Value::Null);
             return Some(match serde_json::from_value::<McpCall>(params) {
@@ -1640,6 +1646,101 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
+    fn plan_preview_is_discoverable_and_never_opens_paths_or_starts_workflows() {
+        let first = mcp_site_architect_tools();
+        let list = |cursor: Value| mcp_site_architect_message(
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"cursor":cursor}}),
+            &catalog(),
+        ).unwrap();
+        let page = list(first["nextCursor"].clone());
+        let tool = &page["result"]["tools"][0];
+        assert_eq!(tool["name"], PLAN_PREVIEW_TOOL);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert!(tool["inputSchema"]["properties"]["edits"].is_object());
+        assert!(tool["outputSchema"]["anyOf"].is_array());
+        assert!(page["result"].get("nextCursor").is_none());
+        assert!(page["result"].to_string().len() < 40 * 1024);
+        assert_eq!(list(json!("unknown"))["error"]["code"], -32602);
+        let mut args = json!({
+            "current":{"scope":{"market":"global","locale":"en","site_key":"example","topic_key":"guides"},
+                "tree":{"keyword_clusters":[],"page_nodes":[],"page_blueprints":[],"cannibalization_conflicts":[]},
+                "links":{"links":[]},"published_page_keys":[]},
+            "edits":{"pages":[
+                {"action":"create","key":"guides","url_path":"/guides/","kind":"section","intent":"informational","menu_group":"guides"},
+                {"action":"create","key":"cities","url_path":"/cities/","kind":"article","intent":"informational","menu_group":"guides",
+                 "parent":{"kind":"authored","key":"guides"}}
+            ],"links":[]}
+        });
+        let result = tool_call(PLAN_PREVIEW_TOOL, args.clone());
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        let report = &result["result"]["structuredContent"];
+        assert_eq!(report["status"], "offline_preview_only");
+        assert_eq!(report["write_started"], false);
+        assert_eq!(report["snapshot_verified"], false);
+        assert_eq!(report["changes"]["pages"].as_array().unwrap().len(), 2);
+        assert_eq!(report["changes"]["links"].as_array().unwrap().len(), 2);
+        let mut missing = args.clone();
+        missing["edits"]["links"] = json!([{
+            "action":"add","from":{"kind":"authored","key":"cities"},
+            "to":{"kind":"authored","key":"missing-private-key"}
+        }]);
+        let refused = tool_call(PLAN_PREVIEW_TOOL, missing);
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(refused["result"]["structuredContent"]["write_started"], false);
+        assert_eq!(refused["result"]["structuredContent"]["diagnostic"],
+            json!({"code":"planning.unknown_link_page","item_index":0}));
+        assert!(!refused.to_string().contains("missing-private-key"));
+        assert_eq!(tool_call(PLAN_PREVIEW_TOOL, args.clone())["result"]["structuredContent"], *report);
+        args["edits"]["pages"][1]["url_path"] = json!("private-value");
+        let rejected = tool_call(PLAN_PREVIEW_TOOL, args.clone());
+        assert_eq!(rejected["result"]["isError"], true);
+        assert_eq!(rejected["result"]["structuredContent"]["diagnostic"],
+            json!({"code":"planning.invalid_path","item_index":1}));
+        assert!(!rejected.to_string().contains("private-value"));
+        args["current_file"] = json!("/private-path");
+        let invalid = tool_call(PLAN_PREVIEW_TOOL, args);
+        assert_eq!(invalid["result"]["structuredContent"]["code"], "invalid_tool_arguments");
+        assert!(!invalid.to_string().contains("private-path"));
+    }
+
+    #[test]
+    fn five_page_preview_reuses_navigation_and_recovers_after_a_link_error() {
+        let current: Value = serde_json::from_str(include_str!(
+            "../../../../../../docs/site_plan_snapshot_v1.json"
+        )).unwrap();
+        let edits: Value = serde_json::from_str(include_str!(
+            "../../../../../../docs/site_plan_five_pages_v1.json"
+        )).unwrap();
+        let mut args = json!({"current":current,"edits":edits});
+        let preview = |input: &Value| {
+            tool_call(PLAN_PREVIEW_TOOL, input.clone())["result"]["structuredContent"].clone()
+        };
+        let report = preview(&args);
+        assert_eq!(report["write_started"], false);
+        let changes = &report["changes"];
+        assert_eq!(changes["pages"].as_array().unwrap().len(), 5);
+        assert_eq!(changes["orphan_page_keys"], json!([]));
+        assert_eq!(changes["conflict_keys"], json!([]));
+        let links = changes["links"].as_array().unwrap();
+        assert_eq!(links.len(), 10);
+        assert_eq!(links.iter().filter(|link| link["after"]["required"] == true).count(), 8);
+        for source in ["/services/consulting/", "/services/support/"] {
+            assert!(links.iter().any(|link| {
+                let after = &link["after"];
+                after["from_path"] == source && after["to_path"] == "/contact/"
+                    && after["role"] == "contextual" && after["required"] == false
+            }));
+        }
+        args["edits"]["links"][1]["to"]["key"] = json!("support");
+        let rejected = preview(&args);
+        assert_eq!(rejected["diagnostic"], json!({"code":"planning.invalid_link","item_index":1}));
+        assert_eq!(rejected["write_started"], false);
+        args["edits"]["links"][1]["to"]["key"] = json!("contact");
+        assert_eq!(preview(&args), report);
+    }
+
+    #[test]
     fn mcp_initialization_and_catalog_are_protocol_clean() {
         let lines = concat!(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n",
@@ -1668,7 +1769,7 @@ mod site_architect_mcp_tests {
         let catalog_bytes = replies[1]["result"].to_string().len();
         // Root fields are generated from Rust DTOs. The bounded per-step
         // state/failure enum is exposed in full, while deep receipts remain
-        // compact. With 16 tools the measured catalog is 40,040 bytes.
+        // compact. The full site plan schema is on the following page.
         // Keep the 40 KiB catalog regression budget; transport caps stay unchanged.
         assert!(catalog_bytes < 40 * 1024, "tools/list is {catalog_bytes} bytes");
         for name in [

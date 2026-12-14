@@ -8,10 +8,9 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    owner_schema_json::{descriptor, owner_schema, WireRole},
-    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, DAG_MAX_INPUT_BYTES,
-    DAG_MAX_RESULT_BYTES,
+    owner_schema_json::{descriptor, infallible_owner_schema, owner_schema, WireRole},
+    ArtifactSchema, Operation, OperationContract, OperationRef, OwnerSchemaErrorV3,
+    PinnedOwnerOperationSchemaV3, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -81,14 +80,7 @@ where
 {
     Registration {
         contract: O::contract,
-        schema: || {
-            owner_schema::<O>(OwnerDtoDescriptorV3 {
-                schema_id: "acquisition.infallible_failure".into(),
-                revision: 1,
-                format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-                descriptor_bytes: b"false".to_vec(),
-            })
-        },
+        schema: || infallible_owner_schema::<O>("acquisition.infallible_failure", 1),
         validate: |bytes| decode::<O>(bytes).map(drop),
         execute: |bytes| encode_output(&O::evaluate(&decode::<O>(bytes)?)),
     }

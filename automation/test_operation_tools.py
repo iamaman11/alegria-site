@@ -6,7 +6,9 @@ import tempfile
 import unittest
 
 from check_site_architect_action_matrix import MATRIX, describe_typed_rust_operation
-from manage_operation import describe_binding, propose, save, validated_details
+from manage_operation import (
+    compare_audits, describe_binding, discover_source, inspect_operations, propose, save, validated_details,
+)
 from report_operation_acceptance import coverage, inspect_run, read_feedback, REPO
 from run_scoped_cargo_feedback import GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE
 
@@ -35,8 +37,47 @@ impl Operation for Example {
 """
         self.assertNotIn("failure_import", describe_typed_rust_operation(source, "example.test"))
 
+    def test_inspection_requires_exact_audit_revision_and_reports_structural_matches_only(self):
+        def row(name, inputs, outputs):
+            return {"operation": {"id": f"planning.site_plan.{name}", "revision": 1},
+                    "owner": "example", "build_id": "a" * 40, "contract_hash": "b" * 64,
+                    "schema_hash": "c" * 64, "route_declared": True, "inputs": inputs,
+                    "outputs": outputs, "failure": dto("failure")}
+
+        def dto(name, revision=1):
+            return {"schema_id": "planning." + name, "revision": revision, "format": "json_schema2020_12"}
+
+        operation = "planning.site_plan.author@1"
+        audit = {"schema_revision": 1, "status": "structurally_valid_only", "operations": [
+            row("read", {}, {"output": dto("snapshot"), "older": dto("snapshot", 2)}),
+            row("author", {"current": dto("snapshot")}, {"changes": dto("changes")}),
+            row("commit", {"changes": dto("changes")}, {}),
+        ]}
+        report = inspect_operations(self.data, operation, audit)
+        self.assertEqual(report["runtime_readiness"], "not_checked")
+        self.assertEqual(report["source"]["implementation"], "AuthorSitePlan")
+        self.assertEqual(report["schema_matches"], {
+            "inputs": {"current": ["planning.site_plan.read@1.output"]},
+            "outputs": {"changes": ["planning.site_plan.commit@1.changes"]},
+        })
+        self.assertEqual(inspect_operations(self.data, operation, None)["status"], "source_only")
+        with self.assertRaisesRegex(ValueError, "absent from structural audit"):
+            inspect_operations(self.data, None, audit)
+        self.assertEqual(len(compare_audits(audit, audit)["unchanged"]), 3)
+        changed = copy.deepcopy(audit)
+        changed["operations"][1]["inputs"]["current"]["revision"] = 2
+        with self.assertRaisesRegex(ValueError, "same revision changed"):
+            compare_audits(audit, changed)
+        changed["operations"][1]["build_id"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "one build"):
+            compare_audits(audit, changed)
+        audit["operations"][1]["operation"]["revision"] = 2
+        with self.assertRaisesRegex(ValueError, "absent from structural audit"):
+            inspect_operations(self.data, operation, audit)
+
     def test_preview_binding_and_shared_revision_are_not_mutations(self):
         original = copy.deepcopy(self.data)
+        self.assertEqual(self.data, propose(self.data, self.op))
         self.assertEqual(self.data, propose(self.data, self.op, self.path))
         old = "knowledge.vector_candidates.search@1"
         new = old.replace("@1", "@2")
@@ -47,6 +88,32 @@ impl Operation for Example {
         with self.assertRaises(ValueError):
             validated_details(changed)  # a new revision still needs real Rust code
         self.assertEqual(self.data, original)
+
+    def test_auto_binding_matches_only_one_exact_typed_revision(self):
+        source = '''impl Operation for Example {
+    type Input = Request;
+    type Output = Response;
+    type Failure = Failure;
+    fn contract() -> OperationContract {
+        pure(OperationRef { id: "example.lookup".into(), revision: 1 })
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for group, revision in (("crates", 1), ("services", 2)):
+                path = root / f"app/rust/{group}/example/src/lib.rs"
+                path.parent.mkdir(parents=True)
+                path.write_text(source.replace("revision: 1", f"revision: {revision}"))
+            self.assertEqual(discover_source("example.lookup@2", root), path.relative_to(root).as_posix())
+            with self.assertRaisesRegex(ValueError, "no matching"):
+                discover_source("example.lookup@3", root)
+            path.write_text(path.read_text().replace("type Input = Request", "type Input = serde_json::Value"))
+            with self.assertRaisesRegex(ValueError, "no matching"):
+                discover_source("example.lookup@2", root)
+            path.write_text(source)
+            with self.assertRaisesRegex(ValueError, "ambiguous.*crates/.*services/"):
+                discover_source("example.lookup@1", root)
 
     def test_unrelated_source_and_invalid_edits_fail(self):
         proposed = propose(self.data, "site.project.unknown@1", self.path, candidate="STATE-900")

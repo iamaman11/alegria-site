@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from ci_impact import CI_PR_OWNERS, SCHEMA_VERSION, SUITE_OWNERS
-from rust_ci_artifacts import FULL_ONLY_TEST_KINDS, KINDS
+from rust_ci_artifacts import KINDS
 from scoped_ci_artifacts import (
     HARNESS_KIND_BY_PACKAGE, RUNTIME_KIND_BY_BINARY,
     RUNTIME_KIND_ORDER, main, planned_artifacts_for_report, produce,
@@ -62,18 +62,22 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             with self.subTest(suite=suite):
                 plan = planned_artifacts_for_report(report_for(suite))
                 self.assertEqual(plan["suites"], [suite])
-                self.assertEqual(len(plan["harness"]), 1)
+                self.assertEqual(len(plan["harness"]), 2 if suite == "pg_effect_v3" else 1)
                 binaries = SUITE_OWNERS[suite].get("runtime_binaries", {}).values()
                 for binary in binaries:
                     self.assertIn(RUNTIME_KIND_BY_BINARY[binary], plan["runtime"])
 
-    def test_browser_adapter_artifact_is_full_ci_test_only(self) -> None:
-        self.assertEqual(FULL_ONLY_TEST_KINDS, {"browser_adapter_test"})
+    def test_browser_adapter_artifact_is_pg_test_only_in_both_ci_modes(self) -> None:
         self.assertEqual(KINDS["browser_adapter_test"], ("infrastructure_test",))
         self.assertNotIn("browser_adapter_test", RUNTIME_KIND_ORDER)
         self.assertNotIn("browser_adapter_test", HARNESS_KIND_BY_PACKAGE.values())
         plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
-        self.assertNotIn("browser_adapter_test", plan["runtime"] + plan["harness"])
+        self.assertEqual(plan["harness"], ["pg_harness", "browser_adapter_test"])
+        self.assertNotIn("browser_adapter_test", plan["runtime"])
+        self.assertNotIn("browser_adapter_test",
+                         planned_artifacts_for_report(report_for("seo_steps_native_v2"))["harness"])
+        self.assertEqual(scoped_harness_compile_command("infrastructure"),
+                         ["cargo", "test", "--locked", "-p", "infrastructure", "--lib", "--no-run"])
 
     def test_pg_effect_scoped_artifact_includes_publishing_owner(self) -> None:
         plan = planned_artifacts_for_report(report_for("pg_effect_v3"))

@@ -2,6 +2,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
@@ -292,7 +293,7 @@ impl VerifiedSupportOwner {
         .map_err(|failure| {
             if failure == Failure::DatabaseUnavailable {
                 ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                    failure.to_string(),
+                    failure.temporal_message(),
                 )))
             } else {
                 terminal(failure)
@@ -332,7 +333,7 @@ impl VerifiedSupportOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 #[cfg(test)]

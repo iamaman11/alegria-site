@@ -9,6 +9,7 @@ use dataforseo_contracts::{
     DataForSeoGoogleOrganicSearchOutputV2, DataForSeoGoogleOrganicSearchV2, PersistSerpSnapshotV2,
     SerpPersistFailureV2 as Failure, SerpSnapshotV2, INPUT_PORT, OUTPUT_PORT,
 };
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, ArtifactSchema,
@@ -426,7 +427,7 @@ impl SerpSnapshotOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
@@ -439,7 +440,7 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
         terminal(Failure::SourceDenied)
     } else {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            Failure::PersistenceUnavailable.to_string(),
+            Failure::PersistenceUnavailable.temporal_message(),
         )))
     }
 }

@@ -49,7 +49,7 @@ use tokio::time::timeout;
 use crate::{
     direct_pure,
     native_policy::NativePolicy,
-    pure_application::{self, PureRequest, RequestId, TenantId},
+    pure_application::{self, RequestId, TenantId},
 };
 
 pub(super) const QUEUE: &str = "alegria-native-schedule-v1";
@@ -481,9 +481,10 @@ pub(super) async fn resume(
     verify_overlap_policy(&description)?;
     // Revalidate the stored recipe against the installed catalog before
     // enabling future firings; this does not authorize or start a run.
-    direct_pure::installed_application()?.prepare_execution(
+    direct_pure::installed_application()?.prepare_scheduled_execution(
         request,
-        &PureRequest::Recipe(signed.definition.recipe.recipe.clone()),
+        request,
+        &signed.definition.recipe.recipe,
     )?;
     if description.paused() {
         timeout(
@@ -544,9 +545,10 @@ pub(super) async fn update_timing(
     let previous_action_count = description.action_count();
     let mut definition = signed.definition;
     definition.recipe.timing = timing;
-    direct_pure::installed_application()?.prepare_execution(
+    direct_pure::installed_application()?.prepare_scheduled_execution(
         request,
-        &PureRequest::Recipe(definition.recipe.recipe.clone()),
+        request,
+        &definition.recipe.recipe,
     )?;
     let replacement = definition.seal(key).map_err(anyhow::Error::msg)?;
     let bytes = serde_json::to_vec(&replacement)?;
@@ -786,9 +788,13 @@ impl ScheduleActivities {
                     )))
                 })?;
         let application = direct_pure::installed_application().map_err(terminal)?;
-        let request = PureRequest::Recipe(signed.definition.recipe.recipe);
+        let schedule_id = RequestId::parse(&signed.definition.request_id).map_err(terminal)?;
         let prepared = application
-            .prepare_execution(&occurrence, &request)
+            .prepare_scheduled_execution(
+                &schedule_id,
+                &occurrence,
+                &signed.definition.recipe.recipe,
+            )
             .map_err(terminal)?;
         let run = pure_application::authorize_scheduled(prepared, &self.policy)
             .await

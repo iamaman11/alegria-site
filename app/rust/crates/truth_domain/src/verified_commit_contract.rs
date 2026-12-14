@@ -53,6 +53,11 @@ pub enum VerifiedTruthCommitFailureV1 {
     ResultTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for VerifiedTruthCommitFailureV1 {
+    const SCHEMA_ID: &'static str = "truth.verified_commit_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl VerifiedTruthCommitFailureV1 {
     pub const fn code(self) -> &'static str {
         match self {
@@ -71,6 +76,14 @@ impl VerifiedTruthCommitFailureV1 {
             Self::OutcomeUnknown => "truth.verified_commit.outcome_unknown",
             Self::ResultTooLarge => "truth.verified_commit.result_too_large",
         }
+    }
+}
+
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure
+    for VerifiedTruthCommitFailureV1
+{
+    fn public_code(&self) -> &'static str {
+        self.code()
     }
 }
 

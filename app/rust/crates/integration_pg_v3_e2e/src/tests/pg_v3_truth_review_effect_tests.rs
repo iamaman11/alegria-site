@@ -1683,6 +1683,54 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness, live:Option<&Au
     let client=connect_client(&temporal.temporal_url,format!("ci-review-request-{marker}"),&temporal.namespace)
         .await.unwrap();
 
+    // Structural compilation uses the same exported and installed owner
+    // routes as the successful runs. Malformed DTOs never reach SQL.
+    {
+        use operation_protocol::{compile_unadmitted_inline_recipe,InlinePureRecipe,InlinePureRecipeStep,InlinePureSource,TrustedRouteCatalog};
+        let mut refusal_routes=TrustedRouteCatalog::default();
+        for entry in combined["entries"].as_array().unwrap() {
+            let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+            let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+            refusal_routes.register(contract,route).unwrap();
+        }
+        for (contract,code) in [
+            (&contract,"truth.review.invalid_input"),
+            (&submit_contract,"truth.review.invalid_input"),
+            (&commit_contract,"truth.verified_commit.invalid_input"),
+            (&support_contract,"knowledge.wire_invalid"),
+        ] {
+            let id=Uuid::new_v4();
+            let recipe=InlinePureRecipe{steps:vec![InlinePureRecipeStep{
+                id:"one_step".into(),operation:contract.reference.clone(),
+                inputs:contract.inputs.keys().map(|port|(port.clone(),InlinePureSource::Literal{payload:b"{}".to_vec()})).collect(),
+                after:BTreeSet::new(),
+            }]};
+            let (run,_)=compile_unadmitted_inline_recipe(&refusal_routes,tenant,&id.to_string(),&recipe).unwrap();
+            let parent_id=operation_dag_parent_workflow_id_v2(&id.to_string());
+            sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
+                (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
+                VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
+                .bind(id).bind(tenant).bind(context).bind(run.plan.hash.as_str()).bind(&parent_id)
+                .execute(&business_pool).await.unwrap();
+            let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&parent_id).build()).await.unwrap();
+            let parent_run=parent.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+            let bytes=serde_json::to_vec(&run).unwrap();
+            sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
+                (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
+                 parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,encode(public.digest($9,'sha256'),'hex'),
+                       clock_timestamp()+interval '3 minutes')")
+                .bind(id).bind(tenant).bind(context).bind(&parent_id).bind(&parent_run)
+                .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
+                .bind(run.plan.hash.as_str()).bind(&bytes).execute(&governance_pool).await.unwrap();
+            assert!(timeout(Duration::from_secs(90),parent.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().is_err());
+            verify_truth_pg_validation(&client,&run,&parent_run,Some(code),&worker_bin,&files.history).await;
+        }
+    }
+
     let run_id=Uuid::new_v4();
     let scope=RunScope {tenant_id:tenant.clone(),run_id:run_id.to_string()};
     let parent_id=operation_dag_parent_workflow_id_v2(&scope.run_id);
@@ -1811,6 +1859,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness, live:Option<&Au
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
     gate_a_pg_child_readback(&client, &contract.reference, &receipt).await;
     gate_a_pg_evidence(&contract.reference, "sql_receipt_readback_and_execution_replay");
+    verify_truth_pg_validation(&client,&run,&parent_run,None,&worker_bin,&files.history).await;
     eprintln!("CI_TEMPORAL_PG_EXACT_TRUTH_REVIEW_REQUEST=PASS");
 
     // A separate one-node run consumes the existing task identity as an
@@ -1990,6 +2039,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness, live:Option<&Au
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
     gate_a_pg_child_readback(&client, &submit_contract.reference, &vote_receipt).await;
     gate_a_pg_evidence(&submit_contract.reference, "sql_receipt_readback_and_execution_replay");
+    verify_truth_pg_validation(&client,&submit_run,&vote_parent_run,None,&worker_bin,&files.history).await;
     eprintln!("CI_TEMPORAL_PG_EXACT_TRUTH_REVIEW_SUBMIT=PASS");
 
     // Independent native commit fixture. No Review workflow is a predecessor;
@@ -2685,6 +2735,7 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness, live:Option<&Au
             String::from_utf8_lossy(&replay.stderr));
         assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
         gate_a_pg_child_readback(&client, &support_contract.reference, &read_dag).await;
+        verify_truth_pg_validation(&client,&support_run,&support_parent_run,None,&worker_bin,&files.history).await;
         gate_a_pg_evidence(&support_contract.reference, "native_read_scope_and_execution_replay");
     }
     eprintln!("CI_TEMPORAL_PG_VERIFIED_SUPPORT_INDEPENDENT=PASS");
@@ -2712,7 +2763,53 @@ async fn pg_v3_native_exact_review_request(pg: &PostgresHarness, live:Option<&Au
     assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
     gate_a_pg_child_readback(&client, &commit_contract.reference, &dag).await;
     gate_a_pg_evidence(&commit_contract.reference, "sql_receipt_readback_and_execution_replay");
+    verify_truth_pg_validation(&client,&commit_run,&commit_parent_run,None,&worker_bin,&files.history).await;
     eprintln!("CI_TEMPORAL_PG_VERIFIED_TRUTH_COMMIT=PASS");
+}
+
+#[cfg(unix)]
+async fn verify_truth_pg_validation(
+    client:&Client,run:&operation_protocol::OperationDagRunV6,parent_run:&str,
+    failure:Option<&str>,worker_bin:&std::path::Path,history_path:&std::path::Path,
+) {
+    let parent=client.get_workflow_handle::<UntypedWorkflow>(
+        operation_protocol::operation_dag_parent_workflow_id_v2(&run.plan.scope.run_id));
+    let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+    let children=events.iter().filter_map(|e|match &e.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(children.len(),if failure.is_some() {1} else {2});
+    assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+    let operation=&run.plan.nodes[0].operation;
+    let history=if let Some(code)=failure {
+        assert!(!events.iter().any(|e|matches!(&e.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert!(scheduled_temporal_activities(&history).is_empty());
+        assert_owner_failure_code(&history,code);
+        history
+    } else {
+        assert!(children[1].starts_with("alegria-owner-operation-v2-"));
+        gate_a_validation_history(client,run,parent_run,&children[0]).await
+    };
+    fs::write(history_path,history).unwrap();
+    let replay=Command::new(worker_bin).arg("--replay-owner-history").arg(history_path)
+        .env_remove("PG_TRUTH_REVIEW_REQUEST_DATABASE_URL_FILE")
+        .env_remove("PG_TRUTH_REVIEW_SUBMIT_DATABASE_URL_FILE")
+        .env_remove("PG_VERIFIED_TRUTH_COMMIT_DATABASE_URL_FILE")
+        .env_remove("PG_VERIFIED_SUPPORT_READER_DATABASE_URL_FILE")
+        .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env_remove("DATABASE_URL")
+        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+    assert!(replay.status.success(),"Truth validation replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    gate_a_pg_evidence(operation,"validate_only_readback_and_replay");
+    if failure.is_some() {
+        gate_a_pg_evidence(operation,"invalid_input_validate_only_no_execution");
+        gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+    }
 }
 
 #[cfg(not(unix))]

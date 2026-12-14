@@ -64,6 +64,11 @@ pub enum AvailabilityFailureV1 {
     InvalidObservation,
 }
 
+impl operation_protocol::OwnerFailureSchema for AvailabilityFailureV1 {
+    const SCHEMA_ID: &'static str = "monitoring.availability.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl AvailabilityObservationV1 {
     pub fn validate(&self, request: &AvailabilityRequestV1) -> Result<(), AvailabilityFailureV1> {
         let invalid = AvailabilityFailureV1::InvalidObservation;

@@ -7,11 +7,11 @@ use anyhow::{ensure, Context, Result};
 use google_contracts::response::GoogleResult;
 use google_contracts::wire::{CredentialClass, GoogleCommand};
 use google_contracts::{
-    candidate_contracts, candidate_schemas, CruxTargetV1, GoogleFailureV1 as Failure,
-    ProviderSourceV1, SearchPropertyV1,
+    candidate_catalog, CruxTargetV1, GoogleFailureV1 as Failure, ProviderSourceV1, SearchPropertyV1,
 };
 use gsc_sync::admission::{prepare_invocation, validate_preflight};
 use gsc_sync::transport::{OwnerCredential, PreparedGoogleRequest};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, OperationContract,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
@@ -52,15 +52,10 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
 }
 
 fn export_catalog(build: &str) -> Result<String> {
-    let schemas = candidate_schemas()?;
-    let entries = candidate_contracts()
+    let entries = candidate_catalog()?
         .into_iter()
-        .map(|contract| -> Result<_> {
+        .map(|(contract, schema)| -> Result<_> {
             let route = route(&contract, build)?;
-            let schema = schemas
-                .iter()
-                .find(|schema| schema.schema.operation == contract.reference)
-                .context("Google schema missing")?;
             Ok(serde_json::json!({
                 "contract": contract,
                 "route": route,
@@ -78,7 +73,7 @@ fn export_catalog(build: &str) -> Result<String> {
 
 fn terminal(failure: Failure) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        failure.to_string(),
+        failure.temporal_message(),
     )))
 }
 
@@ -100,7 +95,7 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
 
 fn workflow_error(error: Failure) -> WorkflowTermination {
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other(error.to_string()),
+        std::io::Error::other(error.temporal_message()),
     ))
 }
 
@@ -310,7 +305,9 @@ impl GoogleActivities {
         )
         .await
         .map_err(|_| terminal(Failure::AdmissionDenied))?;
-        let (source, command) = prepare_invocation(invocation).map_err(terminal)?;
+        let prepared = prepare_invocation(invocation).map_err(terminal)?;
+        let source = prepared.source();
+        let command = prepared.command();
         let checked = &invocation.checked_dispatch;
         let run =
             Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::InvalidInput))?;
@@ -331,14 +328,13 @@ impl GoogleActivities {
             .map_err(|_| terminal(Failure::AdmissionDenied))?;
         let source_sha256 = self.result_sha(source).await?;
         authority
-            .verify(invocation, &source_sha256, &command)
+            .verify(invocation, &source_sha256, command)
             .map_err(terminal)?;
-        let class = command.prepare().map_err(terminal)?.credential_class();
+        let class = prepared.credential_class();
         let secret = std::env::var(credential_name(class))
             .map_err(|_| terminal(Failure::CredentialUnavailable))?;
         let transport = PreparedGoogleRequest::prepare(
-            &checked.operation,
-            source.to_vec(),
+            &prepared,
             credential(class, &secret),
             authority.max_response_bytes as usize,
             Duration::from_secs(authority.timeout_seconds),
@@ -501,8 +497,7 @@ async fn run_worker() -> Result<()> {
     let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
         .context("installed catalog required")?;
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
-    let schemas = candidate_schemas()?;
-    for contract in candidate_contracts() {
+    for (contract, schema) in candidate_catalog()? {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
@@ -511,11 +506,7 @@ async fn run_worker() -> Result<()> {
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "installed Google owner route mismatch"
         );
-        let schema = schemas
-            .iter()
-            .find(|schema| schema.schema.operation == contract.reference)
-            .context("Google schema missing")?;
-        bundle.verify_caller_schema(&contract.reference, schema)?;
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
     }
     let dsn = std::env::var("GOOGLE_OWNER_DATABASE_URL")
         .context("independent Google owner DSN required")?;

@@ -556,6 +556,8 @@ impl OwnerResultV1 {
 pub struct TrustedRouteCatalog {
     contracts: ContractCatalog,
     routes: BTreeMap<OperationRef, PinnedOwnerRouteV1>,
+    native_command_inputs: BTreeMap<OperationRef, PortId>,
+    native_command_scope_paths: BTreeMap<OperationRef, Vec<String>>,
 }
 
 impl TrustedRouteCatalog {
@@ -581,6 +583,65 @@ impl TrustedRouteCatalog {
         self.contracts.register_contract(contract)?;
         self.routes.insert(route.operation.clone(), route);
         Ok(())
+    }
+
+    /// Some installed owners require their sole literal input to also be
+    /// the exact command bytes. The owner declares that binding at export;
+    /// the compiler never selects it by provider name or caller JSON.
+    pub fn register_native_command_input(
+        &mut self,
+        operation: &OperationRef,
+        port: PortId,
+    ) -> Result<(), RouteCatalogError> {
+        let contract = self
+            .contracts
+            .contract(operation)
+            .ok_or_else(|| RouteCatalogError::Unregistered(operation.clone()))?;
+        if contract.effects.is_empty()
+            || contract.inputs.len() != 1
+            || !contract.inputs.contains_key(&port)
+            || self.native_command_inputs.contains_key(operation)
+        {
+            return Err(RouteCatalogError::InvalidRoute);
+        }
+        self.native_command_inputs.insert(operation.clone(), port);
+        Ok(())
+    }
+
+    pub fn native_command_input(&self, operation: &OperationRef) -> Option<&PortId> {
+        self.native_command_inputs.get(operation)
+    }
+
+    /// The owner declares the exact object path of a typed RunScope within
+    /// its command input. Only the authenticated schedule adapter may rebind
+    /// that scope when compiling a new occurrence.
+    pub fn register_native_command_scope_path(
+        &mut self,
+        operation: &OperationRef,
+        path: Vec<String>,
+    ) -> Result<(), RouteCatalogError> {
+        if self.native_command_input(operation).is_none()
+            || !(1..=4).contains(&path.len())
+            || path.iter().any(|key| {
+                key.is_empty()
+                    || key.len() > 64
+                    || !key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            || self.native_command_scope_paths.contains_key(operation)
+        {
+            return Err(RouteCatalogError::InvalidRoute);
+        }
+        self.native_command_scope_paths
+            .insert(operation.clone(), path);
+        Ok(())
+    }
+
+    pub fn native_command_scope_path(&self, operation: &OperationRef) -> Option<&[String]> {
+        self.native_command_scope_paths
+            .get(operation)
+            .map(Vec::as_slice)
     }
 
     pub fn catalog(&self) -> &ContractCatalog {
@@ -631,6 +692,27 @@ impl TrustedRouteCatalog {
             .collect();
         if run.pinned_routes != expected {
             return Err(RouteCatalogError::UntrustedRouteSnapshot);
+        }
+        // Independently check the same installed command binding on a
+        // supplied Start, not only on a recipe built by our compiler.
+        for node in &run.plan.nodes {
+            let Some(port) = self.native_command_input(&node.operation) else {
+                continue;
+            };
+            let Some(ArtifactBinding::External { artifact }) = node.inputs.get(port) else {
+                return Err(RouteCatalogError::InvalidInvocation);
+            };
+            let input = run
+                .admitted
+                .get(artifact)
+                .ok_or(RouteCatalogError::InvalidInvocation)?;
+            let command = run
+                .owner_commands
+                .get(&node.instance)
+                .ok_or(RouteCatalogError::InvalidInvocation)?;
+            if command.operation != node.operation || command.command_bytes != input.payload {
+                return Err(RouteCatalogError::InvalidInvocation);
+            }
         }
         Ok(())
     }

@@ -1,30 +1,28 @@
 //! Independent native Neo4j owner. PostgreSQL supplies admission only;
 //! the actual graph body crosses the typed Temporal port, never a direct
 //! PostgreSQL-to-Neo4j data transfer.
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use graph_neo4j::{site_graph, Graph};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
-    decode_unique_schema_json, ArtifactBinding, ArtifactSchema, Operation, OperationContract,
-    OperationRef, OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerInvocationV1,
-    OwnerOperationSchemaV3, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
-    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    decode_unique_schema_json, named_owner_schema, ArtifactBinding, Operation, OperationContract,
+    OperationRef, OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerSchemaErrorV3,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
+    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use projection_contracts::graph::{
     AnalyzeGraphCommunities, AnalyzeGraphImpact, AnalyzeGraphPageRank, AnalyzeGraphSimilarity,
-    DiscoverGraphLinkCandidates, GraphCommunityQueryV1, GraphCommunityResultV1,
-    GraphCommunitySelectionV1, GraphCorpusV1, GraphCoverageV1, GraphFailureV1 as Failure,
-    GraphImpactSelectionV1, GraphLinkCandidateQueryV1, GraphLinkCandidateResultV1,
+    DiscoverGraphLinkCandidates, GraphCommunityQueryV1, GraphCommunitySelectionV1, GraphCorpusV1,
+    GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphLinkCandidateQueryV1,
     GraphLinkCandidateSelectionV1, GraphNeighborhoodQueryV1, GraphNeighborhoodSelectionV1,
-    GraphPageRankQueryV1, GraphPageRankResultV1, GraphPageRankSelectionV1,
-    GraphRevisionImpactResultV1, GraphRevisionV1, GraphSimilarityQueryV1, GraphSimilarityResultV1,
-    GraphSimilaritySelectionV1, GraphSnapshotV1, MaterializeGraphProjection, ReadGraphNeighborhood,
-    GRAPH_ARTIFACT_BYTES,
+    GraphPageRankQueryV1, GraphPageRankSelectionV1, GraphRevisionImpactResultV1, GraphRevisionV1,
+    GraphSimilarityQueryV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
+    MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 use temporal_owner_history::RequiredProducer;
@@ -53,21 +51,37 @@ const IMPACT_SQL: &str = "pipeline.authorize_graph_impact_v1(uuid,text,bytea,tex
 const LINKS_SQL: &str = "pipeline.authorize_graph_links_v1(uuid,text,bytea,text,bytea,bytea)";
 const HISTORY_SQL: &str = "pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb)";
 
-fn contracts() -> [OperationContract; 7] {
-    [
-        MaterializeGraphProjection::contract(),
-        ReadGraphNeighborhood::contract(),
-        AnalyzeGraphPageRank::contract(),
-        AnalyzeGraphCommunities::contract(),
-        AnalyzeGraphSimilarity::contract(),
-        AnalyzeGraphImpact::contract(),
-        DiscoverGraphLinkCandidates::contract(),
-    ]
+struct Registration {
+    contract: fn() -> OperationContract,
+    schema: fn() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>,
 }
 
+macro_rules! named_graph_operation {
+    ($operation:ty, $($field:ident),+) => {
+        Registration {
+            contract: <$operation>::contract,
+            schema: || named_owner_schema!($operation, $($field),+),
+        }
+    };
+}
+
+const OPERATIONS: [Registration; 7] = [
+    Registration {
+        contract: MaterializeGraphProjection::contract,
+        schema: typed_owner_schema::<MaterializeGraphProjection>,
+    },
+    named_graph_operation!(ReadGraphNeighborhood, projection, selection),
+    named_graph_operation!(AnalyzeGraphPageRank, projection, selection),
+    named_graph_operation!(AnalyzeGraphCommunities, projection, selection),
+    named_graph_operation!(AnalyzeGraphSimilarity, projection, selection),
+    named_graph_operation!(AnalyzeGraphImpact, snapshot, selection),
+    named_graph_operation!(DiscoverGraphLinkCandidates, projection, selection),
+];
+
 fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> {
-    contracts()
-        .into_iter()
+    OPERATIONS
+        .iter()
+        .map(|entry| (entry.contract)())
         .find(|c| &c.reference == operation)
         .ok_or(Failure::InvalidQuery)
 }
@@ -89,120 +103,13 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
     })
 }
 
-fn descriptor<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    input: bool,
-) -> Result<OwnerDtoDescriptorV3> {
-    let settings = SchemaSettings::draft2020_12();
-    let generator = if input {
-        settings.for_deserialize()
-    } else {
-        settings.for_serialize()
-    };
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes: serde_json::to_vec(
-            &generator.into_generator().into_root_schema_for::<T>(),
-        )?,
-    })
-}
-
-fn schema(contract: &OperationContract) -> Result<PinnedOwnerOperationSchemaV3> {
-    let output = PortId::from("output");
-    let (inputs, result) = if contract.reference == MaterializeGraphProjection::contract().reference
-    {
-        let input = PortId::from("input");
-        (
-            BTreeMap::from([(
-                input.clone(),
-                descriptor::<GraphSnapshotV1>(&contract.inputs[&input], true)?,
-            )]),
-            descriptor::<GraphRevisionV1>(&contract.outputs[&output], false)?,
-        )
-    } else if contract.reference == AnalyzeGraphImpact::contract().reference {
-        let snapshot = PortId::from("snapshot");
-        let selection = PortId::from("selection");
-        (
-            BTreeMap::from([
-                (
-                    snapshot.clone(),
-                    descriptor::<GraphSnapshotV1>(&contract.inputs[&snapshot], true)?,
-                ),
-                (
-                    selection.clone(),
-                    descriptor::<GraphImpactSelectionV1>(&contract.inputs[&selection], true)?,
-                ),
-            ]),
-            descriptor::<GraphRevisionImpactResultV1>(&contract.outputs[&output], false)?,
-        )
-    } else {
-        let projection = PortId::from("projection");
-        let selection = PortId::from("selection");
-        let (selection_descriptor, result_descriptor) = if contract.reference
-            == AnalyzeGraphPageRank::contract().reference
-        {
-            (
-                descriptor::<GraphPageRankSelectionV1>(&contract.inputs[&selection], true)?,
-                descriptor::<GraphPageRankResultV1>(&contract.outputs[&output], false)?,
-            )
-        } else if contract.reference == AnalyzeGraphCommunities::contract().reference {
-            (
-                descriptor::<GraphCommunitySelectionV1>(&contract.inputs[&selection], true)?,
-                descriptor::<GraphCommunityResultV1>(&contract.outputs[&output], false)?,
-            )
-        } else if contract.reference == AnalyzeGraphSimilarity::contract().reference {
-            (
-                descriptor::<GraphSimilaritySelectionV1>(&contract.inputs[&selection], true)?,
-                descriptor::<GraphSimilarityResultV1>(&contract.outputs[&output], false)?,
-            )
-        } else if contract.reference == DiscoverGraphLinkCandidates::contract().reference {
-            (
-                descriptor::<GraphLinkCandidateSelectionV1>(&contract.inputs[&selection], true)?,
-                descriptor::<GraphLinkCandidateResultV1>(&contract.outputs[&output], false)?,
-            )
-        } else {
-            (
-                descriptor::<GraphNeighborhoodSelectionV1>(&contract.inputs[&selection], true)?,
-                descriptor::<GraphSnapshotV1>(&contract.outputs[&output], false)?,
-            )
-        };
-        (
-            BTreeMap::from([
-                (
-                    projection.clone(),
-                    descriptor::<GraphRevisionV1>(&contract.inputs[&projection], true)?,
-                ),
-                (selection, selection_descriptor),
-            ]),
-            result_descriptor,
-        )
-    };
-    Ok(OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs,
-        outputs: BTreeMap::from([(output, result)]),
-        failure: descriptor::<Failure>(
-            &ArtifactSchema {
-                id: "graph.failure".into(),
-                revision: 1,
-            },
-            false,
-        )?,
-    }
-    .seal(contract)?)
-}
-
 fn catalog_document(build: &str) -> Result<String> {
-    let entries = contracts().iter().map(|contract| {
+    let entries = OPERATIONS.iter().map(|entry| {
+        let contract = (entry.contract)();
         Ok(serde_json::json!({
             "contract": contract,
-            "route": route(contract, build)?,
-            "owner_schema": schema(contract)?,
+            "route": route(&contract, build)?,
+            "owner_schema": (entry.schema)()?,
             "parameter_schema": {"type":"object","additionalProperties":false},
             "native_effect_admission": trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1
         }))
@@ -310,7 +217,9 @@ fn validate_request(
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(failure))
+    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
+        failure.temporal_message(),
+    )))
 }
 
 fn provider_error(error: anyhow::Error) -> ActivityError {
@@ -318,7 +227,9 @@ fn provider_error(error: anyhow::Error) -> ActivityError {
         return terminal(*failure);
     }
     // Never log source bodies, connection strings or provider credentials.
-    ActivityError::application(ApplicationFailure::new(Failure::ProjectionUnavailable))
+    ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+        Failure::ProjectionUnavailable.temporal_message(),
+    )))
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
@@ -330,7 +241,9 @@ fn sql_error(error: sqlx::Error) -> ActivityError {
     if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
-        ActivityError::application(ApplicationFailure::new(Failure::ProjectionUnavailable))
+        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+            Failure::ProjectionUnavailable.temporal_message(),
+        )))
     } else {
         terminal(Failure::AdmissionDenied)
     }
@@ -653,7 +566,9 @@ impl AlegriaOwnerValidateV1Workflow {
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerValidationResultV1> {
         let request = ctx.state(|state| state.request.clone());
         validate_request(&request).map_err(|failure| {
-            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(failure))
+            WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
+                std::io::Error::other(failure.temporal_message()),
+            ))
         })
     }
 }
@@ -717,7 +632,8 @@ async fn run_worker() -> Result<()> {
     let catalog = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH")
         .context("installed catalog required")?;
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&catalog))?;
-    for contract in contracts() {
+    for entry in &OPERATIONS {
+        let contract = (entry.contract)();
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
@@ -726,7 +642,7 @@ async fn run_worker() -> Result<()> {
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "installed graph route mismatch"
         );
-        bundle.verify_caller_schema(&contract.reference, &schema(&contract)?)?;
+        bundle.verify_caller_schema(&contract.reference, &(entry.schema)()?)?;
     }
     let pool = PgPool::connect(&std::env::var("GRAPH_OWNER_DATABASE_URL")?)
         .await
@@ -864,6 +780,7 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     use operation_protocol::{
         operation_dag_parent_workflow_id_v2, AdmittedArtifactV1, RunScope,
@@ -1229,8 +1146,9 @@ mod tests {
 
     #[test]
     fn graph_owner_contracts_pin_exact_shared_ports() {
-        for contract in contracts() {
-            schema(&contract).unwrap().validate(&contract).unwrap();
+        for entry in &OPERATIONS {
+            let contract = (entry.contract)();
+            (entry.schema)().unwrap().validate(&contract).unwrap();
             assert_eq!(contract.owner.0, "graph_neo4j");
         }
         let project = MaterializeGraphProjection::contract();

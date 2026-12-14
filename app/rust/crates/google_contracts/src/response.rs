@@ -6,30 +6,9 @@ use serde::de::DeserializeOwned;
 
 pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug)]
-pub enum GoogleResult {
-    SearchPerformance(SearchPerformanceObservationV1),
-    InspectUrl(InspectUrlObservationV1),
-    ListSitemaps(ListSitemapsObservationV1),
-    SubmitSitemap(SubmitSitemapReceiptV1),
-    AnalyticsReport(AnalyticsReportObservationV1),
-    PageSpeed(PageSpeedObservationV1),
-    Crux(CruxObservationV1),
-}
+pub use super::wire::GoogleResult;
 
 impl GoogleResult {
-    pub fn evidence(&self) -> &ProviderEvidenceV1 {
-        match self {
-            Self::SearchPerformance(value) => &value.evidence,
-            Self::InspectUrl(value) => &value.evidence,
-            Self::ListSitemaps(value) => &value.evidence,
-            Self::SubmitSitemap(value) => &value.evidence,
-            Self::AnalyticsReport(value) => &value.evidence,
-            Self::PageSpeed(value) => &value.evidence,
-            Self::Crux(value) => &value.evidence,
-        }
-    }
-
     /// Reopen a durable typed observation and bind it to the original input.
     /// This does not re-fetch the provider or promote fixture evidence.
     pub fn decode_observation(
@@ -38,36 +17,7 @@ impl GoogleResult {
         payload: &[u8],
     ) -> Result<Self, Failure> {
         let command = GoogleCommand::decode(operation, exact_input)?;
-        macro_rules! read {
-            ($request:expr, $variant:ident, $ty:ty) => {{
-                let observation: $ty = parse(payload)?;
-                if observation.request != $request {
-                    return Err(Failure::InvalidResponse);
-                }
-                Self::$variant(observation)
-            }};
-        }
-        let result = match command {
-            GoogleCommand::SearchPerformance(request) => {
-                read!(request, SearchPerformance, SearchPerformanceObservationV1)
-            }
-            GoogleCommand::InspectUrl(request) => {
-                read!(request, InspectUrl, InspectUrlObservationV1)
-            }
-            GoogleCommand::ListSitemaps(request) => {
-                read!(request, ListSitemaps, ListSitemapsObservationV1)
-            }
-            GoogleCommand::SubmitSitemap(request) => {
-                read!(request, SubmitSitemap, SubmitSitemapReceiptV1)
-            }
-            GoogleCommand::AnalyticsReport(request) => {
-                read!(request, AnalyticsReport, AnalyticsReportObservationV1)
-            }
-            GoogleCommand::PageSpeed(request) => {
-                read!(request, PageSpeed, PageSpeedObservationV1)
-            }
-            GoogleCommand::Crux(request) => read!(request, Crux, CruxObservationV1),
-        };
+        let result = Self::read(command, payload)?;
         let evidence = result.evidence();
         if evidence.input_hash != operation_protocol::owner_content_hash(exact_input)
             || evidence.response_hash.len() != 64
@@ -92,27 +42,6 @@ impl GoogleResult {
         }
         result.encode()?;
         Ok(result)
-    }
-
-    pub fn encode(&self) -> Result<Vec<u8>, Failure> {
-        fn bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
-            operation_protocol::enforce_json_budget(
-                value,
-                operation_protocol::DAG_MAX_RESULT_BYTES,
-                "Google result",
-            )
-            .map_err(|_| Failure::ResponseTooLarge)?;
-            serde_json::to_vec(value).map_err(|_| Failure::InvalidResponse)
-        }
-        match self {
-            Self::SearchPerformance(value) => bounded(value),
-            Self::InspectUrl(value) => bounded(value),
-            Self::ListSitemaps(value) => bounded(value),
-            Self::SubmitSitemap(value) => bounded(value),
-            Self::AnalyticsReport(value) => bounded(value),
-            Self::PageSpeed(value) => bounded(value),
-            Self::Crux(value) => bounded(value),
-        }
     }
 }
 
@@ -1044,27 +973,72 @@ mod tests {
     }
 
     #[test]
-    fn search_performance_rows_preserve_dimensions_and_reject_bad_counts() {
-        let command = GoogleCommand::SearchPerformance(SearchPerformanceRequestV1 {
+    fn search_performance_request_and_receipt_match_known_page_metrics() {
+        let request = SearchPerformanceRequestV1 {
             property: property(),
             dates: dates(),
             search_type: SearchTypeV1::Web,
-            dimensions: vec![SearchDimensionV1::Query],
+            dimensions: vec![SearchDimensionV1::Date, SearchDimensionV1::Page],
             filters: vec![],
-            aggregation: SearchAggregationV1::ByProperty,
+            aggregation: SearchAggregationV1::ByPage,
             data_state: SearchDataStateV1::Final,
             start_row: 0,
             row_limit: 10,
-        });
-        let raw = br#"{"responseAggregationType":"byProperty","rows":[{"keys":["example"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.5}]}"#;
+        };
+        let command = GoogleCommand::SearchPerformance(request.clone());
+        let prepared = command.prepare().unwrap();
+        assert_eq!(prepared.method(), crate::wire::HttpMethod::Post);
+        assert_eq!(
+            prepared.endpoint().as_str(),
+            "https://www.googleapis.com/webmasters/v3/sites/sc-domain:example.org/searchAnalytics/query"
+        );
+        let body: serde_json::Value = serde_json::from_slice(prepared.body().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "startDate": "2026-10-01", "endDate": "2026-10-28", "type": "web",
+                "dimensions": ["date", "page"], "dimensionFilterGroups": [],
+                "aggregationType": "byPage", "dataState": "final", "startRow": 0, "rowLimit": 10
+            })
+        );
+        let raw = br#"{
+            "responseAggregationType":"byPage",
+            "rows":[
+                {"keys":["2026-10-01","https://example.org/cities"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.5},
+                {"keys":["2026-10-28","https://example.org/cities"],"clicks":0,"impressions":4,"ctr":0,"position":12}
+            ]
+        }"#;
         let result = decode_fixture(command.clone(), 200, raw).unwrap();
         let GoogleResult::SearchPerformance(value) = result else {
             panic!("wrong result");
         };
-        assert_eq!(value.rows[0].keys, vec!["example".to_owned()]);
-        assert_eq!(value.rows[0].position, 3.5);
+        assert_eq!(value.request, request);
+        assert_eq!(value.aggregation, SearchAggregationV1::ByPage);
+        assert_eq!(
+            value.rows,
+            vec![
+                SearchPerformanceRowV1 {
+                    keys: vec!["2026-10-01".into(), "https://example.org/cities".into()],
+                    clicks: 2.0,
+                    impressions: 10.0,
+                    ctr: 0.2,
+                    position: 3.5,
+                },
+                SearchPerformanceRowV1 {
+                    keys: vec!["2026-10-28".into(), "https://example.org/cities".into()],
+                    clicks: 0.0,
+                    impressions: 4.0,
+                    ctr: 0.0,
+                    position: 12.0,
+                },
+            ]
+        );
         assert_eq!(value.evidence.source, ProviderSourceV1::FixtureOnly);
-        let invalid = br#"{"responseAggregationType":"byProperty","rows":[{"keys":["example"],"clicks":11,"impressions":10,"ctr":1,"position":1}]}"#;
+        assert_eq!(
+            value.evidence.response_hash,
+            operation_protocol::owner_content_hash(raw)
+        );
+        let invalid = br#"{"responseAggregationType":"byPage","rows":[{"keys":["2026-10-01","https://example.org/cities"],"clicks":11,"impressions":10,"ctr":1,"position":1}]}"#;
         assert!(matches!(
             decode_fixture(command, 200, invalid),
             Err(Failure::InvalidResponse)

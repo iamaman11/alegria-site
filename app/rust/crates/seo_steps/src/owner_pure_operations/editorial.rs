@@ -43,6 +43,11 @@ pub enum EditorialPiiFailureV1 {
     OutputTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for EditorialPiiFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.pii_redaction_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for EditorialPiiFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -121,6 +126,11 @@ pub enum EditorialContractFailureV1 {
     InvalidBrief,
     InvalidBlockRole,
     InputLimitExceeded,
+}
+
+impl operation_protocol::OwnerFailureSchema for EditorialContractFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.contract_assessment_failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 impl fmt::Display for EditorialContractFailureV1 {
@@ -245,6 +255,11 @@ pub struct EditorialQualityAssessmentV1 {
 pub enum EditorialQualityFailureV1 {
     InvalidBrief,
     InputLimitExceeded,
+}
+
+impl operation_protocol::OwnerFailureSchema for EditorialQualityFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.quality_assessment_failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 impl fmt::Display for EditorialQualityFailureV1 {
@@ -378,6 +393,11 @@ pub enum EditorialPageAdmissibilityFailureV1 {
     InvalidBrief,
     InconsistentAssessment,
     InputLimitExceeded,
+}
+
+impl operation_protocol::OwnerFailureSchema for EditorialPageAdmissibilityFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.page_admissibility_failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 impl fmt::Display for EditorialPageAdmissibilityFailureV1 {

@@ -300,6 +300,11 @@ pub enum PublishingFailureV1 {
     BrowserContentIntegrityFailed,
 }
 
+impl operation_protocol::OwnerFailureSchema for PublishingFailureV1 {
+    const SCHEMA_ID: &'static str = "publishing.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for PublishingFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "publishing: {:?}", self)

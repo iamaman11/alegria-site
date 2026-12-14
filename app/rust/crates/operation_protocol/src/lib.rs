@@ -88,9 +88,10 @@ pub use owner_dispatch::{
 };
 pub use owner_schema_json::decode_unique_schema_json;
 pub use owner_schema_v3::{
-    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
-    PinnedOwnerOperationSchemaV3, MAX_OWNER_DTO_DESCRIPTOR_BYTES_V3,
-    MAX_OWNER_OPERATION_DESCRIPTORS_BYTES_V3, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerFailureSchema, OwnerOperationSchemaV3,
+    OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PortDirection, PortIssue,
+    MAX_OWNER_DTO_DESCRIPTOR_BYTES_V3, MAX_OWNER_OPERATION_DESCRIPTORS_BYTES_V3,
+    OWNER_SCHEMA_ATTESTATION_REVISION_V3,
 };
 pub use owner_validation::{
     owner_validation_child_workflow_id_v1, OwnerValidationError, OwnerValidationReportV1,
@@ -172,6 +173,36 @@ pub struct OperationRef {
 pub struct ArtifactSchema {
     pub id: ArtifactTypeId,
     pub revision: u32,
+}
+
+/// A compile-time link between a port declaration and its wire DTO.
+/// Only the ordinary (PortId, ArtifactSchema) pair is part of the contract.
+pub struct TypedPort<T> {
+    pub name: &'static str,
+    artifact: &'static str,
+    revision: u32,
+    value: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> TypedPort<T> {
+    pub const fn new(name: &'static str, artifact: &'static str, revision: u32) -> Self {
+        Self {
+            name,
+            artifact,
+            revision,
+            value: std::marker::PhantomData,
+        }
+    }
+
+    pub fn declaration(&self) -> (PortId, ArtifactSchema) {
+        (
+            self.name.into(),
+            ArtifactSchema {
+                id: self.artifact.into(),
+                revision: self.revision,
+            },
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

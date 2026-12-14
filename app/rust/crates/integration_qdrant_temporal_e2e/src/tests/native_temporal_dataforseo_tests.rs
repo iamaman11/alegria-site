@@ -1055,11 +1055,28 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             let history = native.fetch_history(WorkflowFetchHistoryOptions::builder().build())
                 .to_json().await.unwrap();
             let history_text = std::str::from_utf8(&history).unwrap();
-            if !governed {
-                assert!(history_text.contains("SERP snapshot requires a real provider discovery, not a stub"));
+            let expected_failure = if !governed {
+                Some("seo.serp_snapshot.fixture_denied")
             } else if paid_source.is_none() && child_id.starts_with("alegria-owner-operation-v2-") {
                 assert!(history_text.contains("execute_serp_snapshot_owner_v1"));
-                assert!(history_text.contains("SERP snapshot source receipt or tenant/context authority denied"));
+                Some("seo.serp_snapshot.source_denied")
+            } else {
+                None
+            };
+            if let Some(expected) = expected_failure {
+                use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+                let events = native.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let failure = events.iter().find_map(|event| match &event.attributes {
+                    Some(Attributes::WorkflowExecutionFailedEventAttributes(a)) => a.failure.as_ref(),
+                    _ => None,
+                }).expect("actual failed SERP child");
+                let diagnostic = std::iter::successors(Some(failure), |f| f.cause.as_deref())
+                    .take(16)
+                    .find_map(|f| OwnerFailureDiagnosticV1::from_temporal_message(&f.message));
+                assert_eq!(diagnostic,Some(OwnerFailureDiagnosticV1 {
+                    code:expected.into(),item_index:None,
+                }));
             }
             let file = secret("serp-persist-child-history", history_text);
             let replay = Command::new(&pg_bin).arg("--replay-owner-history").arg(&file)
@@ -1079,8 +1096,10 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=paid_discovery_native_snapshot_sql_child_both_replays");
         } else if forged {
             eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=forged_discovery_no_receipt_execution_replay");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=typed_owner_diagnostic_readback");
         } else {
             eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=stub_discovery_validate_only_denied_replay");
+            eprintln!("CI_GATE_A_OPERATION=seo.serp_snapshot.persist@2 evidence=typed_owner_diagnostic_readback");
         }
     };
 
@@ -1953,7 +1972,9 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
                 if child.workflow_id.starts_with("alegria-owner-operation-v2-") {
                     denied=events.iter().any(|event|matches!(&event.attributes,
                         Some(Attributes::ActivityTaskFailedEventAttributes(a)) if a.failure.as_ref()
-                            .is_some_and(|f|f.message.contains("dataforseo.paid.budget_denied"))));
+                            .is_some_and(|f|
+                                operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1::from_temporal_message(&f.message)
+                                    .is_some_and(|d|d.code=="dataforseo.paid.budget_denied" && d.item_index.is_none()))));
                 }
                 let bytes=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                 let file=secret("dataforseo-installed-research-history",std::str::from_utf8(&bytes).unwrap());
@@ -1969,6 +1990,8 @@ async fn dataforseo_native_acceptance(live: Option<AuthorizedPaidAcceptance>) {
             assert_eq!(count,0,"budget denial precedes admission and provider");
             let op=&run.plan.nodes[0].operation;
             eprintln!("CI_GATE_A_OPERATION={}@{} evidence=paid_budget_denial_native_history_both_replays_no_provider_call",
+                op.id.as_str(),op.revision);
+            eprintln!("CI_GATE_A_OPERATION={}@{} evidence=typed_owner_diagnostic_readback",
                 op.id.as_str(),op.revision);
             eprintln!("CI_TEMPORAL_DATAFORSEO_INSTALLED_RESEARCH=PASS competitors={competitors} typed_budget_denial both_replays zero_admissions");
         }

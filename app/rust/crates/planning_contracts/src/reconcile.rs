@@ -31,6 +31,11 @@ pub enum SiteReconcileFailureV1 {
     ReconcileRejected,
 }
 
+impl operation_protocol::OwnerFailureSchema for SiteReconcileFailureV1 {
+    const SCHEMA_ID: &'static str = "planning.site_reconcile_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl std::fmt::Display for SiteReconcileFailureV1 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "planning.site_reconcile: {self:?}")

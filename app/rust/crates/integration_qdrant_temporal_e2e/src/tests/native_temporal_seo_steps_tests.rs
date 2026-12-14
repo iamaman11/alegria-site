@@ -822,13 +822,6 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_cases.push(seo_steps_native_v2_ports_case(
         ReconcileSite::contract(), reconcile_ports(&invalid_reconcile), &build_id,
     ));
-    let invalid_author=SitePlanEditsV1 {pages:Vec::new(),links:Vec::new()};
-    invalid_cases.push(seo_steps_native_v2_ports_case(
-        AuthorSitePlan::contract(),std::collections::BTreeMap::from([
-            ("current".into(),serde_json::to_vec(&reconcile_input.current).unwrap()),
-            ("edits".into(),serde_json::to_vec(&invalid_author).unwrap()),
-        ]),&build_id,
-    ));
     let mut invalid_cms = cms_decision.clone();
     invalid_cms["candidate"]["revision_hash"] = serde_json::json!("b".repeat(64));
     invalid_cases.push(seo_steps_native_v2_ports_case(
@@ -844,7 +837,51 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     invalid_cases.push(seo_steps_native_v2_ports_case(
         DetectPublishingRebuildImpact::contract(), rebuild_ports(&invalid_lineage), &build_id,
     ));
-    for (invalid, _) in invalid_cases {
+    // Public diagnostics are part of the owner contract. Match each refusal
+    // against its fixture, including the zero-based location in a batch.
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1 as Diagnostic;
+    let mut bad_path = authored_edits.clone();
+    bad_path.pages.push(PageEditV1::Create {
+        key: "services".into(), url_path: "missing-leading-slash".into(), parent: None,
+        kind: AuthoredPageKindV1::Section, intent: AuthoredIntentV1::Informational,
+        menu_group: "main".into(),
+    });
+    let author_refusals = [
+        (SitePlanEditsV1 { pages: vec![], links: vec![] },
+         Diagnostic { code: "planning.invalid_budget".into(), item_index: None }),
+        (bad_path, Diagnostic { code: "planning.invalid_path".into(), item_index: Some(1) }),
+    ].into_iter().map(|(edits, expected)| {
+        let (run, _) = seo_steps_native_v2_ports_case(
+            AuthorSitePlan::contract(), std::collections::BTreeMap::from([
+                (AuthorSitePlan::CURRENT.name.into(), serde_json::to_vec(&reconcile_input.current).unwrap()),
+                (AuthorSitePlan::EDITS.name.into(), serde_json::to_vec(&edits).unwrap()),
+            ]), &build_id,
+        );
+        (run, expected)
+    });
+    // A caller cannot turn a literal provider observation into confirmed
+    // evidence merely by matching the port schema. Each installed projection
+    // must independently refuse this otherwise structurally valid recipe.
+    let projection_refusals = [
+        (seo_steps::monitoring_projection::ProjectHttpProbe::contract(), "availability"),
+        (seo_steps::monitoring_projection::ProjectPageSpeed::contract(), "performance"),
+        (seo_steps::monitoring_projection::ProjectCrux::contract(), "lcp_ms"),
+        (seo_steps::monitoring_projection::ProjectSearchConsole::contract(), "clicks"),
+        (seo_steps::monitoring_projection::ProjectAnalytics::contract(), "sessions"),
+    ].into_iter().map(|(contract, metric)| {
+        let selection = serde_json::json!({
+            "scope":{"tenant_id":"ci-native-seo-steps-owner","context_key":"site"},
+            "metric":metric,
+        });
+        let (run, _) = seo_steps_native_v2_ports_case(contract, std::collections::BTreeMap::from([
+            ("selection".into(), serde_json::to_vec(&selection).unwrap()),
+            ("observation".into(), b"{}".to_vec()),
+        ]), &build_id);
+        (run, Diagnostic { code: "monitoring.admission_denied".into(), item_index: None })
+    });
+    let generic_refusals = invalid_cases.into_iter()
+        .map(|(run, _)| (run, Diagnostic::validation_rejected()));
+    for (invalid, expected) in generic_refusals.chain(author_refusals).chain(projection_refusals) {
         let invalid_id = operation_dag_parent_workflow_id_v2(&invalid.plan.scope.run_id);
         let denied = client.start_workflow(
             UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -873,6 +910,27 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
             &event.attributes,
             Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(_))
         )));
-        gate_a_invalid_input_refused(&invalid.plan.nodes[0].operation, &denied_history);
+        let operation = &invalid.plan.nodes[0].operation;
+        gate_a_expect_validation_refusal(operation, &denied_history, expected);
+        if seo_steps::monitoring_projection::projection_producer(operation).is_some() {
+            let validation_id = denied_history.iter().find_map(|event| match &event.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-validate-v1-") => Some(a.workflow_id.clone()),
+                _ => None,
+            }).unwrap();
+            let child = client.get_workflow_handle::<UntypedWorkflow>(validation_id);
+            let history = child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .to_json().await.unwrap();
+            let replay_file = secret("seo-projection-refusal-history", "{}");
+            fs::write(&replay_file, history).unwrap();
+            let replay = Command::new(&seo_bin).arg("--replay-history").arg(&replay_file)
+                .env("WORKER_BUILD_ID", &build_id).env_remove("DATABASE_URL").output().unwrap();
+            fs::remove_file(&replay_file).unwrap();
+            assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout)
+                .contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+            eprintln!("CI_GATE_A_OPERATION={}@{} evidence=validate_only_readback_and_replay",
+                operation.id.as_str(), operation.revision);
+        }
     }
 }

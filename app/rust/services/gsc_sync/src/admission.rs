@@ -1,61 +1,68 @@
 //! Pure owner-local ValidateOnly and effect invocation shape checks.
 //! These checks are deliberately not authorization. The native Activity
 //! must independently attest History and commit the SQL send permit.
-use google_contracts::wire::GoogleCommand;
+use google_contracts::wire::{CredentialClass, GoogleCommand, GoogleOperation, PreparedGoogleCall};
 use google_contracts::GoogleFailureV1 as Failure;
 use operation_protocol::{
-    ArtifactBinding, OwnerInvocationV1, OwnerValidationRequestV1, OwnerValidationResultV1, PortId,
+    OperationRef, OwnerInvocationV1, OwnerValidationRequestV1, OwnerValidationResultV1,
 };
 
 pub fn validate_preflight(
     request: &OwnerValidationRequestV1,
 ) -> Result<OwnerValidationResultV1, Failure> {
-    request
-        .validate_shape()
-        .map_err(|_| Failure::InvalidInput)?;
+    let binding = GoogleOperation::lookup(&request.operation)?;
     let input = request
-        .external_inputs
-        .get(&PortId::from("input"))
-        .ok_or(Failure::InvalidInput)?;
-    let command = GoogleCommand::decode(&request.operation, &input.payload)?;
-    let contract = command.contract();
-    if request.owner != contract.owner
-        || request.contract_hash != contract.fingerprint().map_err(|_| Failure::InvalidInput)?
-        || request.input_schemas != contract.inputs
-        || request.command_bytes != b"{}"
-        || !request.produced_input_ports.is_empty()
-        || request.external_inputs.len() != 1
-    {
-        return Err(Failure::InvalidInput);
-    }
-    command.prepare()?;
+        .single_external_payload(binding.contract(), b"{}")
+        .map_err(|_| Failure::InvalidInput)?;
+    binding.decode(input)?.prepare()?;
     OwnerValidationResultV1::accepted(request).map_err(|_| Failure::InvalidInput)
+}
+
+/// One checked input and its derived provider request. The transport takes this
+/// pair together so the bytes attributed to a response cannot diverge from the call.
+pub struct PreparedInvocation<'a> {
+    operation: &'a OperationRef,
+    source: &'a [u8],
+    command: GoogleCommand,
+    call: PreparedGoogleCall,
+}
+
+impl<'a> PreparedInvocation<'a> {
+    pub(crate) fn new(binding: &'a GoogleOperation, source: &'a [u8]) -> Result<Self, Failure> {
+        let command = binding.decode(source)?;
+        let call = command.prepare()?;
+        Ok(Self {
+            operation: &binding.contract().reference,
+            source,
+            command,
+            call,
+        })
+    }
+
+    pub fn source(&self) -> &'a [u8] {
+        self.source
+    }
+
+    pub fn command(&self) -> &GoogleCommand {
+        &self.command
+    }
+
+    pub fn credential_class(&self) -> CredentialClass {
+        self.call.credential_class()
+    }
+
+    pub(crate) fn transport_parts(&self) -> (&OperationRef, &[u8], &PreparedGoogleCall) {
+        (self.operation, self.source, &self.call)
+    }
 }
 
 pub fn prepare_invocation(
     invocation: &OwnerInvocationV1,
-) -> Result<(&[u8], GoogleCommand), Failure> {
-    let checked = &invocation.checked_dispatch;
-    let port = PortId::from("input");
-    let bound = invocation
-        .bound_inputs
-        .get(&port)
-        .ok_or(Failure::InvalidInput)?;
-    let source = bound.artifact.payload.as_slice();
-    let command = GoogleCommand::decode(&checked.operation, source)?;
-    let contract = command.contract();
-    if checked.owner != contract.owner
-        || checked.effects != contract.effects
-        || checked.idempotency != contract.idempotency
-        || invocation.command_bytes != b"{}"
-        || invocation.bound_inputs.len() != 1
-        || !matches!(&bound.source, ArtifactBinding::External { artifact } if artifact == &bound.artifact_id)
-        || bound.produced_evidence.is_some()
-        || bound.artifact.scope != checked.scope
-        || bound.artifact.schema != contract.inputs[&port]
-    {
-        return Err(Failure::InvalidInput);
-    }
-    command.prepare()?;
-    Ok((source, command))
+) -> Result<PreparedInvocation<'_>, Failure> {
+    let operation = &invocation.checked_dispatch.operation;
+    let binding = GoogleOperation::lookup(operation)?;
+    let source = invocation
+        .single_external_payload(binding.contract(), b"{}")
+        .map_err(|_| Failure::InvalidInput)?;
+    PreparedInvocation::new(binding, source)
 }

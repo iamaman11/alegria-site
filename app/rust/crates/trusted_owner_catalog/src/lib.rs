@@ -140,6 +140,11 @@ struct TrustedRegistrationV1 {
     /// Missing on unmigrated effect routes. No fallback to old grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_effect_admission: Option<NativeEffectAdmissionV1>,
+    /// An owner-authored transport binding for its sole literal input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_command_input_port: Option<PortId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_command_scope_path: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -783,6 +788,84 @@ impl TrustedOwnerCatalog {
     }
 }
 
+/// A pure worker compiles this once for export or installation. Its route
+/// pins and schema pins always come from the same owner inputs.
+pub struct CompiledPureOwner {
+    routes: TrustedRouteCatalog,
+    schemas: BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
+}
+
+impl CompiledPureOwner {
+    pub fn new(
+        owner: &str,
+        queue: &str,
+        build_id: &str,
+        contracts: ContractCatalog,
+        schemas: BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>,
+    ) -> Result<Self> {
+        validate_build_id(build_id)?;
+        anyhow::ensure!(
+            !schemas.is_empty() && schemas.len() == contracts.contracts().count(),
+            "expected one schema per compiled operation for {owner}"
+        );
+        let mut routes = TrustedRouteCatalog::default();
+        for contract in contracts.contracts() {
+            anyhow::ensure!(
+                contract.owner.as_str() == owner
+                    && contract.idempotency == IdempotencyPolicy::Pure
+                    && contract.effects.is_empty(),
+                "unexpected owner or effect in pure operation {:?}",
+                contract.reference
+            );
+            schemas
+                .get(&contract.reference)
+                .with_context(|| format!("missing schema for {:?}", contract.reference))?
+                .validate(contract)?;
+            routes.register(
+                contract.clone(),
+                PinnedOwnerRouteV1 {
+                    operation: contract.reference.clone(),
+                    owner: contract.owner.clone(),
+                    contract_hash: contract.fingerprint()?,
+                    workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
+                    task_queue: queue.to_owned(),
+                    build_id: build_id.to_owned(),
+                },
+            )?;
+        }
+        Ok(Self { routes, schemas })
+    }
+
+    /// Retain the combined routes when a deployment supplies a trust root.
+    pub fn into_routes(self, path: Option<&Path>) -> Result<TrustedRouteCatalog> {
+        let Some(path) = path else {
+            return Ok(self.routes);
+        };
+        let bundle = load_trusted_owner_bundle(path)?;
+        bundle.verify_compiled_owner_routes(&self.routes, &self.schemas)?;
+        Ok(bundle.routes)
+    }
+
+    pub fn document(&self) -> Result<Value> {
+        let mut entries = Vec::with_capacity(self.schemas.len());
+        for contract in self.routes.catalog().contracts() {
+            let route = self
+                .routes
+                .trusted_snapshot_for([&contract.reference])?
+                .into_iter()
+                .next()
+                .context("missing compiled route")?;
+            entries.push(serde_json::json!({
+                "contract": contract,
+                "route": route,
+                "parameter_schema": {"type": "object", "additionalProperties": false},
+                "owner_schema": self.schemas[&contract.reference],
+            }));
+        }
+        Ok(serde_json::json!({"schema_revision": 3, "entries": entries}))
+    }
+}
+
 fn validate_build_id(build_id: &str) -> Result<()> {
     anyhow::ensure!(
         build_id.len() == 40
@@ -857,7 +940,14 @@ fn register_trusted_entry(
         "owner child must never poll the DAG parent Task Queue"
     );
     validate_build_id(&route.build_id)?;
+    let operation = entry.contract.reference.clone();
     catalog.register(entry.contract, entry.route)?;
+    if let Some(port) = entry.native_command_input_port {
+        catalog.register_native_command_input(&operation, port)?;
+    }
+    if let Some(path) = entry.native_command_scope_path {
+        catalog.register_native_command_scope_path(&operation, path)?;
+    }
     Ok(())
 }
 
@@ -915,6 +1005,11 @@ fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
             );
             native_policy_operations.insert(operation.clone());
         }
+        anyhow::ensure!(
+            entry.native_command_input_port.is_none()
+                || (config.schema_revision == 3 && native_policy_operations.contains(&operation)),
+            "native command input binding requires a V3 local-policy owner"
+        );
         if config.schema_revision == 1 {
             anyhow::ensure!(
                 entry.parameter_schema.is_none(),
@@ -1028,6 +1123,8 @@ mod tests {
             parameter_schema: None,
             owner_schema: None,
             native_effect_admission: None,
+            native_command_input_port: None,
+            native_command_scope_path: None,
         }
     }
 
@@ -1038,6 +1135,45 @@ mod tests {
             record["parameter_schema"] = schema;
         }
         serde_json::to_vec(&json!({"schema_revision":revision,"entries":[record]})).unwrap()
+    }
+
+    #[test]
+    fn pure_owner_export_requires_exact_schema_and_effect_free_contract() {
+        let entry = registered_test_owner();
+        let compile = |owner: &str, contract: &OperationContract, schemas| {
+            let mut catalog = ContractCatalog::default();
+            catalog.register_contract(contract.clone()).unwrap();
+            CompiledPureOwner::new(
+                owner,
+                &entry.route.task_queue,
+                &entry.route.build_id,
+                catalog,
+                schemas,
+            )
+        };
+        let contract = &entry.contract;
+        let owner = contract.owner.as_str();
+        let schemas = BTreeMap::from([(contract.reference.clone(), pinned_schema(contract))]);
+        let valid = compile(owner, contract, schemas.clone()).unwrap();
+        let bytes = serde_json::to_vec(&valid.document().unwrap()).unwrap();
+        decode_trusted_catalog(&bytes)
+            .unwrap()
+            .verify_compiled_owner_routes(&valid.routes, &valid.schemas)
+            .unwrap();
+
+        assert!(compile(owner, contract, BTreeMap::new()).is_err());
+        assert!(compile("other", contract, schemas.clone()).is_err());
+        let mut other = contract.clone();
+        other.reference.revision += 1;
+        assert!(compile(owner, &other, schemas).is_err());
+        let foreign = BTreeMap::from([(contract.reference.clone(), pinned_schema(&other))]);
+        assert!(compile(owner, contract, foreign).is_err());
+
+        let mut write = contract.clone();
+        write.effects.insert("test.new_effect".into());
+        write.idempotency = IdempotencyPolicy::Idempotent;
+        let matching = BTreeMap::from([(write.reference.clone(), pinned_schema(&write))]);
+        assert!(compile(owner, &write, matching).is_err());
     }
 
     #[test]
@@ -1195,6 +1331,88 @@ mod tests {
                 .native_start_mode(&operation),
             Some(NativeStartModeV1::Unavailable)
         );
+    }
+
+    #[test]
+    fn native_command_binding_survives_assembly_and_requires_exact_installed_port() {
+        let mut entry = registered_test_owner();
+        let port = PortId::from("query");
+        let input = operation_protocol::ArtifactSchema {
+            id: "test.owner.query".into(),
+            revision: 1,
+        };
+        entry.contract.inputs.insert(port.clone(), input.clone());
+        entry.contract.effects.insert("test.new_effect".into());
+        entry.contract.idempotency = IdempotencyPolicy::AtMostOnce;
+        entry.route.contract_hash = entry.contract.fingerprint().unwrap();
+        let operation = entry.contract.reference.clone();
+        let schema = OwnerOperationSchemaV3 {
+            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+            operation: operation.clone(),
+            owner: entry.contract.owner.clone(),
+            v2_contract_fingerprint: entry.contract.fingerprint().unwrap(),
+            inputs: BTreeMap::from([(
+                port.clone(),
+                OwnerDtoDescriptorV3 {
+                    schema_id: input.id,
+                    revision: input.revision,
+                    format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+                    descriptor_bytes: br#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"target":{"type":"object","properties":{"scope":{"type":"object","properties":{"tenant_id":{"type":"string"},"run_id":{"type":"string"}}}}}}}"#.to_vec(),
+                },
+            )]),
+            outputs: BTreeMap::new(),
+            failure: OwnerDtoDescriptorV3 {
+                schema_id: "test.owner.failure".into(),
+                revision: 1,
+                format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
+                descriptor_bytes: b"false".to_vec(),
+            },
+        }
+        .seal(&entry.contract)
+        .unwrap();
+        let document = json!({
+            "schema_revision": 3,
+            "entries": [{
+                "contract": entry.contract,
+                "route": entry.route,
+                "parameter_schema": {"type": "object"},
+                "owner_schema": schema,
+                "native_effect_admission": "local_policy_v1",
+                "native_command_input_port": port,
+                "native_command_scope_path": ["target", "scope"],
+            }],
+        });
+        let assembled = assemble_v3_owner_catalog(
+            &[serde_json::to_vec(&document).unwrap()],
+            std::slice::from_ref(&operation),
+            &entry.route.build_id,
+        )
+        .unwrap();
+        let bundle = decode_trusted_catalog(&assembled).unwrap();
+        assert_eq!(bundle.routes.native_command_input(&operation), Some(&port));
+        let path = vec!["target".to_owned(), "scope".to_owned()];
+        assert_eq!(
+            bundle.routes.native_command_scope_path(&operation),
+            Some(path.as_slice())
+        );
+        let mut wrong_path = document.clone();
+        wrong_path["entries"][0]["native_command_scope_path"] = json!([""]);
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&wrong_path).unwrap()).is_err());
+        let mut missing_port = document.clone();
+        missing_port["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("native_command_input_port");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&missing_port).unwrap()).is_err());
+        let mut wrong = document.clone();
+        wrong["entries"][0]["native_command_input_port"] = json!("foreign");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&wrong).unwrap()).is_err());
+        let mut missing_policy = document.clone();
+        missing_policy["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("native_effect_admission");
+        assert!(decode_trusted_catalog(&serde_json::to_vec(&missing_policy).unwrap()).is_err());
     }
 
     #[test]

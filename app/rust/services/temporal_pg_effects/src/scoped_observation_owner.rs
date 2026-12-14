@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
@@ -330,13 +331,13 @@ impl ObservationOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn activity_failure(failure: Failure) -> ActivityError {
     if failure.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            failure.to_string(),
+            failure.temporal_message(),
         )))
     } else {
         terminal(failure)
@@ -346,6 +347,35 @@ fn activity_failure(failure: Failure) -> ActivityError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_observation_failures_use_the_canonical_temporal_envelope() {
+        use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+        for (failure, code) in [
+            (Failure::InvalidInput, "observation.invalid_input"),
+            (Failure::WireInvalid, "observation.wire_invalid"),
+            (Failure::ReadDenied, "observation.read_denied"),
+            (Failure::NotFound, "observation.not_found"),
+            (Failure::GovernancePending, "observation.governance_pending"),
+            (
+                Failure::DatabaseUnavailable,
+                "observation.database_unavailable",
+            ),
+            (Failure::EvidenceInvalid, "observation.evidence_invalid"),
+            (Failure::ResultTooLarge, "observation.result_too_large"),
+            (
+                Failure::OwnerNotInstalled,
+                "observation.owner_not_installed",
+            ),
+        ] {
+            assert_eq!(failure.to_string(), code);
+            let diagnostic =
+                OwnerFailureDiagnosticV1::from_temporal_message(&failure.temporal_message())
+                    .unwrap();
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.item_index, None);
+        }
+    }
 
     #[test]
     fn deferred_input_preflight_uses_the_installed_contract() {

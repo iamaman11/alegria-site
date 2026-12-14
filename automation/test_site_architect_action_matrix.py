@@ -37,6 +37,17 @@ impl Operation for Example {
 """
         self.assertEqual("ExampleInput",
                          describe_typed_rust_operation(source, "example.validate", 2)["input"])
+        previous = (source.replace("Example {", "Previous {")
+                    .replace("ExampleInput", "PreviousInput").replace("revision: 2", "revision: 1"))
+        for combined in (source + previous, previous + source):
+            for revision, expected in ((1, "PreviousInput"), (2, "ExampleInput")):
+                self.assertEqual(expected, describe_typed_rust_operation(
+                    combined, "example.validate", revision)["input"])
+        for ambiguous in (source + source, previous + source.replace("revision: 2", "revision: R")):
+            with self.assertRaisesRegex(ValueError, "exactly one matching"):
+                describe_typed_rust_operation(ambiguous, "example.validate", 2)
+        with self.assertRaisesRegex(ValueError, "exactly one matching"):
+            describe_typed_rust_operation(previous + source, "example.validate", 3)
         for revision in (1, 3):
             with self.assertRaisesRegex(ValueError, "revision differs"):
                 describe_typed_rust_operation(source, "example.validate", revision)

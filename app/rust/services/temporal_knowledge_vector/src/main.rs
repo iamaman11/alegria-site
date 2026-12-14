@@ -12,6 +12,7 @@ use knowledge_vector_core::{
     budget::{ModelTariff, SearchBudget, SearchUsage},
     execute_admitted_search, SearchConfig,
 };
+use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OwnerInvocationV1,
     OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, PortId,
@@ -71,18 +72,26 @@ fn route_for(
     })
 }
 
-fn terminal(code: &str) -> ActivityError {
-    ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
-        code.to_owned(),
-    )))
+fn diagnostic_error(code: &'static str) -> std::io::Error {
+    std::io::Error::other(
+        OwnerFailureDiagnosticV1 {
+            code: code.into(),
+            item_index: None,
+        }
+        .temporal_message(),
+    )
+}
+
+fn terminal(code: &'static str) -> ActivityError {
+    ActivityError::application(ApplicationFailure::non_retryable(diagnostic_error(code)))
 }
 
 fn workflow_error(
     _: truth_domain::verified_support_contract::KnowledgeFailureV1,
 ) -> WorkflowTermination {
-    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other("knowledge.vector_search.invalid_request"),
-    ))
+    WorkflowTermination::failed_application(ApplicationFailure::non_retryable(diagnostic_error(
+        "knowledge.vector_search.invalid_request",
+    )))
 }
 
 #[derive(sqlx::FromRow)]
@@ -298,7 +307,7 @@ fn read_error(error: sqlx::Error) -> ActivityError {
     if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01"))
         || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     {
-        ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+        ActivityError::application(ApplicationFailure::new(diagnostic_error(
             "knowledge.vector_search.admission_or_read_pending",
         )))
     } else {
@@ -579,80 +588,78 @@ impl AlegriaOwnerValidateV1Workflow {
         let request = ctx.state(|s| s.request.clone());
         if embeddings::is_embedding(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_embedding_request(&request).map_err(
-                |error| {
+                |_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.embeddings.invalid: {error}")),
+                        diagnostic_error("knowledge.embeddings.invalid"),
                     ))
                 },
             )
         } else if multimodal::is_compute(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_multimodal_compute(&request)
-                .map_err(|error| {
+                .map_err(|_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.multimodal.compute: {error}")),
+                        diagnostic_error("knowledge.multimodal.compute"),
                     ))
                 })
         } else if multimodal::is_read(&request.operation)
             || multimodal::is_search(&request.operation)
         {
             truth_domain::operation_owner_schema_json::validate_multimodal_read_or_search(&request)
-                .map_err(|error| {
+                .map_err(|_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.multimodal.invalid: {error}")),
+                        diagnostic_error("knowledge.multimodal.invalid"),
                     ))
                 })
         } else if rerank::is_rerank(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_rerank_request(&request).map_err(
-                |error| {
+                |_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.rerank.invalid: {error}")),
+                        diagnostic_error("knowledge.rerank.invalid"),
                     ))
                 },
             )
         } else if source_search::is_matrix(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_matrix(&request).map_err(
-                |error| {
+                |_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.source_matrix.invalid: {error}")),
+                        diagnostic_error("knowledge.source_matrix.invalid"),
                     ))
                 },
             )
         } else if source_search::is_discovery(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_discovery(&request).map_err(
-                |error| {
+                |_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!(
-                            "knowledge.source_discovery.invalid: {error}"
-                        )),
+                        diagnostic_error("knowledge.source_discovery.invalid"),
                     ))
                 },
             )
         } else if source_search::is_text_search(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_text_search(&request)
-                .map_err(|error| {
+                .map_err(|_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.source_text.invalid: {error}")),
+                        diagnostic_error("knowledge.source_text.invalid"),
                     ))
                 })
         } else if source_search::is_source_search(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_search_request(&request)
-                .map_err(|error| {
+                .map_err(|_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.source_vectors.invalid: {error}")),
+                        diagnostic_error("knowledge.source_vectors.invalid"),
                     ))
                 })
         } else if source_index::is_source_index(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_index_request(&request)
-                .map_err(|error| {
+                .map_err(|_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.source_vectors.index: {error}")),
+                        diagnostic_error("knowledge.source_vectors.index"),
                     ))
                 })
         } else if source_index::is_embedding_read(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_embedding_read_request(&request)
-                .map_err(|error| {
+                .map_err(|_| {
                     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-                        std::io::Error::other(format!("knowledge.embeddings.read: {error}")),
+                        diagnostic_error("knowledge.embeddings.read"),
                     ))
                 })
         } else {
@@ -983,6 +990,25 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_vector_diagnostics_round_trip() {
+        for code in [
+            "knowledge.vector_search.admission_denied",
+            "knowledge.vector_search.admission_or_read_pending",
+            "knowledge.vector_search.transport_unavailable",
+            "knowledge.multimodal.compute.transport_unavailable",
+            "knowledge.multimodal.read_receipt_denied",
+            "knowledge.multimodal.search_receipt_denied",
+            "knowledge.source_vectors.invalid",
+        ] {
+            let error = diagnostic_error(code);
+            let diagnostic =
+                OwnerFailureDiagnosticV1::from_temporal_message(&error.to_string()).unwrap();
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.item_index, None);
+        }
+    }
 
     #[test]
     fn send_decision_is_exclusive_and_never_reissues_permit() {

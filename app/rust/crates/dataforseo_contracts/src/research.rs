@@ -374,19 +374,11 @@ impl Operation for ReadBacklinksSummaryV1 {
 pub fn competitor_domains_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    crate::owner_schema_v3::<DiscoverCompetitorDomainsV1>(
-        "input",
-        "output",
-        "dataforseo.competitor_domains.failure",
-    )
+    crate::owner_schema_v3::<DiscoverCompetitorDomainsV1>("dataforseo.competitor_domains.failure")
 }
 
 pub fn backlinks_summary_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    crate::owner_schema_v3::<ReadBacklinksSummaryV1>(
-        "input",
-        "output",
-        "dataforseo.backlinks_summary.failure",
-    )
+    crate::owner_schema_v3::<ReadBacklinksSummaryV1>("dataforseo.backlinks_summary.failure")
 }

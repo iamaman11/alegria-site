@@ -1372,6 +1372,18 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             a.workflow_execution.as_ref().map(|x|x.workflow_id.clone())
         }).collect::<Vec<_>>();
         assert_eq!(children.len(),2);
+        if case==0 {
+            let validation_history=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+            fs::write(&files.history,validation_history).unwrap();
+            let validation_replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
+                .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+                .output().unwrap();
+            assert!(validation_replay.status.success(),"site plan ValidateOnly SDK replay failed: {}",
+                String::from_utf8_lossy(&validation_replay.stderr));
+            assert!(String::from_utf8_lossy(&validation_replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+        }
         let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
         assert_eq!(scheduled_temporal_activities(&history),vec!["execute_site_plan_owner_v1".to_string()]);
@@ -1405,10 +1417,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         } else {
             assert!(result.is_err(),"stale or unadmitted change set must fail");
             if case==1 {
-                assert!(std::str::from_utf8(&history).unwrap().contains("StaleSnapshot"));
+                assert_owner_failure_code(&history,"planning.site_plan.commit.stale_snapshot");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             }
             if case==4 {
-                assert!(std::str::from_utf8(&history).unwrap().contains("ScopeDenied"));
+                assert_owner_failure_code(&history,"planning.site_plan.commit.scope_denied");
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             }
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.site_plan_commit_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
@@ -1777,7 +1791,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let reference=EmbeddingReferenceV1::from_result(
             &input_a,&result,origin.as_ref().unwrap(),tenant).unwrap();
         let discovery_target=reference.clone();
+        let embedding_fixture_reference=reference.clone();
+        let embedding_fixture_result=result.clone();
+        let embedding_compute_contract=contract.clone();
         let read=ReadEmbeddingResult::contract();
+        let embedding_read_contract=read.clone();
         let index=truth_domain::vector_sources::IndexSourceVectors::contract();
         for contract in [&read,&index] {
             let entry=exported["entries"].as_array().unwrap().iter().find(|e|
@@ -1946,6 +1964,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .fetch_one(&pg.pool).await.unwrap();
         assert_eq!(counts,(3,1,1,107));
         gate_a_pg_evidence(&rerank_contract.reference,"sql_policy_fixture_no_temporal");
+        let rerank_fixture_origin=origin.unwrap();
         eprintln!("CI_VOYAGE_RERANK_SQL=PASS exact_input one_send immutable_receipt zero_cost_reuse unknown_blocks_resend no_provider");
 
         // Real SQL policy/ledger fixture using exported worker contracts.
@@ -2165,6 +2184,64 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         assert_eq!(paid,0);
         eprintln!("CI_MULTIMODAL_READ_SEARCH_SQL=PASS exact_receipt exact_query_policy confirmed_document_corpus no_paid_dispatch");
 
+        // Synthetic provider result, real installed-policy SQL receipt fence.
+        // Confirm a new exact peer manifest, then exercise immutable matrix
+        // storage and an independent Temporal PG reader.
+        use truth_domain::vector_similarity::{AnalyzeSourceMatrix,SourceMatrixRequestV1,SimilarityPolicyV1};
+        let mut peer=request_a.clone();peer.profile.mode=EmbeddingModeV1::Peer;
+        peer.corpus=EmbeddingCorpusV1::Text {items:vec![
+            EmbeddingTextV1 {key:"peer-a".into(),text:"oak table peer receipt".into(),source:None},
+            EmbeddingTextV1 {key:"peer-b".into(),text:"oak chair peer receipt".into(),source:None},
+        ]};
+        let peer_bytes=serde_json::to_vec(&peer).unwrap();
+        let peer_run=Uuid::new_v4();let peer_parent=Uuid::new_v4().to_string();
+        let peer_child=Uuid::new_v4().to_string();
+        let peer_dispatch=blake3::hash(peer_run.as_bytes()).to_hex().to_string();
+        let (peer_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
+            &peer_run.to_string(),&ComputeEmbeddings::contract().reference,&peer_bytes).unwrap();
+        let peer_start=serde_json::to_vec(&peer_plan).unwrap();
+        let peer_instance=peer_plan.plan.nodes[0].instance.as_str();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(peer_run).bind(topic.context_key()).bind("ci-native-principal")
+            .bind(&peer_start).fetch_one(&policy_start_pg).await.unwrap());
+        let identities=peer.identities(tenant).unwrap();
+        let mut tx=vector_owner_pg.begin().await.unwrap();
+        let existing:Vec<serde_json::Value>=sqlx::query_scalar("SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
+            .bind(peer_run).bind(&peer_parent).bind(&peer_start).bind(peer_instance)
+            .bind(&peer_bytes).bind(sqlx::types::Json(serde_json::to_value(&identities).unwrap()))
+            .fetch_all(&mut *tx).await.unwrap();
+        assert!(existing.is_empty());
+        let (state,nonce):(String,Option<Uuid>)=sqlx::query_as(
+            "SELECT state,send_permit FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(peer_run).bind(peer_instance).bind(&peer_parent).bind(&peer_child).bind(&peer_dispatch)
+            .bind(&peer_start).bind(&peer_bytes).bind("voyage-4").bind(true).bind(sqlx::types::Json(&peer))
+            .fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state,"started");
+        let peer_set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
+            items:identities.into_iter().enumerate().map(|(i,identity)| {
+                let mut vector=vec![0.0;256];vector[i]=1.0;EmbeddedItemV1 {identity,vector}
+            }).collect()};
+        let peer_reference=EmbeddingReferenceV1::from_result(&peer_bytes,&peer_set,&peer_dispatch,tenant).unwrap();
+        let manifest=serde_json::to_vec(&peer_reference).unwrap();
+        assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(peer_run).bind(peer_instance).bind(nonce.unwrap()).bind(&peer_dispatch)
+            .bind(&peer_reference.result_sha256).bind(10_i64).bind(10_i64).bind(&manifest)
+            .fetch_one(&vector_owner_pg).await.unwrap(),peer_reference.result_sha256);
+        let matrix=SourceMatrixRequestV1 {references:vec![peer_reference.clone()],policy:SimilarityPolicyV1 {threshold_bps:8000}};
+        let report=matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
+        let report_bytes=serde_json::to_vec(&report).unwrap();
+        let matrix_bytes=serde_json::to_vec(&matrix).unwrap();
+        let matrix_contract=AnalyzeSourceMatrix::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&matrix_contract).unwrap()).unwrap();
+        vector_routes.register(matrix_contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
+
+        let mut native_matrix=matrix.clone();native_matrix.policy.threshold_bps=9000;
+        let native_report=native_matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
+        let mut forged_matrix=native_matrix.clone();forged_matrix.references[0].result_sha256="b".repeat(64);
+        let mut native_matrix_locator=None;
+
         // Independent native Starts: same installed parent and real worker,
         // real Qdrant gRPC read/search. Seed only deterministic vectors using
         // the server REST API as an independent test fixture, never a fake
@@ -2184,7 +2261,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let grpc=qdrant.get_host_port_ipv4(6334.tcp()).await.unwrap();
         let http=qdrant.get_host_port_ipv4(6333.tcp()).await.unwrap();
         let collection="knowledge_multimodal_v1_voyage-multimodal-3.5_1024";
-        let put=|suffix:&str,body:serde_json::Value| {
+        let put=|collection:&str,suffix:&str,body:serde_json::Value| {
             let url=format!("http://127.0.0.1:{http}/collections/{collection}{suffix}");
             let response=Command::new("curl")
                 .args(["--fail-with-body","--silent","--show-error","--max-time","15","-X","PUT",
@@ -2194,7 +2271,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let result:serde_json::Value=serde_json::from_slice(&response.stdout).unwrap();
             assert_eq!(result["status"],"ok");
         };
-        put("",serde_json::json!({"vectors":{"size":1024,"distance":"Dot"}}));
+        put(collection,"",serde_json::json!({"vectors":{"size":1024,"distance":"Dot"}}));
         let doc_ref:MultimodalReferenceV1=serde_json::from_value(document_manifest.clone()).unwrap();
         let query_ref:MultimodalReferenceV1=serde_json::from_value(query_manifest.clone()).unwrap();
         let mut unit=vec![0.0_f32;1024];unit[0]=1.0;
@@ -2212,7 +2289,137 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 }
             })
         }).collect();
-        put("/points?wait=true",serde_json::json!({"points":points}));
+        put(collection,"/points?wait=true",serde_json::json!({"points":points}));
+        // Independent text-embedding receipt fixture: the existing SQL ledger
+        // confirms identity, while exact coordinates live only in Qdrant.
+        let embedding_collection=truth_domain::vector_sources::source_vector_collection(embedding_fixture_reference.profile);
+        put(&embedding_collection,"",serde_json::json!({"vectors":{"size":256,"distance":"Dot"}}));
+        let address=&embedding_fixture_reference.points[0];
+        let identity=&embedding_fixture_reference.items[0];
+        let point_id=truth_domain::vector_embedding_contract::embedding_result_point_id(&address.origin,address.ordinal).unwrap();
+        embedding_fixture_reference.verify(&embedding_fixture_result,tenant).unwrap();
+        put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":[{
+            "id":point_id,"vector":embedding_fixture_result.items[0].vector,
+            "payload":{"kind":"knowledge.paid_embedding.v1","origin":address.origin,
+                "ordinal":address.ordinal.to_string(),"tenant_id":tenant,
+                "site_key":embedding_fixture_reference.scope.site_key,"topic_key":embedding_fixture_reference.scope.topic_key,
+                "model":embedding_fixture_reference.profile.model.id(),
+                "dimension":embedding_fixture_reference.profile.dimension.size().to_string(),
+                "mode":"query","text_hash":identity.text_hash}
+        }]}));
+        // Seed exact peer coordinates for the confirmed immutable manifest.
+        peer_reference.verify(&peer_set,tenant).unwrap();
+        let peer_points:Vec<_>=peer_reference.points.iter().zip(&peer_set.items).map(|(address,item)| {
+            serde_json::json!({
+                "id":truth_domain::vector_embedding_contract::embedding_result_point_id(&address.origin,address.ordinal).unwrap(),
+                "vector":item.vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","origin":address.origin,
+                    "ordinal":address.ordinal.to_string(),"tenant_id":tenant,
+                    "site_key":peer_reference.scope.site_key,"topic_key":peer_reference.scope.topic_key,
+                    "model":peer_reference.profile.model.id(),"dimension":peer_reference.profile.dimension.size().to_string(),
+                    "mode":"peer","text_hash":item.identity.text_hash}
+            })
+        }).collect();
+        put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":peer_points}));
+        // Seed the derived search projection independently of the query receipt.
+        // This exercises retrieval/isolation, not the authorization of indexing.
+        use truth_domain::vector_sources::{
+            SearchSourceVectors,SearchSourceText,SourceVectorSearchPolicyV1,SourceVectorSearchModeV1,
+            SourceSearchFreshnessV1,SourceTextSearchV1,SourceTextSelectionV1,SourceSearchCandidatesV1,
+            SourceVectorScoreKindV1,ExpectedSourceSectionV1,source_point_id,exact_source_read,
+        };
+        use truth_domain::vector_embedding_contract::EmbeddingIdentityV1;
+        let document_profile=EmbeddingProfileV1 {mode:EmbeddingModeV1::Document,..embedding_fixture_reference.profile};
+        let source_text="Independent warranty projection fixture";
+        let mut search_identity=EmbeddingIdentityV1 {
+            key:"fixture".into(),text_hash:blake3::hash(source_text.as_bytes()).to_hex().to_string(),
+            source:Some(truth_domain::operations::FactSourceV1 {
+                source_key:"authored:ci-search-projection".into(),snapshot_ref:"rev-1".into(),section_id:"section-1".into(),
+            }),context:None,
+        };
+        search_identity.key=source_point_id(&schema_scope,document_profile,&search_identity).unwrap();
+        let indexed_source=search_identity.source.clone().unwrap();
+        let mut points=Vec::new();
+        for (scope,identity,active) in [
+            (schema_scope.clone(),search_identity.clone(),true),
+            (KnowledgeScopeV1 {tenant_id:"ci-foreign-vector".into(),..schema_scope.clone()},search_identity.clone(),true),
+            (schema_scope.clone(),search_identity.clone(),false),
+        ] {
+            let item_key=source_point_id(&scope,document_profile,&identity).unwrap();
+            let source=identity.source.as_ref().unwrap();
+            // Search validates the physical paid point address, not just
+            // the logical section key. Distinct test copies have distinct origins.
+            let origin=blake3::hash(format!("ci-source-projection:{}:{active}",scope.tenant_id).as_bytes()).to_hex().to_string();
+            let point_id=truth_domain::vector_embedding_contract::embedding_result_point_id(&origin,0).unwrap();
+            points.push(serde_json::json!({
+                "id":point_id,"vector":embedding_fixture_result.items[0].vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","origin":origin,"ordinal":"0","source_indexed":active.to_string(),
+                    "tenant_id":scope.tenant_id,"site_key":scope.site_key,"topic_key":scope.topic_key,
+                    "model":document_profile.model.id(),"dimension":document_profile.dimension.size().to_string(),
+                    "mode":"document","item_key":item_key,"source_key":source.source_key,
+                    "snapshot_ref":source.snapshot_ref,"section_id":source.section_id,
+                    "text_hash":identity.text_hash,"source_text":source_text}
+            }));
+        }
+        put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":points}));
+        put(&embedding_collection,"/index?wait=true",serde_json::json!({
+            "field_name":"source_text","field_schema":{"type":"text","tokenizer":"word","lowercase":true,"scoring":true}
+        }));
+        let semantic_contract=SearchSourceVectors::contract();
+        let lexical_contract=SearchSourceText::contract();
+        for contract in [&semantic_contract,&lexical_contract] {
+            let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+                e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
+            let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+            vector_routes.register(contract.clone(),route).unwrap();
+        }
+        let expected_section=ExpectedSourceSectionV1 {source:indexed_source.clone(),text_hash:search_identity.text_hash.clone()};
+        let semantic_policy=SourceVectorSearchPolicyV1 {
+            limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:SourceSearchFreshnessV1::CurrentLatest,
+            exclude:vec![],inspect:vec![expected_section.clone()],
+        };
+        let mut exclude_policy=semantic_policy.clone();
+        exclude_policy.exclude=vec![search_identity.key.clone()];
+        let inspection=SourceTextSearchV1 {
+            scope:schema_scope.clone(),profile:document_profile,selection:SourceTextSelectionV1::InspectIndex,
+            freshness:SourceSearchFreshnessV1::CurrentLatest,inspect:vec![expected_section.clone()],
+        };
+        let mut lexical_query=inspection.clone();
+        lexical_query.selection=SourceTextSelectionV1::Lexical {text:"warranty".into(),limit:10,exclude:vec![]};
+        let mut hybrid_policy=semantic_policy.clone();
+        hybrid_policy.mode=SourceVectorSearchModeV1::Hybrid {text:"table warranty".into(),prefetch:10};
+        hybrid_policy.validate_query(&embedding_fixture_reference.items[0]).unwrap();
+        let mut inspection_foreign=inspection.clone();
+        inspection_foreign.scope.topic_key="unowned-topic".into();
+        // A confirmed query receipt is insufficient to authorize arbitrary
+        // examples. Neither a fabricated manifest nor a foreign scope can
+        // authorize Discovery or reserve a paid provider dispatch.
+        use truth_domain::vector_sources::{DiscoverSourceVectors,SourceDiscoveryV1,
+            DiscoveryPairV1,DiscoveryExampleV1};
+        let discover=DiscoverSourceVectors::contract();
+        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&discover).unwrap()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        vector_routes.register(discover.clone(),route).unwrap();
+        let target=discovery_target;
+        let mut example=target.clone();example.profile.mode=EmbeddingModeV1::Document;
+        example.items[0].source=Some(truth_domain::operations::FactSourceV1 {
+            source_key:"authored:example".into(),snapshot_ref:"rev-1".into(),section_id:"0".into(),
+        });
+        let mut negative=example.clone();negative.origin="7".repeat(64);
+        negative.items[0].source.as_mut().unwrap().section_id="1".into();
+        let discovery=SourceDiscoveryV1 {
+            target,examples:vec![example,negative],
+            pairs:vec![DiscoveryPairV1 {
+                positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
+                negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
+            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
+        };
+        discovery.validate(tenant).unwrap();
+        let unconfirmed_document=discovery.examples[0].clone();
+        unconfirmed_document.validate_source(tenant).unwrap();
+        let mut rank_fresh=rank_request.clone();
+        rank_fresh.query="new independent unpaid ranking request".into();
         let vector_dsn=pg.database_url.replacen("postgres://postgres:postgres_password@",
             &format!("postgres://{vector_owner}:{password}@"),1);
         let mut mm_worker=ChildGuard {child:Command::new(&vector_bin)
@@ -2229,7 +2436,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
             .env("WORKER_BUILD_ID",&build)
             .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
-            .env_remove("DATABASE_URL").env_remove("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL")
+            .env_remove("DATABASE_URL").env("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL",&effect_url)
             .env_remove("KNOWLEDGE_VECTOR_VOYAGE_API_KEY").env_remove("SEO_STATIC_RELEASE_ROOT")
             .spawn().unwrap()};
         let mut fresh=mm_query.clone();
@@ -2242,7 +2449,30 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         ]);
         let mut forged_query=query_ref.clone();
         forged_query.result_sha256="e".repeat(64);
+        let mut forged_embedding=embedding_fixture_reference.clone();
+        forged_embedding.result_sha256="b".repeat(64);
+        let vector_inputs=|reference:&EmbeddingReferenceV1,policy:&SourceVectorSearchPolicyV1| BTreeMap::from([
+            ("query".into(),literal(serde_json::to_vec(reference).unwrap())),
+            ("policy".into(),literal(serde_json::to_vec(policy).unwrap())),
+        ]);
         for (case,contract,inputs,diagnostic) in [
+            ("index_unconfirmed",&index,single(serde_json::to_vec(&unconfirmed_document).unwrap()),Some("knowledge.embedding_reference.receipt_denied")),
+            ("discovery_unconfirmed",&discover,single(serde_json::to_vec(&discovery).unwrap()),Some("knowledge.source_search.policy_denied")),
+            ("matrix_native",&matrix_contract,single(serde_json::to_vec(&native_matrix).unwrap()),None),
+            ("matrix_forged",&matrix_contract,single(serde_json::to_vec(&forged_matrix).unwrap()),Some("knowledge.source_search.policy_denied")),
+            ("semantic",&semantic_contract,vector_inputs(&embedding_fixture_reference,&semantic_policy),None),
+            ("hybrid",&semantic_contract,vector_inputs(&embedding_fixture_reference,&hybrid_policy),None),
+            ("lexical",&lexical_contract,single(serde_json::to_vec(&lexical_query).unwrap()),None),
+            ("semantic_excluded",&semantic_contract,vector_inputs(&embedding_fixture_reference,&exclude_policy),None),
+            ("semantic_forged",&semantic_contract,vector_inputs(&forged_embedding,&semantic_policy),Some("knowledge.source_vectors.policy_denied")),
+            ("index_inspection",&lexical_contract,single(serde_json::to_vec(&inspection).unwrap()),None),
+            ("inspection_foreign",&lexical_contract,single(serde_json::to_vec(&inspection_foreign).unwrap()),Some("knowledge.source_search.policy_denied")),
+            ("rerank_reuse",&rerank_contract,single(input_rank.clone()),None),
+            ("rerank_missing_key",&rerank_contract,single(serde_json::to_vec(&rank_fresh).unwrap()),Some("knowledge.rerank.transport_unavailable")),
+            ("embedding_reuse",&embedding_compute_contract,single(input_a.clone()),None),
+            ("embedding_missing_key",&embedding_compute_contract,single(input_c.clone()),Some("knowledge.embeddings.transport_unavailable")),
+            ("embedding_read",&embedding_read_contract,single(serde_json::to_vec(&embedding_fixture_reference).unwrap()),None),
+            ("embedding_forged",&embedding_read_contract,single(serde_json::to_vec(&forged_embedding).unwrap()),Some("knowledge.embedding_reference.receipt_denied")),
             ("compute_reuse",&mm_contract,single(serde_json::to_vec(&mm_request).unwrap()),None),
             ("compute_missing_key",&mm_contract,single(serde_json::to_vec(&fresh).unwrap()),
                 Some("knowledge.multimodal.compute.transport_unavailable")),
@@ -2287,13 +2517,112 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert_eq!(scheduled_temporal_activities(&execution),vec!["search_knowledge_vector_owner_v1".to_string()]);
             if let Some(expected)=diagnostic {
                 assert!(completed.is_err(),"multimodal {case} unexpectedly succeeded");
-                assert!(std::str::from_utf8(&execution).unwrap().contains(expected),"missing {expected}");
+                assert_owner_failure_code(&execution,expected);
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             } else {
-                let receipt:OperationDagReceiptV1=completed.expect("native multimodal result").to_value(&PayloadConverter::serde_json());
+                if completed.is_err() && matches!(case,"semantic"|"hybrid"|"semantic_excluded") {
+                    // Diagnose the exact authorization boundary with the same
+                    // owner login, admitted bytes and Temporal parent Run ID.
+                    // Roll back any diagnostic binding; never retry the effect.
+                    let mut probe=vector_owner_pg.begin().await.unwrap();
+                    let authorization=sqlx::query("SELECT pipeline.authorize_source_vector_search_v1($1,$2,$3,$4,$5,$6)")
+                        .bind(run_id).bind(&parent_run).bind(&start)
+                        .bind(run.plan.nodes[0].instance.as_str()).bind(topic.context_key())
+                        .bind(serde_json::to_vec(&embedding_fixture_reference).unwrap())
+                        .execute(&mut *probe).await;
+                    probe.rollback().await.unwrap();
+                    panic!("native vector case {case} failed: typed child diagnostic {:?}; exact SQL authorization={authorization:?}",
+                        owner_failure_diagnostic(&execution));
+                }
+                let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|_| {
+                    panic!("native vector case {case} failed: typed child diagnostic {:?}",owner_failure_diagnostic(&execution))
+                }).to_value(&PayloadConverter::serde_json());
                 gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
                 let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
                 assert_eq!(output.schema,contract.outputs[&"output".into()]);
                 match case {
+                    "matrix_native"=>{
+                        let actual:truth_domain::vector_similarity::SourceMatrixReportV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate_for(&native_matrix,tenant).unwrap();
+                        assert_eq!(actual,native_report);
+                        let owner=&receipt.owner_results[&"one".into()];
+                        let row:(Vec<u8>,Vec<u8>,String,String)=sqlx::query_as(
+                            "SELECT input_bytes,report_bytes,analysis_revision,dispatch_key FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
+                            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(row.0,serde_json::to_vec(&native_matrix).unwrap());
+                        assert_eq!(row.1,output.payload);
+                        assert_eq!(row.2,actual.analysis_revision);
+                        assert_eq!(row.3,owner.dispatch_execution_key);
+                        native_matrix_locator=Some((run_id,row.3));
+                    }
+                    "semantic"|"semantic_excluded"|"index_inspection"|"hybrid"|"lexical"=>{
+                        let actual:SourceSearchCandidatesV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate(tenant).unwrap();
+                        assert_eq!(actual.scope,schema_scope);
+                        assert_eq!(actual.profile,document_profile);
+                        let index=actual.index_observation.as_ref().unwrap();
+                        assert!(index.collection_present);
+                        assert_eq!(index.active_points,1);
+                        assert_eq!(index.sections.len(),1);
+                        assert_eq!(index.sections[0].expected,expected_section);
+                        assert_eq!((index.sections[0].active_points,index.sections[0].inactive_points),(1,1));
+                        if case=="index_inspection" {
+                            assert_eq!(actual.score_kind,SourceVectorScoreKindV1::IndexInspection);
+                            assert_eq!(actual.query,None);
+                            assert_eq!(actual.query_hash,inspection.query_hash());
+                            assert!(actual.hits.is_empty());
+                        } else if matches!(case,"hybrid"|"lexical") {
+                            assert_eq!(actual.score_kind,if case=="hybrid" {SourceVectorScoreKindV1::ReciprocalRankFusion} else {SourceVectorScoreKindV1::LexicalBm25});
+                            if case=="hybrid" {
+                                assert_eq!(actual.query.as_ref(),Some(&embedding_fixture_reference.items[0]));
+                                assert_eq!(actual.query_hash,embedding_fixture_reference.items[0].text_hash);
+                            } else {
+                                assert_eq!(actual.query,None);
+                                assert_eq!(actual.query_hash,lexical_query.query_hash());
+                            }
+                            assert_eq!(actual.hits.len(),1);
+                            assert_eq!(actual.hits[0].identity,search_identity);
+                            assert!(actual.hits[0].score.is_finite() && actual.hits[0].score>0.0);
+                            assert_eq!(actual.hits[0].read,exact_source_read(&schema_scope,indexed_source.clone()));
+                        } else {
+                            assert_eq!(actual.score_kind,SourceVectorScoreKindV1::DenseDot);
+                            assert_eq!(actual.query.as_ref(),Some(&embedding_fixture_reference.items[0]));
+                            assert_eq!(actual.query_hash,embedding_fixture_reference.items[0].text_hash);
+                            if case=="semantic" {
+                                assert_eq!(actual.hits.len(),1);
+                                assert_eq!(actual.hits[0].identity,search_identity);
+                                assert_eq!(actual.hits[0].score,1.0);
+                                assert_eq!(actual.hits[0].read,exact_source_read(&schema_scope,indexed_source.clone()));
+                            } else {
+                                assert_eq!(actual.exclude,exclude_policy.exclude);
+                                assert!(actual.hits.is_empty());
+                            }
+                        }
+                    }
+                    "rerank_reuse"=>{
+                        let actual:truth_domain::vector_rerank::RerankResultV1=serde_json::from_slice(&output.payload).unwrap();
+                        actual.validate_for(&rank_request,tenant).unwrap();
+                        assert_eq!(actual,ranking);
+                        let billing:serde_json::Value=serde_json::from_slice(&receipt.owner_results[&"one".into()].receipt_bytes).unwrap();
+                        assert_eq!(billing["calculated_cost_usd_micros"],0);
+                        assert_eq!(billing["reserved_cost_usd_micros"],0);
+                        assert_eq!(billing["used_tokens"],0);
+                        assert_eq!(billing["reused_from_dispatch_key"],rerank_fixture_origin);
+                    }
+                    "embedding_reuse"=>{
+                        let actual:EmbeddingReferenceV1=serde_json::from_slice(&output.payload).unwrap();
+                        assert_eq!(actual,embedding_fixture_reference);
+                        let billing:serde_json::Value=serde_json::from_slice(&receipt.owner_results[&"one".into()].receipt_bytes).unwrap();
+                        assert_eq!(billing["calculated_cost_usd_micros"],0);
+                        assert_eq!(billing["reserved_cost_usd_micros"],0);
+                        assert_eq!(billing["used_tokens"],0);
+                        assert_eq!(billing["reused_from_dispatch_key"],embedding_fixture_reference.origin);
+                    }
+                    "embedding_read"=>{
+                        let actual:EmbeddingSetV1=serde_json::from_slice(&output.payload).unwrap();
+                        embedding_fixture_reference.verify(&actual,tenant).unwrap();
+                        assert_eq!(actual,embedding_fixture_result);
+                    }
                     "compute_reuse"=>{
                         let actual:MultimodalReferenceV1=serde_json::from_slice(&output.payload).unwrap();
                         assert_eq!(actual,doc_ref);
@@ -2332,10 +2661,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert!(replay.status.success(),"multimodal {case} replay: {}",String::from_utf8_lossy(&replay.stderr));
                 assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
             }
+            if case=="matrix_forged" {
+                let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
+                    .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(receipts,0);
+            }
             let ledger:(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(reserved_cost),0)::bigint
                 FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-            assert_eq!(ledger,(if case=="compute_reuse" {1} else {0},0));
+            assert_eq!(ledger,(if matches!(case,"compute_reuse"|"embedding_reuse"|"rerank_reuse") {1} else {0},0));
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if diagnostic.is_some() {
                 "native_effect_refused_execution_replay"
             } else {
@@ -2343,6 +2678,276 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             });
             eprintln!("CI_MULTIMODAL_NATIVE=PASS case={case} no_paid_send");
         }
+        // Positive source indexing requires real PG Prepare -> Compute
+        // Produced History, not a document locator manufactured by a caller.
+        // Use an isolated owned topic and a historical computational fixture
+        // with no source lineage; actual reuse must establish new lineage
+        // without contacting Voyage or copying authority from the old result.
+        Box::pin(async {
+            use truth_domain::authored_source::{
+                AuthoredSourceImportV1,AuthoredSourceOriginV1,DeclaredMaterialPermissionV1,
+                AuthoredSourceReceiptV1,
+            };
+            use truth_domain::vector_sources::{
+                PrepareSourceEmbeddingsV1,SourceEmbeddingDocumentV1,SourceVectorIndexReceiptV1,
+            };
+            // Use a different site as well as a different topic: the site
+            // graph intentionally enumerates every owned topic of its site.
+            let scope=KnowledgeScopeV1 {site_key:"ci-vector-index-site".into(),
+                topic_key:"ci-vector-index-proof".into(),..schema_scope.clone()};
+            let context=format!("topic|{}|{}",scope.site_key,scope.topic_key);
+            sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+                .bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+            sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+                (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
+                VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.evidence.authored_source.import',
+                    'postgres.evidence.sources.prepare_embeddings','knowledge.embeddings.compute',
+                    'qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.discover'],524288,4,600,100)")
+                .bind(policy_start).bind(&context).bind(tenant).execute(&pg.pool).await.unwrap();
+            for installed in [ImportAuthoredSource::contract(),PrepareSourceEmbeddings::contract()] {
+                let route=routes.trusted_snapshot_for([&installed.reference]).unwrap().remove(0);
+                vector_routes.register(installed,route).unwrap();
+            }
+            // Three independently stored sections: positive, negative, and
+            // a new candidate that discovery must find without returning examples.
+            let mut sections=Vec::new();
+            for (ordinal,text) in ["Independent source indexing warranty","Unrelated shipping schedule",
+                "Furniture warranty repair coverage"].into_iter().enumerate() {
+            let material=AuthoredSourceImportV1 {
+                scope:scope.clone(),origin:AuthoredSourceOriginV1::CustomerQuestion,
+                origin_reference:format!("ci vector index isolated source {ordinal}"),
+                permission:DeclaredMaterialPermissionV1::InternalResearch,
+                observed_at_utc_seconds:123,text:text.into(),
+            };
+            sections.push(material.section(0).unwrap());
+            let import=ImportAuthoredSource::contract();
+            let import_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,&import_id.to_string(),
+                &import.reference,&serde_json::to_vec(&material).unwrap()).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(import_id).bind(&context).bind("ci-native-principal").bind(serde_json::to_vec(&run).unwrap())
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                    operation_dag_parent_workflow_id_v2(&import_id.to_string())).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().unwrap();
+            let imported:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let result:AuthoredSourceReceiptV1=serde_json::from_slice(&imported.artifacts[&"result".into()].payload).unwrap();
+            assert_eq!(result.source,material.summary());
+            }
+
+            // Historical computation fixture, with no claimed source. The
+            // confirmed SQL receipt and Qdrant point represent prior usage
+            // only in CI. No fake live transport or provider key is installed.
+            let mut cached_refs=Vec::new();
+            for profile in [document_profile,EmbeddingProfileV1 {mode:EmbeddingModeV1::Query,..document_profile}] {
+            let items=if profile.mode==EmbeddingModeV1::Document {
+                sections.iter().enumerate().map(|(i,section)|EmbeddingTextV1 {
+                    key:format!("cached-{i}"),text:section.text.clone(),source:None,
+                }).collect()
+            } else {
+                vec![EmbeddingTextV1 {key:"query".into(),text:"furniture warranty".into(),source:None}]
+            };
+            let cached=EmbeddingRequestV1 {
+                scope:scope.clone(),profile,corpus:EmbeddingCorpusV1::Text {items},
+            };
+            let cached_bytes=serde_json::to_vec(&cached).unwrap();
+            let cached_run=Uuid::new_v4();let cached_parent=Uuid::new_v4().to_string();
+            let cached_child=Uuid::new_v4().to_string();
+            let cached_dispatch=blake3::hash(cached_run.as_bytes()).to_hex().to_string();
+            let (cached_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,&cached_run.to_string(),
+                &embedding_compute_contract.reference,&cached_bytes).unwrap();
+            let cached_start=serde_json::to_vec(&cached_plan).unwrap();
+            let instance=cached_plan.plan.nodes[0].instance.as_str();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(cached_run).bind(&context).bind("ci-native-principal").bind(&cached_start)
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let identities=cached.identities(tenant).unwrap();
+            let mut tx=vector_owner_pg.begin().await.unwrap();
+            let prior:Vec<serde_json::Value>=sqlx::query_scalar(
+                "SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
+                .bind(cached_run).bind(&cached_parent).bind(&cached_start).bind(instance)
+                .bind(&cached_bytes).bind(sqlx::types::Json(serde_json::to_value(&identities).unwrap()))
+                .fetch_all(&mut *tx).await.unwrap();
+            assert!(prior.is_empty());
+            let (state,nonce):(String,Option<Uuid>)=sqlx::query_as(
+                "SELECT state,send_permit FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+                .bind(cached_run).bind(instance).bind(&cached_parent).bind(&cached_child).bind(&cached_dispatch)
+                .bind(&cached_start).bind(&cached_bytes).bind("voyage-4").bind(true).bind(sqlx::types::Json(&cached))
+                .fetch_one(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(state,"started");
+            let cached_set=EmbeddingSetV1 {scope:scope.clone(),profile,
+                items:identities.into_iter().enumerate().map(|(i,identity)| {
+                    let mut vector=vec![0.0;256];
+                    vector[if i==1 {1} else {0}]=1.0;
+                    EmbeddedItemV1 {identity,vector}
+                }).collect()};
+            let cached_ref=EmbeddingReferenceV1::from_result(&cached_bytes,&cached_set,&cached_dispatch,tenant).unwrap();
+            assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+                .bind(cached_run).bind(instance).bind(nonce.unwrap()).bind(&cached_dispatch)
+                .bind(&cached_ref.result_sha256).bind(1_i64).bind(1_i64).bind(serde_json::to_vec(&cached_ref).unwrap())
+                .fetch_one(&vector_owner_pg).await.unwrap(),cached_ref.result_sha256);
+            let points=cached_set.items.iter().enumerate().map(|(i,item)|serde_json::json!({
+                "id":truth_domain::vector_embedding_contract::embedding_result_point_id(&cached_dispatch,i).unwrap(),
+                "vector":item.vector,
+                "payload":{"kind":"knowledge.paid_embedding.v1","origin":cached_dispatch,"ordinal":i.to_string(),
+                    "tenant_id":tenant,"site_key":scope.site_key,"topic_key":scope.topic_key,
+                    "model":profile.model.id(),"dimension":"256",
+                    "mode":if profile.mode==EmbeddingModeV1::Document {"document"} else {"query"},
+                    "text_hash":item.identity.text_hash}
+            })).collect::<Vec<_>>();
+            put(&embedding_collection,"/points?wait=true",serde_json::json!({"points":points}));
+            cached_refs.push(cached_ref);
+            }
+            let cached_ref=&cached_refs[0];
+            let query_ref=&cached_refs[1];
+
+            let preparation=PrepareSourceEmbeddingsV1 {
+                scope:scope.clone(),profile:document_profile,
+                documents:sections.iter().map(|section|SourceEmbeddingDocumentV1 {sections:vec![section.source.clone()]}).collect(),
+            };
+            let recipe=InlinePureRecipe {steps:vec![
+                InlinePureRecipeStep {id:"prepare".into(),operation:PrepareSourceEmbeddings::contract().reference,
+                    inputs:single(serde_json::to_vec(&preparation).unwrap()),after:BTreeSet::new()},
+                InlinePureRecipeStep {id:"compute".into(),operation:embedding_compute_contract.reference.clone(),
+                    inputs:BTreeMap::from([("input".into(),InlinePureSource::Produced {step:"prepare".into(),port:"output".into()})]),
+                    after:BTreeSet::new()},
+            ]};
+            let prepared_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_recipe(&vector_routes,tenant,&prepared_id.to_string(),&recipe).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(prepared_id).bind(&context).bind("ci-native-principal").bind(serde_json::to_vec(&run).unwrap())
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                    operation_dag_parent_workflow_id_v2(&prepared_id.to_string())).build()).await.unwrap();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().expect("source-prepared zero-cost computation must succeed");
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            assert_eq!(receipt.order.len(),2);
+            let prepared:EmbeddingRequestV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:prepare:output".into()].payload).unwrap();
+            let EmbeddingCorpusV1::Text {items}=&prepared.corpus else {panic!("expected text corpus")};
+            assert_eq!(items.len(),sections.len());
+            for (item,section) in items.iter().zip(&sections) {
+                assert_eq!(item.text,section.text);
+                assert_eq!(item.source.as_ref(),Some(&section.source));
+            }
+            let reference:EmbeddingReferenceV1=serde_json::from_slice(
+                &receipt.artifacts[&"produced:compute:output".into()].payload).unwrap();
+            reference.validate_source(tenant).unwrap();
+            assert_eq!(reference.items.len(),sections.len());
+            for (i,section) in sections.iter().enumerate() {
+                assert_eq!(reference.items[i].source.as_ref(),Some(&section.source));
+                assert_ne!(reference.points[i],cached_ref.points[i],"new source needs its own physical point");
+            }
+            let ledger:(bool,i64,i64,i64)=sqlx::query_as(
+                "SELECT source_prepared,reserved_cost,actual_cost,used_tokens FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
+                .bind(prepared_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(ledger,(true,0,0,0));
+            let produced:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1 AND instance='compute' AND port='input'")
+                .bind(prepared_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(produced,1);
+
+            // The resulting reference is independently admitted for indexing.
+            // No embedding/provider call is needed, and both actual owner
+            // histories must replay with all storage credentials removed.
+            let discovery=SourceDiscoveryV1 {
+                target:query_ref.clone(),examples:vec![reference.clone()],
+                pairs:vec![DiscoveryPairV1 {
+                    positive:DiscoveryExampleV1 {reference_index:0,key:reference.items[0].key.clone()},
+                    negative:DiscoveryExampleV1 {reference_index:0,key:reference.items[1].key.clone()},
+                }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
+            };
+            discovery.validate(tenant).unwrap();
+            for (contract,bytes) in [
+                (&index,serde_json::to_vec(&reference).unwrap()),
+                (&discover,serde_json::to_vec(&discovery).unwrap()),
+            ] {
+            let index_id=Uuid::new_v4();
+            let recipe=InlinePureRecipe {steps:vec![InlinePureRecipeStep {id:"one".into(),operation:contract.reference.clone(),
+                inputs:single(bytes),after:BTreeSet::new()}]};
+            let (run,_)=compile_unadmitted_inline_recipe(&vector_routes,tenant,&index_id.to_string(),&recipe).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(index_id).bind(&context).bind("ci-native-principal").bind(serde_json::to_vec(&run).unwrap())
+                .fetch_one(&policy_start_pg).await.unwrap());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+                    operation_dag_parent_workflow_id_v2(&index_id.to_string())).build()).await.unwrap();
+            let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+            let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().expect("native source indexing must succeed");
+            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+            let output=&receipt.artifacts[&"produced:one:output".into()].payload;
+            if contract.reference==index.reference {
+                let output:SourceVectorIndexReceiptV1=serde_json::from_slice(output).unwrap();
+                assert_eq!(output.scope,scope);assert_eq!(output.profile,document_profile);
+                let ids=reference.points.iter().map(|point|
+                    truth_domain::vector_embedding_contract::embedding_result_point_id(&point.origin,point.ordinal).unwrap()
+                ).collect::<Vec<_>>();
+                let mut expected=ids.clone();expected.sort();
+                assert_eq!(output.point_ids,expected);
+                for (id,section) in ids.iter().zip(&sections) {
+                    let point_url=format!("http://127.0.0.1:{http}/collections/{embedding_collection}/points/{id}");
+                    let response=Command::new("curl").args(["--fail-with-body","--silent","--show-error","--max-time","15"])
+                        .arg(point_url).output().unwrap();
+                    assert!(response.status.success());
+                    let stored:serde_json::Value=serde_json::from_slice(&response.stdout).unwrap();
+                    assert_eq!(stored["result"]["payload"]["source_indexed"],"true");
+                    assert_eq!(stored["result"]["payload"]["source_text"],section.text);
+                }
+            } else {
+                let output:SourceSearchCandidatesV1=serde_json::from_slice(output).unwrap();
+                output.validate(tenant).unwrap();
+                assert_eq!(output.scope,scope);
+                assert_eq!(output.profile,document_profile);
+                assert_eq!(output.score_kind,SourceVectorScoreKindV1::Discovery);
+                assert_eq!(output.query.as_ref(),Some(&query_ref.items[0]));
+                assert_eq!(output.query_hash,discovery.query_hash().unwrap());
+                assert_eq!(output.hits.len(),1,"examples must not be returned");
+                let hit=&output.hits[0];
+                assert_eq!(hit.identity.source.as_ref(),Some(&sections[2].source));
+                assert_eq!(hit.identity.key,source_point_id(&scope,document_profile,&reference.items[2]).unwrap());
+                assert_eq!(hit.read,exact_source_read(&scope,sections[2].source.clone()));
+                assert!(hit.score.is_finite());
+            }
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let children=events.iter().filter_map(|event|match &event.attributes {
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),2);
+            let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
+            let execution=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone())
+                .fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+            assert_eq!(scheduled_temporal_activities(&execution),vec!["search_knowledge_vector_owner_v1".to_string()]);
+            for history in [validation,execution] {
+                fs::write(&files.history,history).unwrap();
+                let replay=Command::new(&vector_bin).arg("--replay-history").arg(&files.history)
+                    .env_remove("KNOWLEDGE_VECTOR_DATABASE_URL").env_remove("KNOWLEDGE_VECTOR_HISTORY_DATABASE_URL")
+                    .env_remove("KNOWLEDGE_VECTOR_VOYAGE_API_KEY").env("KNOWLEDGE_VECTOR_QDRANT_URL","http://127.0.0.1:1")
+                    .output().unwrap();
+                assert!(replay.status.success(),"native source index replay: {}",String::from_utf8_lossy(&replay.stderr));
+                assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_KNOWLEDGE_VECTOR_OWNER_REPLAY=PASS"));
+            }
+            let charged:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
+                .bind(index_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(charged,0);
+            gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
+            gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+            if contract.reference==index.reference {
+                eprintln!("CI_NATIVE_SOURCE_INDEX=PASS actual_pg_preparation zero_cost_reuse independent_index exact_qdrant_readback both_replays");
+            } else {
+                eprintln!("CI_NATIVE_SOURCE_DISCOVERY=PASS confirmed_target_and_examples excluded_examples independent_hit both_replays no_paid_send");
+            }
+            }
+        }).await;
         drop(mm_worker);
         drop(qdrant);
 
@@ -2351,12 +2956,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
 
         // A lexical search is independently admitted without an embedding
         // reference, provider credential, paid ledger row or request grant.
-        use truth_domain::vector_sources::{SearchSourceText,SourceTextSearchV1,SourceTextSelectionV1};
-        let lexical_contract=SearchSourceText::contract();
-        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
-            e["contract"]==serde_json::to_value(&lexical_contract).unwrap()).unwrap();
-        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
-        vector_routes.register(lexical_contract.clone(),route).unwrap();
         let lexical=SourceTextSearchV1 {
             scope:schema_scope.clone(),profile:EmbeddingProfileV1 {
                 model:EmbeddingModelV1::Voyage4,dimension:EmbeddingDimensionV1::D256,
@@ -2390,30 +2989,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         gate_a_pg_evidence(&lexical_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_TEXT_SEARCH_SQL=PASS exact_input standalone no_paid_reservation");
 
-        // A confirmed query receipt is insufficient to authorize arbitrary
-        // examples. Neither a fabricated manifest nor a foreign scope can
-        // authorize Discovery or reserve a paid provider dispatch.
-        use truth_domain::vector_sources::{DiscoverSourceVectors,SourceDiscoveryV1,
-            DiscoveryPairV1,DiscoveryExampleV1,SourceSearchFreshnessV1};
-        let discover=DiscoverSourceVectors::contract();
-        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
-            e["contract"]==serde_json::to_value(&discover).unwrap()).unwrap();
-        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
-        vector_routes.register(discover.clone(),route).unwrap();
-        let target=discovery_target;
-        let mut example=target.clone();example.profile.mode=EmbeddingModeV1::Document;
-        example.items[0].source=Some(truth_domain::operations::FactSourceV1 {
-            source_key:"authored:example".into(),snapshot_ref:"rev-1".into(),section_id:"0".into(),
-        });
-        let mut negative=example.clone();negative.origin="7".repeat(64);
-        negative.items[0].source.as_mut().unwrap().section_id="1".into();
-        let discovery=SourceDiscoveryV1 {
-            target,examples:vec![example,negative],
-            pairs:vec![DiscoveryPairV1 {
-                positive:DiscoveryExampleV1 {reference_index:0,key:"query".into()},
-                negative:DiscoveryExampleV1 {reference_index:1,key:"query".into()},
-            }],limit:10,freshness:SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![],
-        };
         let input=serde_json::to_vec(&discovery).unwrap();
         let run=Uuid::new_v4();let parent_run=Uuid::new_v4().to_string();
         let (plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
@@ -2433,58 +3008,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         gate_a_pg_evidence(&discover.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_DISCOVERY_SQL=PASS fabricated_example_denied no_paid_reservation");
 
-        // Synthetic provider result, real installed-policy SQL receipt fence.
-        // Confirm a new exact peer manifest, then exercise immutable matrix
-        // storage and an independent Temporal PG reader.
-        use truth_domain::vector_similarity::{AnalyzeSourceMatrix,SourceMatrixRequestV1,SimilarityPolicyV1};
-        let mut peer=request_a.clone();peer.profile.mode=EmbeddingModeV1::Peer;
-        peer.corpus=EmbeddingCorpusV1::Text {items:vec![
-            EmbeddingTextV1 {key:"peer-a".into(),text:"oak table peer receipt".into(),source:None},
-            EmbeddingTextV1 {key:"peer-b".into(),text:"oak chair peer receipt".into(),source:None},
-        ]};
-        let peer_bytes=serde_json::to_vec(&peer).unwrap();
-        let peer_run=Uuid::new_v4();let peer_parent=Uuid::new_v4().to_string();
-        let peer_child=Uuid::new_v4().to_string();
-        let peer_dispatch=blake3::hash(peer_run.as_bytes()).to_hex().to_string();
-        let (peer_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
-            &peer_run.to_string(),&ComputeEmbeddings::contract().reference,&peer_bytes).unwrap();
-        let peer_start=serde_json::to_vec(&peer_plan).unwrap();
-        let peer_instance=peer_plan.plan.nodes[0].instance.as_str();
-        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-            .bind(peer_run).bind(topic.context_key()).bind("ci-native-principal")
-            .bind(&peer_start).fetch_one(&policy_start_pg).await.unwrap());
-        let identities=peer.identities(tenant).unwrap();
-        let mut tx=vector_owner_pg.begin().await.unwrap();
-        let existing:Vec<serde_json::Value>=sqlx::query_scalar("SELECT pipeline.find_knowledge_embedding_reuse_v1($1,$2,$3,$4,$5,$6)")
-            .bind(peer_run).bind(&peer_parent).bind(&peer_start).bind(peer_instance)
-            .bind(&peer_bytes).bind(sqlx::types::Json(serde_json::to_value(&identities).unwrap()))
-            .fetch_all(&mut *tx).await.unwrap();
-        assert!(existing.is_empty());
-        let (state,nonce):(String,Option<Uuid>)=sqlx::query_as(
-            "SELECT state,send_permit FROM pipeline.begin_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(peer_run).bind(peer_instance).bind(&peer_parent).bind(&peer_child).bind(&peer_dispatch)
-            .bind(&peer_start).bind(&peer_bytes).bind("voyage-4").bind(true).bind(sqlx::types::Json(&peer))
-            .fetch_one(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        assert_eq!(state,"started");
-        let set=EmbeddingSetV1 {scope:peer.scope.clone(),profile:peer.profile,
-            items:identities.into_iter().enumerate().map(|(i,identity)| {
-                let mut vector=vec![0.0;256];vector[i]=1.0;EmbeddedItemV1 {identity,vector}
-            }).collect()};
-        let reference=EmbeddingReferenceV1::from_result(&peer_bytes,&set,&peer_dispatch,tenant).unwrap();
-        let manifest=serde_json::to_vec(&reference).unwrap();
-        assert_eq!(sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_knowledge_embedding_v2($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(peer_run).bind(peer_instance).bind(nonce.unwrap()).bind(&peer_dispatch)
-            .bind(&reference.result_sha256).bind(10_i64).bind(10_i64).bind(&manifest)
-            .fetch_one(&vector_owner_pg).await.unwrap(),reference.result_sha256);
-        let matrix=SourceMatrixRequestV1 {references:vec![reference],policy:SimilarityPolicyV1 {threshold_bps:8000}};
-        let report=matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
-        let report_bytes=serde_json::to_vec(&report).unwrap();
-        let matrix_bytes=serde_json::to_vec(&matrix).unwrap();
-        let matrix_contract=AnalyzeSourceMatrix::contract();
-        let entry=exported["entries"].as_array().unwrap().iter().find(|e|
-            e["contract"]==serde_json::to_value(&matrix_contract).unwrap()).unwrap();
-        vector_routes.register(matrix_contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
+        // Reuse the peer receipt prepared before the native Qdrant scenarios.
         let matrix_run=Uuid::new_v4();let matrix_parent=Uuid::new_v4().to_string();
         let matrix_dispatch=blake3::hash(matrix_run.as_bytes()).to_hex().to_string();
         let (matrix_plan,_)=compile_unadmitted_inline_step_v1(&vector_routes,tenant,
@@ -2539,7 +3063,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let pending=corpus.assemble(tenant,std::iter::empty()).unwrap();
         let complete=corpus.assemble(tenant,[&report]).unwrap();
         let read_contract=ReadSourceMatrix::contract();
-        for (selection,expected) in [
+        let (native_run,native_dispatch)=native_matrix_locator.unwrap();
+        for (index,case) in [
+            (SourceMatrixSelectionV1::Exact {analysis_revision:native_report.analysis_revision.clone()},
+                SourceMatrixReadResultV1::Found {report:Box::new(native_report.clone()),computation_run_id:native_run,dispatch_key:native_dispatch}),
             (SourceMatrixSelectionV1::Exact {analysis_revision:report.analysis_revision.clone()},
                 SourceMatrixReadResultV1::Found {report:Box::new(report.clone()),computation_run_id:matrix_run,dispatch_key:matrix_dispatch.clone()}),
             (SourceMatrixSelectionV1::Exact {analysis_revision:"f".repeat(64)},SourceMatrixReadResultV1::NotFound),
@@ -2553,9 +3080,14 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 SourceMatrixReadResultV1::Assembled {progress:Box::new(complete)}),
             (SourceMatrixSelectionV1::Assemble {corpus,revisions:vec!["f".repeat(64)]},
                 SourceMatrixReadResultV1::AssemblyNotFound {missing_revisions:vec!["f".repeat(64)]}),
-        ] {
-            let input=SourceMatrixReadV1 {scope:peer.scope.clone(),selection};
-            let bytes=serde_json::to_vec(&input).unwrap();
+        ].into_iter().map(Some).chain(std::iter::once(None)).enumerate() {
+            let (bytes,expected)=match case {
+                Some((selection,expected))=>{
+                    let input=SourceMatrixReadV1 {scope:peer.scope.clone(),selection};
+                    (serde_json::to_vec(&input).unwrap(),Some(expected))
+                }
+                None=>(b"{}".to_vec(),None),
+            };
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
                 &read_contract.reference,&bytes).unwrap();
@@ -2568,11 +3100,19 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 RawValue::from_value(&run,&PayloadConverter::serde_json()),
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
-                .await.unwrap().unwrap();
-            let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                .await.unwrap();
+            let Some(expected)=expected else {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            };
+            let receipt:OperationDagReceiptV1=completed.unwrap().to_value(&PayloadConverter::serde_json());
             let output:SourceMatrixReadResultV1=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
             gate_a_pg_child_readback(&client,&read_contract.reference,&receipt).await;
             assert_eq!(output,expected);
+            if index==0 {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+            }
         }
         gate_a_pg_evidence(&matrix_contract.reference,"sql_policy_fixture_no_temporal");
         eprintln!("CI_SOURCE_MATRIX_RECEIPT=PASS exact_input immutable retry independent_read missing no_provider");
@@ -2620,7 +3160,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (ListSiteProjects::contract(),project_list.clone(),"project_empty"),
         (CommitSiteProject::contract(),project_commit(project.clone()),"project_create"),
         (CommitSiteProject::contract(),project_commit(project_v2.clone()),"project_update"),
-        (ListSiteProjects::contract(),project_list.clone(),"project_list"),
         (ListSiteProjects::contract(),serde_json::to_vec(&SiteProjectListV1 {
             tenant_id:tenant.into(),site_key:Some(project.site_key.clone()),revision:Some(1),
             after:None,limit:10}).unwrap(),"project_exact_1"),
@@ -2628,10 +3167,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             tenant_id:tenant.into(),site_key:Some(project.site_key.clone()),revision:Some(99),
             after:None,limit:10}).unwrap(),"project_missing_revision"),
         (CommitSiteProject::contract(),project_commit(project.clone()),"project_conflict"),
+        (ListSiteProjects::contract(),project_list.clone(),"project_list"),
         (ListSiteTopics::contract(),topic_list.clone(),"topic_empty"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_create"),
         (CommitSiteTopic::contract(),topic_commit(new_topic_v2.clone()),"topic_update"),
-        (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
         (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
             tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
             revision:Some(1),after:None,limit:10}).unwrap(),"topic_exact_1"),
@@ -2639,6 +3178,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
             revision:Some(99),after:None,limit:10}).unwrap(),"topic_missing_revision"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_conflict"),
+        (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
         (ReadKnowledgeSchema::contract(),new_schema_read,"workspace_read_new_topic"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"workspace_read_unowned_topic"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
@@ -2654,8 +3194,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_1"),
         (CommitKnowledgeSchema::contract(),schema_commit(schema_v2.clone()),"schema_commit_2"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Exact {revision:1}),"schema_exact_1"),
-        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_2"),
         (CommitKnowledgeSchema::contract(),schema_commit(schema_v1.clone()),"schema_conflict"),
+        (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_current_2"),
     ] {
         let is_project=case.starts_with("project_");
         let is_topic=case.starts_with("topic_");
@@ -2742,13 +3282,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         } else { "read_scoped_observation_owner_v1".to_string() }]);
         if case=="workspace_read_unowned_topic" {
             assert!(completed.is_err(),"workspace must not read an unregistered topic");
-            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.admission_denied"));
+            assert_owner_failure_code(&history,"knowledge.schema.admission_denied");
         } else if case=="project_conflict" || case=="topic_conflict" {
             assert!(completed.is_err(),"stale metadata revision must fail");
-            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
+            assert_owner_failure_code(&history,"knowledge.schema.revision_conflict");
         } else if case=="schema_conflict" {
             assert!(completed.is_err(),"stale schema must fail");
-            assert!(std::str::from_utf8(&history).unwrap().contains("knowledge.schema.revision_conflict"));
+            assert_owner_failure_code(&history,"knowledge.schema.revision_conflict");
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_schema_commit_receipts_v1 WHERE run_id=$1")
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(count,0);
@@ -2936,6 +3476,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(bound,parent_run);
             }
         }
+        if matches!(case,"project_conflict"|"topic_conflict"|"schema_conflict"|"workspace_read_unowned_topic") {
+            // Exact failure code was checked in native History above; both owner replays passed.
+            gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
+        }
         if is_topic || is_workspace_read {
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if matches!(case,"topic_conflict"|"workspace_read_unowned_topic") {
@@ -2966,6 +3510,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             });
             eprintln!("CI_AUTHORED_KNOWLEDGE_SCHEMA_NATIVE=PASS case={case}");
         } else {
+            gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
             eprintln!("CI_PG_SCOPED_OBSERVATION=PASS case={case} no_approval_no_grant");
         }
@@ -2977,6 +3522,95 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert_eq!(count,(2,2));
     }).await;
     eprintln!("CI_SITE_PLAN_PHASE_END=scoped_reads_and_schema");
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=local_pg_owner_wire_refusals");
+    Box::pin(async {
+        use operation_protocol::{compile_unadmitted_inline_step_v1,OperationRef};
+        for id in [
+            "cms.content.read",
+            "cms.content.history",
+            "cms.content.compare",
+            "cms.content.review_history",
+            "cms.content.approved",
+            "cms.content.review",
+            "design.site_spec.read",
+            "design.site_spec.history",
+            "media.library.read",
+            "media.library.list",
+            "media.library.usage",
+            "planning.page_route.commit",
+            "planning.page_route.read",
+            "planning.site_inventory.read",
+            "site.project.list",
+            "site.topic.list",
+            "site.state.read",
+            "knowledge.evidence.query",
+        ] {
+            let operation:OperationRef=serde_json::from_value(
+                serde_json::json!({"id":id,"revision":1})).unwrap();
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &operation,b"{}").unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            let admission_context=match id {
+                "site.project.list"|"site.topic.list"=>workspace,
+                "site.state.read"|"knowledge.evidence.query"=>context,
+                _=>topic.context_key(),
+            };
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(admission_context).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap(),"admit validation test {id}");
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent.clone()).build()).await.unwrap();
+            assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().is_err(),"invalid input executed: {id}");
+            verify_knowledge_owner_refusal(&client,&run,parent,&worker_bin,&files.history).await;
+        }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=local_pg_owner_wire_refusals");
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=publication_wire_refusals");
+    Box::pin(async {
+        use operation_protocol::{compile_unadmitted_inline_step_v1,OperationRef,OperationContract};
+        let mut publication_routes=TrustedRouteCatalog::default();
+        for entry in publication_entries {
+            let contract:OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+            let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+            publication_routes.register(contract,route).unwrap();
+        }
+        for (id,revision) in [
+            ("media.asset.inspect",2),
+            ("media.asset.materialize",2),
+            ("media.asset.rendition",1),
+            ("publishing.preview.build",1),
+            ("publishing.preview.read",1),
+            ("publishing.release.prepare",1),
+            ("publishing.release.check_astro",1),
+            ("quality.browser.observe_private",1),
+        ] {
+            let operation:OperationRef=serde_json::from_value(
+                serde_json::json!({"id":id,"revision":revision})).unwrap();
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&publication_routes,tenant,&run_id.to_string(),
+                &operation,b"{}").unwrap_or_else(|error| panic!("compile publication refusal {id}@{revision}: {error:?}"));
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(workspace).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap(),"admit validation test {id}");
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().is_err(),"invalid publication input executed: {id}");
+            let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.publishing_owner_attempts_v1 WHERE run_id=$1")
+                .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+            assert_eq!(attempts,0);
+            verify_publication_owner_history(&client,&run_id.to_string(),id,revision,PublicationHistoryOutcome::InvalidInput,
+                &publishing_bin,&files.history).await;
+        }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=publication_wire_refusals");
     // One policy, repeated commit and identical read DTOs in one actual DAG.
     // Every child has its own identity and no one-use permission.
     eprintln!("CI_SITE_PLAN_PHASE_BEGIN=schema_composition_and_mcp");
@@ -3468,6 +4102,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     operation_dag_parent_workflow_id_v2(&denied_id));
                 assert!(timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&denied_id,
+                    json!({"view":"diagnostics"})).await;
+                assert_eq!(observed["status"],"observed","{observed}");
+                let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                assert_eq!(failures.len(),1,"{observed}");
+                assert_eq!(failures[0]["operation"],json!(ReadSitePlan::contract().reference));
+                assert_eq!(failures[0]["phase"],"execution");
+                assert_eq!(failures[0]["diagnostic"]["code"],"knowledge.schema.admission_denied");
+                assert!(failures[0]["diagnostic"]["item_index"].is_null());
+                gate_a_pg_evidence(&ReadSitePlan::contract().reference,"signed_get_run_typed_refusal");
                 eprintln!("CI_NATIVE_EMPTY_SITE_PLAN=PASS owned_empty no_provision foreign_topic_denied exact_history");
 
                 // Author a first real plan using the observed empty snapshot.
@@ -3705,6 +4349,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(serde_json::to_value(&actual.design).unwrap(),design);
                     let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,json!({})).await;
                     assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                    if revision==1 {
+                        Box::pin(verify_signed_knowledge_owner_replays(&client,
+                            operation_dag_parent_workflow_id_v2(&id),
+                            &serde_json::from_value(design_write.clone()).unwrap(),&worker_bin,&files.history)).await;
+                    }
                     versions.push(actual);
                 }
                 for (selection,expected) in [(Some(1u64),&versions[0]),(None,&versions[1])] {
@@ -3866,6 +4515,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(inspection.content_hash,png_hash);
                 assert_eq!(inspection.dimensions,Some(MediaDimensionsV1{width:1,height:1}));
                 assert!(!files.media_root.join("media-assets-v1").exists());
+                Box::pin(verify_publication_owner_history(&client,&inspect_id,"media.asset.inspect",2,PublicationHistoryOutcome::Success,
+                    &publishing_bin,&files.history)).await;
 
                 let site_context="site|ci-native-travel";
                 let inbox=files.media_root.join("media-inbox-v1");
@@ -3901,6 +4552,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(physical_run).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(counts,(1,0,0));
                 assert!(!files.media_root.join("public").exists());
+                Box::pin(verify_publication_owner_history(&client,&physical_id,"media.asset.materialize",2,PublicationHistoryOutcome::Success,
+                    &publishing_bin,&files.history)).await;
 
                 // Two exact physical nodes, even with identical inputs,
                 // must get distinct dispatch receipts within one parent.
@@ -4069,6 +4722,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=$1")
                     .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(count,1);
+                verify_signed_knowledge_owner_replays(&client,operation_dag_parent_workflow_id_v2(&import_id),
+                    &ImportSuppliedPdf::contract().reference,&worker_bin,&files.history).await;
                 eprintln!("CI_NATIVE_SUPPLIED_PDF_IMPORT=PASS materialization native_registration catalog_read missing_receipt wrong_format tamper_denied");
 
                 // Real Office packages through the same media and Knowledge
@@ -4162,6 +4817,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .bind(Uuid::parse_str(id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                         assert_eq!(count,expected);
                     }
+                    if format=="docx" {
+                        verify_signed_knowledge_owner_replays(&client,operation_dag_parent_workflow_id_v2(&import_run),
+                            &operation,&worker_bin,&files.history).await;
+                    }
                     eprintln!("CI_NATIVE_SUPPLIED_OFFICE_IMPORT=PASS format={format} materialization native_registration catalog_read wrong_format tamper_denied");
                 }
 
@@ -4193,6 +4852,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
                 let variant_reference=observed["result"]["dispatch_references"]["one_step"].clone();
                 assert_eq!(variant_reference,json!({"run_id":rendition_id,"dispatch_key":rendition_dispatch}));
+                Box::pin(verify_publication_owner_history(&client,&rendition_id,"media.asset.rendition",1,PublicationHistoryOutcome::Success,
+                    &publishing_bin,&files.history)).await;
                 eprintln!("CI_NATIVE_IMAGE_RENDITION=PASS original immutable output exact_history");
 
                 // Independently materialized bytes are not proof of derivation.
@@ -4227,6 +4888,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(library.asset.revision,1);
                 assert_eq!(library.asset.original.manifest,manifest);
                 assert_eq!(library.asset.variants["web"].manifest,rendition.rendition);
+                Box::pin(verify_signed_knowledge_owner_replays(&client,
+                    operation_dag_parent_workflow_id_v2(&library_id),
+                    &serde_json::from_value(media_write.clone()).unwrap(),&worker_bin,&files.history)).await;
                 let read_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
                     json!({"operation":media_read,"input":{"site":media_site,"asset_key":"city-photo","revision":1}})).await;
@@ -4502,6 +5166,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(actual["status"],status);
                         assert_eq!(actual["review_number"],number+1);
                         assert_eq!(actual["principal"],"ci-native-principal");
+                        if action=="request" && number==0 {
+                            Box::pin(verify_signed_knowledge_owner_replays(&client,
+                                operation_dag_parent_workflow_id_v2(&review_id),
+                                &serde_json::from_value(json!({"id":"cms.content.review","revision":1})).unwrap(),
+                                &worker_bin,&files.history)).await;
+                        }
                     }
                     if success && action=="approve" && number==1 {
                         // Independent native preparation of an approved site
@@ -4560,6 +5230,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             assert_eq!(file.byte_length,bytes.len() as u64);
                             assert_eq!(file.content_hash,owner_content_hash(&bytes));
                         }
+                        Box::pin(verify_publication_owner_history(&client,&prepare_id,"publishing.release.prepare",1,PublicationHistoryOutcome::Success,
+                            &publishing_bin,&files.history)).await;
                         let check_request=json!({"prepared":{"scope":{"tenant_id":tenant,"site_key":"ci-native-travel"},
                             "build_run_id":prepare_id,"dispatch_key":dispatch,"snapshot_hash":prepared.snapshot_hash},
                             "delivery_manifest_hash":prepared.delivery_manifest_hash});
@@ -4593,6 +5265,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             }).collect();
                         assert_eq!(observations,json!(exact_public),
                             "admission must bind the actual Astro transport bytes, not private files");
+                        Box::pin(verify_publication_owner_history(&client,&check_id,"publishing.release.check_astro",1,PublicationHistoryOutcome::Success,
+                            &publishing_bin,&files.history)).await;
                         let mut reservation=pg.pool.begin().await.unwrap();
                         let run=Uuid::new_v4();
                         let reserve_sql="SELECT * FROM pipeline.reserve_publishing_delivery_v1($1,$2,$3,$4,$5)";
@@ -4766,8 +5440,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             .fetch_one(&mut *reservation).await.is_err());
                         reservation.rollback().await.unwrap();
                         eprintln!("CI_NATIVE_ASTRO_VERIFICATION_SQL=PASS exact_typed_receipt repeated_proof altered_bytes_denied no_external_effect");
-                        // Even a confirmed admission and an allowed effect cannot
-                        // choose a Cloudflare destination without the installed site binding.
+                        // The site destination is installed for preparation, but
+                        // Cloudflare credentials are deliberately absent. Delivery
+                        // is unavailable; a supplied verification receipt without
+                        // an authoritative delivery is independently denied.
                         let delivery_id=Uuid::new_v4().to_string();
                         let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&delivery_id,
                             json!({"operation":{"id":"publishing.release.deliver_astro","revision":1},
@@ -4796,8 +5472,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         // owner attempt after these provider refusals. The SQL
                         // fence returns only reconciliation mode, never a new
                         // send authorization. No receipt is fabricated here.
-                        for (id,operation) in [(&delivery_id,"publishing.release.deliver_astro"),
-                            (&verify_id,"publishing.release.verify_astro")] {
+                        for (id,operation,expected_failure) in [
+                            (&delivery_id,"publishing.release.deliver_astro","publishing.delivery_unavailable"),
+                            (&verify_id,"publishing.release.verify_astro","publishing.authority_missing"),
+                        ] {
                             let run=Uuid::parse_str(id).unwrap();
                             let (instance,parent_run,child_run,dispatch,nonce,authority):
                                 (String,String,String,String,Uuid,Value)=sqlx::query_as(
@@ -4835,6 +5513,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                                         (SELECT count(*) FROM pipeline.publishing_owner_results_v1 WHERE run_id=$1)")
                                 .bind(run).fetch_one(&pg.pool).await.unwrap();
                             assert_eq!(counts,(1,0));
+                            Box::pin(verify_publication_owner_history(&client,id,operation,1,
+                                PublicationHistoryOutcome::RefusedEffect(expected_failure),
+                                &publishing_bin,&files.history)).await;
                         }
                         eprintln!("CI_NATIVE_ASTRO_OWNER_RECONCILE=PASS exact_history original_nonce reconcile_only foreign_dispatch_denied no_result");
                         assert!(!files.media_root.join("public").exists());
@@ -5023,6 +5704,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(saved["number"],4);
                 assert_eq!(saved["content"]["title"],"Cities — updated");
                 assert_eq!(saved["content"]["blocks"],by_url["selection"]["receipt"]["content"]["blocks"]);
+                Box::pin(verify_signed_knowledge_owner_replays(&client,
+                    operation_dag_parent_workflow_id_v2(&patch_id),
+                    &serde_json::from_value(commit_operation.clone()).unwrap(),&worker_bin,&files.history)).await;
                 let stale_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
                     json!({"operation":commit_operation,"input":patch})).await;
@@ -5345,9 +6029,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     operation_dag_parent_workflow_id_v2(&conflict_id));
                 assert!(timeout(Duration::from_secs(90),
                     handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
-                let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                    .to_json().await.unwrap();
-                assert!(std::str::from_utf8(&history).unwrap().contains("UrlConflict"));
+                let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&conflict_id,
+                    json!({"view":"diagnostics"})).await;
+                assert_eq!(observed["status"],"observed","{observed}");
+                let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                assert_eq!(failures.len(),1,"{observed}");
+                assert_eq!(failures[0]["instance"],"save");
+                assert_eq!(failures[0]["operation"],json!(CommitSitePlan::contract().reference));
+                assert_eq!(failures[0]["phase"],"execution");
+                assert_eq!(failures[0]["diagnostic"]["code"],"planning.site_plan.commit.url_conflict");
+                assert!(failures[0]["diagnostic"]["item_index"].is_null());
                 let counts:(i64,i64,i64)=sqlx::query_as(
                     "SELECT
                      (SELECT count(*) FROM site.page_nodes p JOIN site.site_scopes s USING(scope_signature)
@@ -5420,6 +6111,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     result.validate_for(&request,&result.dispatch_key).unwrap();
                     assert_eq!(result.plan.revision,expected+1);
+                    if case=="move" {
+                        Box::pin(verify_signed_knowledge_owner_replays(&client,
+                            operation_dag_parent_workflow_id_v2(&route_id),
+                            &CommitPageRoute::contract().reference,&worker_bin,&files.history)).await;
+                    }
                     let read_id=Uuid::new_v4().to_string();
                     let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
                         json!({"operation":ReadPageRoute::contract().reference,"input":&selector})).await;
@@ -5436,6 +6132,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(state.public_path,public_path);
                     assert_eq!(state.content_revision,public_revision);
                     assert_eq!(state.plan,Some(result.plan.clone()));
+                    if case=="move" {
+                        Box::pin(verify_signed_knowledge_owner_replays(&client,
+                            operation_dag_parent_workflow_id_v2(&read_id),
+                            &ReadPageRoute::contract().reference,&worker_bin,&files.history)).await;
+                    }
                     // The immutable export includes the exact route receipt
                     // even when that page is not part of this private preview.
                     let selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
@@ -5471,9 +6172,16 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                             operation_dag_parent_workflow_id_v2(&id));
                         assert!(timeout(Duration::from_secs(90),
                             handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().is_err());
-                        let history=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                            .to_json().await.unwrap();
-                        assert!(std::str::from_utf8(&history).unwrap().contains("UrlConflict"));
+                        let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,
+                            json!({"view":"diagnostics"})).await;
+                        assert_eq!(observed["status"],"observed","{observed}");
+                        let failures=observed["result"]["failure_observations"].as_array().unwrap();
+                        assert_eq!(failures.len(),1,"{observed}");
+                        assert_eq!(failures[0]["instance"],"save");
+                        assert_eq!(failures[0]["operation"],json!(CommitSitePlan::contract().reference));
+                        assert_eq!(failures[0]["phase"],"execution");
+                        assert_eq!(failures[0]["diagnostic"]["code"],"planning.site_plan.commit.url_conflict");
+                        assert!(failures[0]["diagnostic"]["item_index"].is_null());
                     }
                 }
                 let actual:(String,String,String,i64)=sqlx::query_as(
@@ -5619,6 +6327,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     .bind(Uuid::parse_str(&preview_id).unwrap()).fetch_one(&pg.pool).await.unwrap();
                 assert_eq!(attempts,(1,1));
                 eprintln!("CI_NATIVE_ASTRO_PREVIEW=PASS signed_mcp exact_postgres real_astro binary_readback private_dispatch");
+                Box::pin(verify_publication_owner_history(&client,&preview_id,"publishing.preview.build",1,PublicationHistoryOutcome::Success,
+                    &publishing_bin,&files.history)).await;
 
                 // The same exact artifact must also render in the existing
                 // sandboxed CI browser; no separate public preview service.
@@ -5693,6 +6403,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(page.content_hash,candidate.files[page_path].content_hash);
                     assert_eq!(page.byte_length,html.len() as u64);
                     assert_eq!(page.request.byte_offset,offset);
+                    if offset==0 {
+                        Box::pin(verify_publication_owner_history(&client,&id,"publishing.preview.read",1,PublicationHistoryOutcome::Success,
+                            &publishing_bin,&files.history)).await;
+                    }
                     actual_html.push_str(&page.html_chunk);
                     match page.next_byte_offset {
                         Some(next)=>{assert_eq!(next,actual_html.len() as u64);assert!(next>offset);offset=next;}
@@ -5737,6 +6451,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(result.images_missing_alt,0);
                     assert!(result.loaded_resources>=1);
                     assert_eq!(result.request_failure_count,0);
+                    if width==390 {
+                        Box::pin(verify_publication_owner_history(&client,&id,"quality.browser.observe_private",1,PublicationHistoryOutcome::Success,
+                            &publishing_bin,&files.history)).await;
+                    }
                 }
                 eprintln!("CI_NATIVE_ASTRO_MCP_BROWSER=PASS exact_candidate native_browser two_viewports physical_resources");
 
@@ -6539,6 +7257,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             lookup:Some(EntityLookupV1::Name {value:" CLASSIC ".into()}),
         };
         for (case,contract,bytes) in [
+            ("knowledge_owner_invalid_wire",CommitEntityDictionary::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReadEntityDictionary::contract(),b"{}".to_vec()),
             ("missing",ReadEntityDictionary::contract(),serde_json::to_vec(&query(KnowledgeSchemaVersionV1::Current)).unwrap()),
             ("commit",CommitEntityDictionary::contract(),serde_json::to_vec(&write).unwrap()),
             ("invalid",CommitEntityDictionary::contract(),serde_json::to_vec(&invalid).unwrap()),
@@ -6559,7 +7279,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 RawValue::from_value(&run,&PayloadConverter::serde_json()),
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
-                .await.unwrap().unwrap();
+                .await.unwrap();
+            if case=="knowledge_owner_invalid_wire" {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            }
+            let completed=completed.unwrap();
             let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
             let output=&receipt.artifacts[&"result".into()].payload;
             if contract.reference==CommitEntityDictionary::contract().reference {
@@ -6587,6 +7313,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            if matches!(case,"commit"|"current") {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+            }
         }
         let count:(i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM kb.knowledge_entity_dictionary_revisions_v1 WHERE context_key=$1),
@@ -6727,6 +7456,10 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut current_only=rank_preparation.clone();current_only.freshness=RerankSourceFreshnessV1::CurrentOnly;
         let mut missing_rank=rank_preparation.clone();missing_rank.sections[0].section_id="999".into();
         for (case,contract,bytes) in [
+            ("knowledge_owner_invalid_wire",ImportAuthoredSource::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ImportSuppliedPdf::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ImportSuppliedOffice::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareSourceEmbeddings::contract(),b"{}".to_vec()),
             ("missing",ReadSourceCatalog::contract(),serde_json::to_vec(&read(0)).unwrap()),
             ("import",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
             ("repeat",ImportAuthoredSource::contract(),serde_json::to_vec(&material).unwrap()),
@@ -6768,6 +7501,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
+            if case=="knowledge_owner_invalid_wire" {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            }
             if matches!(case,"rank_unassessed_denied"|"rank_missing_denied") {
                 assert!(completed.is_err(),"{case}");
                 continue;
@@ -6940,6 +7678,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            if matches!(case,"import"|"prepare") {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+            }
         }
         let count:(i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=$1),
@@ -7193,6 +7934,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         let mut recorded_first=None;
         let mut recorded_second=None;
         for (case,contract,bytes) in [
+            ("knowledge_owner_invalid_wire",CommitSourcePolicy::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReadSourcePolicy::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReadSourceCatalog::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareSourceRerank::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReviewSourceSearch::contract(),b"{}".to_vec()),
             ("missing",ReadSourcePolicy::contract(),serde_json::to_vec(&read(KnowledgeSchemaVersionV1::Current)).unwrap()),
             ("absent_source",CommitSourcePolicy::contract(),serde_json::to_vec(&missing).unwrap()),
             ("commit",CommitSourcePolicy::contract(),serde_json::to_vec(&first).unwrap()),
@@ -7222,6 +7968,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
+            if case=="knowledge_owner_invalid_wire" {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            }
             if matches!(case,"absent_source"|"conflict"|"rank_stale_denied"|"rank_withdrawn_denied") {
                 assert!(completed.is_err());
                 continue;
@@ -7288,6 +8039,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            if matches!(case,"commit"|"current"|"catalog_enabled"|"rank_stale_explicit"|"review_stale_explicit") {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+            }
         }
         let count:(i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM kb.source_policy_revisions_v1 WHERE context_key=$1),
@@ -7550,6 +8304,23 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
         }};
         let site_bytes=serde_json::to_vec(&site_query).unwrap();
         for (case,contract,bytes) in [
+            ("knowledge_owner_invalid_wire",CommitResearchQuestion::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",QueryResearchQuestions::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",RecordSourceFragmentDecision::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReadSourceFragmentDecision::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",CommitKnowledgeCandidate::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReadKnowledgeCandidate::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",RecordCandidateExpertDecision::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",QueryExpertDecisions::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",AssessKnowledgeAdmissibility::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",CommitVerifiedKnowledge::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",ReadVerifiedKnowledge::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",SearchVerifiedKnowledge::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareKnowledgeGraph::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PreparePageInventory::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareTopicGraph::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareSiteGraph::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",CompareGraphRevisions::contract(),b"{}".to_vec()),
             ("inventory_first",PreparePageInventory::contract(),inventory_bytes.clone()),
             ("inventory_foreign",PreparePageInventory::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
             ("graph_empty",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
@@ -7642,7 +8413,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
         ] {
-            let bytes=if contract.reference==CompareGraphRevisions::contract().reference {
+            let bytes=if case=="knowledge_owner_invalid_wire" {bytes}
+            else if contract.reference==CompareGraphRevisions::contract().reference {
                 let observed=graph_final.as_ref().unwrap().projection.clone();
                 let mut baseline=if case=="graph_identical" {observed.clone()} else {graph_first.as_ref().unwrap().projection.clone()};
                 if case=="graph_forged_manifest" {baseline.content_hash="0".repeat(64);}
@@ -7671,6 +8443,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
             let completed=timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
                 .await.unwrap();
+            if case=="knowledge_owner_invalid_wire" {
+                assert!(completed.is_err());
+                verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                continue;
+            }
             if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
                 assert!(completed.is_err());
                 continue;
@@ -7775,35 +8552,6 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert!(snapshot.edges.iter().any(|e|e.relation==GraphRelationV1::Supersedes));
                         assert_ne!(snapshot.projection.revision,graph_first.as_ref().unwrap().projection.revision);
                         graph_final=Some(snapshot);
-                        let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
-                            .await.unwrap().run_id().to_owned();
-                        let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                            .into_events().await.unwrap();
-                        let children=events.iter().filter_map(|e|match &e.attributes {
-                            Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
-                                a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
-                            _=>None,
-                        }).collect::<Vec<_>>();
-                        assert_eq!(children.len(),2);
-                        let validation=gate_a_validation_history(&client,&run,&parent_run,&children[0]).await;
-                        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
-                        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
-                            .to_json().await.unwrap();
-                        assert_eq!(scheduled_temporal_activities(&history),
-                            vec!["execute_knowledge_schema_owner_v1".to_string()]);
-                        for bytes in [validation,history] {
-                            fs::write(&files.history,bytes).unwrap();
-                            let replay=Command::new(&worker_bin).arg("--replay-owner-history").arg(&files.history)
-                                .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
-                                .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
-                                .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
-                                .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
-                                .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
-                                .output().unwrap();
-                            assert!(replay.status.success(),"graph PG replay: {}",String::from_utf8_lossy(&replay.stderr));
-                            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
-                        }
-                        gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
                     }
                     "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
                     _=>panic!("unexpected graph history case"),
@@ -8057,6 +8805,17 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 .bind(run_id).fetch_one(&pg.pool).await.unwrap();
             assert_eq!(counts,(0,0));
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+            // Replay one representative successful run per source contract.
+            if matches!(case,
+                "graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta"
+                |"question_open"|"question_current"|"fragment_first"|"fragment_current"
+                |"commit"|"exact"|"expert"|"history_all"|"admission_eligible"
+                |"verified_first"|"verified_current"|"search_current") {
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
+                    gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
+                }
+            }
         }
         let count:(i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
@@ -8205,6 +8964,199 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     }).await;
     eprintln!("CI_SITE_PLAN_PHASE_END=produced_input_boundary");
     verify_authored_schema_storage_constraints(&pg.pool, tenant, reader).await;
+}
+
+// Common one-node proof for the local PostgreSQL knowledge owner. The caller
+// checks the typed business result before replaying a successful execution.
+async fn verify_knowledge_owner_refusal(
+    client: &Client,
+    run: &operation_protocol::OperationDagRunV6,
+    parent_id: String,
+    worker_bin: &std::path::Path,
+    history_path: &std::path::Path,
+) {
+    assert_eq!(run.plan.nodes.len(), 1);
+    let handle=client.get_workflow_handle::<UntypedWorkflow>(parent_id);
+    let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+    let children=events.iter().filter_map(|e|match &e.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+            a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(children.len(),1);
+    assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+    assert!(!events.iter().any(|e|matches!(&e.attributes,
+        Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+            if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+    let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+    let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+    assert!(scheduled_temporal_activities(&history).is_empty());
+    let code=match run.plan.nodes[0].operation.id.as_str() {
+        "site.state.read"|"knowledge.evidence.query"=>"observation.wire_invalid",
+        _=>"knowledge.schema.wire_invalid",
+    };
+    assert_owner_failure_code(&history,code);
+    fs::write(history_path,history).unwrap();
+    let replay=Command::new(worker_bin).arg("--replay-owner-history").arg(history_path)
+        .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+        .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+        .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
+        .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+        .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+        .output().unwrap();
+    assert!(replay.status.success(),"knowledge owner refusal replay: {}",String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    gate_a_pg_evidence(&run.plan.nodes[0].operation,"invalid_input_validate_only_no_execution");
+    gate_a_pg_evidence(&run.plan.nodes[0].operation,"typed_owner_diagnostic_readback");
+    gate_a_pg_evidence(&run.plan.nodes[0].operation,"validate_only_readback_and_replay");
+}
+
+async fn verify_knowledge_owner_replays(
+    client: &Client,
+    run: &operation_protocol::OperationDagRunV6,
+    parent_id: String,
+    worker_bin: &std::path::Path,
+    history_path: &std::path::Path,
+) {
+    use temporalio_client::WorkflowDescribeOptions;
+    assert_eq!(run.plan.nodes.len(), 1);
+    let handle=client.get_workflow_handle::<UntypedWorkflow>(parent_id);
+    let parent_run=handle.describe(WorkflowDescribeOptions::builder().build())
+        .await.unwrap().run_id().to_owned();
+    let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let children=events.iter().filter_map(|e|match &e.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+            a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(children.len(),2);
+    assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+    assert!(children[1].starts_with("alegria-owner-operation-v2-"));
+    let validation=gate_a_validation_history(client,run,&parent_run,&children[0]).await;
+    let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+    let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .to_json().await.unwrap();
+    assert_eq!(scheduled_temporal_activities(&history),
+        vec!["execute_knowledge_schema_owner_v1".to_string()]);
+    for bytes in [validation,history] {
+        fs::write(history_path,bytes).unwrap();
+        let replay=Command::new(worker_bin).arg("--replay-owner-history").arg(history_path)
+            .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
+            .env_remove("PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE")
+            .env_remove("PG_KNOWLEDGE_READER_DATABASE_URL_FILE")
+            .env_remove("PG_SITE_PLAN_WRITER_DATABASE_URL_FILE")
+            .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1")
+            .output().unwrap();
+        assert!(replay.status.success(),"knowledge owner replay: {}",String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"));
+    }
+    gate_a_pg_evidence(&run.plan.nodes[0].operation,"validate_only_readback_and_replay");
+    gate_a_pg_evidence(&run.plan.nodes[0].operation,"execution_replay_after_typed_fixture_checks");
+}
+
+// Recover the actual signed parent Start before using the same one-node replay
+// proof. The caller has already checked the materialized document and receipt.
+async fn verify_signed_knowledge_owner_replays(
+    client: &Client,
+    parent_id: String,
+    operation: &operation_protocol::OperationRef,
+    worker_bin: &std::path::Path,
+    history_path: &std::path::Path,
+) {
+    let parent=client.get_workflow_handle::<UntypedWorkflow>(parent_id.clone());
+    let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let starts=events.iter().filter_map(|event|match &event.attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(start))=>Some(start),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert_eq!(starts.len(),1);
+    let inputs=&starts[0].input.as_ref().unwrap().payloads;
+    assert_eq!(inputs.len(),1);
+    let run:operation_protocol::OperationDagRunV6=serde_json::from_slice(&inputs[0].data).unwrap();
+    assert_eq!(run.plan.nodes.len(),1);
+    assert_eq!(&run.plan.nodes[0].operation,operation);
+    verify_knowledge_owner_replays(client,&run,parent_id,worker_bin,history_path).await;
+}
+
+#[derive(Clone, Copy)]
+enum PublicationHistoryOutcome {
+    Success,
+    InvalidInput,
+    RefusedEffect(&'static str),
+}
+
+// Replay the actual native publication owner history, never run Astro,
+// browser or storage activities during replay.
+async fn verify_publication_owner_history(
+    client:&Client,run_id:&str,id:&str,revision:u32,outcome:PublicationHistoryOutcome,
+    worker_bin:&std::path::Path,history_path:&std::path::Path,
+) {
+    use temporalio_client::WorkflowDescribeOptions;
+    let parent=client.get_workflow_handle::<UntypedWorkflow>(operation_protocol::operation_dag_parent_workflow_id_v2(run_id));
+    let parent_run=parent.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+    let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+    let start=events.iter().find_map(|e|match &e.attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(&a.input.as_ref().unwrap().payloads[0].data),
+        _=>None,
+    }).unwrap();
+    let run:operation_protocol::OperationDagRunV6=serde_json::from_slice(start).unwrap();
+    assert_eq!(run.plan.nodes.len(),1);
+    let operation=&run.plan.nodes[0].operation;
+    assert_eq!(operation.id.as_str(),id);
+    assert_eq!(operation.revision,revision);
+    let children=events.iter().filter_map(|e|match &e.attributes {
+        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+        _=>None,
+    }).collect::<Vec<_>>();
+    let reached_execution=!matches!(outcome,PublicationHistoryOutcome::InvalidInput);
+    assert_eq!(children.len(),if reached_execution {2} else {1});
+    assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+    let mut histories=Vec::new();
+    if reached_execution {
+        assert!(children[1].starts_with("alegria-owner-operation-v2-"));
+        histories.push(gate_a_validation_history(client,&run,&parent_run,&children[0]).await);
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[1].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),vec!["execute_publishing_owner_v1".to_string()]);
+        if let PublicationHistoryOutcome::RefusedEffect(code)=outcome {
+            assert_owner_failure_code(&history,code);
+        }
+        histories.push(history);
+    } else {
+        assert!(!events.iter().any(|e|matches!(&e.attributes,
+            Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+        let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert!(scheduled_temporal_activities(&history).is_empty());
+        assert_owner_failure_code(&history,"publishing.invalid_input");
+        histories.push(history);
+    }
+    for history in histories {
+        fs::write(history_path,history).unwrap();
+        let replay=Command::new(worker_bin).args(["--publishing-owner","--replay-history","publication_runtime"])
+            .arg(history_path).env_remove("DATABASE_URL").env_remove("PUBLISHING_AUTHORITY_DATABASE_URL_FILE")
+            .env_remove("SEO_STATIC_RELEASE_ROOT").env_remove("CLOUDFLARE_API_TOKEN")
+            .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"publication owner replay: {}",String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_PUBLISHING_OWNER_REPLAY=PASS"));
+    }
+    gate_a_pg_evidence(operation,"validate_only_readback_and_replay");
+    match outcome {
+        PublicationHistoryOutcome::Success=>{
+            gate_a_pg_evidence(operation,"execution_replay_after_typed_fixture_checks");
+        }
+        PublicationHistoryOutcome::InvalidInput=>{
+            gate_a_pg_evidence(operation,"invalid_input_validate_only_no_execution");
+            gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+        }
+        PublicationHistoryOutcome::RefusedEffect(_)=>{
+            gate_a_pg_evidence(operation,"native_effect_refused_execution_replay");
+            gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+        }
+    }
 }
 
 // Native mixed-owner test only. The graph executable installs the canonical
@@ -8361,6 +9313,20 @@ async fn verify_native_graph_composition(
     ]}));
     cases.push(("saved_links",links_recipe(&links_selection)));
     cases.push(("forged_links",links_recipe(&forged_links)));
+    // Test the same installed graph contracts with invalid wire payloads.
+    let mut invalid_operations=BTreeSet::new();
+    let invalid_cases=cases.iter().filter_map(|(_,recipe)| {
+        if recipe.steps.len()!=1 || !invalid_operations.insert(recipe.steps[0].operation.clone()) {
+            return None;
+        }
+        let mut invalid=(*recipe).clone();
+        let port=if invalid.steps[0].operation==MaterializeGraphProjection::contract().reference {"input"} else {"selection"};
+        *invalid.steps[0].inputs.get_mut(&operation_protocol::PortId::from(port)).unwrap()=literal(b"{}".to_vec());
+        Some(("invalid_input",invalid))
+    }).collect::<Vec<_>>();
+    assert_eq!(invalid_operations.len(),7);
+    cases.extend(invalid_cases);
+    let mut replayed_validation=BTreeSet::new();
     for (name,recipe) in cases {
         let run_id=Uuid::new_v4();
         let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
@@ -8374,6 +9340,33 @@ async fn verify_native_graph_composition(
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
         let completed=timeout(Duration::from_secs(120),
             handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+        if name=="invalid_input" {
+            assert!(completed.is_err());
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let children=events.iter().filter_map(|e|match &e.attributes {
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>
+                    a.workflow_execution.as_ref().map(|x|x.workflow_id.clone()),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),1);
+            assert!(children[0].starts_with("alegria-owner-validate-v1-"));
+            assert!(!events.iter().any(|e|matches!(&e.attributes,
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-operation-v2-"))));
+            let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
+            let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+            assert!(scheduled_temporal_activities(&history).is_empty());
+            assert_owner_failure_code(&history,"graph.wire_invalid");
+            fs::write(history_path,history).unwrap();
+            let replay=Command::new(bin).arg("--replay-history").arg(history_path).output().unwrap();
+            assert!(replay.status.success(),"graph refusal replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
+            let operation=&run.plan.nodes[0].operation;
+            gate_a_pg_evidence(operation,"invalid_input_validate_only_no_execution");
+            gate_a_pg_evidence(operation,"typed_owner_diagnostic_readback");
+            gate_a_pg_evidence(operation,"validate_only_readback_and_replay");
+            continue;
+        }
         if name=="forged_links" {
             assert!(completed.is_err(),"unknown page revision must be rejected");
             assert!(worker.child.try_wait().unwrap().is_none());
@@ -8386,6 +9379,22 @@ async fn verify_native_graph_composition(
         Box::pin(observe_native_receipt(client,&receipt)).await;
         assert_eq!(receipt.order.len(),recipe.steps.len());
         assert_eq!(receipt.owner_results.len(),recipe.steps.len());
+        if run.plan.nodes.len()==1 && replayed_validation.insert(run.plan.nodes[0].operation.clone()) {
+            let parent_run=handle.describe(temporalio_client::WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let validations=events.iter().filter_map(|e|match &e.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                    if a.workflow_id.starts_with("alegria-owner-validate-v1-")=>Some(a.workflow_id.as_str()),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(validations.len(),1);
+            let validation=gate_a_validation_history(client,&run,&parent_run,validations[0]).await;
+            fs::write(history_path,validation).unwrap();
+            let replay=Command::new(bin).arg("--replay-history").arg(history_path).output().unwrap();
+            assert!(replay.status.success(),"graph validation replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+            assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
+            gate_a_pg_evidence(&run.plan.nodes[0].operation,"validate_only_readback_and_replay");
+        }
         let attestations:i64=sqlx::query_scalar(
             "SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1")
             .bind(run_id).fetch_one(pool).await.unwrap();
@@ -8473,6 +9482,9 @@ async fn verify_native_graph_composition(
                 assert!(replay.status.success(),"graph replay failed: {}",String::from_utf8_lossy(&replay.stderr));
                 assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_GRAPH_OWNER_REPLAY=PASS"));
             }
+        }
+        if run.plan.nodes.len()==1 {
+            gate_a_pg_evidence(&run.plan.nodes[0].operation,"execution_replay_after_typed_fixture_checks");
         }
         assert!(worker.child.try_wait().unwrap().is_none());
         eprintln!("CI_NATIVE_GRAPH_OWNER=PASS case={name} exact_history typed_receipt no_direct_data_transfer");

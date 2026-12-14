@@ -66,6 +66,14 @@ impl RawSourceRegistrationFailureV1 {
     }
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure
+    for RawSourceRegistrationFailureV1
+{
+    fn public_code(&self) -> &'static str {
+        self.code()
+    }
+}
+
 impl std::fmt::Display for RawSourceRegistrationFailureV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.code())
@@ -73,6 +81,11 @@ impl std::fmt::Display for RawSourceRegistrationFailureV1 {
 }
 
 impl std::error::Error for RawSourceRegistrationFailureV1 {}
+
+impl operation_protocol::OwnerFailureSchema for RawSourceRegistrationFailureV1 {
+    const SCHEMA_ID: &'static str = "evidence.raw_source_registration_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
 
 fn bounded(value: &str, max: usize) -> bool {
     !value.is_empty()

@@ -1,3 +1,4 @@
+import { previewRun } from "./site_plan_view.ts";
 import { browse, diagnose, diagnosis, discovery } from "./operation_views.ts";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -68,12 +69,19 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
       : { steps, ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "With view=diagnostics read only a compact plan trace, observed time span and failures. Otherwise read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. With archive_page={step,offset,limit}, read a verified page from an existing completed keyword-demand or competitor result (one_step for independent execute; exact step ID for a recipe). Limit 1–250 for demand and 1–100 for competitors; offset is relative to already returned paid rows. Checks exact History and immutable paid receipt, never starts or pays again. Never starts or retries.",
-    inputSchema: nativePayloadSchemas.get_run.safeExtend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
+    description: "Use site_plan_step with an exact step ID (one_step for independent execute) to display page and link changes from a completed planning.site_changes@1 result. For a preview, first run only planning.site_plan.read and planning.site_plan.author without commit. With view=diagnostics read only a compact plan trace, observed time span and failures. Otherwise read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. With archive_page={step,offset,limit}, read a verified page from an existing completed keyword-demand or competitor result (one_step for independent execute; exact step ID for a recipe). Limit 1–250 for demand and 1–100 for competitors; offset is relative to already returned paid rows. Checks exact History and immutable paid receipt, never starts or pays again. Never starts or retries.",
+    inputSchema: nativePayloadSchemas.get_run.safeExtend({
+      request_id: nativeRequestIdSchema,
+      site_plan_step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+    }).refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page),
+      "Choose one run view"), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id, target, archive_page, view }) => invoke("get_run", request_id,
-    view ? { view } :
-    { ...(target === undefined ? {} : { target }), ...(archive_page === undefined ? {} : { archive_page }) }));
+  }, async ({ request_id, target, archive_page, view, site_plan_step }) => {
+    const reply = await readOrDispatch("get_run", request_id, view ? { view } : {
+      ...(target === undefined ? {} : { target }), ...(archive_page === undefined ? {} : { archive_page }),
+    });
+    return output(site_plan_step ? previewRun(reply, site_plan_step) : reply);
+  });
 
   server.registerTool("site_architect_cancel_run", {
     description: "Request cooperative cancellation of the exact native Temporal run. With target=schedule, pause future firings while preserving schedule history; already started runs are not canceled. No arbitrary termination or OS command; independently inspect get_run after any uncertain result.",
@@ -83,7 +91,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_diagnostics", {
-    description: "Diagnose the installation with {}, inspect an exact operation with {operation}, or trace a run with {request_id}. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
+    description: "Diagnose the installation with {}, inspect an exact operation with {operation}, or trace a run with {request_id}. Run failure_context includes input producers, dependent steps from the plan and known edit paths. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
     inputSchema: diagnosis, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ operation, request_id }) => {

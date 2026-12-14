@@ -21,9 +21,9 @@ use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
     owner_validation_child_workflow_id_v1, AdmittedArtifactV1, ArtifactBinding, Operation,
     OperationContract, OperationDagReceiptV1, OperationRef, OwnerInvocationV1, OwnerResultV1,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2,
-    OPERATION_DAG_PARENT_TYPE_V2, OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationRequestV1, OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4,
+    TrustedRouteCatalog, OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
@@ -411,87 +411,28 @@ impl AcquisitionHistoryActivities {
     }
 }
 
-fn immutable_build_id(value: &str) -> bool {
-    value.len() == 40
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && value.bytes().any(|byte| byte != b'0')
+fn compiled_owner(build_id: &str) -> Result<trusted_owner_catalog::CompiledPureOwner> {
+    trusted_owner_catalog::CompiledPureOwner::new(
+        "acquisition",
+        OWNER_QUEUE_V1,
+        build_id,
+        acquisition_pure_contracts()?,
+        acquisition_owner_schemas()?,
+    )
 }
 
-/// Route the compiled Acquisition contracts to this worker's fixed Task Queue.
 fn trusted_owner_catalog(build_id: &str) -> Result<TrustedRouteCatalog> {
-    ensure!(
-        immutable_build_id(build_id),
-        "WORKER_BUILD_ID must be 40-hex Git SHA"
-    );
-    let contracts = acquisition_pure_contracts()?;
-    let schemas = acquisition_owner_schemas()?;
-    ensure!(
-        schemas.len() == contracts.contracts().count(),
-        "compiled Acquisition contracts and owner schemas differ"
-    );
-    let mut trusted = TrustedRouteCatalog::default();
-    for installed in contracts.contracts() {
-        schemas
-            .get(&installed.reference)
-            .context("compiled Acquisition structural schema missing")?
-            .validate(installed)?;
-        trusted.register(
-            installed.clone(),
-            PinnedOwnerRouteV1 {
-                operation: installed.reference.clone(),
-                owner: installed.owner.clone(),
-                contract_hash: installed.fingerprint()?,
-                workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.to_owned(),
-                task_queue: OWNER_QUEUE_V1.to_owned(),
-                build_id: build_id.to_owned(),
-            },
-        )?;
-    }
-    Ok(trusted)
+    compiled_owner(build_id)?.into_routes(None)
 }
 
-/// Export exactly this binary's compiled owner contracts, routes and DTO
-/// schemas. Printing a catalog does not install it or authorize execution:
-/// the operator must independently install it under the trusted root.
 fn trusted_catalog_document_v3(build_id: &str) -> Result<serde_json::Value> {
-    let routes = trusted_owner_catalog(build_id)?;
-    let schemas = acquisition_owner_schemas()?;
-    let mut entries = Vec::with_capacity(schemas.len());
-    for installed in routes.catalog().contracts() {
-        let operation = &installed.reference;
-        let route = routes
-            .trusted_snapshot_for([operation])?
-            .into_iter()
-            .next()
-            .context("compiled Acquisition route missing")?;
-        let owner_schema = schemas
-            .get(operation)
-            .context("compiled Acquisition owner DTO schema missing")?;
-        owner_schema.validate(installed)?;
-        entries.push(serde_json::json!({
-            "contract": installed,
-            "route": route,
-            "parameter_schema": {"type": "object", "additionalProperties": false},
-            "owner_schema": owner_schema,
-        }));
-    }
-    ensure!(
-        entries.len() == schemas.len(),
-        "unexpected Acquisition owner DTO schema count"
-    );
-    Ok(serde_json::json!({"schema_revision": 3, "entries": entries}))
+    compiled_owner(build_id)?.document()
 }
 
 fn install_catalog() -> Result<()> {
-    let build_id = std::env::var("WORKER_BUILD_ID")?;
-    let compiled = trusted_owner_catalog(&build_id)?;
-    let catalog = if let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") {
-        let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
-        bundle.verify_compiled_owner_routes(&compiled, &acquisition_owner_schemas()?)?;
-        bundle.routes
-    } else {
-        compiled
-    };
+    let path = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH");
+    let catalog = compiled_owner(&std::env::var("WORKER_BUILD_ID")?)?
+        .into_routes(path.as_deref().map(Path::new))?;
     TRUSTED_ACQUISITION
         .set(catalog)
         .map_err(|_| anyhow::anyhow!("Acquisition owner catalog already installed"))

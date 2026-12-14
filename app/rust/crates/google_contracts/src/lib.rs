@@ -16,33 +16,52 @@ pub mod wire;
 pub const OWNER_ID: &str = "google";
 pub const MAX_ROWS: u32 = 25_000;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GoogleFailureV1 {
-    #[error("google.invalid_input")]
     InvalidInput,
-    #[error("google.admission_denied")]
     AdmissionDenied,
-    #[error("google.credential_unavailable")]
     CredentialUnavailable,
-    #[error("google.quota_exceeded")]
     QuotaExceeded,
-    #[error("google.no_data")]
     NoData,
-    #[error("google.provider_unavailable")]
     ProviderUnavailable,
-    #[error("google.provider_rejected")]
     ProviderRejected,
-    #[error("google.invalid_response")]
     InvalidResponse,
-    #[error("google.response_too_large")]
     ResponseTooLarge,
-    #[error("google.outcome_unknown")]
     OutcomeUnknown,
-    #[error("google.ledger_unavailable")]
     LedgerUnavailable,
+}
+
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for GoogleFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::InvalidInput => "google.invalid_input",
+            Self::AdmissionDenied => "google.admission_denied",
+            Self::CredentialUnavailable => "google.credential_unavailable",
+            Self::QuotaExceeded => "google.quota_exceeded",
+            Self::NoData => "google.no_data",
+            Self::ProviderUnavailable => "google.provider_unavailable",
+            Self::ProviderRejected => "google.provider_rejected",
+            Self::InvalidResponse => "google.invalid_response",
+            Self::ResponseTooLarge => "google.response_too_large",
+            Self::OutcomeUnknown => "google.outcome_unknown",
+            Self::LedgerUnavailable => "google.ledger_unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for GoogleFailureV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+        formatter.write_str(self.public_code())
+    }
+}
+
+impl std::error::Error for GoogleFailureV1 {}
+
+impl operation_protocol::OwnerFailureSchema for GoogleFailureV1 {
+    const SCHEMA_ID: &'static str = "google.failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 type Failure = GoogleFailureV1;
@@ -684,97 +703,7 @@ impl Operation for CruxMetricsV1 {
     }
 }
 
-pub fn candidate_contracts() -> [OperationContract; 7] {
-    [
-        SearchPerformanceV1::contract(),
-        InspectUrlV1::contract(),
-        ListSitemapsV1::contract(),
-        SubmitSitemapV1::contract(),
-        AnalyticsReportV1::contract(),
-        PageSpeedAuditV1::contract(),
-        CruxMetricsV1::contract(),
-    ]
-}
-
-pub fn candidate_schemas() -> Result<
-    Vec<operation_protocol::PinnedOwnerOperationSchemaV3>,
-    operation_protocol::OwnerSchemaErrorV3,
-> {
-    Ok(vec![
-        owner_schema_v3::<SearchPerformanceV1>("input", "output", "google.failure")?,
-        owner_schema_v3::<InspectUrlV1>("input", "output", "google.failure")?,
-        owner_schema_v3::<ListSitemapsV1>("input", "output", "google.failure")?,
-        owner_schema_v3::<SubmitSitemapV1>("input", "output", "google.failure")?,
-        owner_schema_v3::<AnalyticsReportV1>("input", "output", "google.failure")?,
-        owner_schema_v3::<PageSpeedAuditV1>("input", "output", "google.failure")?,
-        owner_schema_v3::<CruxMetricsV1>("input", "output", "google.failure")?,
-    ])
-}
-
-fn owner_schema_v3<O: Operation>(
-    input_port: &str,
-    output_port: &str,
-    failure_id: &str,
-) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
-where
-    O::Input: schemars::JsonSchema,
-    O::Output: schemars::JsonSchema,
-    O::Failure: schemars::JsonSchema,
-{
-    use operation_protocol::{
-        OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3,
-        OwnerSchemaErrorV3, PlanError, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-    };
-    use schemars::{generate::SchemaSettings, JsonSchema};
-
-    fn descriptor<T: JsonSchema>(
-        artifact: &ArtifactSchema,
-        input: bool,
-    ) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-        let settings = SchemaSettings::draft2020_12();
-        let generator = if input {
-            settings.for_deserialize()
-        } else {
-            settings.for_serialize()
-        };
-        let schema = generator.into_generator().into_root_schema_for::<T>();
-        let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
-            OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-        })?;
-        Ok(OwnerDtoDescriptorV3 {
-            schema_id: artifact.id.clone(),
-            revision: artifact.revision,
-            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-            descriptor_bytes,
-        })
-    }
-
-    let contract = O::contract();
-    let input = PortId::from(input_port);
-    let output = PortId::from(output_port);
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<O::Input>(&contract.inputs[&input], true)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<O::Output>(&contract.outputs[&output], false)?,
-        )]),
-        failure: descriptor::<O::Failure>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from(failure_id),
-                revision: 1,
-            },
-            false,
-        )?,
-    }
-    .seal(&contract)
-}
+pub use wire::{candidate_catalog, candidate_contracts, candidate_schemas};
 
 #[cfg(test)]
 mod tests {
@@ -816,13 +745,30 @@ mod tests {
 
     #[test]
     fn every_operation_has_distinct_ports_and_schema() {
+        let entries = candidate_catalog().unwrap();
+        assert_eq!(entries.len(), 7);
         let contracts = candidate_contracts();
-        let mut catalog = operation_protocol::ContractCatalog::default();
-        for contract in contracts {
+        let schemas = candidate_schemas().unwrap();
+        assert_eq!(
+            entries,
+            contracts.into_iter().zip(schemas).collect::<Vec<_>>()
+        );
+        for (contract, schema) in entries {
             assert_eq!(contract.owner.as_str(), OWNER_ID);
             assert_eq!(contract.idempotency, IdempotencyPolicy::AtMostOnce);
-            catalog.register_contract(contract).unwrap();
+            schema.validate(&contract).unwrap();
+            assert_eq!(
+                wire::GoogleOperation::lookup(&contract.reference)
+                    .unwrap()
+                    .contract(),
+                &contract
+            );
+            let mut unknown = contract.reference;
+            unknown.revision += 1;
+            assert!(matches!(
+                wire::GoogleOperation::lookup(&unknown),
+                Err(Failure::InvalidInput)
+            ));
         }
-        assert_eq!(candidate_schemas().unwrap().len(), 7);
     }
 }

@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorFormatV3,
-    OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
-    PlanError, PortId, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    named_owner_schema,
+    owner_schema_json::{infallible_owner_schema, typed_owner_schema},
+    OperationRef, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
+use schemars::JsonSchema;
 use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
     PureExtractionOperation,
@@ -24,89 +24,13 @@ use seo_domain::extraction::signal_owner_operations::{
     ExtractCommercialSignals, ExtractSeoSignals,
 };
 
-/// Generate the complete JSON Schema 2020-12 descriptor, including nested
-/// structs, enum variants and optional/required fields, from the actual
-/// domain DTO definition. The serialization is deterministic for identical
-/// source and generator versions (the version is pinned in Cargo.lock).
-#[derive(Clone, Copy)]
-enum DtoWireRole {
-    InputDeserialize,
-    OutputSerialize,
-}
-
-fn descriptor_from_dto<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    role: DtoWireRole,
-) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    let settings = SchemaSettings::draft2020_12();
-    let settings = match role {
-        DtoWireRole::InputDeserialize => settings.for_deserialize(),
-        DtoWireRole::OutputSerialize => settings.for_serialize(),
-    };
-    let generated = settings.into_generator().into_root_schema_for::<T>();
-    let descriptor_bytes = serde_json::to_vec(&generated).map_err(|error| {
-        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-    })?;
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes,
-    })
-}
-
-/// There is no serializable Failure value for these operations: their actual
-/// associated type is `Infallible`. The JSON Schema of the empty set of
-/// possible values is the boolean schema `false`, not an arbitrary error DTO.
-/// The trait bound prevents reusing this declaration for a fallible owner.
-fn infallible_failure_descriptor<O>() -> OwnerDtoDescriptorV3
-where
-    O: PureExtractionOperation<Failure = Infallible>,
-{
-    OwnerDtoDescriptorV3 {
-        schema_id: ArtifactTypeId::from("semantic.infallible_failure"),
-        revision: 1,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes: b"false".to_vec(),
-    }
-}
-
-fn owner_schema<O>() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
+fn extraction_schema<O>() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
 where
     O: PureExtractionOperation<Failure = Infallible>,
     O::Input: JsonSchema,
     O::Output: JsonSchema,
 {
-    let installed = O::contract();
-    if installed.inputs.len() != 1 || installed.outputs.len() != 1 {
-        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-    }
-    let (input_port, input_artifact) = installed
-        .inputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    let (output_port, output_artifact) = installed
-        .outputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: installed.reference.clone(),
-        owner: installed.owner.clone(),
-        v2_contract_fingerprint: installed.fingerprint()?,
-        inputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            input_port.clone(),
-            descriptor_from_dto::<O::Input>(input_artifact, DtoWireRole::InputDeserialize)?,
-        )]),
-        outputs: BTreeMap::<PortId, OwnerDtoDescriptorV3>::from([(
-            output_port.clone(),
-            descriptor_from_dto::<O::Output>(output_artifact, DtoWireRole::OutputSerialize)?,
-        )]),
-        failure: infallible_failure_descriptor::<O>(),
-    }
-    .seal(&installed)
+    infallible_owner_schema::<O>("semantic.infallible_failure", 1)
 }
 
 /// Complete owner-originated structural attestations for all five installed
@@ -115,11 +39,11 @@ where
 pub fn semantic_extraction_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let schemas = [
-        owner_schema::<LayerRoute>()?,
-        owner_schema::<EntitySpans>()?,
-        owner_schema::<CanonicalizeMentions>()?,
-        owner_schema::<EditorialTopics>()?,
-        owner_schema::<OperationalEntities>()?,
+        extraction_schema::<LayerRoute>()?,
+        extraction_schema::<EntitySpans>()?,
+        extraction_schema::<CanonicalizeMentions>()?,
+        extraction_schema::<EditorialTopics>()?,
+        extraction_schema::<OperationalEntities>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -133,8 +57,8 @@ pub fn semantic_extraction_owner_schemas(
 pub fn signal_extraction_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let schemas = [
-        owner_schema::<ExtractSeoSignals>()?,
-        owner_schema::<ExtractCommercialSignals>()?,
+        extraction_schema::<ExtractSeoSignals>()?,
+        extraction_schema::<ExtractCommercialSignals>()?,
     ];
     Ok(schemas
         .into_iter()
@@ -146,103 +70,22 @@ pub fn signal_extraction_owner_schemas(
 /// historical one-port helper, the enrichment input is two actual artifacts.
 pub fn knowledge_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    use seo_domain::canonical_mapping::CanonicalMappingOutput;
-    use seo_domain::knowledge_operations::{
-        CandidateMatchesV1, CanonicalEnrichedMappingV1, EnrichCanonicalMappings,
-        KnowledgeFailureV1, LoadVerifiedRules, SearchCanonicalVectorCandidates,
-        VerifiedSupportResultV1, VerifiedSupportScopeV1,
-    };
-
-    let search = SearchCanonicalVectorCandidates::contract();
-    let enrich = EnrichCanonicalMappings::contract();
-    let read = LoadVerifiedRules::contract();
-    let failure = || {
-        descriptor_from_dto::<KnowledgeFailureV1>(
-            &ArtifactSchema {
-                id: "knowledge.failure".into(),
-                revision: 1,
-            },
-            DtoWireRole::OutputSerialize,
-        )
-    };
-    let input = |contract: &operation_protocol::OperationContract, port: &str| {
-        contract
-            .inputs
-            .get(&PortId::from(port))
-            .cloned()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
-    };
-    let output = |contract: &operation_protocol::OperationContract, port: &str| {
-        contract
-            .outputs
-            .get(&PortId::from(port))
-            .cloned()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
-    };
-    let search_schema = truth_domain::operation_owner_schema_json::knowledge_vector_owner_schema()?;
-    let enrich_schema = OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: enrich.reference.clone(),
-        owner: enrich.owner.clone(),
-        v2_contract_fingerprint: enrich.fingerprint()?,
-        inputs: BTreeMap::from([
-            (
-                "mentions".into(),
-                descriptor_from_dto::<CanonicalMappingOutput>(
-                    &input(&enrich, "mentions")?,
-                    DtoWireRole::InputDeserialize,
-                )?,
-            ),
-            (
-                "matches".into(),
-                descriptor_from_dto::<CandidateMatchesV1>(
-                    &input(&enrich, "matches")?,
-                    DtoWireRole::InputDeserialize,
-                )?,
-            ),
-        ]),
-        outputs: BTreeMap::from([(
-            "mapping".into(),
-            descriptor_from_dto::<CanonicalEnrichedMappingV1>(
-                &output(&enrich, "mapping")?,
-                DtoWireRole::OutputSerialize,
-            )?,
-        )]),
-        failure: failure()?,
-    }
-    .seal(&enrich)?;
-    let read_schema = OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: read.reference.clone(),
-        owner: read.owner.clone(),
-        v2_contract_fingerprint: read.fingerprint()?,
-        inputs: BTreeMap::from([(
-            "scope".into(),
-            descriptor_from_dto::<VerifiedSupportScopeV1>(
-                &input(&read, "scope")?,
-                DtoWireRole::InputDeserialize,
-            )?,
-        )]),
-        outputs: BTreeMap::from([(
-            "support".into(),
-            descriptor_from_dto::<VerifiedSupportResultV1>(
-                &output(&read, "support")?,
-                DtoWireRole::OutputSerialize,
-            )?,
-        )]),
-        failure: failure()?,
-    }
-    .seal(&read)?;
-    Ok(BTreeMap::from([
-        (search.reference, search_schema),
-        (enrich.reference, enrich_schema),
-        (read.reference, read_schema),
-    ]))
+    use seo_domain::knowledge_operations::{EnrichCanonicalMappings, LoadVerifiedRules};
+    let schemas = [
+        truth_domain::operation_owner_schema_json::knowledge_vector_owner_schema()?,
+        named_owner_schema!(EnrichCanonicalMappings, mentions, matches)?,
+        typed_owner_schema::<LoadVerifiedRules>()?,
+    ];
+    Ok(schemas
+        .into_iter()
+        .map(|schema| (schema.schema.operation.clone(), schema))
+        .collect())
 }
 
 #[cfg(test)]
 mod knowledge_schema_tests {
     use super::*;
+    use operation_protocol::Operation;
     use seo_domain::knowledge_operations::{
         EnrichCanonicalMappings, LoadVerifiedRules, SearchCanonicalVectorCandidates,
     };

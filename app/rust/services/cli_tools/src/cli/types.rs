@@ -72,6 +72,15 @@ enum SiteArchitectCommand {
     Version,
     /// Show the trusted, installed operation catalog and declared contracts.
     Tools,
+    /// Compute page and link changes from local JSON without a workflow or database write.
+    PlanPreview {
+        /// SiteSnapshotV1 from planning.site_plan.read, or '-' for stdin.
+        #[arg(long)]
+        current_file: String,
+        /// SitePlanEditsV1 with pages and links, or '-' for stdin.
+        #[arg(long)]
+        edits_file: String,
+    },
     /// Audit the V3 owner DTO coverage of a candidate catalog offline.
     CatalogAudit {
         /// Candidate catalog JSON file, or '-' for bounded stdin.

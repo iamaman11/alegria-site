@@ -10,6 +10,7 @@ use editorial_core::operation_owner_schema_json::{
     cms_review_owner_schemas, prepare_pg_cms_invocation, validate_pg_cms_request,
     PreparedCmsEffectV1,
 };
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
     OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
@@ -404,25 +405,57 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, ActivityError> {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn sql_error(error: sqlx::Error) -> ActivityError {
     let code = error.as_database_error().and_then(|error| error.code());
-    if matches!(code.as_deref(), Some("P0002" | "40001" | "40P01" | "55P03"))
-        || matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
-    {
+    if let Some(failure) = retryable_sql_failure(
+        code.as_deref(),
+        matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut),
+    ) {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            Failure::PersistenceUnavailable.to_string(),
+            failure.temporal_message(),
         )))
     } else {
         terminal(Failure::AuthorityMissing)
     }
 }
 
+// SQL P0002 signals a missing required authority record or pending Start
+// confirmation. Preserve the existing retry policy, but never report this
+// as a database outage. Transaction contention and transport remain distinct.
+fn retryable_sql_failure(code: Option<&str>, connection_error: bool) -> Option<Failure> {
+    match code {
+        Some("P0002") => Some(Failure::AuthorityMissing),
+        Some("40001" | "40P01" | "55P03") => Some(Failure::PersistenceUnavailable),
+        _ if connection_error => Some(Failure::PersistenceUnavailable),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_authority_is_not_a_persistence_outage() {
+        assert_eq!(
+            retryable_sql_failure(Some("P0002"), false),
+            Some(Failure::AuthorityMissing)
+        );
+        for code in ["40001", "40P01", "55P03"] {
+            assert_eq!(
+                retryable_sql_failure(Some(code), false),
+                Some(Failure::PersistenceUnavailable)
+            );
+        }
+        assert_eq!(
+            retryable_sql_failure(None, true),
+            Some(Failure::PersistenceUnavailable)
+        );
+        assert_eq!(retryable_sql_failure(Some("AV001"), false), None);
+    }
 
     #[test]
     fn exact_three_independent_cms_owner_routes() {

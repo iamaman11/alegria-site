@@ -110,19 +110,15 @@ impl QdrantHarness {
             .skip_compatibility_check()
             .build()
             .context("build qdrant harness client failed")?;
-        probe_qdrant(&client).await?;
-        // Identical real collection inventory to production's retrieval
-        // bootstrap. These are empty physical Qdrant collections, not stubs.
-        for collection in [
-            "raw_chunks_4",
-            "raw_chunks_ctx",
-            "kb_canonical_4",
-            "verified_rules_4",
-            "editorial_topics_4",
-            "seo_keyword_clusters_4",
-            "whole_page_advisory_prototypes",
-        ] {
-            vector_qdrant::ensure_default_dense_collection(&client, collection, 1024)
+        wait_for_empty_qdrant(&client).await?;
+        // The disposable server is empty. Avoid an existence RPC per collection.
+        for collection in vector_qdrant::REQUIRED_RETRIEVAL_COLLECTIONS {
+            use vector_qdrant::{CreateCollectionBuilder, Distance, VectorParamsBuilder};
+            client
+                .create_collection(
+                    CreateCollectionBuilder::new(collection)
+                        .vectors_config(VectorParamsBuilder::new(1024, Distance::Cosine)),
+                )
                 .await
                 .with_context(|| format!("bootstrap real Qdrant collection {collection}"))?;
         }
@@ -136,11 +132,12 @@ impl QdrantHarness {
 }
 
 #[cfg(feature = "qdrant")]
-async fn probe_qdrant(client: &Qdrant) -> Result<()> {
+async fn wait_for_empty_qdrant(client: &Qdrant) -> Result<()> {
     let mut last_error = None;
     for _ in 0..20 {
-        match client.collection_exists("raw_chunks_4").await {
-            Ok(_) => return Ok(()),
+        match client.list_collections().await {
+            Ok(response) if response.collections.is_empty() => return Ok(()),
+            Ok(_) => anyhow::bail!("expected an empty disposable Qdrant server"),
             Err(err) => last_error = Some(anyhow::anyhow!(err)),
         }
         sleep(Duration::from_secs(1)).await;

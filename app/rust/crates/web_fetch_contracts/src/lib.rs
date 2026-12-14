@@ -192,6 +192,14 @@ impl WebOwnerLifecycleFailureV1 {
     }
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure
+    for WebOwnerLifecycleFailureV1
+{
+    fn public_code(&self) -> &'static str {
+        self.code()
+    }
+}
+
 impl std::fmt::Display for WebOwnerLifecycleFailureV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.code())
@@ -215,6 +223,11 @@ pub enum WebPageFetchFailureV1 {
     Clock,
     #[error("page result exceeds the owner artifact envelope")]
     ResultTooLarge,
+}
+
+impl operation_protocol::OwnerFailureSchema for WebPageFetchFailureV1 {
+    const SCHEMA_ID: &'static str = "web.public_fetch_failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 impl Operation for WebPublicPageFetchV1 {

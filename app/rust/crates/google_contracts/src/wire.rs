@@ -1,6 +1,9 @@
 //! Exact Google REST request preparation. No credentials, transport,
 //! caller-selected endpoints or authority in this provider-owned layer.
 use super::*;
+use operation_protocol::{
+    owner_schema_json::typed_owner_schema, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
@@ -182,80 +185,146 @@ struct CruxBody<'a> {
     metrics: Vec<&'static str>,
 }
 
-#[derive(Debug, Clone)]
-pub enum GoogleCommand {
-    SearchPerformance(SearchPerformanceRequestV1),
-    InspectUrl(InspectUrlRequestV1),
-    ListSitemaps(ListSitemapsRequestV1),
-    SubmitSitemap(SubmitSitemapRequestV1),
-    AnalyticsReport(AnalyticsReportRequestV1),
-    PageSpeed(PageSpeedRequestV1),
-    Crux(CruxRequestV1),
+/// A single binding drives both catalog export and dispatch. No separate
+/// strings for operation IDs, revisions, ports, or request/response types.
+pub struct GoogleOperation {
+    contract: OperationContract,
+    schema: fn() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>,
+    decode: fn(&[u8]) -> Result<GoogleCommand, Failure>,
 }
 
-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Failure> {
-    if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
-        return Err(Failure::InvalidInput);
-    }
-    serde_json::from_slice(bytes).map_err(|_| Failure::InvalidInput)
-}
-
-impl GoogleCommand {
-    /// Decode only the canonical operation ID and revision. The eventual
-    /// owner must authenticate these against exact Temporal History.
-    pub fn decode(operation: &OperationRef, bytes: &[u8]) -> Result<Self, Failure> {
-        if operation.revision != 1 {
+impl GoogleOperation {
+    pub fn lookup(operation: &OperationRef) -> Result<&'static Self, Failure> {
+        let mut matches = OPERATIONS
+            .iter()
+            .filter(|entry| entry.contract.reference == *operation);
+        let entry = matches.next().ok_or(Failure::InvalidInput)?;
+        if matches.next().is_some() {
             return Err(Failure::InvalidInput);
         }
-        let command = match operation.id.as_str() {
-            "google.search_console.performance.query" => Self::SearchPerformance(decode(bytes)?),
-            "google.search_console.url_inspection.inspect" => Self::InspectUrl(decode(bytes)?),
-            "google.search_console.sitemaps.list" => Self::ListSitemaps(decode(bytes)?),
-            "google.search_console.sitemap.submit" => Self::SubmitSitemap(decode(bytes)?),
-            "google.analytics_data.report.query" => Self::AnalyticsReport(decode(bytes)?),
-            "google.pagespeed.audit" => Self::PageSpeed(decode(bytes)?),
-            "google.crux.metrics.query" => Self::Crux(decode(bytes)?),
-            _ => return Err(Failure::InvalidInput),
-        };
+        Ok(entry)
+    }
+
+    pub fn contract(&self) -> &OperationContract {
+        &self.contract
+    }
+
+    pub fn decode(&self, bytes: &[u8]) -> Result<GoogleCommand, Failure> {
+        if bytes.len() > operation_protocol::DAG_MAX_INPUT_BYTES {
+            return Err(Failure::InvalidInput);
+        }
+        let command = (self.decode)(bytes)?;
         command.validate()?;
         Ok(command)
     }
+}
 
-    pub fn contract(&self) -> OperationContract {
-        match self {
-            Self::SearchPerformance(_) => SearchPerformanceV1::contract(),
-            Self::InspectUrl(_) => InspectUrlV1::contract(),
-            Self::ListSitemaps(_) => ListSitemapsV1::contract(),
-            Self::SubmitSitemap(_) => SubmitSitemapV1::contract(),
-            Self::AnalyticsReport(_) => AnalyticsReportV1::contract(),
-            Self::PageSpeed(_) => PageSpeedAuditV1::contract(),
-            Self::Crux(_) => CruxMetricsV1::contract(),
+fn encode_result<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
+    operation_protocol::enforce_json_budget(
+        value,
+        operation_protocol::DAG_MAX_RESULT_BYTES,
+        "Google result",
+    )
+    .map_err(|_| Failure::ResponseTooLarge)?;
+    serde_json::to_vec(value).map_err(|_| Failure::InvalidResponse)
+}
+
+macro_rules! google_operations {
+    ($($variant:ident => $op:ty),+ $(,)?) => {
+        #[derive(Debug, Clone)]
+        pub enum GoogleCommand {
+            $($variant(<$op as Operation>::Input)),+
         }
-    }
 
-    pub fn validate(&self) -> Result<(), Failure> {
-        match self {
-            Self::SearchPerformance(input) => input.validate(),
-            Self::InspectUrl(input) => input.validate(),
-            Self::ListSitemaps(input) => input.validate(),
-            Self::SubmitSitemap(input) => input.validate(),
-            Self::AnalyticsReport(input) => input.validate(),
-            Self::PageSpeed(input) => input.validate(),
-            Self::Crux(input) => input.validate(),
+        #[derive(Debug)]
+        pub enum GoogleResult {
+            $($variant(<$op as Operation>::Output)),+
         }
-    }
 
-    pub fn canonical_input(&self) -> Result<Vec<u8>, Failure> {
-        let bytes = match self {
-            Self::SearchPerformance(input) => serde_json::to_vec(input),
-            Self::InspectUrl(input) => serde_json::to_vec(input),
-            Self::ListSitemaps(input) => serde_json::to_vec(input),
-            Self::SubmitSitemap(input) => serde_json::to_vec(input),
-            Self::AnalyticsReport(input) => serde_json::to_vec(input),
-            Self::PageSpeed(input) => serde_json::to_vec(input),
-            Self::Crux(input) => serde_json::to_vec(input),
-        };
-        bytes.map_err(|_| Failure::InvalidInput)
+        const COUNT: usize = [$(stringify!($variant)),+].len();
+        static OPERATIONS: std::sync::LazyLock<[GoogleOperation; COUNT]> =
+            std::sync::LazyLock::new(|| [$(GoogleOperation {
+                contract: <$op>::contract(),
+                schema: typed_owner_schema::<$op>,
+                decode: |bytes| serde_json::from_slice(bytes)
+                    .map(GoogleCommand::$variant).map_err(|_| Failure::InvalidInput),
+            }),+]);
+
+        impl GoogleCommand {
+            pub fn contract(&self) -> OperationContract {
+                match self { $(Self::$variant(_) => <$op>::contract()),+ }
+            }
+
+            pub fn validate(&self) -> Result<(), Failure> {
+                match self { $(Self::$variant(input) => input.validate()),+ }
+            }
+
+            pub fn canonical_input(&self) -> Result<Vec<u8>, Failure> {
+                match self { $(Self::$variant(input) => serde_json::to_vec(input)),+ }
+                    .map_err(|_| Failure::InvalidInput)
+            }
+        }
+
+        impl GoogleResult {
+            pub fn encode(&self) -> Result<Vec<u8>, Failure> {
+                match self { $(Self::$variant(value) => encode_result(value)),+ }
+            }
+
+            pub fn evidence(&self) -> &ProviderEvidenceV1 {
+                match self { $(Self::$variant(value) => &value.evidence),+ }
+            }
+
+            pub(super) fn read(command: GoogleCommand, payload: &[u8]) -> Result<Self, Failure> {
+                match command {
+                    $(GoogleCommand::$variant(request) => {
+                        let value: <$op as Operation>::Output = serde_json::from_slice(payload)
+                            .map_err(|_| Failure::InvalidResponse)?;
+                        if value.request != request {
+                            return Err(Failure::InvalidResponse);
+                        }
+                        Ok(Self::$variant(value))
+                    }),+
+                }
+            }
+        }
+    };
+}
+
+google_operations! {
+    SearchPerformance => SearchPerformanceV1,
+    InspectUrl => InspectUrlV1,
+    ListSitemaps => ListSitemapsV1,
+    SubmitSitemap => SubmitSitemapV1,
+    AnalyticsReport => AnalyticsReportV1,
+    PageSpeed => PageSpeedAuditV1,
+    Crux => CruxMetricsV1,
+}
+
+pub fn candidate_contracts() -> [OperationContract; COUNT] {
+    OPERATIONS.each_ref().map(|entry| entry.contract.clone())
+}
+
+pub fn candidate_schemas() -> Result<Vec<PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
+    OPERATIONS.iter().map(|entry| (entry.schema)()).collect()
+}
+
+pub fn candidate_catalog(
+) -> Result<Vec<(OperationContract, PinnedOwnerOperationSchemaV3)>, OwnerSchemaErrorV3> {
+    let mut catalog = operation_protocol::ContractCatalog::default();
+    OPERATIONS
+        .iter()
+        .map(|entry| {
+            catalog.register_contract(entry.contract.clone())?;
+            let schema = (entry.schema)()?;
+            schema.validate(&entry.contract)?;
+            Ok((entry.contract.clone(), schema))
+        })
+        .collect()
+}
+
+impl GoogleCommand {
+    pub fn decode(operation: &OperationRef, bytes: &[u8]) -> Result<Self, Failure> {
+        GoogleOperation::lookup(operation)?.decode(bytes)
     }
 
     /// Does not grant admission, select credentials or execute a request.

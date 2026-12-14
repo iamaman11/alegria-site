@@ -461,8 +461,8 @@ async fn knowledge_vector_native_acceptance(admitted:Option<VectorAcceptanceConf
         gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
     } else if admitted.is_some() {
         let history_text=std::str::from_utf8(&history).unwrap();
-        assert!(history_text.contains("knowledge.vector_search.transport_unavailable"),
-            "admitted native execution must reach the transport configuration boundary");
+        assert_owner_failure_code(&history,"knowledge.vector_search.transport_unavailable");
+        gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
         assert!(!history_text.contains("knowledge.vector_search.admission_denied"));
         assert!(!history_text.contains("knowledge.vector_search.admission_mismatch"));
         assert!(!history_text.contains("knowledge.vector_search.history_unverified"));

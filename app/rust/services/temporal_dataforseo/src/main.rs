@@ -799,24 +799,10 @@ impl DataForSeoActivities {
     }
 }
 
-fn paid_activity_error(demand: bool, research: bool, error: PaidFailure) -> ActivityError {
-    let message = if research {
-        let failure = ResearchFailureV1::Paid(error);
-        format!(
-            "{} {}",
-            failure,
-            serde_json::to_string(&failure).expect("closed Research failure DTO")
-        )
-    } else if demand {
-        let failure = DemandFailureV1::Paid(error);
-        format!(
-            "{} {}",
-            failure,
-            serde_json::to_string(&failure).expect("closed Demand failure DTO")
-        )
-    } else {
-        typed_failure_message(error.into())
-    };
+fn paid_activity_error(error: PaidFailure) -> ActivityError {
+    use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+
+    let message = error.temporal_message();
     if error.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(message)))
     } else {
@@ -840,7 +826,7 @@ impl DataForSeoActivities {
         let research = is_research_operation(&invocation.checked_dispatch.operation);
         let (child_id, child_run) =
             checked_activity_identity(&ctx, &invocation, OwnerMode::Paid)
-                .map_err(|_| paid_activity_error(demand, research, PaidFailure::AdmissionDenied))?;
+                .map_err(|_| paid_activity_error(PaidFailure::AdmissionDenied))?;
         let admission = operator::admit_installed(
             &authority.client,
             &authority.namespace,
@@ -852,12 +838,10 @@ impl DataForSeoActivities {
         )
         .await
         .map_err(|error| match error.downcast::<sqlx::Error>() {
-            Ok(sql) => {
-                paid_activity_error(demand, research, paid_runtime::paid_failure_from_sql(sql))
-            }
+            Ok(sql) => paid_activity_error(paid_runtime::paid_failure_from_sql(sql)),
             Err(error) => {
                 eprintln!("DataForSEO exact History admission denied: {error:#}");
-                paid_activity_error(demand, research, PaidFailure::AdmissionDenied)
+                paid_activity_error(PaidFailure::AdmissionDenied)
             }
         })?;
         // Never load provider credentials before the exact policy and spend
@@ -868,18 +852,18 @@ impl DataForSeoActivities {
             .await
             .map_err(|error| {
                 eprintln!("DataForSEO provider configuration unavailable: {error:#}");
-                paid_activity_error(demand, research, PaidFailure::ProviderUnavailable)
+                paid_activity_error(PaidFailure::ProviderUnavailable)
             })?;
         let result = if demand {
             paid.execute_demand(admission, &invocation).await
         } else if research {
             let quote = research_quote(&invocation.checked_dispatch.operation)
-                .map_err(|_| paid_activity_error(false, true, PaidFailure::BudgetDenied))?;
+                .map_err(|_| paid_activity_error(PaidFailure::BudgetDenied))?;
             paid.execute_research(admission, &invocation, quote).await
         } else {
             paid.execute(admission, &invocation).await
         };
-        result.map_err(|error| paid_activity_error(demand, research, error))
+        result.map_err(paid_activity_error)
     }
 
     #[activity]
@@ -914,16 +898,14 @@ impl DataForSeoActivities {
             .admitted_id(&ctx, &invocation, OwnerMode::Paid)
             .await
             .map_err(admission_probe_error)?
-            .ok_or_else(|| {
-                non_retryable(typed_failure_message(PaidFailure::AdmissionDenied.into()))
-            })?;
+            .ok_or_else(|| paid_activity_error(PaidFailure::AdmissionDenied))?;
         let demand = is_demand_operation(&invocation.checked_dispatch.operation);
         let result = if demand {
             paid.execute_demand(admission, &invocation).await
         } else {
             paid.execute(admission, &invocation).await
         };
-        result.map_err(|error| paid_activity_error(demand, false, error))
+        result.map_err(paid_activity_error)
     }
 
     #[activity]
@@ -1427,31 +1409,36 @@ fn export_catalog(build: &str) -> Result<String> {
         "DataForSEO owner requires immutable build SHA"
     );
     let mut entries = Vec::new();
-    for (contract, owner_schema, input_port) in [
+    for (contract, owner_schema, input_port, scope_path) in [
         (
             DataForSeoGoogleOrganicSearchV2::contract(),
             dataforseo_contracts::dataforseo_owner_schema_v3()?,
             INPUT_PORT,
+            &["scope"][..],
         ),
         (
             DiscoverKeywordIdeasV1::contract(),
             dataforseo_contracts::demand::keyword_ideas_schema_v3()?,
             "input",
+            &["target", "scope"][..],
         ),
         (
             QueryKeywordMetricsV1::contract(),
             dataforseo_contracts::demand::keyword_metrics_schema_v3()?,
             "input",
+            &["target", "scope"][..],
         ),
         (
             DiscoverCompetitorDomainsV1::contract(),
             dataforseo_contracts::research::competitor_domains_schema_v3()?,
             "input",
+            &["scope"][..],
         ),
         (
             ReadBacklinksSummaryV1::contract(),
             dataforseo_contracts::research::backlinks_summary_schema_v3()?,
             "input",
+            &["scope"][..],
         ),
     ] {
         let route = operation_protocol::PinnedOwnerRouteV1 {
@@ -1471,6 +1458,8 @@ fn export_catalog(build: &str) -> Result<String> {
             "parameter_schema": parameters,
             "owner_schema": owner_schema,
             "native_effect_admission": "local_policy_v1",
+            "native_command_input_port": input_port,
+            "native_command_scope_path": scope_path,
         }));
     }
     Ok(serde_json::to_string(&json!({
@@ -1493,8 +1482,15 @@ fn verify_installed_catalog(build: &str) -> Result<()> {
             serde_json::from_value(entry["route"].clone())?;
         let schema: operation_protocol::PinnedOwnerOperationSchemaV3 =
             serde_json::from_value(entry["owner_schema"].clone())?;
+        let command_port: PortId =
+            serde_json::from_value(entry["native_command_input_port"].clone())?;
+        let scope_path: Vec<String> =
+            serde_json::from_value(entry["native_command_scope_path"].clone())?;
         ensure!(
-            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+            bundle.routes.native_command_input(&contract.reference) == Some(&command_port)
+                && bundle.routes.native_command_scope_path(&contract.reference)
+                    == Some(scope_path.as_slice())
+                && bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])? == vec![route]
                 && bundle.native_start_mode(&contract.reference)
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),

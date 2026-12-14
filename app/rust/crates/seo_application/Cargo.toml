@@ -8,7 +8,7 @@ mcp-schema = ["operation_protocol/mcp-schema"]
 
 [dependencies]
 contracts = { path = "../contracts" }
-operation_protocol = { path = "../operation_protocol" }
+operation_protocol = { path = "../operation_protocol", features = ["owner-schema"] }
 dataforseo_contracts = { path = "../dataforseo_contracts" }
 web_fetch_contracts = { path = "../web_fetch_contracts" }
 primitives = { path = "../primitives" }

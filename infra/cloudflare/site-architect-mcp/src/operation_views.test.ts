@@ -17,7 +17,7 @@ const catalog = {schema_revision:1, action:"list_operations", status:"available"
   result:{operations:declarations, operation_readiness:states,
     readiness:"declarations_only; live_temporal_owner_and_history_not_assessed"}} as const;
 function result(reply: NativeResponse) {
-  if (reply.status !== "available") throw Error("unavailable");
+  if (reply.status !== "available" && reply.status !== "observed") throw Error("unavailable");
   return reply.result;
 }
 
@@ -49,4 +49,47 @@ test("installation and operation checks cannot turn missing evidence into permis
   }}, 4));
   assert.deepEqual(check.missing_or_unassessed,["owner_schema","route_pin","native_start_mode"]);
   assert.equal(check.runtime,"not_assessed");
+});
+
+test("failed steps resolve plan dependencies once and only locate unambiguous edits", () => {
+  const operation = {id:"planning.site_plan.author", revision:1};
+  const contract_hash = "c".repeat(64);
+  const step = (instance:string, inputs:Record<string,string>, outputs:Record<string,string>) =>
+    ({instance, operation, owner:"seo", contract_hash, inputs, outputs});
+  const failure = (event_id:number, code:string) => ({
+    event_id, instance:"author", operation, phase:"validation", diagnostic:{code, item_index:event_id-1},
+  });
+  const reply: NativeResponse = {...catalog,action:"get_run",status:"observed",result:{
+    request_id, parent_workflow_run_id:"run", history_event_count:10, run_kind:"execution",
+    status:"temporal_failed", view:"diagnostics", receipt_present:false,
+    validation_children_started:1, execution_children_started:0, execution_children_initiated:1,
+    history_receipt_plan_consistency_verified:false, owner_receipt_independently_verified:false,
+    failure_observations:[failure(1,"planning.invalid_link_path"),failure(2,"planning.invalid_page"),
+      failure(3,"planning.duplicate_edit"),failure(4,"planning.unknown_page"),
+      failure(5,"planning.unknown_link_page"),failure(6,"planning.protected_link"),
+      failure(7,"planning.protected_page"),failure(8,"planning.reconcile_failed"),
+      {...failure(9,"planning.protected_link"),diagnostic:{code:"planning.protected_link",item_index:null}}],
+    trace:{plan_hash:contract_hash,history_span_ms:4,steps:[
+      step("author",{current:"snapshot",edits:"changes"},{changes:"plan"}),
+      step("commit",{plan:"plan"},{out:"saved"}),
+      step("read",{},{out:"snapshot"}),
+      step("inspect",{saved:"saved",plan:"plan"},{}),
+      step("publish",{saved:"saved"},{}),
+    ]},
+  }};
+  const report = result(diagnose(reply, 5));
+  assert.equal(report.next_action,"reconcile_original_run_and_effects_before_retry");
+  assert.deepEqual(report.failure_context,[{
+    instance:"author", dependent_steps:["commit","inspect","publish"],
+    inputs:[{port:"current",artifact:"snapshot",producer:{instance:"read",port:"out"}},
+      {port:"edits",artifact:"changes",producer:null}],
+    events:[{event_id:1,edit_path:"edits.links[0]"},{event_id:2,edit_path:"edits.pages[1]"},
+      {event_id:3,edit_path:"edits.pages[2]"},{event_id:4,edit_path:"edits.pages[3]"},
+      {event_id:5,edit_path:"edits.links[4]"},{event_id:6,edit_path:"edits.links[5]"},
+      {event_id:7,edit_path:"edits.pages[6]"},{event_id:8,edit_path:null},
+      {event_id:9,edit_path:null}],
+  }]);
+  operation.revision = 2;
+  const revised = result(diagnose(reply, 5));
+  assert.doesNotMatch(JSON.stringify(revised.failure_context),/edits\./);
 });

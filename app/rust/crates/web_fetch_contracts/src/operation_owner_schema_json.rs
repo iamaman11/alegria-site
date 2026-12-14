@@ -5,12 +5,10 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    decode_unique_schema_json, ArtifactSchema, ArtifactTypeId, Operation, OperationRef,
-    OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3, OwnerSchemaErrorV3,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PlanError,
-    RunScope, DAG_MAX_INPUT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    decode_unique_schema_json, owner_schema_json::typed_owner_schema, Operation, OperationRef,
+    OwnerSchemaErrorV3, OwnerValidationRequestV1, OwnerValidationResultV1,
+    PinnedOwnerOperationSchemaV3, RunScope, DAG_MAX_INPUT_BYTES,
 };
-use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
@@ -116,89 +114,11 @@ pub fn validate_web_owner_request(
     } else {
         return Err(WebPreflightError::UnknownOperation);
     };
-    if request.owner != contract.owner
-        || request.contract_hash
-            != contract
-                .fingerprint()
-                .map_err(|_| WebPreflightError::InvalidEnvelope)?
-        || request.input_schemas != contract.inputs
-        || request.command_bytes != b"{}"
-        || !request.produced_input_ports.is_empty()
-        || request.external_inputs.len() != 1
-    {
-        return Err(WebPreflightError::InvalidEnvelope);
-    }
-    let input = request
-        .external_inputs
-        .values()
-        .next()
-        .ok_or(WebPreflightError::InvalidEnvelope)?;
-    decode_web_request(&request.operation, &input.payload, &request.scope)?;
+    let payload = request
+        .single_external_payload(&contract, b"{}")
+        .map_err(|_| WebPreflightError::InvalidEnvelope)?;
+    decode_web_request(&request.operation, payload, &request.scope)?;
     OwnerValidationResultV1::accepted(request).map_err(|_| WebPreflightError::InvalidEnvelope)
-}
-
-fn descriptor<T: JsonSchema>(
-    artifact: &ArtifactSchema,
-    input: bool,
-) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-    let settings = SchemaSettings::draft2020_12();
-    let generator = if input {
-        settings.for_deserialize()
-    } else {
-        settings.for_serialize()
-    };
-    let schema = generator.into_generator().into_root_schema_for::<T>();
-    let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
-        OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-    })?;
-    Ok(OwnerDtoDescriptorV3 {
-        schema_id: artifact.id.clone(),
-        revision: artifact.revision,
-        format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-        descriptor_bytes,
-    })
-}
-
-fn schema<O>(failure_id: &str) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-where
-    O: Operation,
-    O::Input: JsonSchema,
-    O::Output: JsonSchema,
-    O::Failure: JsonSchema,
-{
-    let contract = O::contract();
-    if contract.inputs.len() != 1 || contract.outputs.len() != 1 {
-        return Err(OwnerSchemaErrorV3::PortDescriptorMismatch);
-    }
-    let (input, input_schema) = contract
-        .inputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    let (output, output_schema) = contract
-        .outputs
-        .iter()
-        .next()
-        .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(input.clone(), descriptor::<O::Input>(input_schema, true)?)]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<O::Output>(output_schema, false)?,
-        )]),
-        failure: descriptor::<O::Failure>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from(failure_id),
-                revision: 1,
-            },
-            false,
-        )?,
-    }
-    .seal(&contract)
 }
 
 /// Generated from the real compiled DTOs, not from an untrusted manifest.
@@ -206,10 +126,10 @@ where
 pub fn web_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     let entries = [
-        schema::<WebPublicPageFetchV1>("web.public_fetch_failure")?,
-        schema::<WebPublicPdfFetchV1>("web.public_fetch_failure")?,
-        schema::<WebSiteCrawlV1>("web.site_crawl_failure")?,
-        schema::<ObserveAvailabilityV1>("monitoring.availability.failure")?,
+        typed_owner_schema::<WebPublicPageFetchV1>()?,
+        typed_owner_schema::<WebPublicPdfFetchV1>()?,
+        typed_owner_schema::<WebSiteCrawlV1>()?,
+        typed_owner_schema::<ObserveAvailabilityV1>()?,
     ];
     Ok(entries
         .into_iter()

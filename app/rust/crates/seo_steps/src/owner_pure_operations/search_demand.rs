@@ -92,6 +92,11 @@ pub enum SerpNormalizeFailureV1 {
     InvalidScope,
 }
 
+impl operation_protocol::OwnerFailureSchema for SerpNormalizeFailureV1 {
+    const SCHEMA_ID: &'static str = "seo_steps.serp_normalize_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for SerpNormalizeFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -262,6 +267,11 @@ pub enum PrepareOpportunityInputFailureV1 {
     InvalidPattern,
 }
 
+impl operation_protocol::OwnerFailureSchema for PrepareOpportunityInputFailureV1 {
+    const SCHEMA_ID: &'static str = "seo_steps.prepare_opportunity_input_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for PrepareOpportunityInputFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -369,6 +379,11 @@ pub struct OpportunityBuildOutputV1 {
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpportunityBuildFailureV1 {
     InvalidScope,
+}
+
+impl operation_protocol::OwnerFailureSchema for OpportunityBuildFailureV1 {
+    const SCHEMA_ID: &'static str = "seo_steps.opportunity_build_failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 impl fmt::Display for OpportunityBuildFailureV1 {

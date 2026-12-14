@@ -69,6 +69,11 @@ pub enum TruthSourceReadFailureV1 {
     Database,
 }
 
+impl operation_protocol::OwnerFailureSchema for TruthSourceReadFailureV1 {
+    const SCHEMA_ID: &'static str = "truth.source_read_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl TruthSourceReadFailureV1 {
     pub fn code(self) -> &'static str {
         match self {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find, bind or revise an operation in the single #94 source matrix.
+"""Find, inspect, compare, bind or revise an operation in the single #94 source matrix.
 
 Changes are validated in memory and previewed by default. This command never
 installs an owner, grants permissions, changes a live route or executes a plan.
@@ -17,13 +17,45 @@ import sys
 import tempfile
 
 import audit_operation_inventory as ledger
-from check_site_architect_action_matrix import ACTION_ID, MATRIX, ROOT, LIFECYCLE_GROUPS, validate
+from assemble_site_architect_release_catalog import compare_release_audits
+from check_site_architect_action_matrix import (
+    ACTION_ID, MATRIX, ROOT, LIFECYCLE_GROUPS, audit_operations, describe_typed_rust_operation, validate,
+)
 
 
-def propose(current: dict, operation: str, source: str, *, candidate: str | None = None,
+def discover_source(operation: str, root: Path = ROOT) -> str:
+    """Find one typed source using the matrix checker's exact revision rules."""
+    if not ACTION_ID.fullmatch(operation):
+        raise ValueError("use the exact operation.id@revision")
+    name, revision = operation.rsplit("@", 1)
+    matches: list[str] = []
+    rust = (root / "app/rust").resolve()
+    for group in ("crates", "services"):
+        for path in (rust / group).glob("*/src/**/*.rs"):
+            if not path.resolve().is_relative_to(rust):
+                continue
+            code = path.read_text(encoding="utf-8")
+            if f'"{name}"' not in code:
+                continue
+            try:
+                describe_typed_rust_operation(code, name, int(revision))
+            except ValueError:
+                continue
+            matches.append(path.relative_to(root).as_posix())
+    if not matches:
+        raise ValueError(f"{operation}: no matching typed Rust implementation. "
+                         "Pass the source path explicitly to diagnose its declaration.")
+    if len(matches) > 1:
+        raise ValueError(f"{operation}: ambiguous Rust implementation: " + ", ".join(sorted(matches)))
+    return matches[0]
+
+
+def propose(current: dict, operation: str, source: str | None = None, *, candidate: str | None = None,
             previous: str | None = None) -> dict:
     if not ACTION_ID.fullmatch(operation):
         raise ValueError("use the exact operation.id@revision")
+    if source is None:
+        source = discover_source(operation)
     path = (ROOT / source).resolve()
     if not path.is_relative_to((ROOT / "app/rust").resolve()) or path.suffix != ".rs" or not path.is_file():
         raise ValueError("expected an existing Rust source file under app/rust")
@@ -90,21 +122,93 @@ def describe_binding(op: str, details: dict, matrix: dict) -> str:
             f"{details['input']} -> {details['output']} / {failure}  {details['path']}")
 
 
+def read_audit(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def operation_key(row: dict) -> str:
+    ref = row["operation"]
+    return f'{ref["id"]}@{ref["revision"]}'
+
+
+def inspect_operations(matrix: dict, operation: str | None, audit: dict | None) -> dict:
+    """Report source and optional structural evidence without inferring admission."""
+    details = validated_details(matrix)
+    if operation is not None and operation not in details:
+        raise ValueError(f"{operation}: expected an exact source operation@revision")
+    selected = {operation} if operation else set(details)
+    result = {"source_count": len(selected), "runtime_readiness": "not_checked"}
+    if operation:
+        result.update(operation=operation, source=details[operation],
+                      candidates=sorted(row["id"] for row in matrix["candidates"]
+                                        if operation in row["operations"]))
+    if audit is None:
+        return {**result, "status": "source_only"}
+    audited = audit_operations(audit)
+    if missing := sorted(selected - audited):
+        raise ValueError("absent from structural audit: " + ", ".join(missing))
+    result["status"] = "structural_coverage_only"
+    rows = {operation_key(row): row for row in audit["operations"]}
+    result["declared_routes"] = sum(rows[op]["route_declared"] for op in selected)
+    if operation:
+        entry = rows[operation]
+        result["audit"] = entry
+        # Both endpoints must agree on artifact ID, revision and wire format.
+        # Provenance and admissibility still require the installed owner.
+        result["schema_matches"] = {
+            direction: {
+                port: sorted(f"{key}.{other_port}"
+                             for key, row in rows.items()
+                             for other_port, other in row[opposite].items() if other == dto)
+                for port, dto in entry[direction].items()
+            }
+            for direction, opposite in (("inputs", "outputs"), ("outputs", "inputs"))
+        }
+    return result
+
+
+def compare_audits(before: dict, after: dict) -> dict:
+    def source(report: dict) -> str:
+        audit_operations(report)
+        builds = {row["build_id"] for row in report["operations"]}
+        if len(builds) != 1:
+            raise ValueError("expected one build per audit")
+        return builds.pop()
+    return compare_release_audits(before, source(before), after, source(after))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     find = commands.add_parser("find", help="search IDs, candidate groups, Rust operations, types and paths")
     find.add_argument("query", nargs="?", default="")
+    explain = commands.add_parser("explain", help="show exact DTOs and optional audit port matches")
+    explain.add_argument("operation")
+    check = commands.add_parser("check", help="validate all sources or one operation and optional audit coverage")
+    check.add_argument("operation", nargs="?")
+    for command in (explain, check):
+        command.add_argument("--audit", type=Path, help="JSON output from site-architect catalog-audit")
+    diff = commands.add_parser("diff", help="compare two structural audits under release compatibility rules")
+    diff.add_argument("previous", type=Path)
+    diff.add_argument("candidate", type=Path)
     bind = commands.add_parser("bind", help="check a proposed source change and print its diff")
     bind.add_argument("operation")
-    bind.add_argument("source")
+    bind.add_argument("source", nargs="?", help="Rust path, auto-detected by exact ID and revision if omitted")
     destination = bind.add_mutually_exclusive_group()
     destination.add_argument("--candidate", help="new approved lifecycle candidate ID")
     destination.add_argument("--previous", help="exact operation@revision being superseded")
     bind.add_argument("--write", action="store_true", help="atomically apply the validated change")
     args = parser.parse_args()
+    if args.command == "diff":
+        comparison = compare_audits(read_audit(args.previous), read_audit(args.candidate))
+        print(json.dumps(comparison, indent=2))
+        return 0
     original = MATRIX.read_bytes()
     current = json.loads(original)
+    if args.command in ("explain", "check"):
+        report = inspect_operations(current, args.operation, read_audit(args.audit) if args.audit else None)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "find":
         details = validated_details(current)
         found = False

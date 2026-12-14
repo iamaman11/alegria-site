@@ -109,6 +109,28 @@ pub enum CmsReviewFailureV1 {
     PersistenceUnavailable,
 }
 
+impl operation_protocol::OwnerFailureSchema for CmsReviewFailureV1 {
+    const SCHEMA_ID: &'static str = "cms.review_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for CmsReviewFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::InvalidInput => "cms.review.invalid_input",
+            Self::InvalidRevision => "cms.review.invalid_revision",
+            Self::AssessmentNotEligible => "cms.review.assessment_not_eligible",
+            Self::IdentityMismatch => "cms.review.identity_mismatch",
+            Self::InvalidDecision => "cms.review.invalid_decision",
+            Self::ApprovalRequired => "cms.review.approval_required",
+            Self::AuthorityMissing => "cms.review.authority_missing",
+            Self::StaleRevision => "cms.review.stale_revision",
+            Self::ReceiptMismatch => "cms.review.receipt_mismatch",
+            Self::PersistenceUnavailable => "cms.review.persistence_unavailable",
+        }
+    }
+}
+
 impl fmt::Display for CmsReviewFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {

@@ -4,12 +4,13 @@ mod paid_projection;
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
-use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
-    decode_unique_schema_json, ArtifactSchema, Operation, OperationContract, OperationRef,
-    OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog,
-    DAG_MAX_INPUT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    decode_unique_schema_json, Operation, OperationContract, OperationRef, OwnerInvocationV1,
+    OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::monitoring::{
     DataForSeoProjectionRequestV1, MonitoringFailureV1 as Failure, MonitoringPersistRequestV1,
@@ -83,24 +84,17 @@ fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1
 
 fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
     ensure!(supports(operation), "Unknown observation operation");
-    let failure = descriptor::<Failure>(
-        &ArtifactSchema {
-            id: "monitoring.failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?;
     if paid_projection::supports(operation) {
-        return paid_projection::schema(operation, failure);
+        return paid_projection::schema(operation);
     }
     Ok(if operation.id.as_str() == PERSIST_ID {
-        owner_schema::<PersistMonitoringObservationsV1>(failure)?
+        typed_owner_schema::<PersistMonitoringObservationsV1>()?
     } else if operation.id.as_str() == PROJECT_ID {
-        owner_schema::<ProjectDataForSeoReceiptV1>(failure)?
+        typed_owner_schema::<ProjectDataForSeoReceiptV1>()?
     } else if operation.id.as_str() == REVISION_ID {
-        owner_schema::<ResolveMonitoringRevisionV1>(failure)?
+        typed_owner_schema::<ResolveMonitoringRevisionV1>()?
     } else {
-        owner_schema::<QueryMonitoringObservationsV1>(failure)?
+        typed_owner_schema::<QueryMonitoringObservationsV1>()?
     })
 }
 
@@ -387,13 +381,13 @@ impl MonitoringOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 fn activity_failure(failure: Failure) -> ActivityError {
     if failure.retryable() {
         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-            failure.to_string(),
+            failure.temporal_message(),
         )))
     } else {
         terminal(failure)

@@ -226,23 +226,23 @@ class OperationWireBoundaryTests(unittest.TestCase):
 
     def test_owner_input_schema_must_be_generated_from_real_dto(self) -> None:
         failures = self.mutated(
-            "owner_generated_dto_schema",
-            "descriptor_from_dto::<O::Input>(input_artifact, DtoWireRole::InputDeserialize)",
-            "descriptor_from_dto::<O::Output>(input_artifact, DtoWireRole::InputDeserialize)",
+            "owner_schema_json",
+            "descriptor::<O::Input>(schema, WireRole::DeserializeInput)",
+            "descriptor::<O::Output>(schema, WireRole::DeserializeInput)",
         )
         self.assertIn("owner Input descriptor is generated from concrete Rust DTO", failures)
 
     def test_owner_output_schema_must_be_generated_from_real_dto(self) -> None:
         failures = self.mutated(
-            "owner_generated_dto_schema",
-            "descriptor_from_dto::<O::Output>(output_artifact, DtoWireRole::OutputSerialize)",
-            "descriptor_from_dto::<O::Output>(output_artifact, DtoWireRole::InputDeserialize)",
+            "owner_schema_json",
+            "descriptor::<O::Output>(schema, WireRole::SerializeOutput)",
+            "descriptor::<O::Output>(schema, WireRole::DeserializeInput)",
         )
         self.assertIn("owner Output descriptor is generated from concrete Rust DTO", failures)
 
     def test_owner_schema_generator_cannot_be_replaced_with_handwritten_json(self) -> None:
         failures = self.mutated(
-            "owner_generated_dto_schema",
+            "owner_schema_json",
             "into_generator().into_root_schema_for::<T>()",
             'into_generator().into_root_schema_for::<String>()',
         )
@@ -250,17 +250,17 @@ class OperationWireBoundaryTests(unittest.TestCase):
 
     def test_owner_input_wire_direction_cannot_switch_to_serialize(self) -> None:
         failures = self.mutated(
-            "owner_generated_dto_schema",
-            "DtoWireRole::InputDeserialize => settings.for_deserialize()",
-            "DtoWireRole::InputDeserialize => settings.for_serialize()",
+            "owner_schema_json",
+            "WireRole::DeserializeInput => settings.for_deserialize()",
+            "WireRole::DeserializeInput => settings.for_serialize()",
         )
         self.assertIn("owner Input schema models actual Deserialize wire", failures)
 
     def test_owner_output_wire_direction_cannot_switch_to_deserialize(self) -> None:
         failures = self.mutated(
-            "owner_generated_dto_schema",
-            "DtoWireRole::OutputSerialize => settings.for_serialize()",
-            "DtoWireRole::OutputSerialize => settings.for_deserialize()",
+            "owner_schema_json",
+            "WireRole::SerializeOutput | WireRole::SerializeFailure => settings.for_serialize()",
+            "WireRole::SerializeOutput | WireRole::SerializeFailure => settings.for_deserialize()",
         )
         self.assertIn("owner Output schema models actual Serialize wire", failures)
 

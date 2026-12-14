@@ -2,13 +2,13 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
-use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
+use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
-    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactSchema, Operation,
-    OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
+    OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
+    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::{
     operation_owner_schema_json::{decode_site_plan_changes, encode_site_plan_receipt},
@@ -49,13 +49,7 @@ fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
 }
 
 fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
-    Ok(owner_schema::<CommitSitePlan>(descriptor::<Failure>(
-        &ArtifactSchema {
-            id: "planning.site_plan_commit_failure".into(),
-            revision: 1,
-        },
-        WireRole::SerializeFailure,
-    )?)?)
+    Ok(typed_owner_schema::<CommitSitePlan>()?)
 }
 
 #[derive(Serialize)]
@@ -275,7 +269,7 @@ impl SitePlanOwner {
                     }
                     ProofFailure::GovernancePending | ProofFailure::DatabaseUnavailable => {
                         ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                            Failure::PersistenceUnavailable.to_string(),
+                            Failure::PersistenceUnavailable.temporal_message(),
                         )))
                     }
                 }
@@ -294,7 +288,7 @@ impl SitePlanOwner {
             let failure = error.failure();
             if error.retryable() {
                 ActivityError::application(ApplicationFailure::new(std::io::Error::other(
-                    failure.to_string(),
+                    failure.temporal_message(),
                 )))
             } else {
                 terminal(failure)
@@ -335,7 +329,7 @@ impl SitePlanOwner {
 }
 
 fn terminal(failure: Failure) -> ActivityError {
-    super::activity_terminal(&failure.to_string())
+    super::activity_terminal(&failure.temporal_message())
 }
 
 #[cfg(test)]

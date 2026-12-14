@@ -561,15 +561,18 @@ def check() -> None:
     assert "github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha" in public_web
     assert '["git", "rev-parse", "HEAD^{tree}"]' in public_web
     assert 'pr_head_sha=os.environ["PR_HEAD_SHA"] or None' in public_web
-    assert '"monitoring.availability.observe@1": "public_https_native_child_sql_receipt_both_replays"' in public_web
-    assert "CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=4 deployed_user_acceptance=false" in public_web
+    assert "from run_scoped_cargo_feedback import public_web_acceptance_observations" in public_web
+    assert "report = public_web_acceptance_observations(markers)" in public_web
+    assert "CI_PUBLIC_WEB_ACCEPTANCE=PASS operations={len(report['public_operations'])} deployed_user_acceptance=false" in public_web
     assert "public-web-acceptance" not in OWNERS
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
     assert "cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
     assert "cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch" in public_web
     assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
-    assert "gate_a_fixture_observations" in public_web and "deployed_user_acceptance=False" in public_web
+    assert "deployed_user_acceptance=False" in public_web
+    assert 'status="passed_public_https_ci"' in public_web
+    assert 'public Web acceptance requires exactly one successful native test' in public_web
     assert "CLOUDFLARE_API_TOKEN" not in public_web and "secrets." not in public_web
     # The expensive default-vs-legacy rustc A/B remains a manual exact-green
     # SHA experiment in the ONE workflow, never a mandatory PR job.
@@ -848,6 +851,8 @@ def check() -> None:
     assert pg_runner.count(astro_step) == 1
     astro_install = pg_runner.split(astro_step, 1)[1].split("\n      - name:", 1)[0]
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in astro_install
+    assert "run: bash automation/provision_ci_astro.sh" in astro_install
+    astro_install = (ROOT / "automation/provision_ci_astro.sh").read_text(encoding="utf-8")
     assert "npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
     assert 'ALEGRIA_ASTRO_NODE=$(command -v node)' in astro_install
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
@@ -859,6 +864,8 @@ def check() -> None:
     assert pg_runner.count(redirect_step) == 1
     redirect_test = pg_runner.split(redirect_step, 1)[1].split("\n      - name:", 1)[0]
     assert "        if: matrix.shard == 'pg_effect_site_plan'" in redirect_test
+    assert "bash automation/check_ci_browser_adapter.sh" in redirect_test
+    redirect_test = (ROOT / "automation/check_ci_browser_adapter.sh").read_text(encoding="utf-8")
     assert "--ignored --exact --nocapture" in redirect_test
     assert "native_cdp_render_replays_redirected_css_at_final_url" in redirect_test
     assert "CI_RUST_BROWSER_REDIRECT_RENDER=PASS" in redirect_test
@@ -866,9 +873,16 @@ def check() -> None:
     assert "CI_RUST_BROWSER_DYNAMIC_METRICS=PASS" in redirect_test
     assert "CI_RUST_BROWSER_MEDIATED_SCRIPT=PASS" in redirect_test
     assert "CI_RUST_BROWSER_PROCESS_PROFILES=PASS" in redirect_test
+    for script in ("automation/provision_ci_astro.sh", "automation/provision_ci_browser.sh", "automation/check_ci_browser_adapter.sh"):
+        assert scoped_e2e.count("run: bash " + script) == 1
+        step = scoped_e2e.split("run: bash " + script, 1)[0].rsplit("      - name:", 1)[1]
+        assert "if: matrix.suite == 'pg_effect_v3'" in step
+        assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in browser_provision
+    assert "run: bash automation/provision_ci_browser.sh" in browser_provision
+    browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert "playwright@1.64.0" in browser_provision
     assert 'node "$cli" install --with-deps chromium' in browser_provision
     assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision
@@ -1017,7 +1031,9 @@ def check() -> None:
             assert "          RUSTC_WRAPPER: sccache\n" in step
             assert "bash automation/measure_ci_phase.sh contracts bash automation/ci_fast_verify.sh contracts" in step
             assert "bash automation/measure_ci_phase.sh integration bash automation/ci_fast_verify.sh integration" in step
-            assert 'wait "$policy_pid"' in step and 'wait "$rust_pid"' in step
+            assert 'policy_result=0' in step and 'rust_result=0' in step
+            assert 'wait "$policy_pid" || policy_result=$?' in step
+            assert 'wait "$rust_pid" || rust_result=$?' in step
             assert 'if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]' in step
     for step_name in ("Full-scope compiler cache statistics", "Classify full-scope Rust cache failures"):
         step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]

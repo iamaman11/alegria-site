@@ -152,12 +152,13 @@ mod tests {
             let inputs = &start.input.as_ref().unwrap().payloads;
             assert_eq!(inputs.len(), 1);
             let invocation: OwnerInvocationV1 = serde_json::from_slice(&inputs[0].data).unwrap();
-            let dispatch = invocation.checked_dispatch;
+            let dispatch = &invocation.checked_dispatch;
             assert_eq!(dispatch.plan_hash, receipt.plan_hash);
             assert_eq!(&dispatch.instance, instance);
             assert_eq!(dispatch.execution_key, expected.dispatch_execution_key);
             if receipt.order.len() == 1 {
                 gate_a_pg_child_readback(client, &dispatch.operation, receipt).await;
+                replay_independent_pg_read(client, &invocation, &bytes).await;
             } else {
                 let completed = timeout(
                     Duration::from_secs(90),
@@ -177,6 +178,126 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Complete both native replay proofs for the existing independent signed
+    // read scenarios. Read the actual server Start and ValidateOnly history,
+    // never synthesize an invocation or credit a composed result as independent.
+    // Repeated reads of the same version need only one representative replay.
+    async fn replay_independent_pg_read(
+        client: &Client,
+        invocation: &operation_protocol::OwnerInvocationV1,
+        execution_history: &[u8],
+    ) {
+        use operation_protocol::{OperationDagRunV6, OperationRef};
+        use std::{
+            collections::BTreeSet,
+            sync::{Mutex, OnceLock},
+        };
+        use temporalio_client::WorkflowDescribeOptions;
+
+        let dispatch = &invocation.checked_dispatch;
+        if !matches!(
+            dispatch.operation.id.as_str(),
+            "design.site_spec.read"
+                | "design.site_spec.history"
+                | "media.library.read"
+                | "media.library.list"
+                | "media.library.usage"
+                | "planning.site_plan.read"
+                | "planning.site_inventory.read"
+                | "cms.content.read"
+                | "cms.content.history"
+                | "cms.content.approved"
+                | "cms.content.compare"
+                | "cms.content.review_history"
+        ) {
+            return;
+        }
+        assert_eq!(dispatch.owner.as_str(), "postgres_store");
+        static REPLAYED: OnceLock<Mutex<BTreeSet<OperationRef>>> = OnceLock::new();
+        let replayed = REPLAYED.get_or_init(|| Mutex::new(BTreeSet::new()));
+        if replayed.lock().unwrap().contains(&dispatch.operation) {
+            return;
+        }
+        let parent =
+            client.get_workflow_handle::<UntypedWorkflow>(invocation.parent.workflow_id.clone());
+        let description = parent
+            .describe(WorkflowDescribeOptions::builder().build())
+            .await
+            .unwrap();
+        assert_eq!(description.run_id(), invocation.parent.run_id.as_str());
+        let events = parent
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events()
+            .await
+            .unwrap();
+        let Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) =
+            &events[0].attributes
+        else {
+            panic!("expected actual parent Start");
+        };
+        let payloads = &start.input.as_ref().unwrap().payloads;
+        assert_eq!(payloads.len(), 1);
+        let run: OperationDagRunV6 = serde_json::from_slice(&payloads[0].data).unwrap();
+        assert_eq!(run.plan.hash, dispatch.plan_hash);
+        assert_eq!(run.plan.nodes.len(), 1);
+        assert_eq!(run.plan.nodes[0].instance, dispatch.instance);
+        assert_eq!(run.plan.nodes[0].operation, dispatch.operation);
+        let validations = events
+            .iter()
+            .filter_map(|event| match &event.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(init))
+                    if init.workflow_id.starts_with("alegria-owner-validate-v1-") =>
+                {
+                    Some(init.workflow_id.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(validations.len(), 1);
+        let validation_history =
+            gate_a_validation_history(client, &run, &invocation.parent.run_id, validations[0])
+                .await;
+        for (phase, history) in [
+            ("validation", validation_history.as_slice()),
+            ("execution", execution_history),
+        ] {
+            let path =
+                env::temp_dir().join(format!("alegria-ci-read-replay-{}.json", Uuid::new_v4()));
+            fs::write(&path, history).unwrap();
+            let result = Command::new(pg_v3_effect_worker_binary())
+                .arg("--replay-owner-history")
+                .arg(&path)
+                .env_remove("DATABASE_URL")
+                .env_remove("PG_EFFECT_WORKER_DATABASE_URL")
+                .env_remove("PG_CMS_REVIEW_DATABASE_URL_FILE")
+                .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE")
+                .env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
+                .env("TEMPORAL_URL", "http://127.0.0.1:1")
+                .output();
+            fs::remove_file(path).unwrap();
+            let operation = &dispatch.operation;
+            let result = result.unwrap_or_else(|error| {
+                panic!("cannot start {phase} replay for {operation:?}: {error}")
+            });
+            assert!(
+                result.status.success(),
+                "{phase} replay failed for {operation:?}: {}",
+                result.status
+            );
+            assert!(
+                String::from_utf8_lossy(&result.stdout)
+                    .contains("CI_TEMPORAL_PG_OWNER_REPLAY=PASS"),
+                "{phase} replay marker missing for {operation:?}"
+            );
+        }
+        replayed.lock().unwrap().insert(dispatch.operation.clone());
+        gate_a_pg_evidence(&dispatch.operation, "validate_only_readback_and_replay");
+        gate_a_pg_evidence(
+            &dispatch.operation,
+            "native_read_scope_and_execution_replay",
+        );
     }
 
     // Read the immutable validation request directly from the actual Child
@@ -243,6 +364,44 @@ mod tests {
             operation.revision,
             evidence
         );
+    }
+
+    fn owner_failure_diagnostic(
+        history_json: &[u8],
+    ) -> Option<operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1> {
+        use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+
+        let history: History = serde_json::from_slice(history_json).unwrap();
+        let failure = history
+            .events
+            .iter()
+            .find_map(|event| match &event.attributes {
+                Some(Attributes::WorkflowExecutionFailedEventAttributes(attributes)) => {
+                    attributes.failure.as_ref()
+                }
+                _ => None,
+            });
+        let mut failure = failure?;
+        for _ in 0..16 {
+            if let Some(diagnostic) =
+                OwnerFailureDiagnosticV1::from_temporal_message(&failure.message)
+            {
+                return Some(diagnostic);
+            }
+            let Some(cause) = failure.cause.as_deref() else {
+                break;
+            };
+            failure = cause;
+        }
+        None
+    }
+
+    fn assert_owner_failure_code(history_json: &[u8], code: &str) {
+        let diagnostic = owner_failure_diagnostic(history_json).unwrap_or_else(|| {
+            panic!("typed diagnostic {code} absent from the owner workflow failure")
+        });
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.item_index, None);
     }
 
     /// Reject missing/unknown scheduled-event protobuf layouts rather than

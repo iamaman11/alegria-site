@@ -28,7 +28,7 @@ from run_scoped_cargo_feedback import (
     run_precompiled_e2e_suite, scoped_suite_expected_test_count, scoped_suite_for_ci,
     selected_preparations, suite_runtime_environment,
     stage_selected_runtime_binaries, gate_a_fixture_observations,
-    GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
+    public_web_acceptance_observations, GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE,
 )
 
 
@@ -883,6 +883,43 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                         prebuilt_outbox_executable=outbox,
                     )
 
+    def test_public_web_proofs_use_current_revision_and_keep_refusals_separate(self) -> None:
+        public = "public_https_native_child_sql_receipt_both_replays"
+        registration = "verified_archive_registration_sql_receipt_both_replays"
+        operations = {
+            "web.public_page.fetch@1": public,
+            "web.public_pdf.fetch@1": public,
+            "web.site.crawl@1": public,
+            "monitoring.availability.observe@2": public,
+            "evidence.raw_source.register@1": registration,
+        }
+        lines = [
+            f"CI_GATE_A_OPERATION={op} evidence={kind}"
+            for op, proof in operations.items()
+            for kind in (proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay")
+        ]
+        unrelated = "quality.browser.observe@1"
+        refusal = f"CI_GATE_A_OPERATION={unrelated} evidence=unadmitted_no_effect_execution_replay"
+        report = public_web_acceptance_observations(lines + [refusal])
+        self.assertEqual(report["public_operations"], sorted(operations))
+        self.assertIn(unrelated, {row["operation"] for row in report["operations"]})
+        self.assertTrue(all(not row["live_acceptance"] for row in report["operations"]))
+        with self.assertRaisesRegex(ValueError, "missing or unexpected"):
+            public_web_acceptance_observations(lines + [refusal, f"CI_GATE_A_OPERATION={unrelated} evidence={public}"])
+        with self.assertRaisesRegex(ValueError, "missing or unexpected"):
+            public_web_acceptance_observations([
+                line for line in lines if not line.startswith("CI_GATE_A_OPERATION=web.public_pdf.fetch@1 ")
+            ])
+        with self.assertRaisesRegex(ValueError, "missing or unexpected"):
+            public_web_acceptance_observations(lines[1:])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            public_web_acceptance_observations(lines[:1] + lines[2:])
+        with self.assertRaisesRegex(ValueError, "unknown operation"):
+            public_web_acceptance_observations([
+                line.replace("monitoring.availability.observe@2", "monitoring.availability.observe@1")
+                for line in lines
+            ])
+
     def test_gate_a_pure_fixture_records_require_paired_canonical_operations(self) -> None:
         operations = [
             "acquisition.classify_source_page@1",
@@ -949,11 +986,40 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
             for op in operations for kind in (GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE)
         ]
+        projections = {
+            "monitoring.projection.http_probe@2",
+            "monitoring.projection.page_speed@1",
+            "monitoring.projection.crux@1",
+            "monitoring.projection.search_console@1",
+            "monitoring.projection.analytics@1",
+        }
+        lines.extend(
+            f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
+            for op in sorted(projections) for kind in (
+                GATE_A_NEGATIVE_PURE, "typed_owner_diagnostic_readback",
+                "validate_only_readback_and_replay",
+            )
+        )
         observed = gate_a_fixture_observations("seo_steps_native_v2", lines, successful=True)
         self.assertEqual(observed["status"], "passed_fixture_suite")
-        self.assertEqual({row["operation"] for row in observed["operations"]}, set(operations))
+        self.assertEqual({row["operation"] for row in observed["operations"]},
+                         set(operations) | projections)
         self.assertEqual(sum(row["in_canonical_matrix"] for row in observed["operations"]),
-                         len(operations) - 1)
+                         len(operations) + len(projections) - 1)
+        for row in observed["operations"]:
+            if row["operation"] in projections:
+                self.assertNotIn(GATE_A_POSITIVE_PURE, row["evidence"])
+        for kind in (GATE_A_NEGATIVE_PURE, "typed_owner_diagnostic_readback",
+                     "validate_only_readback_and_replay"):
+            incomplete = [line for line in lines if line != (
+                "CI_GATE_A_OPERATION=monitoring.projection.http_probe@2 evidence=" + kind + "\n"
+            )]
+            with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+                gate_a_fixture_observations("seo_steps_native_v2", incomplete, successful=True)
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("seo_steps_native_v2", lines + [
+                "CI_GATE_A_OPERATION=monitoring.projection.http_probe@2 evidence=" + GATE_A_POSITIVE_PURE,
+            ], successful=True)
         for operation in (
             "design.site_spec.validate@2", "quality.browser.audit@1",
             "quality.technical.audit@2", "monitoring.series.compare@1",

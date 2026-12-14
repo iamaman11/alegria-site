@@ -102,6 +102,8 @@ pub(super) struct PureCatalogOperation {
     owner_schema: Option<OwnerSchemaView>,
     structural_port_compatibility: Option<operation_protocol::OperationPortCompatibilityV1>,
     native_single_input: Option<NativeSingleInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_command_scope_path: Option<Vec<String>>,
     readiness: &'static str,
 }
 
@@ -275,6 +277,11 @@ impl PureApplication {
                 .catalog()
                 .contract(operation)
                 .map(NativeSingleInput::from_contract),
+            native_command_scope_path: self
+                .catalog
+                .routes
+                .native_command_scope_path(operation)
+                .map(<[String]>::to_vec),
             readiness: "declaration_only; runtime_not_attested",
         })
     }
@@ -289,6 +296,20 @@ impl PureApplication {
             &self.compile_structure(request_id, request)?,
             self.catalog.routes.catalog(),
         )
+    }
+
+    pub(super) fn validate_scheduled_structure(
+        &self,
+        request_id: &RequestId,
+        recipe: &InlinePureRecipe,
+    ) -> Result<PureValidation, PureApplicationError> {
+        let recipe = recipe.bind_scheduled_scope(
+            &self.catalog.routes,
+            self.tenant.as_str(),
+            request_id.as_str(),
+            request_id.as_str(),
+        )?;
+        self.validate_structure(request_id, &PureRequest::Recipe(recipe))
     }
 
     fn compile_structure(
@@ -335,6 +356,21 @@ impl PureApplication {
             }
         }
         Ok(PreparedRun(run))
+    }
+
+    pub(super) fn prepare_scheduled_execution(
+        &self,
+        schedule_id: &RequestId,
+        occurrence_id: &RequestId,
+        recipe: &InlinePureRecipe,
+    ) -> Result<PreparedRun, PureApplicationError> {
+        let recipe = recipe.bind_scheduled_scope(
+            &self.catalog.routes,
+            self.tenant.as_str(),
+            schedule_id.as_str(),
+            occurrence_id.as_str(),
+        )?;
+        self.prepare_execution(occurrence_id, &PureRequest::Recipe(recipe))
     }
 
     pub(super) fn prepare(

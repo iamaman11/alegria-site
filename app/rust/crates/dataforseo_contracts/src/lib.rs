@@ -125,6 +125,21 @@ pub enum DataForSeoPaidFailureV1 {
     LedgerUnavailable,
 }
 
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for DataForSeoPaidFailureV1 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::AdmissionDenied => "dataforseo.paid.admission_denied",
+            Self::BudgetDenied => "dataforseo.paid.budget_denied",
+            Self::ProviderUnavailable => "dataforseo.paid.provider_unavailable",
+            Self::OutcomeUnknown => "dataforseo.paid.outcome_unknown",
+            Self::Pending => "dataforseo.paid.task_pending",
+            Self::ReadUnavailable => "dataforseo.paid.read_unavailable",
+            Self::EvidenceInvalid => "dataforseo.paid.evidence_invalid",
+            Self::LedgerUnavailable => "dataforseo.paid.ledger_unavailable",
+        }
+    }
+}
+
 impl DataForSeoPaidFailureV1 {
     pub fn retryable(self) -> bool {
         matches!(
@@ -163,6 +178,11 @@ pub enum DataForSeoContractError {
     InvalidOwnerValidation,
     #[error(transparent)]
     Paid(#[from] DataForSeoPaidFailureV1),
+}
+
+impl operation_protocol::OwnerFailureSchema for DataForSeoContractError {
+    const SCHEMA_ID: &'static str = "dataforseo.google_organic.failure";
+    const SCHEMA_REVISION: u32 = 1;
 }
 
 /// No accepted provider spend or owner ValidateOnly Child is implied.
@@ -315,16 +335,12 @@ impl Operation for DataForSeoGoogleOrganicSearchV2 {
 pub fn dataforseo_owner_schema_v3(
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 {
-    owner_schema_v3::<DataForSeoGoogleOrganicSearchV2>(
-        INPUT_PORT,
-        OUTPUT_PORT,
-        "dataforseo.google_organic.failure",
-    )
+    operation_protocol::owner_schema_json::typed_owner_schema::<DataForSeoGoogleOrganicSearchV2>()
 }
 
+// Demand and research operations intentionally retain distinct historical
+// failure IDs even when they share the same Rust error type.
 fn owner_schema_v3<O: Operation>(
-    input_port: &str,
-    output_port: &str,
     failure_id: &str,
 ) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
 where
@@ -332,59 +348,14 @@ where
     O::Output: schemars::JsonSchema,
     O::Failure: schemars::JsonSchema,
 {
-    use operation_protocol::{
-        OwnerDtoDescriptorFormatV3, OwnerDtoDescriptorV3, OwnerOperationSchemaV3,
-        OwnerSchemaErrorV3, PlanError, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-    };
-    use schemars::{generate::SchemaSettings, JsonSchema};
-
-    fn descriptor<T: JsonSchema>(
-        artifact: &ArtifactSchema,
-        input: bool,
-    ) -> Result<OwnerDtoDescriptorV3, OwnerSchemaErrorV3> {
-        let settings = SchemaSettings::draft2020_12();
-        let generator = if input {
-            settings.for_deserialize()
-        } else {
-            settings.for_serialize()
-        };
-        let schema = generator.into_generator().into_root_schema_for::<T>();
-        let descriptor_bytes = serde_json::to_vec(&schema).map_err(|error| {
-            OwnerSchemaErrorV3::InvalidV2Contract(PlanError::Serialization(error.to_string()))
-        })?;
-        Ok(OwnerDtoDescriptorV3 {
-            schema_id: artifact.id.clone(),
-            revision: artifact.revision,
-            format: OwnerDtoDescriptorFormatV3::JsonSchema2020_12,
-            descriptor_bytes,
-        })
-    }
-
-    let contract = O::contract();
-    let input = PortId::from(input_port);
-    let output = PortId::from(output_port);
-    OwnerOperationSchemaV3 {
-        schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        v2_contract_fingerprint: contract.fingerprint()?,
-        inputs: BTreeMap::from([(
-            input.clone(),
-            descriptor::<O::Input>(&contract.inputs[&input], true)?,
-        )]),
-        outputs: BTreeMap::from([(
-            output.clone(),
-            descriptor::<O::Output>(&contract.outputs[&output], false)?,
-        )]),
-        failure: descriptor::<O::Failure>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from(failure_id),
-                revision: 1,
-            },
-            false,
-        )?,
-    }
-    .seal(&contract)
+    use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
+    owner_schema::<O>(descriptor::<O::Failure>(
+        &ArtifactSchema {
+            id: failure_id.into(),
+            revision: 1,
+        },
+        WireRole::SerializeFailure,
+    )?)
 }
 
 fn valid_request_scope(scope: &RunScope, expected: &RunScope) -> bool {
@@ -615,6 +586,17 @@ pub enum SerpPersistFailureV2 {
     SourceDenied,
     #[error("SERP snapshot persistence unavailable")]
     PersistenceUnavailable,
+}
+
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for SerpPersistFailureV2 {
+    fn public_code(&self) -> &'static str {
+        match self {
+            Self::FixtureDenied => "seo.serp_snapshot.fixture_denied",
+            Self::InvalidDiscovery => "seo.serp_snapshot.invalid_discovery",
+            Self::SourceDenied => "seo.serp_snapshot.source_denied",
+            Self::PersistenceUnavailable => "seo.serp_snapshot.persistence_unavailable",
+        }
+    }
 }
 
 impl Operation for PersistSerpSnapshotV2 {

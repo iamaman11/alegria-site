@@ -543,6 +543,11 @@ pub enum CmsContentFailureV1 {
     OwnerNotInstalled,
 }
 
+impl operation_protocol::OwnerFailureSchema for CmsContentFailureV1 {
+    const SCHEMA_ID: &'static str = "cms.content.failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl CmsContentFailureV1 {
     /// Only stable codes and the structural block index cross the diagnostic
     /// boundary. No authored content, URLs or evidence bytes are included.

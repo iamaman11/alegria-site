@@ -202,11 +202,19 @@ def gate_a_fixture_observations(
         observations.setdefault(operation, set()).add(evidence)
     required_paths = GATE_A_PURE_SUITE_PATHS.get(suite)
     expected = None
+    produced_only = set()
     if required_paths is not None:
         expected = {
             op for op, path in matrix["declared_rust_contracts"].items()
             if path in required_paths
         }
+        if suite == "semantic_pure_native_v2":
+            # The similarity file defines one pure peer operation, a
+            # Qdrant matrix effect and a PostgreSQL matrix reader.
+            peer = "knowledge.vector_similarity.analyze@1"
+            if matrix["declared_rust_contracts"].get(peer) != "app/rust/crates/truth_domain/src/vector_similarity.rs":
+                raise ValueError("Gate A pure peer similarity contract missing")
+            expected.add(peer)
         if suite == "seo_steps_native_v2":
             # The CMS file contains both pure and effect contracts. Only its
             # pure decision check belongs in this suite; the other contracts
@@ -216,19 +224,38 @@ def gate_a_fixture_observations(
                 raise ValueError("Gate A CMS decision check contract missing")
             expected.add(review)
             expected.update(GATE_A_INTERNAL_OPERATIONS)
+            # These contracts accept only a server-attested Produced input.
+            # Independent refusal is mandatory here; positive composition
+            # evidence belongs to the provider/owner integration suite.
+            produced_only = {
+                op for op, path in matrix["declared_rust_contracts"].items()
+                if path in {
+                    "app/rust/crates/seo_steps/src/monitoring_projection.rs",
+                    "app/rust/crates/seo_steps/src/monitoring_projection/reports.rs",
+                }
+            }
+            if not produced_only or produced_only & expected:
+                raise ValueError("Gate A SEO projection contract partition invalid")
         if not expected:
             raise ValueError(f"Gate A pure suite has no canonical contracts: {suite}")
     required = len(expected) if expected is not None else None
     if successful and required is not None:
         positive = {op for op, evidence in observations.items() if GATE_A_POSITIVE_PURE in evidence}
         negative = {op for op, evidence in observations.items() if GATE_A_NEGATIVE_PURE in evidence}
-        if (positive != negative or len(positive) != required
-                or (expected is not None and positive != expected)):
+        expected_negative = expected | produced_only
+        replayed = {op for op, evidence in observations.items()
+                    if "validate_only_readback_and_replay" in evidence}
+        diagnosed = {op for op, evidence in observations.items()
+                     if "typed_owner_diagnostic_readback" in evidence}
+        if (positive != expected or negative != expected_negative
+                or not produced_only <= replayed or not produced_only <= diagnosed):
             raise ValueError(
                 f"Gate A pure evidence incomplete: {suite} positive={len(positive)} "
                 f"negative={len(negative)} required={required} "
-                f"without_positive={sorted(negative - positive)} "
-                f"without_negative={sorted(positive - negative)}"
+                f"without_positive={sorted(expected - positive)} "
+                f"without_negative={sorted(expected_negative - negative)} "
+                f"projection_without_replay={sorted(produced_only - replayed)} "
+                f"projection_without_diagnostic={sorted(produced_only - diagnosed)}"
             )
     return {
         "status": "passed_fixture_suite" if successful else "failed_suite_diagnostic_only",
@@ -242,6 +269,34 @@ def gate_a_fixture_observations(
             for op, evidence in sorted(observations.items())
         ],
     }
+
+
+def public_web_acceptance_observations(marker_lines: list[str]) -> dict:
+    """Check only explicit public success proofs, retaining all refusal diagnostics."""
+    report = gate_a_fixture_observations("pg_effect_v3", marker_lines, successful=True)
+    public = "public_https_native_child_sql_receipt_both_replays"
+    registration = "verified_archive_registration_sql_receipt_both_replays"
+    expected = {
+        "web.public_page.fetch@1": public,
+        "web.public_pdf.fetch@1": public,
+        "web.site.crawl@1": public,
+        "monitoring.availability.observe@2": public,
+        "evidence.raw_source.register@1": registration,
+    }
+    observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
+    proofs = {
+        (operation, kind)
+        for operation, kinds in observed.items()
+        for kind in kinds & {public, registration}
+    }
+    if proofs != set(expected.items()):
+        raise ValueError("missing or unexpected real public Web acceptance proof")
+    for operation, proof in expected.items():
+        required = {proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay"}
+        if not required <= observed[operation]:
+            raise ValueError(f"incomplete real public Web acceptance proof: {operation}")
+    report["public_operations"] = sorted(expected)
+    return report
 
 
 def cargo_commands_for_ci(

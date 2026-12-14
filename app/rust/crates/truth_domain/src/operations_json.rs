@@ -2,7 +2,7 @@
 //! operations stay typed and provider-free (no generic Value dispatch).
 
 use super::*;
-use operation_protocol::{ContractCatalog, IdempotencyPolicy};
+use operation_protocol::{ContractCatalog, IdempotencyPolicy, PortId};
 use schemars::schema_for;
 use serde_json::{json, Value};
 
@@ -554,6 +554,25 @@ fn adjudication_wire_rejects_caller_override_and_duplicate_registry_keys() {
 }
 
 #[test]
+fn produced_assertions_are_scoped_to_the_exact_registered_operation_and_port() {
+    use crate::operation_owner_schema_json::{supports_produced, truth_pure_contract};
+    let contract = AdjudicateFactsV1::contract();
+    let mut reference = contract.reference.clone();
+    assert_eq!(truth_pure_contract(&reference), Some(&contract));
+    let assertions = PortId::from("assertions");
+    assert!(supports_produced(&reference, &assertions));
+    assert!(!supports_produced(&reference, &PortId::from("context")));
+    assert!(!supports_produced(&reference, &PortId::from("input")));
+    assert!(!supports_produced(
+        &BuildFactAssertionsV1::contract().reference,
+        &assertions
+    ));
+    reference.revision += 1;
+    assert!(!supports_produced(&reference, &assertions));
+    assert!(truth_pure_contract(&reference).is_none());
+}
+
+#[test]
 fn adjudication_ports_reuse_exact_assertion_set_and_preserve_rejections() {
     use crate::operation_owner_schema_json::{
         execute_truth_pure_ports, validate_truth_pure_port, TruthPureWireError,
@@ -589,6 +608,21 @@ fn adjudication_ports_reuse_exact_assertion_set_and_preserve_rejections() {
         AdjudicateFactsV1::evaluate(&input).status,
         FactAdjudicationStatusV1::ConditionalSupport
     );
+    let mut wrong_port = ports.clone();
+    wrong_port.remove(&PortId::from("context"));
+    wrong_port.insert(PortId::from("input"), context.as_slice());
+    let mut extra = ports.clone();
+    extra.insert(PortId::from("extra"), context.as_slice());
+    let swapped = BTreeMap::from([
+        (PortId::from("assertions"), context.as_slice()),
+        (PortId::from("context"), assertions.as_slice()),
+    ]);
+    for invalid in [wrong_port, extra, swapped] {
+        assert_eq!(
+            execute_truth_pure_ports(&operation.reference, &invalid),
+            Err(TruthPureWireError::InvalidInput)
+        );
+    }
     let incomplete = BTreeMap::from([(PortId::from("assertions"), assertions.as_slice())]);
     assert_eq!(
         execute_truth_pure_ports(&operation.reference, &incomplete),

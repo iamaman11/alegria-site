@@ -213,7 +213,7 @@ async fn run_seo_preflight(
     let qdrant_point_count: i64 = sqlx::Row::get(&qdrant_point_row, "count");
     println!("OK qdrant_point_ledger points={qdrant_point_count}");
 
-    let required_collections = required_retrieval_collections();
+    let required_collections = qdrant_client_adapter::REQUIRED_RETRIEVAL_COLLECTIONS;
     let collection_status_rows =
         sqlx_seo_adapter::read_qdrant_collection_statuses(&pool, &required_collections)
             .await

@@ -120,6 +120,11 @@ pub enum EmbeddingFailureV1 {
     ReceiptInvalid,
 }
 
+impl operation_protocol::OwnerFailureSchema for EmbeddingFailureV1 {
+    const SCHEMA_ID: &'static str = "knowledge.embedding_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl std::fmt::Display for EmbeddingFailureV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{self:?}")

@@ -2,11 +2,9 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    ArtifactSchema, ArtifactTypeId, Operation, OperationRef, OwnerDtoDescriptorV3,
-    OwnerOperationSchemaV3, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3, PortId,
-    DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_SCHEMA_ATTESTATION_REVISION_V3,
+    owner_schema_json::typed_owner_schema, Operation, OperationRef, OwnerSchemaErrorV3,
+    PinnedOwnerOperationSchemaV3, PortId, DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES,
 };
-use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::editorial_effect_contracts::{
@@ -48,18 +46,9 @@ pub use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRo
 /// are never registered by the pure worker and grant no execution authority.
 pub fn editorial_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    let failure = || {
-        descriptor::<EditorialEffectFailureV1>(
-            &ArtifactSchema {
-                id: ArtifactTypeId::from("editorial.effect_failure"),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )
-    };
     let entries = [
-        owner_schema::<GenerateEditorialDraft>(failure()?)?,
-        owner_schema::<SubmitManualEditorialDraft>(failure()?)?,
+        typed_owner_schema::<GenerateEditorialDraft>()?,
+        typed_owner_schema::<SubmitManualEditorialDraft>()?,
     ];
     Ok(entries
         .into_iter()
@@ -72,82 +61,16 @@ pub fn editorial_effect_owner_schemas(
 pub fn cms_review_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
     use crate::cms_review_contracts::{
-        CheckCmsReviewDecision, CmsDecisionReceiptV1, CmsEditorDecisionV1, CmsReviewFailureV1,
-        CmsReviewRequestV1, CommitCmsReviewDecision, RequestCmsReview, SelectCmsApprovedRevision,
+        CheckCmsReviewDecision, CommitCmsReviewDecision, RequestCmsReview,
+        SelectCmsApprovedRevision,
     };
-    use crate::owner_pure_operations::{
-        EditorialNormalizedRevisionV1, EditorialPageAdmissibilityOutputV1,
-    };
+    use operation_protocol::named_owner_schema;
 
-    let failure = || {
-        descriptor::<CmsReviewFailureV1>(
-            &ArtifactSchema {
-                id: "cms.review_failure".into(),
-                revision: 1,
-            },
-            WireRole::SerializeFailure,
-        )
-    };
-    fn two_ports<A: JsonSchema, B: JsonSchema, O: Operation>(
-        first: &str,
-        second: &str,
-        failure: OwnerDtoDescriptorV3,
-    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-    where
-        O::Output: JsonSchema,
-    {
-        let contract = O::contract();
-        let input = |port: &str| {
-            contract
-                .inputs
-                .get(&PortId::from(port))
-                .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)
-        };
-        let (output_port, output) = contract
-            .outputs
-            .iter()
-            .next()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-        OwnerOperationSchemaV3 {
-            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-            operation: contract.reference.clone(),
-            owner: contract.owner.clone(),
-            v2_contract_fingerprint: contract.fingerprint()?,
-            inputs: BTreeMap::from([
-                (
-                    first.into(),
-                    descriptor::<A>(input(first)?, WireRole::DeserializeInput)?,
-                ),
-                (
-                    second.into(),
-                    descriptor::<B>(input(second)?, WireRole::DeserializeInput)?,
-                ),
-            ]),
-            outputs: BTreeMap::from([(
-                output_port.clone(),
-                descriptor::<O::Output>(output, WireRole::SerializeOutput)?,
-            )]),
-            failure,
-        }
-        .seal(&contract)
-    }
     let entries = [
-        two_ports::<
-            EditorialNormalizedRevisionV1,
-            EditorialPageAdmissibilityOutputV1,
-            RequestCmsReview,
-        >("revision", "assessment", failure()?)?,
-        two_ports::<CmsReviewRequestV1, CmsEditorDecisionV1, CheckCmsReviewDecision>(
-            "request",
-            "decision",
-            failure()?,
-        )?,
-        owner_schema::<CommitCmsReviewDecision>(failure()?)?,
-        two_ports::<EditorialNormalizedRevisionV1, CmsDecisionReceiptV1, SelectCmsApprovedRevision>(
-            "revision",
-            "decision",
-            failure()?,
-        )?,
+        named_owner_schema!(RequestCmsReview, revision, assessment)?,
+        named_owner_schema!(CheckCmsReviewDecision, request, decision)?,
+        typed_owner_schema::<CommitCmsReviewDecision>()?,
+        named_owner_schema!(SelectCmsApprovedRevision, revision, decision)?,
     ];
     Ok(entries
         .into_iter()
@@ -1173,106 +1096,25 @@ pub fn prepare_publishing_materialization(
 /// descriptors are not installed routes and do not authorize any effect.
 pub fn publishing_effect_owner_schemas(
 ) -> Result<BTreeMap<OperationRef, PinnedOwnerOperationSchemaV3>, OwnerSchemaErrorV3> {
-    use crate::browser_quality::{BrowserObserveRequestV1, ObserveBrowserQuality};
-    use crate::media_asset::{
-        ImageRenditionRequestV1, InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition,
-        SiteMediaSourceV2,
+    use crate::astro_snapshot::{
+        BuildPrivateAstroPreview, CheckAstroRelease, DeliverAstroRelease, ObservePrivateAstroPage,
+        PrepareAstroRelease, ReadPrivateAstroPage, VerifyAstroRelease,
     };
-    use crate::publishing_contracts::*;
-    fn schema<O: Operation>(
-        inputs: BTreeMap<PortId, OwnerDtoDescriptorV3>,
-    ) -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3>
-    where
-        O::Output: JsonSchema,
-    {
-        let contract = O::contract();
-        let (output_port, output) = contract
-            .outputs
-            .iter()
-            .next()
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-        OwnerOperationSchemaV3 {
-            schema_revision: OWNER_SCHEMA_ATTESTATION_REVISION_V3,
-            operation: contract.reference.clone(),
-            owner: contract.owner.clone(),
-            v2_contract_fingerprint: contract.fingerprint()?,
-            inputs,
-            outputs: BTreeMap::from([(
-                output_port.clone(),
-                descriptor::<O::Output>(output, WireRole::SerializeOutput)?,
-            )]),
-            failure: descriptor::<PublishingFailureV1>(
-                &ArtifactSchema {
-                    id: "publishing.failure".into(),
-                    revision: 1,
-                },
-                WireRole::SerializeFailure,
-            )?,
-        }
-        .seal(&contract)
-    }
-    fn port<O: Operation, T: JsonSchema>(
-        name: &str,
-    ) -> Result<(PortId, OwnerDtoDescriptorV3), OwnerSchemaErrorV3> {
-        let contract = O::contract();
-        let id = PortId::from(name);
-        let artifact = contract
-            .inputs
-            .get(&id)
-            .ok_or(OwnerSchemaErrorV3::PortDescriptorMismatch)?;
-        Ok((id, descriptor::<T>(artifact, WireRole::DeserializeInput)?))
-    }
+    use crate::browser_quality::ObserveBrowserQuality;
+    use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
+
     let entries = [
-        schema::<InspectMediaAsset>(BTreeMap::from([port::<
-            InspectMediaAsset,
-            SiteMediaSourceV2,
-        >("input")?]))?,
-        schema::<MaterializeMediaAsset>(BTreeMap::from([port::<
-            MaterializeMediaAsset,
-            SiteMediaSourceV2,
-        >("input")?]))?,
-        schema::<RenderImageRendition>(BTreeMap::from([port::<
-            RenderImageRendition,
-            ImageRenditionRequestV1,
-        >("input")?]))?,
-        schema::<crate::astro_snapshot::BuildPrivateAstroPreview>(BTreeMap::from([port::<
-            crate::astro_snapshot::BuildPrivateAstroPreview,
-            crate::astro_snapshot::AstroBuildRequestV1,
-        >(
-            "input"
-        )?]))?,
-        schema::<crate::astro_snapshot::ReadPrivateAstroPage>(BTreeMap::from([port::<
-            crate::astro_snapshot::ReadPrivateAstroPage,
-            crate::astro_snapshot::PrivateAstroPageReadV1,
-        >(
-            "input"
-        )?]))?,
-        schema::<crate::astro_snapshot::CheckAstroRelease>(BTreeMap::from([port::<
-            crate::astro_snapshot::CheckAstroRelease,
-            crate::astro_snapshot::AstroReleaseCheckRequestV1,
-        >("input")?]))?,
-        schema::<crate::astro_snapshot::VerifyAstroRelease>(BTreeMap::from([port::<
-            crate::astro_snapshot::VerifyAstroRelease,
-            crate::astro_snapshot::AstroDeliveryReceiptV1,
-        >("input")?]))?,
-        schema::<crate::astro_snapshot::DeliverAstroRelease>(BTreeMap::from([port::<
-            crate::astro_snapshot::DeliverAstroRelease,
-            crate::astro_snapshot::AstroReleaseAdmissionV1,
-        >("input")?]))?,
-        schema::<crate::astro_snapshot::PrepareAstroRelease>(BTreeMap::from([port::<
-            crate::astro_snapshot::PrepareAstroRelease,
-            crate::astro_snapshot::AstroCandidateReferenceV1,
-        >("input")?]))?,
-        schema::<crate::astro_snapshot::ObservePrivateAstroPage>(BTreeMap::from([port::<
-            crate::astro_snapshot::ObservePrivateAstroPage,
-            crate::astro_snapshot::PrivateAstroBrowserRequestV1,
-        >(
-            "input"
-        )?]))?,
-        schema::<ObserveBrowserQuality>(BTreeMap::from([port::<
-            ObserveBrowserQuality,
-            BrowserObserveRequestV1,
-        >("input")?]))?,
+        typed_owner_schema::<InspectMediaAsset>()?,
+        typed_owner_schema::<MaterializeMediaAsset>()?,
+        typed_owner_schema::<RenderImageRendition>()?,
+        typed_owner_schema::<BuildPrivateAstroPreview>()?,
+        typed_owner_schema::<ReadPrivateAstroPage>()?,
+        typed_owner_schema::<CheckAstroRelease>()?,
+        typed_owner_schema::<VerifyAstroRelease>()?,
+        typed_owner_schema::<DeliverAstroRelease>()?,
+        typed_owner_schema::<PrepareAstroRelease>()?,
+        typed_owner_schema::<ObservePrivateAstroPage>()?,
+        typed_owner_schema::<ObserveBrowserQuality>()?,
     ];
     Ok(entries
         .into_iter()

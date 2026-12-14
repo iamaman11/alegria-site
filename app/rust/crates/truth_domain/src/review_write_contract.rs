@@ -35,6 +35,11 @@ pub enum TruthReviewWriteFailureV1 {
     ResultTooLarge,
 }
 
+impl operation_protocol::OwnerFailureSchema for TruthReviewWriteFailureV1 {
+    const SCHEMA_ID: &'static str = "truth.review_write_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl TruthReviewWriteFailureV1 {
     pub const fn code(self) -> &'static str {
         match self {
@@ -50,6 +55,14 @@ impl TruthReviewWriteFailureV1 {
             Self::OutcomeUnknown => "truth.review.outcome_unknown",
             Self::ResultTooLarge => "truth.review.result_too_large",
         }
+    }
+}
+
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure
+    for TruthReviewWriteFailureV1
+{
+    fn public_code(&self) -> &'static str {
+        self.code()
     }
 }
 

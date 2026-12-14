@@ -226,8 +226,14 @@ fn publication_activity_options(operation: &OperationRef) -> ActivityOptions {
 }
 
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
+    use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+
+    let diagnostic = OwnerFailureDiagnosticV1 {
+        code: "publishing.invalid_input".into(),
+        item_index: None,
+    };
     WorkflowTermination::failed_application(ApplicationFailure::non_retryable(
-        std::io::Error::other("publishing.invalid_input"),
+        std::io::Error::other(diagnostic.temporal_message()),
     ))
 }
 
