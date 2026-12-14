@@ -111,6 +111,11 @@ pub enum EditorialEffectFailureV1 {
     PersistenceUnavailable,
 }
 
+impl operation_protocol::OwnerFailureSchema for EditorialEffectFailureV1 {
+    const SCHEMA_ID: &'static str = "editorial.effect_failure";
+    const SCHEMA_REVISION: u32 = 1;
+}
+
 impl fmt::Display for EditorialEffectFailureV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "editorial effect rejected: {self:?}")
