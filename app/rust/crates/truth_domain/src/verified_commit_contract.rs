@@ -79,7 +79,9 @@ impl VerifiedTruthCommitFailureV1 {
     }
 }
 
-impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure for VerifiedTruthCommitFailureV1 {
+impl operation_protocol::owner_failure_diagnostic::PublicOwnerFailure
+    for VerifiedTruthCommitFailureV1
+{
     fn public_code(&self) -> &'static str {
         self.code()
     }

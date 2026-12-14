@@ -2,8 +2,8 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{ensure, Context, Result};
-use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
+use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, owner_content_hash, AdmittedArtifactV1,
     ArtifactBinding, ArtifactSchema, Operation, OperationContract, OwnerInvocationV1,
