@@ -2393,6 +2393,135 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
             .fetch_one(&pool_for(monitoring_reader)).await.is_err());
         eprintln!("CI_NATIVE_MONITORING_REVISION_REFUSALS=PASS unconfirmed no_release aggregate private_helper_denied");
 
+        // Exercise the real compiled recipe with a valid Produced edge for
+        // every Google monitoring source. No credentials are installed.
+        // A provider refusal must stop the graph before either projection
+        // execution or persistence; a syntactically valid graph is not data.
+        Box::pin(async {
+            use operation_protocol::{
+                owner_validation_child_workflow_id_v1, OwnerValidationRequestV1,
+                OwnerValidationResultV1, OwnerInvocationV1, TemporalExecutionIdentityV4,
+            };
+            for (index,projection,metric) in [
+                (0,"monitoring.projection.search_console","clicks"),
+                (4,"monitoring.projection.analytics","sessions"),
+                (5,"monitoring.projection.page_speed","performance"),
+                (6,"monitoring.projection.crux","lcp_ms"),
+            ] {
+                let (provider_id,_,input)=&google_cases[index];
+                let provider=google_contract_list.iter().find(|c|
+                    c.reference.id.as_str()==*provider_id).unwrap();
+                let entry=seo_entries.iter().find(|e|
+                    e["contract"]["reference"]["id"]==projection).unwrap();
+                let project:operation_protocol::OperationContract=
+                    serde_json::from_value(entry["contract"].clone()).unwrap();
+                assert_eq!(project.inputs[&PortId::from("observation")],
+                    provider.outputs[&PortId::from("output")]);
+                assert_eq!(project.outputs[&PortId::from("output")],
+                    PersistMonitoringObservationsV1::contract().inputs[&PortId::from("input")]);
+                // Earlier independent cases set the exact egress policy.
+                // Refresh only its fixture expiry, not host/resource rights.
+                let policy=sqlx::query("UPDATE pipeline.google_owner_policies_v1
+                    SET expires_at=clock_timestamp()+interval '5 minutes'
+                    WHERE role_name=$1::name AND tenant_id=$2 AND context_key=$3 AND operation_id=$4")
+                    .bind(google_writer).bind(tenant).bind(context).bind(*provider_id)
+                    .execute(&pg.pool).await.unwrap();
+                assert_eq!(policy.rows_affected(),1);
+                let graph=json!({"steps":[
+                    {"id":"source","operation":provider.reference,"inputs":{
+                        "input":{"kind":"literal","value":input}},"after":[]},
+                    {"id":"project","operation":project.reference,"inputs":{
+                        "selection":{"kind":"literal","value":{"scope":scope,"metric":metric}},
+                        "observation":{"kind":"produced","step":"source","port":"output"}},"after":[]},
+                    {"id":"persist","operation":persist_op,"inputs":{
+                        "input":{"kind":"produced","step":"project","port":"output"}},"after":[]}
+                ]});
+                let id=Uuid::new_v4();
+                let started=start(id,&graph);
+                assert!(started.status.success(),"Google projection {projection} Start: {}",
+                    String::from_utf8_lossy(&started.stderr));
+                let parent_id=operation_dag_parent_workflow_id_v2(&id.to_string());
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(parent_id.clone());
+                let result=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+                assert!(result.is_err(),"uncredentialed Google graph must refuse");
+                let parent=TemporalExecutionIdentityV4 {workflow_id:parent_id,
+                    run_id:handle.describe(WorkflowDescribeOptions::builder().build())
+                        .await.unwrap().run_id().to_owned()};
+                let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                let start_event=events.iter().find_map(|e|match &e.attributes {
+                    Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
+                }).unwrap();
+                let run:OperationDagRunV6=serde_json::from_slice(
+                    &start_event.input.as_ref().unwrap().payloads[0].data).unwrap();
+                assert_eq!(run.plan.nodes.len(),3);
+                let instance=operation_protocol::OperationInstanceId::from("project");
+                let validation_id=owner_validation_child_workflow_id_v1(&parent,&run.plan.hash,&instance);
+                let validation=client.get_workflow_handle::<UntypedWorkflow>(validation_id);
+                let history=validation.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                let decoded:History=serde_json::from_slice(&history).unwrap();
+                let Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=&decoded.events[0].attributes
+                    else {panic!("expected projection preflight Start")};
+                let request:OwnerValidationRequestV1=serde_json::from_slice(
+                    &a.input.as_ref().unwrap().payloads[0].data).unwrap();
+                request.verify_against_run(&run).unwrap();
+                assert_eq!(request.parent,parent);
+                assert_eq!(request.instance,instance);
+                assert_eq!(request.operation,project.reference);
+                assert_eq!(request.produced_input_ports,BTreeSet::from([PortId::from("observation")]));
+                assert!(scheduled_temporal_activities(&history).is_empty());
+                let validated:OwnerValidationResultV1=validation.get_result(WorkflowGetResultOptions::default())
+                    .await.unwrap().to_value(&PayloadConverter::serde_json());
+                validated.verify_success(&request).unwrap();
+                let execution=events.iter().filter_map(|event|match &event.attributes {
+                    Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
+                        if a.workflow_id.starts_with("alegria-owner-operation-v2-")=>Some(a),
+                    _=>None,
+                }).collect::<Vec<_>>();
+                assert_eq!(execution.len(),1,"provider failure must prevent downstream execution");
+                let source_child=client.get_workflow_handle::<UntypedWorkflow>(execution[0].workflow_id.clone());
+                let failed_history=source_child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json().await.unwrap();
+                let failed:History=serde_json::from_slice(&failed_history).unwrap();
+                let Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=&failed.events[0].attributes
+                    else {panic!("expected provider execution Start")};
+                let invocation:OwnerInvocationV1=serde_json::from_slice(
+                    &a.input.as_ref().unwrap().payloads[0].data).unwrap();
+                assert_eq!(invocation.parent,parent);
+                assert_eq!(invocation.checked_dispatch.instance.as_str(),"source");
+                assert_eq!(invocation.checked_dispatch.operation,provider.reference);
+                assert_owner_failure_code(&failed_history,"google.credential_unavailable");
+                let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT
+                    (SELECT count(*) FROM pipeline.google_owner_receipts_v1 r
+                        JOIN pipeline.google_owner_attempts_v1 a USING(dispatch_key) WHERE a.run_id=$1),
+                    (SELECT count(*) FROM pipeline.site_architect_produced_inputs_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM monitoring.observation_write_receipts_v1 WHERE run_id=$1),
+                    (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1)")
+                    .bind(id).fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(counts,(0,0,0,0));
+                for (binary,bytes,marker) in [
+                    (&seo_bin,history,"CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"),
+                    (&google_bin,failed_history,"CI_TEMPORAL_GOOGLE_OWNER_REPLAY=PASS"),
+                ] {
+                    fs::write(&files.history,bytes).unwrap();
+                    let replay=Command::new(binary).arg("--replay-history").arg(&files.history)
+                        .env("WORKER_BUILD_ID",&build)
+                        .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+                        .env_remove("DATABASE_URL").env_remove("GOOGLE_OWNER_DATABASE_URL")
+                        .env_remove("GSC_ACCESS_TOKEN").env_remove("GSC_WRITE_ACCESS_TOKEN")
+                        .env_remove("GA4_ACCESS_TOKEN").env_remove("PAGESPEED_API_KEY").env_remove("CRUX_API_KEY")
+                        .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+                    assert!(replay.status.success(),"Google projection {projection} replay: {}",
+                        String::from_utf8_lossy(&replay.stderr));
+                    assert!(String::from_utf8_lossy(&replay.stdout).contains(marker));
+                }
+                gate_a_pg_evidence(&project.reference,"validate_only_readback_and_replay");
+                eprintln!("CI_NATIVE_GOOGLE_MONITORING_REFUSAL=PASS projection={projection} produced_preflight provider_refused no_measurement");
+            }
+        }).await;
+
         // One real HTTPS observation supplies both monitoring metrics.
         // Mandatory CI never assumes public egress or fabricates a positive
         // provider result. The public-web label opts into this exact path.
