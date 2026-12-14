@@ -305,7 +305,9 @@ impl GoogleActivities {
         )
         .await
         .map_err(|_| terminal(Failure::AdmissionDenied))?;
-        let (source, command) = prepare_invocation(invocation).map_err(terminal)?;
+        let prepared = prepare_invocation(invocation).map_err(terminal)?;
+        let source = prepared.source();
+        let command = prepared.command();
         let checked = &invocation.checked_dispatch;
         let run =
             Uuid::parse_str(&checked.scope.run_id).map_err(|_| terminal(Failure::InvalidInput))?;
@@ -326,14 +328,13 @@ impl GoogleActivities {
             .map_err(|_| terminal(Failure::AdmissionDenied))?;
         let source_sha256 = self.result_sha(source).await?;
         authority
-            .verify(invocation, &source_sha256, &command)
+            .verify(invocation, &source_sha256, command)
             .map_err(terminal)?;
-        let class = command.prepare().map_err(terminal)?.credential_class();
+        let class = prepared.credential_class();
         let secret = std::env::var(credential_name(class))
             .map_err(|_| terminal(Failure::CredentialUnavailable))?;
         let transport = PreparedGoogleRequest::prepare(
-            &checked.operation,
-            source.to_vec(),
+            &prepared,
             credential(class, &secret),
             authority.max_response_bytes as usize,
             Duration::from_secs(authority.timeout_seconds),

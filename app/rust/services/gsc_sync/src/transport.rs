@@ -1,8 +1,9 @@
 //! Google owner transport preparation. No standalone operation execution
 //! command is exposed here. The native owner must acquire its exact
 //! History-bound durable grant before consuming PreparedGoogleRequest.
+use crate::admission::PreparedInvocation;
 use google_contracts::response::{decode_response, GoogleResult, MAX_PROVIDER_RESPONSE_BYTES};
-use google_contracts::wire::{CredentialClass, GoogleCommand, HttpMethod};
+use google_contracts::wire::{CredentialClass, HttpMethod};
 use google_contracts::{GoogleFailureV1 as Failure, ProviderSourceV1};
 use http_client::{ProviderCredential, ProviderMethod, SingleJsonPostError, SingleProviderRequest};
 use operation_protocol::OperationRef;
@@ -47,14 +48,12 @@ impl PreparedGoogleRequest {
     /// No I/O is performed here. The exact accepted input bytes are retained
     /// to bind the response, rather than a reserialized copy of the input.
     pub fn prepare(
-        operation: &OperationRef,
-        exact_input: Vec<u8>,
+        invocation: &PreparedInvocation<'_>,
         credential: OwnerCredential<'_>,
         max_response_bytes: usize,
         timeout: Duration,
     ) -> Result<Self, Failure> {
-        let command = GoogleCommand::decode(operation, &exact_input)?;
-        let call = command.prepare()?;
+        let (operation, exact_input, call) = invocation.transport_parts();
         let credential = credential.select(call.credential_class())?;
         let method = match call.method() {
             HttpMethod::Get => ProviderMethod::Get,
@@ -75,7 +74,7 @@ impl PreparedGoogleRequest {
         .map_err(|_| Failure::CredentialUnavailable)?;
         Ok(Self {
             operation: operation.clone(),
-            exact_input,
+            exact_input: exact_input.to_vec(),
             transport,
             mutating: method == ProviderMethod::Put,
         })
@@ -116,7 +115,10 @@ impl PreparedGoogleRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use google_contracts::{SearchPropertyV1, SubmitSitemapRequestV1};
+    use google_contracts::{
+        wire::{GoogleCommand, GoogleOperation},
+        SearchPropertyV1, SubmitSitemapRequestV1,
+    };
 
     #[test]
     fn write_request_rejects_read_slot_before_io() {
@@ -127,15 +129,12 @@ mod tests {
             sitemap_url: "https://example.org/sitemap.xml".into(),
         });
         let operation = command.contract().reference;
-        let bytes = command.canonical_input().unwrap();
+        let mut bytes = b" \n".to_vec();
+        bytes.extend(command.canonical_input().unwrap());
+        let invocation =
+            PreparedInvocation::new(GoogleOperation::lookup(&operation).unwrap(), &bytes).unwrap();
         let prepare = |credential| {
-            PreparedGoogleRequest::prepare(
-                &operation,
-                bytes.clone(),
-                credential,
-                1024,
-                Duration::from_secs(5),
-            )
+            PreparedGoogleRequest::prepare(&invocation, credential, 1024, Duration::from_secs(5))
         };
         assert!(matches!(
             prepare(OwnerCredential::SearchConsoleRead("read-fixture")),
