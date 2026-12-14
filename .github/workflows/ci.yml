@@ -2994,10 +2994,10 @@ jobs:
               --browser-artifact-dir automation/reports/rust-ci-artifacts/browser_adapter_test
           ) &
           rust_pid=$!
-          wait "$policy_pid"
-          policy_result=$?
-          wait "$rust_pid"
-          rust_result=$?
+          policy_result=0
+          rust_result=0
+          wait "$policy_pid" || policy_result=$?
+          wait "$rust_pid" || rust_result=$?
           printf 'CI_VERIFY_PARALLEL policy_exit=%s rust_exit=%s\n' "$policy_result" "$rust_result"
           if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]; then
             exit 1

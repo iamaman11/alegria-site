@@ -561,15 +561,18 @@ def check() -> None:
     assert "github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha" in public_web
     assert '["git", "rev-parse", "HEAD^{tree}"]' in public_web
     assert 'pr_head_sha=os.environ["PR_HEAD_SHA"] or None' in public_web
-    assert '"monitoring.availability.observe@1": "public_https_native_child_sql_receipt_both_replays"' in public_web
-    assert "CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=4 deployed_user_acceptance=false" in public_web
+    assert "from run_scoped_cargo_feedback import public_web_acceptance_observations" in public_web
+    assert "report = public_web_acceptance_observations(markers)" in public_web
+    assert "CI_PUBLIC_WEB_ACCEPTANCE=PASS operations={len(report['public_operations'])} deployed_user_acceptance=false" in public_web
     assert "public-web-acceptance" not in OWNERS
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
     assert "cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
     assert "cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch" in public_web
     assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
-    assert "gate_a_fixture_observations" in public_web and "deployed_user_acceptance=False" in public_web
+    assert "deployed_user_acceptance=False" in public_web
+    assert 'status="passed_public_https_ci"' in public_web
+    assert 'public Web acceptance requires exactly one successful native test' in public_web
     assert "CLOUDFLARE_API_TOKEN" not in public_web and "secrets." not in public_web
     # The expensive default-vs-legacy rustc A/B remains a manual exact-green
     # SHA experiment in the ONE workflow, never a mandatory PR job.
@@ -1028,7 +1031,9 @@ def check() -> None:
             assert "          RUSTC_WRAPPER: sccache\n" in step
             assert "bash automation/measure_ci_phase.sh contracts bash automation/ci_fast_verify.sh contracts" in step
             assert "bash automation/measure_ci_phase.sh integration bash automation/ci_fast_verify.sh integration" in step
-            assert 'wait "$policy_pid"' in step and 'wait "$rust_pid"' in step
+            assert 'policy_result=0' in step and 'rust_result=0' in step
+            assert 'wait "$policy_pid" || policy_result=$?' in step
+            assert 'wait "$rust_pid" || rust_result=$?' in step
             assert 'if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]' in step
     for step_name in ("Full-scope compiler cache statistics", "Classify full-scope Rust cache failures"):
         step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
