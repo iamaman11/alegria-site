@@ -8473,7 +8473,7 @@ async fn verify_native_graph_composition(
         assert_eq!(receipt.order.len(),recipe.steps.len());
         assert_eq!(receipt.owner_results.len(),recipe.steps.len());
         if run.plan.nodes.len()==1 && replayed_validation.insert(run.plan.nodes[0].operation.clone()) {
-            let parent_run=handle.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
+            let parent_run=handle.describe(temporalio_client::WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
             let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
             let validations=events.iter().filter_map(|e|match &e.attributes {
                 Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a))
