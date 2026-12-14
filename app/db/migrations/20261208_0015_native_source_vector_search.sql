@@ -32,7 +32,8 @@ BEGIN
        OR v_parent->'owner_commands'->p_instance->>'owner' IS DISTINCT FROM 'knowledge_vector'
        OR v_parent->'owner_commands'->p_instance->'operation' IS DISTINCT FROM v_node->'operation'
        OR v_parent->'owner_commands'->p_instance->'command_bytes' IS DISTINCT FROM '[123,125]'::jsonb
-       OR (v_node->'inputs'-'query'-'policy') IS DISTINCT FROM '{}'::jsonb
+       -- JSON extraction must bind before the arithmetic-precedence '-' operator.
+       OR ((v_node->'inputs')-'query'-'policy') IS DISTINCT FROM '{}'::jsonb
        OR coalesce(v_node#>>'{inputs,query,source}','') NOT IN ('external','produced')
        OR v_node#>>'{inputs,policy,source}' IS DISTINCT FROM 'external'
     THEN RAISE EXCEPTION 'Source vector exact node denied' USING ERRCODE='AV001'; END IF;

@@ -2520,6 +2520,20 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_owner_failure_code(&execution,expected);
                 gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             } else {
+                if completed.is_err() && matches!(case,"semantic"|"hybrid"|"semantic_excluded") {
+                    // Diagnose the exact authorization boundary with the same
+                    // owner login, admitted bytes and Temporal parent Run ID.
+                    // Roll back any diagnostic binding; never retry the effect.
+                    let mut probe=vector_owner_pg.begin().await.unwrap();
+                    let authorization=sqlx::query("SELECT pipeline.authorize_source_vector_search_v1($1,$2,$3,$4,$5,$6)")
+                        .bind(run_id).bind(&parent_run).bind(&start)
+                        .bind(run.plan.nodes[0].instance.as_str()).bind(topic.context_key())
+                        .bind(serde_json::to_vec(&embedding_fixture_reference).unwrap())
+                        .execute(&mut *probe).await;
+                    probe.rollback().await.unwrap();
+                    panic!("native vector case {case} failed: typed child diagnostic {:?}; exact SQL authorization={authorization:?}",
+                        owner_failure_diagnostic(&execution));
+                }
                 let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|_| {
                     panic!("native vector case {case} failed: typed child diagnostic {:?}",owner_failure_diagnostic(&execution))
                 }).to_value(&PayloadConverter::serde_json());
