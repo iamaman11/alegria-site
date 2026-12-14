@@ -667,7 +667,11 @@ mod tests {
         let mut recipe = example_recipe();
         let mut routes = TrustedRouteCatalog::default();
         for step in &recipe.steps {
-            let mut contract = baseline.catalog().contract(&step.operation).unwrap().clone();
+            let mut contract = baseline
+                .catalog()
+                .contract(&step.operation)
+                .unwrap()
+                .clone();
             let mut route = baseline
                 .trusted_snapshot_for([&step.operation])
                 .unwrap()
@@ -700,7 +704,9 @@ mod tests {
         let payload = br#"{"value":"exact command","limit":10}"#.to_vec();
         recipe.steps[1].inputs.insert(
             "input".into(),
-            InlinePureSource::Literal { payload: payload.clone() },
+            InlinePureSource::Literal {
+                payload: payload.clone(),
+            },
         );
         let (run, expected) =
             compile_unadmitted_inline_recipe(&routes, "tenant", id, &recipe).unwrap();
@@ -711,16 +717,22 @@ mod tests {
         };
         assert_eq!(run.admitted[artifact].payload, payload);
         assert_eq!(run.owner_commands[&node.instance].command_bytes, payload);
-        assert_eq!(expected.command_hashes[&node.instance], owner_content_hash(&payload));
+        assert_eq!(
+            expected.command_hashes[&node.instance],
+            owner_content_hash(&payload)
+        );
         let report =
             preflight_unadmitted_site_architect_v2_start(&run, &routes, &expected).unwrap();
         assert_eq!(report.execution, "not_started");
         assert_eq!(report.owner_admission, "not_issued");
 
-        let (single, _) = crate::compile_unadmitted_inline_step_v1(
-            &routes, "tenant", id, &operation, &payload,
-        ).unwrap();
-        assert_eq!(single.owner_commands[&"one_step".into()].command_bytes, payload);
+        let (single, _) =
+            crate::compile_unadmitted_inline_step_v1(&routes, "tenant", id, &operation, &payload)
+                .unwrap();
+        assert_eq!(
+            single.owner_commands[&"one_step".into()].command_bytes,
+            payload
+        );
     }
 
     #[test]
