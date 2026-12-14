@@ -720,6 +720,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").env_remove("GSC_ACCESS_TOKEN").env_remove("GSC_WRITE_ACCESS_TOKEN")
         .env_remove("GA4_ACCESS_TOKEN").env_remove("PAGESPEED_API_KEY").env_remove("CRUX_API_KEY")
+        .env_remove("GOOGLE_CLIENT_ID").env_remove("GOOGLE_CLIENT_SECRET").env_remove("GOOGLE_REFRESH_TOKEN")
         .spawn().unwrap()};
     // Production worker, deliberately no tariff or credentials.
     let _paid=ChildGuard {child:Command::new(&paid_bin)
@@ -2572,6 +2573,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                         .env_remove("DATABASE_URL").env_remove("GOOGLE_OWNER_DATABASE_URL")
                         .env_remove("GSC_ACCESS_TOKEN").env_remove("GSC_WRITE_ACCESS_TOKEN")
                         .env_remove("GA4_ACCESS_TOKEN").env_remove("PAGESPEED_API_KEY").env_remove("CRUX_API_KEY")
+                        .env_remove("GOOGLE_CLIENT_ID").env_remove("GOOGLE_CLIENT_SECRET").env_remove("GOOGLE_REFRESH_TOKEN")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE").env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
                         .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE")

@@ -1,0 +1,12 @@
+[package]
+name = "google_connection"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+google_contracts = { path = "../google_contracts" }
+http_client = { path = "../http_client" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }

@@ -164,6 +164,7 @@
 | `monitoring.series.compare@1` | `seo_steps/monitoring_series.rs`: одинаковый subject/segment/metric, nonoverlapping ordered windows, min/max/count/incremental sample mean, absolute delta и relative ratio (None при нулевом baseline). Не time-weighted uptime, статистическая значимость, причинность или агрегированная CTR/position. |
 
 Все семь Google операций используют единый `gsc_sync` native owner, `GoogleCommand` и `GoogleResult` на wire boundary. Перед send: real History, scoped policy, credential class, committed one-use permit; после: typed response, exact hashes/receipt и SQL confirmation. CredentialUnavailable отличается от NoData, QuotaExceeded и OutcomeUnknown. Реальный внешний ответ ещё требует live-приёмки.
+Настройка общего OAuth, проверка доступа к конкретным ресурсам и коды ошибок описаны в [руководстве по подключению Google](GOOGLE_CONNECTION.md).
 
 ### Исправление общей семантики мониторинга
 

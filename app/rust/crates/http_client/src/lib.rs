@@ -27,6 +27,7 @@ pub enum ProviderMethod {
 /// The value is owner-local; do not derive Debug or serialize credentials.
 pub enum ProviderCredential<'a> {
     Bearer(&'a str),
+    GoogleReadBearer(&'a str),
     GoogleApiKey(&'a str),
 }
 
@@ -52,6 +53,21 @@ impl std::fmt::Display for SingleJsonPostError {
 
 impl std::error::Error for SingleJsonPostError {}
 
+fn single_send_builder(timeout: Duration) -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+}
+
+/// Honor the deployment's HTTPS proxy for OAuth and read-only Google APIs.
+pub fn google_read_client(timeout: Duration) -> Result<Client, SingleJsonPostError> {
+    single_send_builder(timeout)
+        .build()
+        .map_err(|_| SingleJsonPostError::InvalidConfiguration)
+}
+
 impl SingleProviderRequest {
     /// The endpoint must be fixed by the trusted provider adapter. Query
     /// parameters may contain encoded target URLs but never credentials.
@@ -66,7 +82,9 @@ impl SingleProviderRequest {
         use SingleJsonPostError as Error;
         let url = reqwest::Url::parse(endpoint).map_err(|_| Error::InvalidConfiguration)?;
         let secret = match &credential {
-            ProviderCredential::Bearer(value) | ProviderCredential::GoogleApiKey(value) => *value,
+            ProviderCredential::Bearer(value)
+            | ProviderCredential::GoogleReadBearer(value)
+            | ProviderCredential::GoogleApiKey(value) => *value,
         };
         if url.scheme() != "https"
             || url.host_str().is_none()
@@ -93,14 +111,28 @@ impl SingleProviderRequest {
         {
             return Err(Error::InvalidConfiguration);
         }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(timeout)
-            .build()
-            .map_err(|_| Error::InvalidConfiguration)?;
+        // Google read requests and their OAuth exchange must take the same
+        // managed HTTPS route. Keep writes and unrelated providers direct.
+        let client = if matches!(credential, ProviderCredential::GoogleReadBearer(_)) {
+            if method == ProviderMethod::Put
+                || !matches!(
+                    url.host_str(),
+                    Some(
+                        "www.googleapis.com"
+                            | "searchconsole.googleapis.com"
+                            | "analyticsdata.googleapis.com"
+                    )
+                )
+            {
+                return Err(Error::InvalidConfiguration);
+            }
+            google_read_client(timeout)?
+        } else {
+            single_send_builder(timeout)
+                .no_proxy()
+                .build()
+                .map_err(|_| Error::InvalidConfiguration)?
+        };
         let method = match method {
             ProviderMethod::Get => reqwest::Method::GET,
             ProviderMethod::Post => reqwest::Method::POST,
@@ -108,7 +140,9 @@ impl SingleProviderRequest {
         };
         let request = client.request(method, url);
         let request = match credential {
-            ProviderCredential::Bearer(value) => request.bearer_auth(value),
+            ProviderCredential::Bearer(value) | ProviderCredential::GoogleReadBearer(value) => {
+                request.bearer_auth(value)
+            }
             ProviderCredential::GoogleApiKey(value) => {
                 let mut header = reqwest::header::HeaderValue::from_str(value)
                     .map_err(|_| Error::InvalidConfiguration)?;
@@ -216,6 +250,25 @@ impl SingleJsonPost {
 #[cfg(test)]
 mod single_post_tests {
     use super::*;
+
+    #[test]
+    fn google_read_bearer_is_bound_to_read_hosts_and_methods() {
+        let prepare = |method, url| {
+            SingleProviderRequest::prepare(
+                method,
+                url,
+                ProviderCredential::GoogleReadBearer("fixture"),
+                None,
+                1024,
+                Duration::from_secs(2),
+            )
+        };
+        let url = "https://www.googleapis.com/webmasters/v3/sites";
+        assert!(prepare(ProviderMethod::Put, url).is_err());
+        assert!(prepare(ProviderMethod::Get, "https://example.org/").is_err());
+        let request = prepare(ProviderMethod::Get, url).unwrap().request;
+        assert!(request.headers()["authorization"].is_sensitive());
+    }
 
     #[test]
     fn put_has_no_body_and_api_key_is_sensitive_header_only() {

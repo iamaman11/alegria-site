@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "app" / "rust"
 SERVICE_ALLOWED = {
     "gsc_sync": {
-        "anyhow", "chrono", "futures", "google_contracts", "http_client", "operation_protocol",
+        "anyhow", "chrono", "futures", "google_connection", "google_contracts", "http_client", "operation_protocol",
         "serde", "serde_json", "sqlx", "temporal_owner_history", "temporalio-client",
         "temporalio-common", "temporalio-macros", "temporalio-sdk",
         "temporalio-workflow", "tokio", "trusted_owner_catalog", "url", "uuid",
@@ -23,6 +23,7 @@ SERVICE_ALLOWED = {
     },
 }
 ADAPTER_ALLOWED = {
+    "google_connection": {"google_contracts", "http_client", "serde", "serde_json", "tokio", "url"},
     "graph_neo4j": {"anyhow", "neo4rs", "projection_contracts", "tokio"},
     "http_client": {"anyhow", "reqwest"},
     "web_https_transport": {"blake3", "reqwest", "url", "web_capture_archive", "web_fetch_contracts"},

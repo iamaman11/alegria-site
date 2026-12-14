@@ -313,6 +313,25 @@ async fn seo_support_bundle_inspect(
     Ok(0)
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum GoogleTarget { All, Gsc, Ga4 }
+
+async fn google_access_check(target: GoogleTarget, live: bool) -> Result<i32> {
+    use google_connection::{GoogleConnection, Service};
+    let connection = GoogleConnection::from_env();
+    let mut checks = std::collections::BTreeMap::new();
+    if matches!(target, GoogleTarget::All | GoogleTarget::Gsc) {
+        let site = env::var("GSC_SITE_URL").unwrap_or_default();
+        checks.insert("gsc", connection.check(Service::SearchConsole, &site, live).await);
+    }
+    if matches!(target, GoogleTarget::All | GoogleTarget::Ga4) {
+        let property = env::var("GA4_PROPERTY_ID").unwrap_or_default();
+        checks.insert("ga4", connection.check(Service::Analytics, &property, live).await);
+    }
+    println!("{}", serde_json::to_string_pretty(&checks)?);
+    Ok(if checks.values().any(|check| check.code.is_some()) { 2 } else { 0 })
+}
+
 async fn seo_post_publish_feedback_probe(
     analytics_addr: &str,
     require_gsc: bool,
@@ -333,38 +352,19 @@ async fn seo_post_publish_feedback_probe(
         }),
     };
 
-    let gsc_access_token = env::var("GSC_ACCESS_TOKEN").ok();
-    let gsc_site_url = env::var("GSC_SITE_URL").ok();
-    let gsc = match (gsc_access_token, gsc_site_url) {
-        (Some(token), Some(site_url))
-            if !token.trim().is_empty() && !site_url.trim().is_empty() =>
-        {
-            let http = new_default_client(30)?;
-            match http
-                .get("https://www.googleapis.com/webmasters/v3/sites")
-                .bearer_auth(token)
-                .send()
-                .await
-            {
-                Ok(resp) => json!({
-                    "status": if resp.status().is_success() { "ok" } else { "error" },
-                    "http_status": resp.status().as_u16(),
-                    "site_url": site_url,
-                }),
-                Err(err) => json!({
-                    "status": "error",
-                    "site_url": site_url,
-                    "error": err.to_string(),
-                }),
-            }
-        }
-        _ if require_gsc => json!({
-            "status": "error",
-            "error": "GSC_ACCESS_TOKEN and GSC_SITE_URL are required",
-        }),
-        _ => json!({
-            "status": "not_configured",
-        }),
+    let site = env::var("GSC_SITE_URL").unwrap_or_default();
+    let check = google_connection::GoogleConnection::from_env()
+        .check(google_connection::Service::SearchConsole, &site, true).await;
+    let gsc = if !require_gsc && (site.is_empty() || check.code == Some(google_connection::AccessError::Missing.code())) {
+        json!({"status": "not_configured"})
+    } else {
+        json!({
+            "status": check.status,
+            "http_status": check.http_status,
+            "site_url": site,
+            "error": check.code,
+            "next_step": check.next_step,
+        })
     };
 
     let analytics_ok = analytics.get("status").and_then(Value::as_str) == Some("ok");

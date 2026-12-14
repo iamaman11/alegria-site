@@ -11,7 +11,6 @@ use infrastructure::adapters::sqlx_reconcile_adapter::{
 };
 use infrastructure::adapters::{
     raw_crawl_adapter,
-    reqwest_adapter::new_default_client,
     sqlx_adapter::connect_pg,
 };
 use crate::analytics_client::AnalyticsClient;
@@ -347,6 +346,13 @@ enum Command {
         database_url: Option<String>,
         #[arg(long)]
         context_key: String,
+    },
+    /// Check Google settings offline, or read property permissions and metadata with --live.
+    GoogleAccessCheck {
+        #[arg(long, value_enum, default_value_t = GoogleTarget::All)]
+        service: GoogleTarget,
+        #[arg(long)]
+        live: bool,
     },
     SeoPostPublishFeedbackProbe {
         #[arg(long, default_value = "http://127.0.0.1:50051")]
