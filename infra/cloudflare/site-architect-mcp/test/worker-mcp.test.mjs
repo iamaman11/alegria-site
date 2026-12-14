@@ -130,6 +130,22 @@ export default {
                   diagnostic: { code: "semantic.invalid_input", item_index: 0 } }],
                 status: "temporal_failed", receipt: null,
                 history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
+              if (mode === "site_plan") {
+                if (Object.keys(payload).length) throw new Error("expected one ordinary get_run read");
+                const current = {tree:{page_nodes:[]},links:{links:[]}};
+                const changes = {...current, source:{current}, retired_page_keys:[], orphan_page_keys:[],
+                  conflict_keys:[], tree:{page_nodes:[{page_node_key:"guide",canonical_url_path:"/guide/",
+                    parent_page_node_key:"",menu_group:"nav",hierarchy_depth:1,lifecycle_state:"planned"}]}};
+                const output = {schema:{id:"planning.site_changes",revision:1},
+                  scope:{run_id:request_id, tenant_id:"private-tenant"},
+                  payload:[...new TextEncoder().encode(JSON.stringify(changes))]};
+                Object.assign(result, {status:"completed_history_observed_owner_unverified",
+                  execution_children_initiated:1,execution_children_started:1,
+                  history_receipt_plan_consistency_verified:true, failure_observations:[],
+                  receipt:{order:["author"],owner_results:{author:{dispatch_execution_key:fingerprint,
+                    outputs:{changes:output}}},artifacts:{change:output},produced_evidence:{change:{
+                      producer:"author",port:"changes",artifact_id:"change",dispatch_execution_key:fingerprint}}}});
+              }
               if (payload.view === "diagnostics") {
                 delete result.receipt;
                 delete result.owner_validation_report;
@@ -286,6 +302,17 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(opCheck.result.runtime, "not_assessed");
       assert.deepEqual(opCheck.result.missing_or_unassessed, []);
       assert.equal(opCheck.result.owner_schema, undefined);
+      const preview = (await call("get_run", {request_id, site_plan_step:"author"}, "native")).structuredContent.result;
+      assert.equal(preview.result.view, "site_plan_preview");
+      assert.equal(preview.result.status, "temporal_failed");
+      assert.equal(preview.result.receipt, undefined);
+      assert.equal(preview.result.step, "author");
+      assert.equal(preview.result.changes, undefined);
+      const projected = await call("get_run", {request_id, site_plan_step:"author"}, "site_plan");
+      assert.equal(projected.structuredContent.result.result.changes.pages[0].after.url_path, "/guide/");
+      assert.doesNotMatch(JSON.stringify(projected), /private-tenant|payload|receipt_bytes/);
+      assert.equal((await call("get_run", {request_id, site_plan_step:"wrong"}, "site_plan")).isError, true);
+      assert.equal((await call("get_run", {request_id, site_plan_step:"author", view:"diagnostics"}, "native")).isError, true);
       const runCheck = (await call("diagnostics", {request_id}, "native")).structuredContent.result;
       assert.equal(runCheck.action, "get_run");
       assert.equal(runCheck.result.request_id, request_id);
