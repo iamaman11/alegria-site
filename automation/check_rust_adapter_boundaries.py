@@ -872,7 +872,7 @@ def main() -> int:
         )):
             violations.append(f"Google owner links unrelated `{dependency}`")
         if google_direct != {
-            "google_contracts", "http_client", "operation_protocol", "temporal_owner_history",
+            "google_connection", "google_contracts", "http_client", "operation_protocol", "temporal_owner_history",
             "trusted_owner_catalog",
         }:
             violations.append("Google owner must use only its exact narrow local dependencies")
