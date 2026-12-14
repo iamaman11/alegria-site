@@ -848,6 +848,8 @@ def check() -> None:
     assert pg_runner.count(astro_step) == 1
     astro_install = pg_runner.split(astro_step, 1)[1].split("\n      - name:", 1)[0]
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in astro_install
+    assert "run: bash automation/provision_ci_astro.sh" in astro_install
+    astro_install = (ROOT / "automation/provision_ci_astro.sh").read_text(encoding="utf-8")
     assert "npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
     assert 'ALEGRIA_ASTRO_NODE=$(command -v node)' in astro_install
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
@@ -859,6 +861,8 @@ def check() -> None:
     assert pg_runner.count(redirect_step) == 1
     redirect_test = pg_runner.split(redirect_step, 1)[1].split("\n      - name:", 1)[0]
     assert "        if: matrix.shard == 'pg_effect_site_plan'" in redirect_test
+    assert "bash automation/check_ci_browser_adapter.sh" in redirect_test
+    redirect_test = (ROOT / "automation/check_ci_browser_adapter.sh").read_text(encoding="utf-8")
     assert "--ignored --exact --nocapture" in redirect_test
     assert "native_cdp_render_replays_redirected_css_at_final_url" in redirect_test
     assert "CI_RUST_BROWSER_REDIRECT_RENDER=PASS" in redirect_test
@@ -866,9 +870,16 @@ def check() -> None:
     assert "CI_RUST_BROWSER_DYNAMIC_METRICS=PASS" in redirect_test
     assert "CI_RUST_BROWSER_MEDIATED_SCRIPT=PASS" in redirect_test
     assert "CI_RUST_BROWSER_PROCESS_PROFILES=PASS" in redirect_test
+    for script in ("automation/provision_ci_astro.sh", "automation/provision_ci_browser.sh", "automation/check_ci_browser_adapter.sh"):
+        assert scoped_e2e.count("run: bash " + script) == 1
+        step = scoped_e2e.split("run: bash " + script, 1)[0].rsplit("      - name:", 1)[1]
+        assert "if: matrix.suite == 'pg_effect_v3'" in step
+        assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in browser_provision
+    assert "run: bash automation/provision_ci_browser.sh" in browser_provision
+    browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert "playwright@1.64.0" in browser_provision
     assert 'node "$cli" install --with-deps chromium' in browser_provision
     assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision

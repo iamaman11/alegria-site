@@ -23,7 +23,7 @@ from ci_impact import (
     suite_commands_by_ci_job,
 )
 from rust_ci_artifacts import (
-    FULL_ONLY_TEST_KINDS, KINDS, TARGET, assert_source_sha, install as install_ci_artifact,
+    KINDS, TARGET, assert_source_sha, install as install_ci_artifact,
     package as package_ci_artifact,
 )
 
@@ -44,7 +44,8 @@ RUNTIME_KIND_ORDER = (
     "semantic_pure", "one_step_request_issuer", "qdrant_effects",
     "dataforseo_effects", "editorial_provider", "knowledge_vector", "graph_owner", "web_owner", "google_owner", "legacy", "legacy_qdrant_parent",
 )
-HARNESS_KIND_ORDER = tuple(HARNESS_KIND_BY_PACKAGE.values())
+AUXILIARY_TEST_PACKAGES = {"browser_adapter_test": "infrastructure"}
+HARNESS_KIND_ORDER = (*HARNESS_KIND_BY_PACKAGE.values(), *AUXILIARY_TEST_PACKAGES)
 RUNTIME_KIND_BY_BINARY = {
     binary: kind for kind in RUNTIME_KIND_ORDER for binary in KINDS[kind]
 }
@@ -130,9 +131,8 @@ def planned_artifacts_for_report(report: dict) -> dict[str, list[str]]:
     assignments = suite_commands_by_ci_job(report)["architecture-and-rust"]
     if suites != [name for name, _ in assignments]:
         raise ValueError("scoped artifact plan diverged from the source-owned suite selection")
-    if (FULL_ONLY_TEST_KINDS & (set(RUNTIME_KIND_ORDER) | set(HARNESS_KIND_ORDER))
-            or set(RUNTIME_KIND_ORDER) | set(HARNESS_KIND_ORDER) | FULL_ONLY_TEST_KINDS
-            != set(KINDS)):
+    if (set(RUNTIME_KIND_ORDER) & set(HARNESS_KIND_ORDER)
+            or set(RUNTIME_KIND_ORDER) | set(HARNESS_KIND_ORDER) != set(KINDS)):
         raise ValueError("new Rust runtime artifact kind requires an explicit build recipe")
     if len(RUNTIME_KIND_BY_BINARY) != sum(len(KINDS[kind]) for kind in RUNTIME_KIND_ORDER):
         raise ValueError("runtime executable belongs to more than one artifact kind")
@@ -152,6 +152,9 @@ def planned_artifacts_for_report(report: dict) -> dict[str, list[str]]:
         if kind is None:
             raise ValueError(f"no verified E2E harness for suite {name}")
         harnesses.add(kind)
+        if name == "pg_effect_v3":
+            # The site-plan scenario requires the actual physical browser test.
+            harnesses.add("browser_adapter_test")
         binaries = canonical.get("runtime_binaries", {})
         aliases = canonical.get("stage_binaries", {})
         if (not isinstance(binaries, dict) or not isinstance(aliases, dict)
@@ -265,6 +268,8 @@ def combined_historical_command() -> list[str]:
 
 
 def scoped_harness_compile_command(package: str) -> list[str]:
+    if package in AUXILIARY_TEST_PACKAGES.values():
+        return ["cargo", "test", "--locked", "-p", package, "--lib", "--no-run"]
     if package not in HARNESS_KIND_BY_PACKAGE:
         raise ValueError("unrecognized native E2E harness package")
     return ["cargo", "test", "-p", package, "--features", "e2e", "--lib", "--locked", "--no-run"]
@@ -373,8 +378,10 @@ def produce(role: str, report: dict, output: Path) -> dict:
         from run_scoped_cargo_feedback import precompiled_verify_executable
 
         for kind in kinds:
-            package = next(package for package, value in HARNESS_KIND_BY_PACKAGE.items()
-                           if value == kind)
+            package = AUXILIARY_TEST_PACKAGES.get(kind)
+            if package is None:
+                package = next(package for package, value in HARNESS_KIND_BY_PACKAGE.items()
+                               if value == kind)
             command = scoped_harness_compile_command(package)
             print("CI_SCOPED_HARNESS_BUILD kind=" + kind + " COMMAND=" + " ".join(command), flush=True)
             measurement = run_cargo(command, cwd=WORKSPACE)
