@@ -3074,7 +3074,8 @@ jobs:
           foreach ($relativePath in @(
             'infra/local/windows_site_architect_control.ps1',
             'infra/local/windows_site_architect_pilot_acceptance.ps1',
-            'infra/local/windows_site_architect_direct_pure.ps1'
+            'infra/local/windows_site_architect_direct_pure.ps1',
+            'infra/local/windows_site_architect_image_verify.ps1'
           )) {
             $scriptPath = (Resolve-Path -LiteralPath $relativePath).Path
             $tokens = $null
@@ -3090,13 +3091,21 @@ jobs:
         shell: pwsh
         run: |
           python automation/check_windows_staging_rollback.py
+          if ($LASTEXITCODE -ne 0) { throw 'automation/check_windows_staging_rollback.py failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_reconcile.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_staging_reconcile.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_docker_boundary.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_staging_docker_boundary.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_image_artifact.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_staging_image_artifact.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_site_architect_image_artifact.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_pilot_acceptance.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_site_architect_pilot_acceptance.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_direct_pure.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_site_architect_direct_pure.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_stack.ps1 failed' }
 
   gate:
     name: CI

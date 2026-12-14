@@ -4416,7 +4416,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         let SourceCatalogReadResultV1::Found {
                             source, section, section_content_hash, next_section: None,
                         } = result else { panic!("expected the imported excerpt") };
-                        assert_eq!(source, sources[0]);
+                        // Freshness is assessed at each independent read, not stored in the snapshot.
+                        let mut listed = sources.into_iter().next().unwrap();
+                        assert!(source.assessment.assessed_at_utc_seconds >= source.recorded_at_utc_seconds);
+                        assert!(listed.assessment.assessed_at_utc_seconds >= listed.recorded_at_utc_seconds);
+                        listed.assessment.assessed_at_utc_seconds = source.assessment.assessed_at_utc_seconds;
+                        assert_eq!(source, listed);
                         assert_eq!(section, fragment);
                         assert_eq!(section_content_hash, blake3::hash(section.text.as_bytes()).to_hex().to_string());
                         let observed = signed_call(&pg.pool, address, &key, NativeMcpAction::GetRun, &id, json!({})).await;

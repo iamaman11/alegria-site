@@ -137,6 +137,18 @@ try {
         $catalog.Sha256 -cne (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
         throw 'Exact release catalog bytes were not preserved'
     }
+    # Revisions are positive integers; the inventory must contain unique IDs.
+    $validPublicOperations = $publicOperations
+    $publicOperations = @('test.operation_1@0')
+    Assert-CatalogRejected 'Zero public operation revision was accepted'
+    $publicOperations = @('test.operation_1@1', 'test.operation_1@1')
+    Assert-CatalogRejected 'Duplicate public operation was accepted'
+    $publicOperations = $validPublicOperations
+    $catalogEntries[3].contract.reference.revision = 0
+    Write-CatalogFixture
+    Assert-CatalogRejected 'Zero native route revision was accepted'
+    $catalogEntries[3].contract.reference.revision = 4
+    Write-CatalogFixture
     $catalogDocument.entries = @($catalogEntries[0..2])
     Write-CatalogFixture
     Assert-CatalogRejected 'Incomplete release catalog was accepted'
