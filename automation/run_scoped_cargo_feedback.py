@@ -278,6 +278,7 @@ def public_web_acceptance_observations(marker_lines: list[str]) -> dict:
     registration = "verified_archive_registration_sql_receipt_both_replays"
     expected = {
         "web.public_page.fetch@1": public,
+        "web.public_pdf.fetch@1": public,
         "web.site.crawl@1": public,
         "monitoring.availability.observe@2": public,
         "evidence.raw_source.register@1": registration,

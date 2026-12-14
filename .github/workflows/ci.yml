@@ -3511,7 +3511,7 @@ jobs:
           Path("automation/reports/public_web_acceptance.json").write_text(
               json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
           )
-          print("CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=4 deployed_user_acceptance=false")
+          print(f"CI_PUBLIC_WEB_ACCEPTANCE=PASS operations={len(report['public_operations'])} deployed_user_acceptance=false")
           PY
       - name: Preserve exact-source public Web acceptance evidence
         uses: actions/upload-artifact@v7

@@ -888,6 +888,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
         registration = "verified_archive_registration_sql_receipt_both_replays"
         operations = {
             "web.public_page.fetch@1": public,
+            "web.public_pdf.fetch@1": public,
             "web.site.crawl@1": public,
             "monitoring.availability.observe@2": public,
             "evidence.raw_source.register@1": registration,
@@ -897,14 +898,18 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             for op, proof in operations.items()
             for kind in (proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay")
         ]
-        pdf = "web.public_pdf.fetch@1"
-        refusal = f"CI_GATE_A_OPERATION={pdf} evidence=unadmitted_no_effect_execution_replay"
+        unrelated = "quality.browser.observe@1"
+        refusal = f"CI_GATE_A_OPERATION={unrelated} evidence=unadmitted_no_effect_execution_replay"
         report = public_web_acceptance_observations(lines + [refusal])
         self.assertEqual(report["public_operations"], sorted(operations))
-        self.assertIn(pdf, {row["operation"] for row in report["operations"]})
+        self.assertIn(unrelated, {row["operation"] for row in report["operations"]})
         self.assertTrue(all(not row["live_acceptance"] for row in report["operations"]))
         with self.assertRaisesRegex(ValueError, "missing or unexpected"):
-            public_web_acceptance_observations(lines + [refusal, f"CI_GATE_A_OPERATION={pdf} evidence={public}"])
+            public_web_acceptance_observations(lines + [refusal, f"CI_GATE_A_OPERATION={unrelated} evidence={public}"])
+        with self.assertRaisesRegex(ValueError, "missing or unexpected"):
+            public_web_acceptance_observations([
+                line for line in lines if not line.startswith("CI_GATE_A_OPERATION=web.public_pdf.fetch@1 ")
+            ])
         with self.assertRaisesRegex(ValueError, "missing or unexpected"):
             public_web_acceptance_observations(lines[1:])
         with self.assertRaisesRegex(ValueError, "incomplete"):

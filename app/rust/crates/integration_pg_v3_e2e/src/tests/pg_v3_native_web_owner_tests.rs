@@ -13,7 +13,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
 #[cfg(unix)]
 #[tokio::test]
 #[serial]
-#[ignore = "requires real public HTTPS egress to example.org"]
+#[ignore = "requires real public HTTPS egress to example.org and www.w3.org"]
 async fn live_native_web_owner_capture_and_raw_registration() {
     pg_v3_native_web_registration_fixture(true).await;
 }
@@ -37,7 +37,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     use web_fetch_contracts::availability::{AvailabilityObservationV1, AvailabilityRequestV1, AvailabilityStatusV1, ObserveAvailabilityV1};
     use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1};
     use temporalio_client::WorkflowDescribeOptions;
-    use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPublicPageFetchV1, WebPublicPdfFetchV1};
+    use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPdfSnapshotV1, WebPublicPageFetchV1, WebPublicPdfFetchV1};
 
     assert_eq!(env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
     assert_eq!(env::var("ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK").as_deref(), Ok("true"));
@@ -851,23 +851,28 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     if !live_capture {
         return;
     }
-    // Real public HTTPS positive acceptance. All three Web operations and
+    // Real public HTTPS positive acceptance. All four Web operations and
     // raw registration use separate one-node runs with independent authority.
     // No fabricated response, History, robots decision or archive.
     let web_contract=WebPublicPageFetchV1::contract();
+    let pdf_contract=WebPublicPdfFetchV1::contract();
     let crawl_contract=WebSiteCrawlV1::contract();
     let availability_contract=ObserveAvailabilityV1::contract();
     // The SQL denial fixture revoked its policies. Explicitly provision
     // fresh context-bound policies for the real HTTPS acceptance.
     for contract in [&web_contract,&crawl_contract,&availability_contract] {
         let crawl=contract.reference==crawl_contract.reference;
+        // PDF deliberately shares the page-fetch policy, not a second authority.
+        let hosts=if contract.reference==web_contract.reference {
+            vec!["example.org","www.w3.org"]
+        } else {vec!["example.org"]};
         sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
             (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,
              timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
-            VALUES($1::name,$2,$3,$4,ARRAY['example.org'],65536,1,15,$5,$6,$7,30,
+            VALUES($1::name,$2,$3,$4,$5::text[],65536,1,15,$6,$7,$8,30,
                 clock_timestamp()+interval '10 minutes')")
             .bind(&role).bind(&tenant).bind(&context).bind(contract.reference.id.as_str())
-            .bind(if crawl {2_i16} else {1_i16}).bind(if crawl {1_i16} else {0_i16})
+            .bind(hosts).bind(if crawl {2_i16} else {1_i16}).bind(if crawl {1_i16} else {0_i16})
             .bind(if crawl {131072_i32} else {65536_i32}).execute(&pg.pool).await.unwrap();
     }
 
@@ -981,8 +986,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         seed:capture_request.clone(),max_pages:2,max_depth:1,
         max_total_bytes:131072,max_total_seconds:30,
     };
+    // Public W3C test document; exact host and the same bounded HTTPS policy.
+    let pdf_request=WebFetchRequestV1 {
+        source_url:"https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf".into(),
+        allowed_hosts:BTreeSet::from(["www.w3.org".into()]),
+        ..capture_request.clone()
+    };
     let live_cases=[
         (web_contract.clone(),serde_json::to_vec(&capture_request).unwrap()),
+        (pdf_contract.clone(),serde_json::to_vec(&pdf_request).unwrap()),
         (crawl_contract.clone(),serde_json::to_vec(&crawl_request).unwrap()),
         (availability_contract.clone(),serde_json::to_vec(&AvailabilityRequestV1{probe:capture_request.clone()}).unwrap()),
     ];
@@ -1036,8 +1048,25 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             eprintln!("LIVE_TEMPORAL_WEB_OPERATION=PASS operation={operation}");
             continue;
         }
+        let pdf_snapshot=if contract.reference==pdf_contract.reference {
+            let snapshot:WebPdfSnapshotV1=serde_json::from_slice(payload).unwrap();
+            assert_eq!(snapshot.tenant_id,tenant);
+            assert_eq!(snapshot.source_url,pdf_request.source_url);
+            assert_eq!(snapshot.final_url,pdf_request.source_url);
+            let directory=format!("web-page-snapshots-v1/{}",blake3::hash(tenant.as_bytes()).to_hex());
+            assert_eq!(snapshot.snapshot_key,format!("{directory}/{}.pdf",snapshot.content_hash));
+            let original=fs::read(files.archive.join(&snapshot.snapshot_key)).unwrap();
+            assert!(original.starts_with(b"%PDF-"));
+            assert_eq!(original.len(),snapshot.body_bytes as usize);
+            assert_eq!(operation_protocol::owner_content_hash(&original),snapshot.content_hash);
+            assert!(snapshot.body_bytes<=pdf_request.max_response_bytes);
+            Some(snapshot)
+        } else {None};
         let (source_url,final_url,content_hash,body_bytes,captured_utc,captured_millis)=
-            if operation=="web.public_page.fetch" {
+            if let Some(snapshot)=&pdf_snapshot {
+                (snapshot.source_url.clone(),snapshot.final_url.clone(),snapshot.content_hash.clone(),
+                    snapshot.body_bytes,Some(snapshot.captured_at_utc.clone()),None)
+            } else if operation=="web.public_page.fetch" {
                 let snapshot:WebPageSnapshotV1=serde_json::from_slice(payload).unwrap();
                 assert_eq!(snapshot.tenant_id,tenant);
                 assert_eq!(snapshot.source_url,capture_request.source_url);
@@ -1074,13 +1103,27 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let record:RawSourceRecordV1=serde_json::from_slice(&registered.artifacts[&"result".into()].payload).unwrap();
         assert!(record.matches_capture(&locator));
         assert_eq!(record.final_url,final_url);
-        let (html,hash,stored_tenant):(String,String,String)=sqlx::query_as(
-            "SELECT raw_html,content_hash,tenant_id FROM raw.pages WHERE id=$1")
+        let (html,html_bytes,hash,stored_tenant,mime,content):
+            (Option<String>,Option<i32>,String,String,String,serde_json::Value)=sqlx::query_as(
+            "SELECT raw_html,raw_html_bytes,content_hash,tenant_id,content_type,content FROM raw.pages WHERE id=$1")
             .bind(record.page_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(stored_tenant,tenant);
         assert_eq!(hash,content_hash);
-        assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
-        assert_eq!(html.len(),body_bytes as usize);
+        if let Some(snapshot)=&pdf_snapshot {
+            assert!(html.is_none() && html_bytes.is_none());
+            assert_eq!(mime.split(';').next().unwrap().trim(),"application/pdf");
+            assert_eq!(content["archive"],serde_json::json!({
+                "snapshot_key":snapshot.snapshot_key,"evidence_key":snapshot.evidence_key,
+                "content_hash":snapshot.content_hash,"body_bytes":snapshot.body_bytes
+            }));
+            assert!(!record.section_ids.is_empty());
+        } else {
+            let html=html.expect("HTML snapshot must retain its original text");
+            assert_eq!(operation_protocol::owner_content_hash(html.as_bytes()),hash);
+            assert_eq!(html.len(),body_bytes as usize);
+            assert_eq!(html_bytes,Some(i32::try_from(body_bytes).unwrap()));
+        }
+        let mut resolved_text=String::new();
         for section_id in &record.section_ids {
             let identity=serde_json::json!({"source_key":record.final_url,
                 "snapshot_ref":format!("pg-page:{}:{}",record.page_id,hash),
@@ -1093,6 +1136,12 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             assert_eq!(resolved.0["captured"]["source"],identity);
             let section_text=resolved.0["captured"]["text"].as_str().expect("registered section text");
             assert_eq!(resolved.0["captured_hash"],operation_protocol::owner_content_hash(section_text.as_bytes()));
+            resolved_text.push_str(section_text);
+            resolved_text.push(' ');
+        }
+        if pdf_snapshot.is_some() {
+            let normalized=resolved_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(normalized.contains("Dummy PDF file"),"expected extracted W3C fixture text");
         }
         let exact_time:bool=sqlx::query_scalar(
             "SELECT snapshot_at=coalesce($2::text::timestamptz,
@@ -1128,7 +1177,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         gate_a_pg_evidence(&raw_contract.reference,"verified_archive_registration_sql_receipt_both_replays");
         eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS source={operation}");
     }
-    assert_eq!(capture_runs.len(),3);
-    assert_eq!(registration_runs.len(),2);
+    assert_eq!(capture_runs.len(),4);
+    assert_eq!(registration_runs.len(),3);
     assert!(capture_runs.is_disjoint(&registration_runs));
 }
