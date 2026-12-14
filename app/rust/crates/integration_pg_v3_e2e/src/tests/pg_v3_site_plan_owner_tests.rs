@@ -2301,7 +2301,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             assert_eq!(scheduled_temporal_activities(&execution),vec!["search_knowledge_vector_owner_v1".to_string()]);
             if let Some(expected)=diagnostic {
                 assert!(completed.is_err(),"multimodal {case} unexpectedly succeeded");
-                assert!(std::str::from_utf8(&execution).unwrap().contains(expected),"missing {expected}");
+                assert_owner_failure_code(&execution,expected);
+                gate_a_pg_evidence(&contract.reference,"typed_owner_diagnostic_readback");
             } else {
                 let receipt:OperationDagReceiptV1=completed.expect("native multimodal result").to_value(&PayloadConverter::serde_json());
                 gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
