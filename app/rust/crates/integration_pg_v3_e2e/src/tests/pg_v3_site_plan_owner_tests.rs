@@ -3301,7 +3301,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     eprintln!("CI_SITE_PLAN_PHASE_END=local_pg_owner_wire_refusals");
     eprintln!("CI_SITE_PLAN_PHASE_BEGIN=publication_wire_refusals");
     Box::pin(async {
-        use operation_protocol::{compile_unadmitted_inline_step_v1,OperationRef};
+        use operation_protocol::{compile_unadmitted_inline_step_v1,OperationRef,OperationContract};
+        let mut publication_routes=TrustedRouteCatalog::default();
+        for entry in publication_entries {
+            let contract:OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+            let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+            publication_routes.register(contract,route).unwrap();
+        }
         for (id,revision) in [
             ("media.asset.inspect",2),
             ("media.asset.materialize",2),
@@ -3315,8 +3321,8 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let operation:OperationRef=serde_json::from_value(
                 serde_json::json!({"id":id,"revision":revision})).unwrap();
             let run_id=Uuid::new_v4();
-            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
-                &operation,b"{}").unwrap();
+            let (run,_)=compile_unadmitted_inline_step_v1(&publication_routes,tenant,&run_id.to_string(),
+                &operation,b"{}").unwrap_or_else(|error| panic!("compile publication refusal {id}@{revision}: {error:?}"));
             let start=serde_json::to_vec(&run).unwrap();
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
                 .bind(run_id).bind(workspace).bind("ci-native-principal").bind(&start)
