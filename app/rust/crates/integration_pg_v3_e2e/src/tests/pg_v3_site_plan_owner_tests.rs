@@ -3252,7 +3252,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert_eq!(count,(2,2));
     }).await;
     eprintln!("CI_SITE_PLAN_PHASE_END=scoped_reads_and_schema");
-    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=editorial_owner_wire_refusals");
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=local_pg_owner_wire_refusals");
     Box::pin(async {
         use operation_protocol::{compile_unadmitted_inline_step_v1,OperationRef};
         for id in [
@@ -3267,6 +3267,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             "media.library.read",
             "media.library.list",
             "media.library.usage",
+            "planning.page_route.commit",
+            "planning.page_route.read",
+            "planning.site_inventory.read",
+            "site.project.list",
+            "site.topic.list",
+            "site.state.read",
+            "knowledge.evidence.query",
         ] {
             let operation:OperationRef=serde_json::from_value(
                 serde_json::json!({"id":id,"revision":1})).unwrap();
@@ -3274,8 +3281,13 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
                 &operation,b"{}").unwrap();
             let start=serde_json::to_vec(&run).unwrap();
+            let admission_context=match id {
+                "site.project.list"|"site.topic.list"=>workspace,
+                "site.state.read"|"knowledge.evidence.query"=>context,
+                _=>topic.context_key(),
+            };
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .bind(run_id).bind(admission_context).bind("ci-native-principal").bind(&start)
                 .fetch_one(&policy_start_pg).await.unwrap(),"admit validation test {id}");
             let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
             let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -3286,7 +3298,7 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
             verify_knowledge_owner_refusal(&client,&run,parent,&worker_bin,&files.history).await;
         }
     }).await;
-    eprintln!("CI_SITE_PLAN_PHASE_END=editorial_owner_wire_refusals");
+    eprintln!("CI_SITE_PLAN_PHASE_END=local_pg_owner_wire_refusals");
     // One policy, repeated commit and identical read DTOs in one actual DAG.
     // Every child has its own identity and no one-use permission.
     eprintln!("CI_SITE_PLAN_PHASE_BEGIN=schema_composition_and_mcp");
@@ -5770,6 +5782,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         &receipt.artifacts[&"result".into()].payload).unwrap();
                     result.validate_for(&request,&result.dispatch_key).unwrap();
                     assert_eq!(result.plan.revision,expected+1);
+                    if case=="move" {
+                        Box::pin(verify_signed_knowledge_owner_replays(&client,
+                            operation_dag_parent_workflow_id_v2(&route_id),
+                            &CommitPageRoute::contract().reference,&worker_bin,&files.history)).await;
+                    }
                     let read_id=Uuid::new_v4().to_string();
                     let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
                         json!({"operation":ReadPageRoute::contract().reference,"input":&selector})).await;
@@ -5786,6 +5803,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(state.public_path,public_path);
                     assert_eq!(state.content_revision,public_revision);
                     assert_eq!(state.plan,Some(result.plan.clone()));
+                    if case=="move" {
+                        Box::pin(verify_signed_knowledge_owner_replays(&client,
+                            operation_dag_parent_workflow_id_v2(&read_id),
+                            &ReadPageRoute::contract().reference,&worker_bin,&files.history)).await;
+                    }
                     // The immutable export includes the exact route receipt
                     // even when that page is not part of this private preview.
                     let selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
@@ -8630,7 +8652,11 @@ async fn verify_knowledge_owner_refusal(
     let child=client.get_workflow_handle::<UntypedWorkflow>(children[0].clone());
     let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
     assert!(scheduled_temporal_activities(&history).is_empty());
-    assert_owner_failure_code(&history,"knowledge.schema.wire_invalid");
+    let code=match run.plan.nodes[0].operation.id.as_str() {
+        "site.state.read"|"knowledge.evidence.query"=>"observation.wire_invalid",
+        _=>"knowledge.schema.wire_invalid",
+    };
+    assert_owner_failure_code(&history,code);
     fs::write(history_path,history).unwrap();
     let replay=Command::new(worker_bin).arg("--replay-owner-history").arg(history_path)
         .env_remove("PG_SCOPED_OBSERVATION_READER_DATABASE_URL_FILE")
