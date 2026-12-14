@@ -838,9 +838,7 @@ impl DataForSeoActivities {
         )
         .await
         .map_err(|error| match error.downcast::<sqlx::Error>() {
-            Ok(sql) => {
-                paid_activity_error(paid_runtime::paid_failure_from_sql(sql))
-            }
+            Ok(sql) => paid_activity_error(paid_runtime::paid_failure_from_sql(sql)),
             Err(error) => {
                 eprintln!("DataForSEO exact History admission denied: {error:#}");
                 paid_activity_error(PaidFailure::AdmissionDenied)
