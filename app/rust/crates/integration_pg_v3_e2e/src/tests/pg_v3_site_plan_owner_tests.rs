@@ -3252,6 +3252,41 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
     assert_eq!(count,(2,2));
     }).await;
     eprintln!("CI_SITE_PLAN_PHASE_END=scoped_reads_and_schema");
+    eprintln!("CI_SITE_PLAN_PHASE_BEGIN=editorial_owner_wire_refusals");
+    Box::pin(async {
+        use operation_protocol::{compile_unadmitted_inline_step_v1,OperationRef};
+        for id in [
+            "cms.content.read",
+            "cms.content.history",
+            "cms.content.compare",
+            "cms.content.review_history",
+            "cms.content.approved",
+            "cms.content.review",
+            "design.site_spec.read",
+            "design.site_spec.history",
+            "media.library.read",
+            "media.library.list",
+            "media.library.usage",
+        ] {
+            let operation:OperationRef=serde_json::from_value(
+                serde_json::json!({"id":id,"revision":1})).unwrap();
+            let run_id=Uuid::new_v4();
+            let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
+                &operation,b"{}").unwrap();
+            let start=serde_json::to_vec(&run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(topic.context_key()).bind("ci-native-principal").bind(&start)
+                .fetch_one(&policy_start_pg).await.unwrap(),"admit validation test {id}");
+            let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent.clone()).build()).await.unwrap();
+            assert!(timeout(Duration::from_secs(90),handle.get_result(WorkflowGetResultOptions::default()))
+                .await.unwrap().is_err(),"invalid input executed: {id}");
+            verify_knowledge_owner_refusal(&client,&run,parent,&worker_bin,&files.history).await;
+        }
+    }).await;
+    eprintln!("CI_SITE_PLAN_PHASE_END=editorial_owner_wire_refusals");
     // One policy, repeated commit and identical read DTOs in one actual DAG.
     // Every child has its own identity and no one-use permission.
     eprintln!("CI_SITE_PLAN_PHASE_BEGIN=schema_composition_and_mcp");
@@ -3990,6 +4025,11 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                     assert_eq!(serde_json::to_value(&actual.design).unwrap(),design);
                     let observed=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,&id,json!({})).await;
                     assert_eq!(observed["result"]["receipt"],serde_json::to_value(&receipt).unwrap());
+                    if revision==1 {
+                        Box::pin(verify_signed_knowledge_owner_replays(&client,
+                            operation_dag_parent_workflow_id_v2(&id),
+                            &serde_json::from_value(design_write.clone()).unwrap(),&worker_bin,&files.history)).await;
+                    }
                     versions.push(actual);
                 }
                 for (selection,expected) in [(Some(1u64),&versions[0]),(None,&versions[1])] {
@@ -4518,6 +4558,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(library.asset.revision,1);
                 assert_eq!(library.asset.original.manifest,manifest);
                 assert_eq!(library.asset.variants["web"].manifest,rendition.rendition);
+                Box::pin(verify_signed_knowledge_owner_replays(&client,
+                    operation_dag_parent_workflow_id_v2(&library_id),
+                    &serde_json::from_value(media_write.clone()).unwrap(),&worker_bin,&files.history)).await;
                 let read_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&read_id,
                     json!({"operation":media_read,"input":{"site":media_site,"asset_key":"city-photo","revision":1}})).await;
@@ -4793,6 +4836,12 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                         assert_eq!(actual["status"],status);
                         assert_eq!(actual["review_number"],number+1);
                         assert_eq!(actual["principal"],"ci-native-principal");
+                        if action=="request" && number==0 {
+                            Box::pin(verify_signed_knowledge_owner_replays(&client,
+                                operation_dag_parent_workflow_id_v2(&review_id),
+                                &serde_json::from_value(json!({"id":"cms.content.review","revision":1})).unwrap(),
+                                &worker_bin,&files.history)).await;
+                        }
                     }
                     if success && action=="approve" && number==1 {
                         // Independent native preparation of an approved site
@@ -5314,6 +5363,9 @@ async fn pg_v3_site_plan_native_commit_and_stale_snapshot() {
                 assert_eq!(saved["number"],4);
                 assert_eq!(saved["content"]["title"],"Cities — updated");
                 assert_eq!(saved["content"]["blocks"],by_url["selection"]["receipt"]["content"]["blocks"]);
+                Box::pin(verify_signed_knowledge_owner_replays(&client,
+                    operation_dag_parent_workflow_id_v2(&patch_id),
+                    &serde_json::from_value(commit_operation.clone()).unwrap(),&worker_bin,&files.history)).await;
                 let stale_id=Uuid::new_v4().to_string();
                 let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&stale_id,
                     json!({"operation":commit_operation,"input":patch})).await;
