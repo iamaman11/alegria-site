@@ -8804,7 +8804,7 @@ async fn verify_publication_owner_history(
     worker_bin:&std::path::Path,history_path:&std::path::Path,
 ) {
     use temporalio_client::WorkflowDescribeOptions;
-    let parent=client.get_workflow_handle::<UntypedWorkflow>(operation_dag_parent_workflow_id_v2(run_id));
+    let parent=client.get_workflow_handle::<UntypedWorkflow>(operation_protocol::operation_dag_parent_workflow_id_v2(run_id));
     let parent_run=parent.describe(WorkflowDescribeOptions::builder().build()).await.unwrap().run_id().to_owned();
     let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
     let start=events.iter().find_map(|e|match &e.attributes {
