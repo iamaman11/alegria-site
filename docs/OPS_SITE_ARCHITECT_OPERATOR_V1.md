@@ -867,14 +867,26 @@ Follow #150: complete the individual technical gaps, then installed individual
 acceptance 76/76, then arbitrary type-compatible composition. No new operations,
 workers, alternative executor or forced subject workflow.
 
-A full PR CI assembles and audits the exact native catalog and compares it
-against the latest independently attested release before merge. The successful
-full PR enables the single automatic main workflow to build the canonical
-Worker once and package the fifteen native owner images using that same-run
-Worker artifact. Scoped PRs without complete catalog preflight do not produce a
-full siteArchitect installation package. Do not dispatch a second main
-siteArchitect release workflow. The separate historical Worker/Outbox manual
-maintenance mode is not the siteArchitect release path.
+A full PR CI assembles and audits the exact current native catalog before
+merge. The successful full PR enables the single automatic main workflow to
+build the canonical Worker once and package the fifteen native owner images
+using that same-run Worker artifact. Scoped PRs without complete catalog
+preflight do not produce a full siteArchitect installation package. Do not
+dispatch a second main siteArchitect release workflow. The separate historical
+Worker/Outbox manual maintenance mode is not the siteArchitect release path.
+
+Per #150, backward compatibility with superseded experimental application
+releases is not a packaging requirement. The native assembler and auditor
+still validate every current contract, descriptor, fingerprint, exact source
+identity and route. Every installation still verifies the independently
+attested archive and catalog. The package does not prove that old recipes or
+in-flight workflows can run against the new owners. For a coordinated cutover,
+stop admitting old work, independently reconcile outstanding effects and
+complete or explicitly resolve running workflows, retain database records and
+Temporal history, and revalidate/re-author old recipes using the new catalog
+before any new Start. Do not combine old and new pollers in one namespace or
+silently reset persisted receipts, paid-effect fences, or site data. Physical
+cutover and owner readiness remain separate from package creation.
 
 The Windows image installer now requires the separately attested complete
 catalog, verifies its exact source, bounded V3 route envelope and original bytes

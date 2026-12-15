@@ -232,13 +232,15 @@ def check() -> None:
     assert "Assemble and audit complete native catalog before release" in catalog_gate
     assert "--preflight-audit" in catalog_gate and "--kind catalog_cli" in catalog_gate
     assert "needs.impact.outputs.cargo_scope == 'full' && success()" in catalog_gate
-    assert "signed-baseline preflight" in catalog_gate
-    assert "NATIVE_OWNER_CONTRACT_PREFLIGHT=PASS" in catalog_python
-    assert "previous_release_catalog(Path(directory), source)" in catalog_python
+    assert "complete native catalog preflight" in catalog_gate
+    assert "NATIVE_OWNER_CATALOG_PREFLIGHT=PASS" in catalog_python
+    assert "previous_release_catalog" not in catalog_python
+    assert "compare_release_audits" not in catalog_python
+    assert "trusted-owner-catalog-compatibility.json" not in workflow
     assert "actions: read" in site_architect
     assert "fetch-depth: 0" in site_architect
     assert "name: site-architect-catalog-${{ env.SOURCE_SHA }}" in site_architect
-    assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Upload same signed catalog bytes for future compatibility checks")
+    assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Upload signed current release catalog and native audit")
     assert "subject-path: ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json" in site_architect
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness

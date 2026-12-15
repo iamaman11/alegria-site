@@ -213,7 +213,7 @@ class MainMergeProvenanceTests(unittest.TestCase):
     def test_full_release_requires_catalog_preflight_and_uses_only_push(self) -> None:
         ok, message, _ = execute_gate(catalog_preflight=False)
         self.assertFalse(ok, message)
-        self.assertIn("signed-baseline preflight", message)
+        self.assertIn("complete native catalog preflight", message)
         for kwargs, expected in (({}, "true"), ({"scoped_release": True}, "false"),
                                  ({"event": "workflow_dispatch"}, "false")):
             with self.subTest(kwargs=kwargs):
