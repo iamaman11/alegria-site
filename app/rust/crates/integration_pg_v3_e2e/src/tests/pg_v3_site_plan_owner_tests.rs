@@ -885,6 +885,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
         ("20261213_0015_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0015_supplied_pdf_import.sql")),
         ("20261213_0017_supplied_office_import.sql",include_str!("../../../../../db/migrations/20261213_0017_supplied_office_import.sql")),
+        ("20261215_0001_astro_media_binding_shape.sql",include_str!("../../../../../db/migrations/20261215_0001_astro_media_binding_shape.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
@@ -5203,6 +5204,12 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 let draft_selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
                 let preflight_sql="SELECT pipeline.read_astro_release_preflight_v1($1,$2,$3,$4,$5)";
                 let exact_snapshot=serde_json::to_value(&snapshot).unwrap();
+                // Preflight compares JSONB before checking approval. A missing
+                // optional font on an image must survive the worker round trip.
+                let raw:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(sql)
+                    .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&draft_selection))
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(raw.0,exact_snapshot,"Astro media snapshot changed during serialization");
                 assert!(sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)
                     .bind(tenant).bind("ci-native-travel").bind(2i64)
                     .bind(sqlx::types::Json(&draft_selection)).bind(sqlx::types::Json(&exact_snapshot))
