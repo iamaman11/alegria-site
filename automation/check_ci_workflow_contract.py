@@ -421,18 +421,15 @@ def check() -> None:
         release.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
     )
     ast.parse(selection_script)
-    assert "from ci_impact import SCHEMA_VERSION, changed_paths, worker_release_decision" in selection_script
-    assert "changed = changed_paths('HEAD^1', source)" in selection_script
+    assert "from ci_impact import SCHEMA_VERSION, main_cache_prime_required, worker_release_decision" in selection_script
+    assert "changed = report['changed_paths']" in selection_script
+    assert "prime_required = main_cache_prime_required(changed)" in selection_script
     assert "'--name-only'" not in selection_script
-    prime_script = textwrap.dedent(
-        prime.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
-    )
-    ast.parse(prime_script)
-    assert "from ci_impact import changed_paths, main_cache_prime_required" in prime_script
-    assert "changed = changed_paths(os.environ['BEFORE_SHA'], os.environ['SOURCE_SHA'])" in prime_script
-    assert "needed = main_cache_prime_required(changed)" in prime_script
+    assert "python3 automation/ci_impact.py" not in prime
     assert "git diff --name-only" not in prime
-    assert "MAIN_CACHE_PRIME=" in prime_script
+    assert "MAIN_CACHE_PRIME=" in prime
+    assert "cache_prime_required: ${{ steps.select.outputs.cache_prime_required }}" in release
+    assert "name: worker-image-impact-${{ github.sha }}" in prime
     for changed, skip in (
         ([".github/workflows/ci.yml", "infra/local/windows_staging.ps1"], True),
         (["docs/ci-fast-path.md", "automation/check_ci_workflow_contract.py"], True),
@@ -468,6 +465,11 @@ def check() -> None:
     product = workflow.split("  product-truth:\n", 1)[1].split("  rust-security:\n", 1)[0]
     verify = workflow.split("  verify:\n", 1)[1].split("  windows-operator-smoke:\n", 1)[0]
     assert "python3 automation/run_scoped_cargo_feedback.py" in architecture
+    assert "name: ci-owner-impact" in architecture
+    assert "CI_SHARED_IMPACT=PASS" in architecture
+    assert "python3 automation/ci_impact.py" not in architecture
+    assert "name: rust-change-impact" not in workflow
+    assert "cargo fmt --all -- --check" not in architecture
     assert "Verify dependency-scoped Worker release context resolves locked Cargo" in architecture
     assert "python3 automation/check_worker_dependency_skeleton.py" in architecture
     assert 'dependency-skeleton/app/rust/Cargo.toml"' in architecture
@@ -1281,11 +1283,9 @@ def check() -> None:
     # A changed production source alongside tests must still prime main.
     for forbidden in ("  pull_request_target:\n", "  workflow_run:\n"):
         assert forbidden not in workflow
-    assert "    needs: gate\n" in prime
-    assert "    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' }}" in prime
-    assert 'BEFORE_SHA: ${{ github.event.before }}' in prime
-    assert "changed_paths(os.environ['BEFORE_SHA'], os.environ['SOURCE_SHA'])" in prime
-    assert "main_cache_prime_required(changed)" in prime
+    assert "    needs: [gate, select-image]\n" in prime
+    assert "    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' && needs.select-image.result == 'success' }}" in prime
+    assert "main_cache_prime_required(changed)" in selection_script
     assert "python3 automation/check_expert_core_activation_contract.py" in fast
     for paths, expected in (
         (["docs/ci-fast-path.md"], False),
@@ -1298,9 +1298,9 @@ def check() -> None:
     ):
         assert main_cache_prime_required(paths) == expected, paths
     assert "MAIN_CACHE_PRIME=" in prime
-    assert "SKIPPED no cached Rust compilation input changed" in prime
-    assert prime.count("if: steps.cache_scope.outputs.needed == 'true'") >= 6
-    assert "if: always() && steps.cache_scope.outputs.needed == 'true'" in prime
+    assert "MAIN_CACHE_PRIME=SKIPPED" in prime
+    assert prime.count("if: needs.select-image.outputs.cache_prime_required == 'true'") >= 6
+    assert "if: always() && needs.select-image.outputs.cache_prime_required == 'true'" in prime
     assert "SCCACHE_GHA_RW_MODE: READ_WRITE" in prime
     assert 'CARGO_BUILD_JOBS: "3"' in prime
     assert "SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log" in prime
@@ -1309,10 +1309,10 @@ def check() -> None:
     assert "runner.temp" not in compiler_prime
     assert "SCCACHE_GHA_ENABLED: \"on\"" in prime
     assert "version: \"v0.16.0\"" in prime
-    assert "python3 automation/ci_impact.py \\" in prime
-    assert '--report automation/reports/main_cache_prime_impact.json' in prime
+    assert "python3 automation/ci_impact.py" not in prime
+    assert '--report automation/reports/worker_image_impact.json' in prime
     assert 'python3 automation/run_main_cache_prime.py \\' in prime
-    assert '--base-sha "$BEFORE_SHA"' in prime
+    assert '--base-sha "$(git rev-parse HEAD^1)"' in prime
     assert '--source-sha "$SOURCE_SHA"' in prime
     assert "cargo check --locked --package integration_harness" not in prime
     assert "cargo test --locked --package integration_harness --no-run" not in prime
