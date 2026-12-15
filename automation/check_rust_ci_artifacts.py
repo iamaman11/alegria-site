@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import rust_ci_artifacts as artifacts
+from site_architect_images import IMAGES
 
 
 SHA = "a" * 40
@@ -48,6 +49,31 @@ class RustArtifactTests(unittest.TestCase):
         (bundle / "cli_tools").write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "digest"):
             artifacts.install("catalog_cli", SHA, bundle, target=self.root / "bad")
+
+    def test_every_shipped_binary_has_one_exact_source_artifact_kind(self) -> None:
+        shipped = {image.binary for image in IMAGES} | {
+            "temporal_worker", "temporal_starter", "cli_tools",
+            "temporal_orchestrator_native_policy",
+        }
+        for binary in shipped:
+            with self.subTest(binary=binary):
+                owners = [kind for kind, names in artifacts.KINDS.items() if binary in names]
+                self.assertEqual(len(owners), 1, owners)
+
+    def test_release_auxiliary_binaries_are_exact_and_tamper_evident(self) -> None:
+        for kind, name in (("release_starter", "temporal_starter"),
+                           ("release_access_approver", "one_step_access_approver")):
+            with self.subTest(kind=kind), patch.object(artifacts, "TARGET", self.target):
+                source = self.executable(name, name.encode())
+                bundle = self.root / kind
+                manifest = artifacts.package(kind, SHA, bundle)
+                self.assertEqual(set(manifest["files"]), {name})
+                destination = self.root / (kind + "-installed")
+                artifacts.install(kind, SHA, bundle, target=destination)
+                self.assertEqual((destination / name).read_bytes(), source.read_bytes())
+                (bundle / name).write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "digest"):
+                    artifacts.install(kind, SHA, bundle, target=self.root / (kind + "-bad"))
 
     def test_harness_bundle_content_exact_and_non_overwriting(self) -> None:
         source = self.executable("original-test-binary")

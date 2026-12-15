@@ -37,6 +37,8 @@ KINDS = {
     "pg_app_harness": ("integration_pg_app_e2e_test",),
     "legacy": ("temporal_worker", "outbox_worker"),
     "catalog_cli": ("cli_tools",),
+    "release_starter": ("temporal_starter",),
+    "release_access_approver": ("one_step_access_approver",),
     "v3": ("temporal_orchestrator", "temporal_pg_effects", "temporal_orchestrator_native_policy"),
     # The historical Qdrant V1 parent is a separately built *feature-enabled*
     # Temporal binary. Keep its exact-source executable physically distinct

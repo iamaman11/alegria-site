@@ -46,7 +46,7 @@ RUNTIME_KIND_ORDER = (
 )
 # Full PR catalog preflight has its own existing compiler producer.
 # It must not be added to the scoped runtime selection or compile plan.
-FULL_ONLY_KINDS = frozenset({"catalog_cli"})
+FULL_ONLY_KINDS = frozenset({"catalog_cli", "release_starter", "release_access_approver"})
 AUXILIARY_TEST_PACKAGES = {"browser_adapter_test": "infrastructure"}
 HARNESS_KIND_ORDER = (*HARNESS_KIND_BY_PACKAGE.values(), *AUXILIARY_TEST_PACKAGES)
 RUNTIME_KIND_BY_BINARY = {
