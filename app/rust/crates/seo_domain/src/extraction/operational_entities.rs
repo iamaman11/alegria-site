@@ -25,7 +25,12 @@ pub fn execute(input: &OperationalExtractionInput) -> OperationalExtractionOutpu
     let text = LexicalText::new(&input.raw_text);
     let mut entities = Vec::new();
 
-    if text.has_prefix("график") || text.has("schedule") || text.has("время работы")
+    if text.has_prefix("график")
+        || text.has("schedule")
+        || text.has("service hours")
+        || text.has("opening hours")
+        || text.has("business hours")
+        || text.has("время работы")
     {
         entities.push(OperationalEntity {
             entity_kind: "office_schedule".to_string(),

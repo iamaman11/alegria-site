@@ -885,10 +885,39 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261211_0010_retire_page_publication.sql",include_str!("../../../../../db/migrations/20261211_0010_retire_page_publication.sql")),
         ("20261213_0015_supplied_pdf_import.sql",include_str!("../../../../../db/migrations/20261213_0015_supplied_pdf_import.sql")),
         ("20261213_0017_supplied_office_import.sql",include_str!("../../../../../db/migrations/20261213_0017_supplied_office_import.sql")),
+        ("20261215_0001_astro_media_binding_shape.sql",include_str!("../../../../../db/migrations/20261215_0001_astro_media_binding_shape.sql")),
+        ("20261215_0002_astro_approval_identity.sql",include_str!("../../../../../db/migrations/20261215_0002_astro_approval_identity.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
+    }
+    // Two independent reads may be seconds apart. Only the current
+    // evaluation clock can vary, and only while the source remains fresh.
+    let identity_sql = "SELECT pipeline.astro_approval_identity_v1($1)";
+    let approval_sample = |evaluated: i64, observed: i64, revision: i64| serde_json::json!([{
+        "decision": {"revision": revision},
+        "evidence": [{"material": {"knowledge": {"current_admission": {
+            "evaluated_at_utc_seconds": evaluated,
+            "basis": {"observed_at_utc_seconds": observed},
+            "policy": {"policy": {"freshness_ttl_days": 1}}
+        }}}}]
+    }]);
+    let identity = sqlx::query_scalar::<_,serde_json::Value>(identity_sql)
+        .bind(approval_sample(101,100,1)).fetch_one(&pg.pool).await.unwrap();
+    for (sample, same) in [
+        (approval_sample(86499,100,1),true),
+        (approval_sample(102,101,1),false),
+        (approval_sample(102,100,2),false),
+    ] {
+        let other = sqlx::query_scalar::<_,serde_json::Value>(identity_sql)
+            .bind(sample).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(identity == other,same);
+    }
+    for evaluated in [99,86500] {
+        let err = sqlx::query_scalar::<_,serde_json::Value>(identity_sql)
+            .bind(approval_sample(evaluated,100,1)).fetch_one(&pg.pool).await.unwrap_err();
+        assert_eq!(err.as_database_error().unwrap().code().as_deref(),Some("AV005"));
     }
     let retired_writers: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -5203,6 +5232,12 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 let draft_selection=json!([{"page_key":"ci-travel-cities","revision_id":second_content["revision_id"]}]);
                 let preflight_sql="SELECT pipeline.read_astro_release_preflight_v1($1,$2,$3,$4,$5)";
                 let exact_snapshot=serde_json::to_value(&snapshot).unwrap();
+                // Preflight compares JSONB before checking approval. A missing
+                // optional font on an image must survive the worker round trip.
+                let raw:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(sql)
+                    .bind(tenant).bind("ci-native-travel").bind(2i64).bind(sqlx::types::Json(&draft_selection))
+                    .fetch_one(&pg.pool).await.unwrap();
+                assert_eq!(raw.0,exact_snapshot,"Astro media snapshot changed during serialization");
                 assert!(sqlx::query_scalar::<_,serde_json::Value>(preflight_sql)
                     .bind(tenant).bind("ci-native-travel").bind(2i64)
                     .bind(sqlx::types::Json(&draft_selection)).bind(sqlx::types::Json(&exact_snapshot))

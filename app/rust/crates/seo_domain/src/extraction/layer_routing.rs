@@ -54,15 +54,10 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
     let mut s = 0.05f32;
     let mut c = 0.05f32;
 
-    for k in [
-        "документ",
-        "паспорт",
-        "сбор",
-        "fee",
-        "eur",
-        "must",
-        "требует",
-    ] {
+    if has("eur") && (has("fee") || prefix("сбор")) {
+        p += 0.12;
+    }
+    for k in ["документ", "паспорт", "сбор", "fee", "must", "требует"] {
         if has(k) || (matches!(k, "документ" | "паспорт" | "сбор" | "требует") && prefix(k))
         {
             p += 0.12;
@@ -70,6 +65,9 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
     }
     for k in [
         "schedule",
+        "service hours",
+        "opening hours",
+        "business hours",
         "график",
         "выходн",
         "holiday",
@@ -91,6 +89,8 @@ pub fn execute(input: &LayerRouterInput) -> LayerRouterOutput {
         }
     }
     for k in [
+        "price",
+        "цена",
         "услуга",
         "стоимость услуги",
         "под ключ",

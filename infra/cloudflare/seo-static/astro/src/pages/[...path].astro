@@ -18,6 +18,9 @@ const template = snapshot.design.design.templates[page.template ?? snapshot.desi
 const css = pageStyle(snapshot, page.template);
 const origin = releaseOrigin();
 const breadcrumbs = breadcrumbPages(snapshot, page);
+// Only link to a home page included in this exact build. The internal
+// site key is not a public label, including in partial previews.
+const home = snapshot.pages.find(candidate => candidate.url_path === "/");
 ---
 <!doctype html>
 <html lang={page.locale}>
@@ -36,7 +39,7 @@ const breadcrumbs = breadcrumbPages(snapshot, page);
     data-revision={origin ? undefined : page.revision.revision_id}
     data-design-revision={origin ? undefined : String(snapshot.design.summary.revision)}>
     <div class="site-shell">
-      {template.header && <header><span>{snapshot.design.scope.site_key}</span></header>}
+      {template.header && home && <header><a href={pageHref(home)}>{home.revision.content.title}</a></header>}
       {template.navigation && <nav aria-label="Site">{snapshot.pages.map(target =>
         <a href={pageHref(target)} aria-current={target.url_path === page.url_path ? "page" : undefined}>{target.revision.content.title}</a>
       )}</nav>}
@@ -48,7 +51,7 @@ const breadcrumbs = breadcrumbPages(snapshot, page);
         <div class="content-grid">{content.blocks.map(block =>
           <ContentBlock block={block} snapshot={snapshot} template={page.template}/>)}</div>
       </main>
-      {template.footer && <footer><span>{snapshot.design.scope.site_key}</span></footer>}
+      {template.footer && home && <footer><a href={pageHref(home)}>{home.revision.content.title}</a></footer>}
     </div>
   </body>
 </html>

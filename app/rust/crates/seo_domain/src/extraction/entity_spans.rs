@@ -64,8 +64,32 @@ fn is_decimal_token(token: &str) -> bool {
     seen_digit
 }
 
-fn is_fee_unit(token: &str) -> bool {
+fn is_currency_unit(token: &str) -> bool {
     matches!(normalized(token).as_str(), "eur" | "€" | "евро")
+}
+
+// Only adjacent labels qualify an amount. A visa fee elsewhere on the page
+// must not determine the meaning of a product price or an unlabeled figure.
+fn amount_type(before: &[(String, String)]) -> &'static str {
+    let mut context = before
+        .iter()
+        .rev()
+        .take_while(|(raw, _)| !raw.ends_with(['.', '!', '?', ';', ',']))
+        .map(|(_, token)| normalized(token));
+    let mut label = context.next().unwrap_or_default();
+    if matches!(label.as_str(), "is" | "of" | "составляет" | "—" | "-") {
+        label = context.next().unwrap_or_default();
+    }
+    match label.as_str() {
+        "price" | "cost" | "costs" | "цена" | "стоимость" | "стоит" => "price",
+        "fee" | "сбор" => match context.next().as_deref() {
+            Some("visa" | "consular" | "визовый" | "консульский") => {
+                "consular_fee"
+            }
+            _ => "fee",
+        },
+        _ => "amount",
+    }
 }
 
 fn is_day_unit(token: &str) -> bool {
@@ -125,13 +149,13 @@ pub fn execute(input: &EntitySpanInput) -> EntitySpanOutput {
     let tokens = token_pairs(&input.raw_text);
     let mut mentions: Vec<EntityMention> = Vec::new();
 
-    for window in tokens.windows(2) {
+    for (i, window) in tokens.windows(2).enumerate() {
         let left = &window[0].1;
         let right = &window[1].1;
-        if is_decimal_token(left) && is_fee_unit(right) {
+        if is_decimal_token(left) && is_currency_unit(right) {
             mentions.push(EntityMention {
                 raw_text: format!("{} {}", left, right),
-                entity_type: "fee".to_string(),
+                entity_type: amount_type(&tokens[..i]).to_string(),
                 has_numeric: true,
                 is_central: true,
                 confidence: 0.95,

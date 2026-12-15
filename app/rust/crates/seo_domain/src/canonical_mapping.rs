@@ -111,7 +111,10 @@ pub fn map_mentions(mentions: &[MentionForMapping]) -> CanonicalMappingOutput {
     for m in mentions {
         let entity_type = normalized(&m.entity_type);
         let entity_type_map = match entity_type.as_str() {
-            "fee" => Some(("consular_fee", "typed_entity", 0.97f32)),
+            "consular_fee" => Some(("consular_fee", "typed_entity", 0.97f32)),
+            "fee" => Some(("fee", "typed_entity", 0.95f32)),
+            "price" => Some(("price", "typed_entity", 0.95f32)),
+            "amount" => Some(("amount", "typed_entity", 0.95f32)),
             "timeline" => Some(("processing_time", "typed_entity", 0.96f32)),
             "organization" if normalized(&m.raw_text).contains("vfs") => {
                 Some(("vfs_global", "typed_entity", 0.94f32))
