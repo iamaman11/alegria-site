@@ -104,6 +104,12 @@ jobs:
       - name: Refuse unsafe DataForSEO owner SQL privileges and mutable receipts
         run: python3 automation/check_dataforseo_sql_policy.py
 
+      - name: Reject invalid CI ownership and cache policy before compilation
+        run: |
+          python3 automation/check_ci_workflow_contract.py
+          python3 automation/check_ci_cargo_cache.py
+          python3 automation/check_ci_impact.py
+
       - name: Compute one exact-source Cargo, suite and job impact report
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -288,7 +294,6 @@ jobs:
 
       - name: Regression-test fail-closed Rust impact and local developer feedback
         run: |
-          python3 automation/check_ci_impact.py
           python3 automation/check_rust_ci_artifacts.py
           python3 automation/check_scoped_ci_artifacts.py
           python3 automation/check_dev_rust_feedback.py
@@ -330,16 +335,41 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      - name: Determine directly changed Rust crates and dependent consumers
+      - name: Restore canonical exact-source Cargo impact report
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-owner-impact
+          path: automation/reports
+      - name: Authenticate canonical impact report before Cargo feedback
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD_SHA: ${{ github.sha }}
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+          CI_CARGO_SCOPE: ${{ needs.impact.outputs.cargo_scope }}
         run: |
-          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
-          python3 automation/ci_impact.py \
-            --base "$PR_BASE_SHA" \
-            --head "$CI_HEAD_SHA" \
-            --report automation/reports/ci_impact.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          sys.path.insert(0, 'automation')
+          from ci_impact import SCHEMA_VERSION
+
+          with open('automation/reports/ci_impact.json', encoding='utf-8') as f:
+              report = json.load(f)
+          source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          if (source != os.environ['GITHUB_SHA']
+                  or source != os.environ['CI_PLAN_SHA']
+                  or report.get('schema_version') != SCHEMA_VERSION
+                  or report.get('mandatory_full_ci_gate') is not True
+                  or report.get('source_sha') != source
+                  or report.get('head_sha') != source
+                  or report.get('base_sha') != os.environ['PR_BASE_SHA']
+                  or report.get('scope') != os.environ['CI_CARGO_SCOPE']
+                  or 'architecture-and-rust' not in report.get('selected_ci_jobs', [])):
+              raise SystemExit('CI_IMPACT=FAIL architecture source/plan mismatch')
+          print('CI_IMPACT_REUSE=PASS source=' + source)
+          PY
 
       - name: Upload machine-readable Rust change impact report
         if: always()

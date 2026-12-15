@@ -11,7 +11,8 @@ case "${1:-}" in
   contracts)
     python3 -m compileall -q automation infra/analytics_lab/src
     python3 -m ruff check --select E4,E7,E9,F automation infra/analytics_lab/src
-    python3 automation/check_ci_workflow_contract.py
+    # CI ownership, cache policy and impact regressions run once in impact,
+    # before any compiler owner starts. Manual comprehensive retains its checks.
     # Opt-in physical A/B helpers are intentionally excluded from real E2E
     # impact only because their contracts are checked in this mandatory gate.
     python3 automation/check_owner_rebuild.py
@@ -29,7 +30,6 @@ case "${1:-}" in
     # transport boundaries. Fail closed if either loses its typed owner gate,
     # or if authoring JSON leaks into provider-free domain operations.
     python3 automation/test_operation_wire_boundary.py
-    python3 automation/check_ci_cargo_cache.py
     python3 automation/check_python_scope.py
     python3 automation/check_compose_loopback_ports.py
     python3 infra/temporal/check_v3_evaluation_topology.py

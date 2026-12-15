@@ -7,7 +7,6 @@ Check actual gates and that expensive integration suites remain executable.
 from pathlib import Path
 import ast
 import re
-import sys
 import textwrap
 import tomllib
 from ci_impact import (
@@ -109,6 +108,26 @@ def check() -> None:
     assert "if: steps.decide.outputs.cargo_scope != 'none'" in impact
     assert "(cd app/rust && cargo fmt --all -- --check)" in impact
     assert "python3 automation/check_rust_adapter_boundaries.py" in impact
+    early_policy = "Reject invalid CI ownership and cache policy before compilation"
+    assert impact.index(early_policy) < impact.index("Compute one exact-source Cargo, suite and job impact report")
+    for checker in ("check_ci_workflow_contract.py", "check_ci_cargo_cache.py", "check_ci_impact.py"):
+        invocation = "python3 automation/" + checker
+        assert impact.count(invocation) == 1
+        assert workflow.count(invocation) == 1
+        assert invocation not in fast
+    architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-e2e-pure-owners:\n", 1)[0]
+    assert "python3 automation/ci_impact.py" not in architecture
+    restore = architecture.index("Restore canonical exact-source Cargo impact report")
+    authenticate = architecture.index("Authenticate canonical impact report before Cargo feedback")
+    assert restore < authenticate < architecture.index("--scoped-check-only")
+    assert "name: ci-owner-impact" in architecture[restore:authenticate]
+    assert "uses: actions/download-artifact@v7" in architecture[restore:authenticate]
+    auth_step = architecture[authenticate:].split("\n      - name:", 1)[0]
+    assert "CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}" in auth_step
+    assert "CI_CARGO_SCOPE: ${{ needs.impact.outputs.cargo_scope }}" in auth_step
+    for field in ("source_sha", "head_sha", "base_sha", "scope", "schema_version", "mandatory_full_ci_gate"):
+        assert f"report.get('{field}')" in auth_step
+    assert "CI_IMPACT=FAIL architecture source/plan mismatch" in auth_step
     # Every costly owner needs impact=success, so these cheap failures stop
     # its compiler from consuming minutes before the first actionable error.
     for owner in OWNERS:
