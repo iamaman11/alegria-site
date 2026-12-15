@@ -858,9 +858,13 @@ def check() -> None:
         assert "image: rust:1.100.0-slim-bookworm" in producer
         assert 'test "$VERSION_CODENAME" = bookworm' in producer
         for key, value in (("OPT_LEVEL", "0"), ("CODEGEN_UNITS", "256"), ("STRIP", "symbols")):
-            assert f"CARGO_PROFILE_RELEASE_{key}: " in producer
+            yaml_value = value if key == "STRIP" else f'"{value}"'
+            assert f"CARGO_PROFILE_RELEASE_{key}: {yaml_value}" in producer
             assert f"ENV CARGO_PROFILE_RELEASE_{key}={value}" in dockerfile
-        assert "--build-profile release" in producer
+        for line in producer.splitlines():
+            if "rust_ci_artifacts.py pack " in line or "--preflight-export " in line:
+                assert "--build-profile release" in line, line
+        assert "cargo build --locked --release" in producer
         assert "target/debug/" not in producer
     assert pure_owner_job.count("cargo build --locked") == 1
     assert effect_owner_job.count("cargo build --locked") == 1
