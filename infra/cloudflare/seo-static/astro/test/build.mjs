@@ -75,6 +75,10 @@ try {
   assert.ok(!html.includes('type="application/ld+json"'));
   const previewDetails=await readFile(join(output,"details/index.html"),"utf8");
   assert.ok(previewDetails.includes('aria-label="Breadcrumb"'));
+  for (const page of [html, previewDetails]) {
+    assert.match(page, /<header>\s*<a href="\/">home<\/a>\s*<\/header>/);
+    assert.ok(!page.includes("<span>catalog</span>"));
+  }
   assert.ok(previewDetails.includes('href="/"' ));
   assert.ok(!html.includes("<script>not executable</script>"));
   assert.ok(!html.includes(storage_key));
@@ -112,6 +116,9 @@ try {
     assert.ok(!rendered.includes("noindex,nofollow"));
     assert.ok(!rendered.includes("data-revision="));
     assert.ok(!rendered.includes("data-site="));
+    assert.match(rendered, /<header>\s*<a href="\/">home<\/a>\s*<\/header>/);
+    assert.match(rendered, /<footer>\s*<a href="\/">home<\/a>\s*<\/footer>/);
+    assert.ok(!rendered.includes("<span>catalog</span>"));
     assert.ok(!rendered.includes("data-design-revision="));
   }
   for (const block of blocks) assert.ok(releaseHome.includes('data-kind="'+block.body.kind+'"'),block.body.kind);
