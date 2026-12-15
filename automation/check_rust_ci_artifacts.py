@@ -10,7 +10,10 @@ import unittest
 from unittest.mock import patch
 
 import rust_ci_artifacts as artifacts
-from site_architect_images import IMAGES
+from site_architect_images import (
+    IMAGES, RELEASE_ARTIFACTS, ReleaseArtifact, install_release_bundles, require_same_tree,
+    select_release_checkout, shipped_binaries,
+)
 
 
 SHA = "a" * 40
@@ -74,6 +77,39 @@ class RustArtifactTests(unittest.TestCase):
             with self.subTest(binary=binary):
                 owners = [kind for kind, names in artifacts.KINDS.items() if binary in names]
                 self.assertEqual(len(owners), 1, owners)
+
+    def test_full_release_reuses_only_exact_release_bundle_bytes(self) -> None:
+        release = self.target.with_name("release")
+        release.mkdir()
+        bundles = self.root / "bundles"
+        bundles.mkdir()
+        with patch.object(artifacts, "TARGET", self.target):
+            for kind, prefix in RELEASE_ARTIFACTS.items():
+                for binary in artifacts.KINDS[kind]:
+                    path = release / ("temporal_orchestrator" if kind == "legacy_qdrant_parent" else binary)
+                    path.write_bytes(binary.encode())
+                    path.chmod(0o755)
+                artifacts.package(kind, SHA, bundles / f"{prefix}-{SHA}", build_profile="release")
+        destination = self.root / "release-binaries"
+        install_release_bundles(SHA, bundles, destination)
+        for binary in shipped_binaries():
+            self.assertEqual((destination / binary).read_bytes(), binary.encode())
+        manifest = bundles / f"native-release-starter-{SHA}" / "manifest.json"
+        data = json.loads(manifest.read_text())
+        data["build_profile"] = "dev"
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            install_release_bundles(SHA, bundles, self.root / "wrong-profile")
+
+    def test_pr_checkout_is_unique_and_tree_equivalent(self) -> None:
+        candidate: ReleaseArtifact = {"name": f"native-catalog-preflight-{SHA}", "expired": False}
+        self.assertEqual(select_release_checkout([candidate]), SHA)
+        for inventory in ([], [candidate, candidate], [{**candidate, "expired": True}]):
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                select_release_checkout(inventory)
+        require_same_tree(SHA, SHA)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            require_same_tree(SHA, "b" * 40)
 
     def test_release_auxiliary_binaries_are_exact_and_tamper_evident(self) -> None:
         for kind, name in (("release_starter", "temporal_starter"),

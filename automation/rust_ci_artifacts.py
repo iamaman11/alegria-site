@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import TypedDict, cast
 
 from ci_impact import ROOT, WORKSPACE
 
@@ -70,6 +71,20 @@ SHA = re.compile(r"[a-f0-9]{40}\Z")
 TARGET = WORKSPACE / "target" / "debug"
 
 
+class ArtifactFile(TypedDict):
+    sha256: str
+    size: int
+
+
+class ArtifactManifest(TypedDict):
+    format: str
+    source_sha: str
+    kind: str
+    build_profile: str
+    total_bytes: int
+    files: dict[str, ArtifactFile]
+
+
 def assert_source_sha(source_sha: str) -> None:
     if not SHA.fullmatch(source_sha):
         raise ValueError("invalid exact source commit SHA")
@@ -114,14 +129,14 @@ def source_binaries(kind: str, *, harness: Path | None = None, build_profile: st
 
 
 def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = None,
-            build_profile: str = "dev") -> dict:
+            build_profile: str = "dev") -> ArtifactManifest:
     began = time.monotonic()
     assert_source_sha(source_sha)
     if output.exists() and any(output.iterdir()):
         raise ValueError("refuse to overwrite an existing CI artifact bundle")
     output.mkdir(parents=True, exist_ok=True)
     binaries = source_binaries(kind, harness=harness, build_profile=build_profile)
-    metadata: dict[str, dict[str, str | int]] = {}
+    metadata: dict[str, ArtifactFile] = {}
     for name, source in binaries.items():
         if not source.is_file() or source.is_symlink() or not os.access(source, os.X_OK):
             raise ValueError(f"missing real executable for {name}: {source}")
@@ -137,7 +152,7 @@ def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = 
             raise ValueError(f"empty compiled executable {name}")
         metadata[name] = {"sha256": sha256, "size": size}
     total_bytes = sum(entry["size"] for entry in metadata.values())
-    manifest = {"format": FORMAT, "source_sha": source_sha, "kind": kind,
+    manifest: ArtifactManifest = {"format": FORMAT, "source_sha": source_sha, "kind": kind,
                 "build_profile": build_profile, "total_bytes": total_bytes, "files": metadata}
     (output / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
     print(f"RUST_CI_ARTIFACT_PACK=PASS kind={kind} source_sha={source_sha} "
@@ -146,9 +161,19 @@ def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = 
     return manifest
 
 
-def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) -> dict:
-    began = time.monotonic()
+def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) -> ArtifactManifest:
     assert_source_sha(source_sha)
+    return install_verified_source(kind, source_sha, bundle, target=target)
+
+
+def install_verified_source(
+    kind: str, source_sha: str, bundle: Path, *, target: Path,
+    expected_profile: str | None = None,
+) -> ArtifactManifest:
+    """Install from a caller-verified source; cross-commit use requires equal Git trees."""
+    began = time.monotonic()
+    if not SHA.fullmatch(source_sha):
+        raise ValueError("invalid verified Rust artifact source")
     if kind not in KINDS or not bundle.is_dir() or bundle.is_symlink():
         raise ValueError("invalid Rust CI artifact owner or bundle directory")
     manifest_file = bundle / "manifest.json"
@@ -158,6 +183,7 @@ def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) 
     if (not isinstance(manifest, dict) or manifest.get("format") != FORMAT
             or manifest.get("source_sha") != source_sha or manifest.get("kind") != kind
             or manifest.get("build_profile") not in {"dev", "release"}
+            or (expected_profile is not None and manifest.get("build_profile") != expected_profile)
             or set(manifest.get("files", {})) != set(KINDS[kind])
             or set(path.name for path in bundle.iterdir()) != {"manifest.json", *KINDS[kind]}):
         raise ValueError("artifact manifest does not match selected exact-source owner")
@@ -199,7 +225,7 @@ def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) 
             raise ValueError(f"installed Rust CI executable changed during copy: {name}")
     print(f"RUST_CI_ARTIFACT_INSTALL=PASS kind={kind} source_sha={source_sha} "
           f"bytes={total_bytes} elapsed_seconds={time.monotonic()-began:.3f}", flush=True)
-    return manifest
+    return cast(ArtifactManifest, manifest)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -12,11 +12,12 @@ import json
 import tempfile
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_worker_build_context import (
-    IMAGE_CONTEXT_ROOTS, V3_DOCKERFILE, V7_PURE_DOCKERFILE, context_files,
-    dependency_skeleton_targets, release_closure, write_dependency_skeleton,
+    IMAGE_CONTEXT_ROOTS, V3_DOCKERFILE, V7_PURE_DOCKERFILE, build_context, context_files,
+    dependency_skeleton_targets, release_closure, runtime_context_files, write_dependency_skeleton,
 )
 from check_worker_dependency_skeleton import graph_signature
 from compare_physical_build_options import workspace_graph as manifest_workspace_graph
@@ -64,7 +65,9 @@ def docker_instructions(dockerfile: str) -> list[str]:
     return instructions
 
 
-def runtime_cache_invalidations(dockerfile: str, changed_inputs: set[str]) -> dict[str, bool]:
+def runtime_cache_invalidations(
+    dockerfile: str, changed_inputs: set[str], *, target: str = "publishing",
+) -> dict[str, bool]:
     """Model native BuildKit COPY --link cache dependence, not elapsed CI time.
 
     A regular instruction depends on all preceding runtime layers; a linked
@@ -75,6 +78,10 @@ def runtime_cache_invalidations(dockerfile: str, changed_inputs: set[str]) -> di
     """
     operations = docker_instructions(dockerfile)
     runtime = operations[next(i for i, op in enumerate(operations) if op.startswith("FROM node:")) + 1:]
+    first_child = next(i for i, op in enumerate(runtime) if op.startswith("FROM publishing-base AS "))
+    selected = runtime.index(f"FROM publishing-base AS {target}")
+    end = next((i for i in range(selected + 1, len(runtime)) if runtime[i].startswith("FROM ")), len(runtime))
+    runtime = runtime[:first_child] + runtime[selected + 1:end]
     prior_changed = False
     effects: dict[str, bool] = {}
     for operation in runtime:
@@ -164,6 +171,17 @@ def boundary_errors(root_ignore: str, specific_ignore: str, dockerfile: str) -> 
         dest = f"/usr/local/bin/{name}"
         if f"COPY --link --from=builder {src} {dest}" not in runtime:
             errors.append(f"Native Worker executable must retain its exact linked destination: {name}")
+    prebuilt_marker = "FROM publishing-base AS publishing-prebuilt"
+    if prebuilt_marker not in runtime:
+        errors.append("Full PR release must retain the compiler-free Publishing target")
+    else:
+        start = runtime.index(prebuilt_marker)
+        end = next((i for i in range(start + 1, len(runtime)) if runtime[i].startswith("FROM ")), len(runtime))
+        prebuilt = runtime[start + 1:end]
+        expected = [f"COPY --link --from=release-binaries /{name} /usr/local/bin/{name}"
+                    for name in NATIVE_BINARIES]
+        if prebuilt != [*expected, 'ENTRYPOINT ["/usr/local/bin/temporal_worker"]']:
+            errors.append("Full PR Publishing must copy exactly the verified binaries without compilation")
     if runtime[-1] != 'ENTRYPOINT ["/usr/local/bin/temporal_worker"]':
         errors.append("Release image must keep the native Worker entrypoint")
     if "WORKDIR /app" not in runtime:
@@ -300,6 +318,49 @@ class TemporalDockerContextTests(unittest.TestCase):
             'ENTRYPOINT ["/usr/local/bin/temporal_starter"]',
         )
         self.assertTrue(boundary_errors(self.base, self.worker, wrong_entrypoint))
+
+    def test_prebuilt_runtime_has_no_cargo_graph_and_keeps_linked_layers(self) -> None:
+        tracked = {*DEPLOY_SCRIPTS, STATIC_MANIFEST,
+                   "infra/cloudflare/seo-static/astro/package.json",
+                   "infra/cloudflare/seo-static/astro/package-lock.json",
+                   "infra/cloudflare/seo-static/README.md", "app/rust/Cargo.lock",
+                   "app/rust/services/temporal/src/main.rs"}
+        expected = tracked - {"infra/cloudflare/seo-static/README.md", "app/rust/Cargo.lock",
+                              "app/rust/services/temporal/src/main.rs"}
+        self.assertEqual(runtime_context_files(tracked), expected)
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in expected:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("test", encoding="utf-8")
+            destination = root / "context"
+            with (
+                patch("prepare_worker_build_context.tracked_files", return_value=tracked),
+                patch("prepare_worker_build_context.subprocess.check_output", side_effect=[source, b""]),
+                patch("prepare_worker_build_context.load_cargo_metadata",
+                      side_effect=AssertionError("prebuilt context must not initialize Cargo")),
+            ):
+                result = build_context(destination, source, root=root, runtime_only=True)
+            self.assertEqual(result["context_kind"], "prebuilt")
+            self.assertFalse((destination / "app").exists())
+            self.assertFalse((destination / "dependency-skeleton").exists())
+            self.assertTrue(all((destination / name).is_file() for name in expected))
+        invalid = runtime_cache_invalidations(
+            self.dockerfile, {"infra/cloudflare/seo-static/vite.config.ts"},
+            target="publishing-prebuilt",
+        )
+        self.assertFalse(invalid[STATIC_DEPENDENCY_INSTALL])
+        self.assertTrue(all(not invalid[f"/usr/local/bin/{name}"] for name in NATIVE_BINARIES))
+        changed = runtime_cache_invalidations(
+            self.dockerfile, {"/temporal_worker"}, target="publishing-prebuilt",
+        )
+        self.assertTrue(changed["/usr/local/bin/temporal_worker"])
+        self.assertFalse(changed["/usr/local/bin/temporal_starter"])
+        wrong = self.dockerfile.replace("COPY --link --from=release-binaries /temporal_worker",
+                                        "COPY --from=release-binaries /temporal_worker")
+        self.assertTrue(boundary_errors(self.base, self.worker, wrong))
 
     def test_nondelivered_readme_cannot_poison_worker_image_context(self) -> None:
         owners = {"app/rust/services/temporal": "temporal_worker"}

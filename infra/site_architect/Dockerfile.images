@@ -1,33 +1,5 @@
-# CI-only build: Windows imports attested images and must never compile sources.
-# One builder packages all standalone native owners and issuers.
-# Publishing remains in the existing worker-image release with its official cf CLI.
-# Bake binds this input to the Worker Dockerfile's release-deps target.
-# Only locked dependencies are shared. Each Cargo invocation below resolves
-# its own features and compiles the real sources from the accepted checkout.
-FROM release-deps AS builder
-COPY app ./app
-RUN cargo build --release --locked --no-default-features \
-    --manifest-path /app/app/rust/Cargo.toml \
-    -p temporal_pg_effects -p temporal_orchestrator \
-    -p temporal_acquisition_pure -p temporal_semantic_pure -p one_step_request_issuer \
-    -p acquisition_source_issuer --bins
-
-# Keep the new pure and effect package resolutions separate as in native CI.
-RUN cargo build --release --locked --no-default-features \
-    --manifest-path /app/app/rust/Cargo.toml \
-    -p temporal_seo_steps_pure -p temporal_truth_pure --bins
-RUN cargo build --release --locked --no-default-features \
-    --manifest-path /app/app/rust/Cargo.toml \
-    -p temporal_dataforseo -p temporal_web_fetch \
-    -p temporal_knowledge_vector -p temporal_graph_owner -p temporal_editorial_provider -p gsc_sync --bins
-
-# Only the orchestrator image needs the policy-enabled command client.
-# A derived build stage leaves every default worker artifact unchanged.
-FROM builder AS native-command-builder
-RUN cargo build --release --locked --no-default-features \
-    --manifest-path /app/app/rust/Cargo.toml \
-    -p temporal_orchestrator --bin temporal_orchestrator --features native-policy
-
+# CI-only packaging of the exact accepted PR executables.
+# The named release-binaries context is verified before Bake; no compiler here.
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libssl3 \
@@ -35,69 +7,69 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 USER 65532:65532
 
 FROM runtime AS pg
-COPY --from=builder /app/app/rust/target/release/temporal_pg_effects /usr/local/bin/temporal_pg_effects
+COPY --from=release-binaries /temporal_pg_effects /usr/local/bin/temporal_pg_effects
 LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_pg_effects"]
 
 FROM runtime AS orchestrator
-COPY --from=builder /app/app/rust/target/release/temporal_orchestrator /usr/local/bin/temporal_orchestrator
-COPY --from=native-command-builder /app/app/rust/target/release/temporal_orchestrator /usr/local/bin/temporal_orchestrator_native_policy
+COPY --from=release-binaries /temporal_orchestrator /usr/local/bin/temporal_orchestrator
+COPY --from=release-binaries /temporal_orchestrator_native_policy /usr/local/bin/temporal_orchestrator_native_policy
 LABEL by.alegria.site-architect-healthcheck-v1="true"
 LABEL by.alegria.site-architect-direct-pure-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_orchestrator"]
 
 FROM runtime AS acquisition
-COPY --from=builder /app/app/rust/target/release/temporal_acquisition_pure /usr/local/bin/temporal_acquisition_pure
+COPY --from=release-binaries /temporal_acquisition_pure /usr/local/bin/temporal_acquisition_pure
 LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_acquisition_pure"]
 
 FROM runtime AS semantic
-COPY --from=builder /app/app/rust/target/release/temporal_semantic_pure /usr/local/bin/temporal_semantic_pure
+COPY --from=release-binaries /temporal_semantic_pure /usr/local/bin/temporal_semantic_pure
 LABEL by.alegria.site-architect-healthcheck-v1="true"
 ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]
 
 FROM runtime AS request-issuer
-COPY --from=builder /app/app/rust/target/release/one_step_request_issuer /usr/local/bin/one_step_request_issuer
+COPY --from=release-binaries /one_step_request_issuer /usr/local/bin/one_step_request_issuer
 ENTRYPOINT ["/usr/local/bin/one_step_request_issuer"]
 
 # Separate process/credential volume: never colocate its approver DSN with
 # the grant issuer, business-root issuer or Temporal Start operator.
 FROM runtime AS access-approver
-COPY --from=builder /app/app/rust/target/release/one_step_access_approver /usr/local/bin/one_step_access_approver
+COPY --from=release-binaries /one_step_access_approver /usr/local/bin/one_step_access_approver
 ENTRYPOINT ["/usr/local/bin/one_step_access_approver"]
 
 FROM runtime AS source-issuer
-COPY --from=builder /app/app/rust/target/release/acquisition_source_issuer /usr/local/bin/acquisition_source_issuer
+COPY --from=release-binaries /acquisition_source_issuer /usr/local/bin/acquisition_source_issuer
 ENTRYPOINT ["/usr/local/bin/acquisition_source_issuer"]
 
 FROM runtime AS seo-steps
-COPY --from=builder /app/app/rust/target/release/temporal_seo_steps_pure /usr/local/bin/temporal_seo_steps_pure
+COPY --from=release-binaries /temporal_seo_steps_pure /usr/local/bin/temporal_seo_steps_pure
 ENTRYPOINT ["/usr/local/bin/temporal_seo_steps_pure"]
 
 FROM runtime AS truth
-COPY --from=builder /app/app/rust/target/release/temporal_truth_pure /usr/local/bin/temporal_truth_pure
+COPY --from=release-binaries /temporal_truth_pure /usr/local/bin/temporal_truth_pure
 ENTRYPOINT ["/usr/local/bin/temporal_truth_pure"]
 
 FROM runtime AS dataforseo
-COPY --from=builder /app/app/rust/target/release/temporal_dataforseo /usr/local/bin/temporal_dataforseo
+COPY --from=release-binaries /temporal_dataforseo /usr/local/bin/temporal_dataforseo
 ENTRYPOINT ["/usr/local/bin/temporal_dataforseo"]
 
 FROM runtime AS web
-COPY --from=builder /app/app/rust/target/release/temporal_web_fetch /usr/local/bin/temporal_web_fetch
+COPY --from=release-binaries /temporal_web_fetch /usr/local/bin/temporal_web_fetch
 ENTRYPOINT ["/usr/local/bin/temporal_web_fetch"]
 
 FROM runtime AS knowledge-vector
-COPY --from=builder /app/app/rust/target/release/temporal_knowledge_vector /usr/local/bin/temporal_knowledge_vector
+COPY --from=release-binaries /temporal_knowledge_vector /usr/local/bin/temporal_knowledge_vector
 ENTRYPOINT ["/usr/local/bin/temporal_knowledge_vector"]
 
 FROM runtime AS graph
-COPY --from=builder /app/app/rust/target/release/temporal_graph_owner /usr/local/bin/temporal_graph_owner
+COPY --from=release-binaries /temporal_graph_owner /usr/local/bin/temporal_graph_owner
 ENTRYPOINT ["/usr/local/bin/temporal_graph_owner"]
 
 FROM runtime AS editorial-provider
-COPY --from=builder /app/app/rust/target/release/temporal_editorial_provider /usr/local/bin/temporal_editorial_provider
+COPY --from=release-binaries /temporal_editorial_provider /usr/local/bin/temporal_editorial_provider
 ENTRYPOINT ["/usr/local/bin/temporal_editorial_provider"]
 
 FROM runtime AS google
-COPY --from=builder /app/app/rust/target/release/gsc_sync /usr/local/bin/gsc_sync
+COPY --from=release-binaries /gsc_sync /usr/local/bin/gsc_sync
 ENTRYPOINT ["/usr/local/bin/gsc_sync"]
