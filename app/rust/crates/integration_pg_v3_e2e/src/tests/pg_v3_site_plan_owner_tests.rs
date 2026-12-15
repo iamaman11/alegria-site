@@ -895,7 +895,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     // Two independent reads may be seconds apart. Only the current
     // evaluation clock can vary, and only while the source remains fresh.
     let identity_sql = "SELECT pipeline.astro_approval_identity_v1($1)";
-    let approval = |evaluated: i64, observed: i64, revision: i64| serde_json::json!([{
+    let approval_sample = |evaluated: i64, observed: i64, revision: i64| serde_json::json!([{
         "decision": {"revision": revision},
         "evidence": [{"material": {"knowledge": {"current_admission": {
             "evaluated_at_utc_seconds": evaluated,
@@ -904,11 +904,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         }}}}]
     }]);
     let identity = sqlx::query_scalar::<_,serde_json::Value>(identity_sql)
-        .bind(approval(101,100,1)).fetch_one(&pg.pool).await.unwrap();
+        .bind(approval_sample(101,100,1)).fetch_one(&pg.pool).await.unwrap();
     for (sample, same) in [
-        (approval(86499,100,1),true),
-        (approval(102,101,1),false),
-        (approval(102,100,2),false),
+        (approval_sample(86499,100,1),true),
+        (approval_sample(102,101,1),false),
+        (approval_sample(102,100,2),false),
     ] {
         let other = sqlx::query_scalar::<_,serde_json::Value>(identity_sql)
             .bind(sample).fetch_one(&pg.pool).await.unwrap();
@@ -916,7 +916,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     }
     for evaluated in [99,86500] {
         let err = sqlx::query_scalar::<_,serde_json::Value>(identity_sql)
-            .bind(approval(evaluated,100,1)).fetch_one(&pg.pool).await.unwrap_err();
+            .bind(approval_sample(evaluated,100,1)).fetch_one(&pg.pool).await.unwrap_err();
         assert_eq!(err.as_database_error().unwrap().code().as_deref(),Some("AV005"));
     }
     let retired_writers: i64 = sqlx::query_scalar(
