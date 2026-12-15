@@ -40,6 +40,13 @@ function compositionHint({reference, inputs}: z.infer<typeof declarationSchema>[
       && inputs.input.revision === 1 && Object.keys(inputs).length === 1) {
     return {composition_hint: "Use execute_dag with a saved output from graph preparation or a produced input from the preparation step in this run. Preserve the original snapshot bytes."};
   }
+  // Publishing validates external inputs only, even when the previous
+  // operation exports the exact schema accepted by the next one.
+  if (Object.keys(inputs).length === 1 && inputs.input?.revision === 1
+      && ((key(reference) === "publishing.release.deliver_astro@1" && inputs.input.id === "publishing.release.astro_admission")
+        || (key(reference) === "publishing.release.verify_astro@1" && inputs.input.id === "publishing.release.astro_delivery"))) {
+    return {composition_hint: "Start a separate run. Use execute_dag with the saved output of the completed prerequisite. Publishing rejects same-run produced inputs."};
+  }
   if (Object.keys(inputs).length !== 2) return {};
   if (reference.id.startsWith("monitoring.projection.") && inputs.selection && inputs.observation) {
     // Three owners share the same selection union. Preflight accepts just
