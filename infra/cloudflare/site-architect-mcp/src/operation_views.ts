@@ -66,6 +66,15 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
 type DiagnosticRun = z.infer<typeof diagnosticRun>;
 type Failure = DiagnosticRun["failure_observations"][number];
 
+// The shared PostgreSQL owner uses the same denial for missing public state
+// and missing authority. Keep the code and avoid inferring page existence.
+function routePrerequisite(operation: Ref) {
+  return operation.revision === 1 && (operation.id === "planning.page_route.read"
+    || operation.id === "planning.page_route.commit")
+    ? { prerequisite: "Check the workspace, site and page key, route permissions and published page revision. A planned page or approved draft alone has no public route." }
+    : {};
+}
+
 function editPath({operation, diagnostic}: Failure): string | null {
   if (operation.id !== "planning.site_plan.author" || operation.revision !== 1
       || !diagnostic || diagnostic.item_index === null) return null;
@@ -114,7 +123,11 @@ function failureContext({trace, failure_observations}: DiagnosticRun) {
     reachable.delete(instance);
     return [{
       instance,
-      events: failures.map(f => ({event_id: f.event_id, edit_path: editPath(f)})),
+      events: failures.map(f => ({
+        event_id: f.event_id, edit_path: editPath(f),
+        ...(f.diagnostic?.code === "knowledge.schema.admission_denied"
+          ? routePrerequisite(f.operation) : {}),
+      })),
       inputs: Object.entries(inputs).map(([port, artifact]) => ({
         port, artifact, producer: producers.get(artifact) ?? null,
       })),
@@ -146,7 +159,7 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
       ...(item.route !== "pinned_in_trusted_catalog" ? ["route_pin"] : []),
       ...(["unavailable", "not_assessed"].includes(item.start_mode) ? ["native_start_mode"] : []),
     ];
-    return {...reply, result: {...base, ...item, contract_hash: row.contract_hash,
+    return {...reply, result: {...base, ...item, ...routePrerequisite(item.operation), contract_hash: row.contract_hash,
       owner_schema_hash: row.owner_schema_hash, missing_or_unassessed: missing,
       next_action: missing.length ? "inspect_owner_export_and_installed_catalog" : "inspect_schema_and_validate_inputs" }};
   }
