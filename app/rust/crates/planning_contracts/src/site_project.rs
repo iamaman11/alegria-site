@@ -8,6 +8,9 @@ use truth_domain::{
     verified_support_contract::contract,
 };
 
+const MAX_LIST_ROWS: u16 = 50;
+const MAX_LOCALES: usize = 16;
+
 fn site_key(value: &str) -> bool {
     TopicContextIdentity::new(value, "identity").is_ok()
 }
@@ -34,6 +37,8 @@ pub struct SiteProjectV1 {
     pub revision: u64,
     pub title: String,
     pub purpose: String,
+    /// Unique lowercase language tags such as en or ru-ru.
+    #[schemars(length(min = 1, max = MAX_LOCALES), extend("uniqueItems" = true))]
     pub locales: Vec<String>,
 }
 
@@ -43,7 +48,7 @@ impl SiteProjectV1 {
             && (1..=i64::MAX as u64).contains(&self.revision)
             && label(&self.title, 256)
             && label(&self.purpose, 2048)
-            && (1..=16).contains(&self.locales.len())
+            && (1..=MAX_LOCALES).contains(&self.locales.len())
             && self.locales.iter().all(|locale| {
                 (1..=64).contains(&locale.len())
                     && locale.split('-').all(|part| {
@@ -61,6 +66,7 @@ pub struct SiteProjectCommitV1 {
     pub tenant_id: String,
     /// Zero creates a new site; later writes compare the exact revision.
     pub expected_revision: u64,
+    /// Use revision = expected_revision + 1. The first revision is 1.
     pub project: SiteProjectV1,
 }
 
@@ -114,7 +120,9 @@ pub struct SiteProjectListV1 {
     pub site_key: Option<String>,
     /// None selects current metadata; an exact revision requires a site key.
     pub revision: Option<u64>,
+    /// Continue with next_after from the previous page. Omit for an exact site_key.
     pub after: Option<String>,
+    #[schemars(range(min = 1, max = MAX_LIST_ROWS))]
     pub limit: u16,
 }
 
@@ -123,7 +131,7 @@ impl SiteProjectListV1 {
         if !tenant_key(&self.tenant_id, tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !(1..=50).contains(&self.limit)
+        if !(1..=MAX_LIST_ROWS).contains(&self.limit)
             || self.site_key.as_deref().is_some_and(|key| !site_key(key))
             || self.after.as_deref().is_some_and(|key| !site_key(key))
             || (self.site_key.is_some() && self.after.is_some())
@@ -236,6 +244,7 @@ impl SiteTopicV1 {
 pub struct SiteTopicCommitV1 {
     pub tenant_id: String,
     pub expected_revision: u64,
+    /// Use revision = expected_revision + 1. The first revision is 1.
     pub topic: SiteTopicV1,
 }
 
@@ -284,7 +293,9 @@ pub struct SiteTopicListV1 {
     pub topic_key: Option<String>,
     /// None selects current metadata; an exact revision requires a topic key.
     pub revision: Option<u64>,
+    /// Continue with next_after from the previous page. Omit for an exact topic_key.
     pub after: Option<String>,
+    #[schemars(range(min = 1, max = MAX_LIST_ROWS))]
     pub limit: u16,
 }
 
@@ -294,7 +305,7 @@ impl SiteTopicListV1 {
             return Err(Failure::AdmissionDenied);
         }
         if !site_key(&self.site_key)
-            || !(1..=50).contains(&self.limit)
+            || !(1..=MAX_LIST_ROWS).contains(&self.limit)
             || self.topic_key.as_deref().is_some_and(|key| !site_key(key))
             || self.after.as_deref().is_some_and(|key| !site_key(key))
             || (self.topic_key.is_some() && self.after.is_some())
@@ -390,6 +401,37 @@ impl Operation for ListSiteTopics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_schemas_and_validators_agree_at_page_boundaries() {
+        let project_schema = schemars::schema_for!(SiteProjectListV1);
+        let topic_schema = schemars::schema_for!(SiteTopicListV1);
+        for schema in [project_schema, topic_schema] {
+            let field = &schema.as_value()["properties"]["limit"];
+            assert_eq!(field["minimum"].as_f64(), Some(1.0));
+            assert_eq!(field["maximum"].as_f64(), Some(50.0));
+        }
+
+        for (limit, valid) in [(0, false), (1, true), (50, true), (51, false)] {
+            let project = SiteProjectListV1 {
+                tenant_id: "tenant".into(),
+                site_key: None,
+                revision: None,
+                after: None,
+                limit,
+            };
+            let topic = SiteTopicListV1 {
+                tenant_id: "tenant".into(),
+                site_key: "example".into(),
+                topic_key: None,
+                revision: None,
+                after: None,
+                limit,
+            };
+            assert_eq!(project.validate("tenant").is_ok(), valid);
+            assert_eq!(topic.validate("tenant").is_ok(), valid);
+        }
+    }
 
     #[test]
     fn exact_revision_requires_identity_and_is_not_current() {

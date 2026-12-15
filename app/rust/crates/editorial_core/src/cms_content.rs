@@ -12,6 +12,8 @@ pub const MAX_CONTENT_BLOCKS: usize = 128;
 pub const MAX_CONTENT_EVIDENCE: usize = 16;
 const MAX_COLLECTION: usize = 128;
 const MAX_CONTENT_ITEMS: usize = 8192;
+const MAX_HISTORY_ROWS: u16 = 50;
+const MAX_CONTENT_EDITS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -141,6 +143,7 @@ pub struct ContentBlockV1 {
     pub key: String,
     pub body: ContentBlockBodyV1,
     #[serde(default)]
+    #[schemars(length(max = MAX_COLLECTION))]
     pub evidence: Vec<ContentEvidenceV1>,
 }
 
@@ -151,6 +154,7 @@ pub struct ContentBlockV1 {
 pub struct PageContentV1 {
     pub title: String,
     pub meta_description: Option<String>,
+    #[schemars(length(max = MAX_CONTENT_BLOCKS))]
     pub blocks: Vec<ContentBlockV1>,
 }
 
@@ -664,6 +668,7 @@ pub struct CmsContentPatchV1 {
     pub page: CmsContentPageV1,
     pub expected_revision_id: String,
     pub reason: String,
+    #[schemars(length(min = 1, max = MAX_CONTENT_EDITS))]
     pub edits: Vec<CmsContentEditV1>,
 }
 
@@ -674,7 +679,7 @@ impl CmsContentPatchV1 {
         }
         if !key(&self.expected_revision_id)
             || !valid_reason(&self.reason)
-            || !(1..=64).contains(&self.edits.len())
+            || !(1..=MAX_CONTENT_EDITS).contains(&self.edits.len())
         {
             return Err(CmsContentFailureV1::InvalidInput);
         }
@@ -1012,6 +1017,7 @@ impl CmsContentStateV1 {
 pub struct CmsContentHistoryV1 {
     pub page: CmsContentPageV1,
     pub before_number: Option<u64>,
+    #[schemars(range(min = 1, max = MAX_HISTORY_ROWS))]
     pub limit: u16,
 }
 
@@ -1020,7 +1026,7 @@ impl CmsContentHistoryV1 {
         if !self.page.valid_for(tenant) {
             return Err(CmsContentFailureV1::AdmissionDenied);
         }
-        if !(1..=50).contains(&self.limit)
+        if !(1..=MAX_HISTORY_ROWS).contains(&self.limit)
             || self
                 .before_number
                 .is_some_and(|number| number == 0 || number > i64::MAX as u64)
@@ -1284,6 +1290,7 @@ pub struct CmsContentReviewHistoryV1 {
     pub page: CmsContentPageV1,
     pub revision_id: String,
     pub before_number: Option<u64>,
+    #[schemars(range(min = 1, max = MAX_HISTORY_ROWS))]
     pub limit: u16,
 }
 
@@ -1293,7 +1300,7 @@ impl CmsContentReviewHistoryV1 {
             return Err(CmsContentFailureV1::AdmissionDenied);
         }
         if !key(&self.revision_id)
-            || !(1..=50).contains(&self.limit)
+            || !(1..=MAX_HISTORY_ROWS).contains(&self.limit)
             || self
                 .before_number
                 .is_some_and(|number| number == 0 || number > i64::MAX as u64)
@@ -1589,6 +1596,32 @@ mod tests {
         assert_eq!(comparison.changes[0].to_index, Some(1));
         assert!(comparison.changes[0].body_changed);
         assert!(!comparison.changes[1].body_changed);
+    }
+
+    #[test]
+    fn compact_edit_schema_matches_the_owner_budget() {
+        let schema = schemars::schema_for!(CmsContentPatchV1);
+        let field = &schema.as_value()["properties"]["edits"];
+        assert_eq!(field["minItems"], 1);
+        assert_eq!(field["maxItems"], 64);
+        for (count, valid) in [(0, false), (1, true), (64, true), (65, false)] {
+            let patch = CmsContentPatchV1 {
+                page: CmsContentPageV1 {
+                    tenant_id: "tenant".into(),
+                    site_key: "example".into(),
+                    page_key: "contact".into(),
+                },
+                expected_revision_id: "revision-1".into(),
+                reason: "Update heading".into(),
+                edits: vec![
+                    CmsContentEditV1::SetTitle {
+                        title: "Contact".into()
+                    };
+                    count
+                ],
+            };
+            assert_eq!(patch.validate("tenant").is_ok(), valid);
+        }
     }
 
     #[test]

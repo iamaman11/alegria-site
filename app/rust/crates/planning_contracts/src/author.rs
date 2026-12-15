@@ -16,6 +16,9 @@ use crate::{
 };
 use planning_domain::identity::seo_artifact_key;
 
+const MAX_PAGE_EDITS: usize = 64;
+const MAX_LINK_EDITS: usize = 128;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PageReferenceV1 {
@@ -156,8 +159,14 @@ pub enum LinkEditV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("anyOf" = [
+    {"properties": {"pages": {"minItems": 1}}},
+    {"properties": {"links": {"minItems": 1}}}
+]))]
 pub struct SitePlanEditsV1 {
+    #[schemars(length(max = MAX_PAGE_EDITS))]
     pub pages: Vec<PageEditV1>,
+    #[schemars(length(max = MAX_LINK_EDITS))]
     pub links: Vec<LinkEditV1>,
 }
 
@@ -516,8 +525,8 @@ impl SitePlanEditsV1 {
 
     /// Check external edits even when the current snapshot is deferred.
     pub fn validate_located(&self) -> Result<(), AuthorError> {
-        if self.pages.len() > 64
-            || self.links.len() > 128
+        if self.pages.len() > MAX_PAGE_EDITS
+            || self.links.len() > MAX_LINK_EDITS
             || (self.pages.is_empty() && self.links.is_empty())
         {
             return Err(AuthorPlanFailureV1::InvalidBudget.into());

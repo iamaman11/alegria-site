@@ -15,6 +15,7 @@ pub mod wire;
 
 pub const OWNER_ID: &str = "google";
 pub const MAX_ROWS: u32 = 25_000;
+const MAX_ANALYTICS_ROWS: u32 = 250_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -67,10 +68,10 @@ impl operation_protocol::OwnerFailureSchema for GoogleFailureV1 {
 type Failure = GoogleFailureV1;
 
 macro_rules! dto {
-    ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
+    ($name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(deny_unknown_fields)]
-        pub struct $name { $(pub $field: $ty),* }
+        pub struct $name { $($(#[$attr])* pub $field: $ty),* }
     };
 }
 
@@ -219,6 +220,7 @@ dto!(SearchPerformanceRequestV1 {
     aggregation: SearchAggregationV1,
     data_state: SearchDataStateV1,
     start_row: u32,
+    #[schemars(range(min = 1, max = MAX_ROWS))]
     row_limit: u32,
 });
 dto!(SearchPerformanceRowV1 {
@@ -329,6 +331,7 @@ dto!(AnalyticsReportRequestV1 {
     dimensions: Vec<AnalyticsDimensionV1>,
     metrics: Vec<AnalyticsMetricV1>,
     offset: u64,
+    #[schemars(range(min = 1, max = MAX_ANALYTICS_ROWS))]
     limit: u32,
 });
 dto!(AnalyticsMetricHeaderV1 {
@@ -515,7 +518,7 @@ impl GoogleInputV1 for AnalyticsReportRequestV1 {
             || !distinct(&self.metrics)
             || self.dimensions.iter().any(|d| !analytics_name(&d.0))
             || self.metrics.iter().any(|m| !analytics_name(&m.0))
-            || !(1..=250_000).contains(&self.limit)
+            || !(1..=MAX_ANALYTICS_ROWS).contains(&self.limit)
             || self.offset.checked_add(u64::from(self.limit)).is_none()
         {
             return Err(Failure::InvalidInput);

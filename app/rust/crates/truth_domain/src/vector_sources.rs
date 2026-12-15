@@ -257,6 +257,7 @@ pub enum SourceVectorScoreKindV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceVectorSearchPolicyV1 {
+    #[schemars(range(min = 1, max = MAX_SOURCE_HITS))]
     pub limit: u16,
     pub mode: SourceVectorSearchModeV1,
     pub freshness: SourceSearchFreshnessV1,
@@ -317,6 +318,7 @@ impl SourceVectorSearchPolicyV1 {
 pub enum SourceTextSelectionV1 {
     Lexical {
         text: String,
+        #[schemars(range(min = 1, max = MAX_SOURCE_HITS))]
         limit: u16,
         #[serde(default)]
         exclude: Vec<String>,
@@ -438,7 +440,9 @@ pub const MAX_DISCOVERY_PAIRS: usize = 8;
 pub struct SourceDiscoveryV1 {
     pub target: EmbeddingReferenceV1,
     pub examples: Vec<EmbeddingReferenceV1>,
+    #[schemars(length(min = 1, max = MAX_DISCOVERY_PAIRS))]
     pub pairs: Vec<DiscoveryPairV1>,
+    #[schemars(range(min = 1, max = MAX_SOURCE_HITS))]
     pub limit: u16,
     pub freshness: SourceSearchFreshnessV1,
     /// Logical hit keys to omit, including all their physical copies.

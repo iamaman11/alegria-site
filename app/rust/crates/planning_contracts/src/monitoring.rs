@@ -512,6 +512,7 @@ impl MonitoringPersistReceiptV1 {
 #[serde(deny_unknown_fields)]
 pub struct MonitoringPageRequestV1 {
     pub after_utc_seconds: Option<i64>,
+    #[schemars(range(min = 1, max = MAX_OBSERVATION_ROWS))]
     pub limit: u16,
 }
 

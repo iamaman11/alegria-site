@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
+const MAX_COMPETITOR_ROWS: u32 = 1000;
+const MAX_RANK_GROUP: u32 = 100;
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error, schemars::JsonSchema,
 )]
@@ -94,8 +97,10 @@ pub struct CompetitorDomainsRequestV1 {
     pub language_code: String,
     /// Order is significant to the provider.
     pub item_types: Vec<CompetitorItemTypeV1>,
+    #[schemars(range(min = 1, max = MAX_COMPETITOR_ROWS))]
     pub limit: u32,
     pub offset: u32,
+    #[schemars(range(min = 1, max = MAX_RANK_GROUP))]
     pub max_rank_group: u32,
     pub exclude_top_domains: bool,
     pub max_cost_usd_micros: u64,
@@ -117,8 +122,8 @@ impl CompetitorDomainsRequestV1 {
             || !valid_language_code(&self.language_code)
             || self.item_types.is_empty()
             || unique.len() != self.item_types.len()
-            || !(1..=1000).contains(&self.limit)
-            || !(1..=100).contains(&self.max_rank_group)
+            || !(1..=MAX_COMPETITOR_ROWS).contains(&self.limit)
+            || !(1..=MAX_RANK_GROUP).contains(&self.max_rank_group)
             || self.offset.checked_add(self.limit).is_none()
         {
             return Err(ResearchFailureV1::Selection);

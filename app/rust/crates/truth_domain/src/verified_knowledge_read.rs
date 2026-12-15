@@ -16,6 +16,8 @@ use crate::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
 use crate::operations::{FactApplicabilityV1, FactSourceV1};
 use crate::source_policy::RecordedSourcePolicyV1;
 
+const MAX_SEARCH_ROWS: u16 = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VerifiedKnowledgeSelectionV1 {
@@ -249,6 +251,7 @@ pub struct VerifiedKnowledgeSearchV1 {
     pub predicate_key: Option<String>,
     pub selection: VerifiedKnowledgeSearchSelectionV1,
     pub after_claim_key: Option<String>,
+    #[schemars(range(min = 1, max = MAX_SEARCH_ROWS))]
     pub limit: u16,
 }
 
@@ -257,7 +260,7 @@ impl VerifiedKnowledgeSearchV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !(1..=4).contains(&self.limit)
+        if !(1..=MAX_SEARCH_ROWS).contains(&self.limit)
             || [&self.schema_key, &self.predicate_key, &self.after_claim_key]
                 .into_iter()
                 .flatten()
