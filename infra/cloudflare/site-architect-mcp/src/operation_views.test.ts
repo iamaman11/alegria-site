@@ -235,3 +235,32 @@ test("operation inspection keeps exact per-port schemas and distinguishes unavai
   assert.equal(inspect({...reply,result:{...detail,owner_schema:null,
     operation:{...detail.operation,owner_schema_hash:null}}},{view:"inputs"}).status,"not_ready");
 });
+
+test("maintenance queries select installed revisions and explain monitoring provenance", () => {
+  const page = {id:"monitoring.observations.page",revision:1};
+  const form = (id:string, revision:number, inputs:Record<string,typeof page> = {input:page}) =>
+    ({...declarations[0]!, contract:{...declarations[0]!.contract,reference:{id,revision},inputs}});
+  const operations = [
+    form("design.site_spec.validate",2), form("site.state.read",1), form("planning.page_route.read",1),
+    form("publishing.release.deliver_astro",1), form("publishing.release.verify_astro",1),
+    form("monitoring.projection.http_probe",2,{selection:page,observation:page}),
+    form("monitoring.projection.dataforseo_receipt",1),
+    form("monitoring.series.compare_pages",1,{baseline:page,current:page}),
+    form("other.compare",1,{baseline:page,current:page}),
+  ];
+  const sample = {...catalog,result:{...catalog.result,operations,
+    operation_readiness:operations.map(({contract})=>({operation:contract.reference}))}};
+  function first(query:string) {
+    const rows = result(browse(sample,{query})).operations;
+    assert.ok(Array.isArray(rows) && rows.length);
+    return rows[0] as {operation:unknown, composition_hint?:string};
+  }
+  for(const [index,query] of ["проверить дизайн","site state","опубликованный адрес",
+    "опубликовать сайт","проверить публикацию"].entries()) {
+    assert.deepEqual(first(query).operation,operations[index]!.contract.reference);
+  }
+  assert.match(first("monitoring.projection.http_probe@2").composition_hint!,/same_run_produced_observation/);
+  assert.match(first("compare observation pages").composition_hint!,/two_external_pages_or_two_same_run/);
+  assert.equal(first("monitoring.projection.dataforseo_receipt@1").composition_hint,undefined);
+  assert.equal(first("other.compare@1").composition_hint,undefined);
+});

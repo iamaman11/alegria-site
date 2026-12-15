@@ -31,9 +31,22 @@ type Ref = z.infer<typeof operationRefSchema>;
 type Options = z.infer<typeof discovery>;
 const compare = (a: Ref, b: Ref) => a.id === b.id ? a.revision - b.revision : a.id < b.id ? -1 : 1;
 const key = (ref: Ref) => ref.id + "@" + ref.revision;
+// Guidance only. The installed owner validates provenance and admits requests.
+// A single-input receipt projection does not require the two-port workflow.
+function compositionHint({reference, inputs}: z.infer<typeof declarationSchema>["contract"]) {
+  if (Object.keys(inputs).length !== 2) return {};
+  if (reference.id.startsWith("monitoring.projection.") && inputs.selection && inputs.observation) {
+    return {composition_hint: "execute_dag_with_external_selection_and_same_run_produced_observation"};
+  }
+  if (reference.id === "monitoring.series.compare_pages" && reference.revision === 1
+      && inputs.baseline && inputs.current) {
+    return {composition_hint: "use_two_external_pages_or_two_same_run_produced_pages"};
+  }
+  return {};
+}
 function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof readiness>) {
   const {reference, owner, inputs, outputs, effects, idempotency} = row.contract;
-  return { operation: reference, owner, inputs, outputs, effects, idempotency,
+  return { operation: reference, owner, inputs, outputs, effects, idempotency, ...compositionHint(row.contract),
     schema_pinned: row.owner_schema_hash !== null, route: state.evidence?.route_pin ?? "not_assessed",
     start_mode: state.native_start_mode ?? "not_assessed", runtime: row.runtime_proof };
 }
@@ -44,25 +57,50 @@ const taskPhrases = new Map<string, string>();
 function indexPhrases(id: string, ...phrases: string[]) {
   for (const phrase of phrases) taskPhrases.set(phrase, id);
 }
-indexPhrases("site.project.commit", "create site", "create website", "create a website", "create a site", "создать сайт", "создать проект");
+indexPhrases("site.project.commit", "create project", "create site", "create website", "create a website", "create a site", "создать сайт", "создать проект");
 indexPhrases("site.project.list", "list sites", "find site", "найти сайт", "список сайтов", "найти проект");
-indexPhrases("site.topic.commit", "create topic", "создать тему", "добавить тему");
+indexPhrases("site.topic.commit", "create topic", "add topic", "создать тему", "добавить тему");
 indexPhrases("site.topic.list", "list topics", "список тем", "найти тему");
-indexPhrases("planning.site_inventory.read", "list pages", "список страниц", "страницы сайта");
+indexPhrases("site.state.read", "site state", "site overview", "состояние сайта", "обзор сайта");
+indexPhrases("planning.page_route.read", "page url", "published path", "адрес страницы", "опубликованный адрес");
+indexPhrases("planning.links.recommend", "suggest internal links", "предложить перелинковку");
+indexPhrases("planning.site_inventory.read", "list pages", "show pages", "список страниц", "страницы сайта");
 indexPhrases("planning.site_plan.read", "read site plan", "структура сайта", "план сайта");
 indexPhrases("planning.site_plan.author", "create page", "add page", "создать страницу", "добавить страницу", "изменить структуру сайта");
 indexPhrases("planning.site_plan.commit", "save site plan", "сохранить план сайта");
 indexPhrases("planning.page_route.commit", "redirect", "move published page", "редирект", "настроить редирект", "перенести опубликованную страницу");
 indexPhrases("cms.content.read", "read page", "открыть страницу", "прочитать страницу");
-indexPhrases("cms.content.commit", "edit page", "change title", "edit title", "редактировать страницу", "изменить страницу", "изменить заголовок", "поменять заголовок");
+indexPhrases("cms.content.commit", "edit page", "change title", "edit title", "update title", "редактировать страницу", "изменить страницу", "изменить заголовок", "поменять заголовок");
 indexPhrases("cms.content.history", "page history", "история страницы", "история изменений страницы");
 indexPhrases("cms.content.compare", "compare revisions", "сравнить версии", "сравнить редакции");
 indexPhrases("cms.content.review", "review page", "approve page", "согласовать страницу", "одобрить страницу");
+indexPhrases("cms.content.approved", "approved revision", "согласованная редакция");
+indexPhrases("cms.content.review_history", "review history", "история согласований");
+indexPhrases("evidence.authored_source.import", "import source", "добавить источник", "импортировать источник");
+indexPhrases("design.site_spec.read", "read design", "show design", "показать дизайн");
+indexPhrases("design.site_spec.history", "design history", "история дизайна");
+indexPhrases("design.site_spec.validate", "validate design", "проверить дизайн");
 indexPhrases("design.site_spec.commit", "save design", "изменить дизайн", "сохранить дизайн");
 indexPhrases("media.library.list", "list media", "медиатека", "список медиа");
+indexPhrases("media.library.usage", "image usage", "где используется изображение");
+indexPhrases("media.asset.inspect", "inspect image", "проверить изображение");
+indexPhrases("media.asset.materialize", "import image", "загрузить изображение");
+indexPhrases("media.asset.rendition", "resize image", "изменить размер изображения");
+indexPhrases("media.library.commit", "save media", "сохранить в медиатеку");
+indexPhrases("publishing.preview.read", "read preview", "get preview", "открыть предпросмотр");
+indexPhrases("quality.browser.observe_private", "inspect preview in browser", "открыть предпросмотр в браузере");
+indexPhrases("quality.technical.audit", "technical audit", "технический аудит");
 indexPhrases("publishing.preview.build", "preview site", "build preview", "предпросмотр", "предпросмотр сайта");
 indexPhrases("publishing.release.prepare", "prepare release", "подготовить публикацию");
+indexPhrases("publishing.release.check_astro", "check prepared release", "проверить готовность релиза");
+indexPhrases("publishing.release.deliver_astro", "publish site", "publish website", "опубликовать сайт");
 indexPhrases("publishing.release.verify_astro", "verify publication", "проверить публикацию");
+indexPhrases("monitoring.availability.observe", "check site availability", "проверить доступность сайта");
+indexPhrases("monitoring.observations.query", "read observations", "показать наблюдения");
+indexPhrases("monitoring.series.compare_pages", "compare observation pages", "сравнить страницы наблюдений");
+indexPhrases("google.pagespeed.audit", "page speed", "скорость сайта", "проверить скорость страницы");
+indexPhrases("google.search_console.sitemaps.list", "list sitemaps", "список карт сайта");
+indexPhrases("google.search_console.sitemap.submit", "submit sitemap", "отправить карту сайта");
 
 function matches(item: ReturnType<typeof overview>, options: Options, words: string[], taskId?: string) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
@@ -122,6 +160,7 @@ export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof
     : view === "outputs" ? links?.consumers_by_output : undefined;
   return {...reply, result: {
     view, operation: operation.contract.reference, owner: operation.contract.owner,
+    ...compositionHint(operation.contract),
     contract_hash: operation.contract_hash, owner_schema_hash: schema.fingerprint,
     readiness: detail.readiness, start_mode: state.native_start_mode ?? "not_assessed",
     input_shape: detail.native_single_input?.shape ?? "not_assessed",
