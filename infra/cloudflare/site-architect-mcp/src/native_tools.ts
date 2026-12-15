@@ -1,5 +1,5 @@
 import { previewRun } from "./site_plan_view.ts";
-import { browse, diagnose, diagnosis, discovery } from "./operation_views.ts";
+import { browse, diagnose, diagnosis, discovery, inspect, inspection } from "./operation_views.ts";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { VerifiedSubject, AdmissionService } from "./admission.js";
@@ -37,10 +37,11 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async options => output(browse(await readOrDispatch("list_operations", newReadId(), {}), options)));
 
   server.registerTool("site_architect_get_operation", {
-    description: "Inspect one operation to learn its purpose, exact installed input/output ports, typed schemas and limits. Use the returned business types, not provider IDs or database commands. Inspection is read-only and does not attest execution readiness.",
-    inputSchema: nativePayloadSchemas.get_operation, outputSchema: resultOutput,
+    description: "Inspect an exact installed operation. Omit view for the full contract and limits. For smaller replies choose view=inputs, outputs or failure. With inputs or outputs add port for just one schema, e.g. inputs and edits for planning.site_plan.author. Compatible ports match types only. Inspection grants no execution.",
+    inputSchema: inspection, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ operation }) => invoke("get_operation", newReadId(), { operation }));
+  }, async ({ operation, ...options }) =>
+    output(inspect(await readOrDispatch("get_operation", newReadId(), { operation }), options)));
 
   server.registerTool("site_architect_validate", {
     description: "Validate installed plan structure and declared effects (default), or start pure owner-only validation with mode=owners and a caller-generated request UUID. Saved inputs read completed History and check the exact output schema. Owner validation runs only ValidateOnly Children; Produced inputs remain deferred. Read the report with get_run. Optional schedule supplies caller-selected once, interval, or calendar timing for structural validation only; no schedule is created and calendar matching is not yet attested. Never executes business operations.",
@@ -55,7 +56,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     { steps, ...(mode === undefined ? {} : { mode }), ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_execute", {
-    description: "Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; multiple inputs are keyed by port name. Effects require an installed policy. Check start_mode before execution. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",
+    description: "Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; owner_dto takes the input object directly, port_objects requires keys by port name. Monitoring projections with selection and observation require execute_dag with a produced observation in the same run. Effects require an installed policy. Check start_mode before execution. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",
     inputSchema: nativePayloadSchemas.execute.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
   }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));
@@ -90,7 +91,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_diagnostics", {
-    description: "Use {} to check the catalog, Temporal and effect policy configuration before execution. A configured policy still evaluates each request. Inspect an exact operation with {operation} or trace a run with {request_id}. Run failure_context includes input producers, dependent steps from the plan and known edit paths. For planning.page_route.read or commit, check the published route prerequisite even if the shared owner reports knowledge.schema.admission_denied. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
+    description: "Use {} to check the catalog, Temporal and effect policy configuration before execution. A configured policy still evaluates each request. Use {operation} for input shape, compatible producers and consumers, start mode and missing evidence. Use {request_id} to trace a run. Run failure_context includes input producers, dependent steps from the plan and known edit paths. For planning.page_route.read or commit, check the published route prerequisite even if the shared owner reports knowledge.schema.admission_denied. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
     inputSchema: diagnosis, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ operation, request_id }) => {

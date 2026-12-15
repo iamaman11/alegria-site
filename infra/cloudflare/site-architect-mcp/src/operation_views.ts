@@ -2,7 +2,7 @@
 // routing decisions, input defaults or synthetic authorization.
 import { z } from "zod";
 import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnosticRun,
-  operationRefSchema, type NativeResponse } from "./native.ts";
+  operationRefSchema, operationDetail, nativePayloadSchemas, portName, type NativeResponse } from "./native.ts";
 
 export const discovery = z.strictObject({
   query: z.string().trim().min(1).max(128).optional(),
@@ -14,6 +14,14 @@ export const discovery = z.strictObject({
   limit: z.number().int().min(1).max(50).optional(),
   after: operationRefSchema.optional(),
 });
+// Only the operation reference crosses the native boundary. The view and
+// optional port select part of that authenticated response for this chat.
+export const inspection = nativePayloadSchemas.get_operation.extend({
+  view: z.enum(["inputs", "outputs", "failure"]).optional(),
+  port: portName.optional(),
+}).refine(x => x.port === undefined || x.view === "inputs" || x.view === "outputs",
+  "A port requires view=inputs or view=outputs");
+
 export const diagnosis = z.strictObject({
   operation: operationRefSchema.optional(),
   request_id: nativeRequestIdSchema.optional(),
@@ -80,14 +88,49 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
   const index = new Map(states.map(s => [key(s.operation), s]));
   const words = options.query?.toLowerCase().split(/\s+/) ?? [];
   const taskId = taskPhrases.get(words.join(" "));
+  // Keep the intended task ahead of incidental word matches, including
+  // when its ID sorts later. Apply the same ordering to the page cursor.
+  const order = (a: Ref, b: Ref) => Number(b.id === taskId) - Number(a.id === taskId) || compare(a,b);
   const filtered = rows.map(row => overview(row, index.get(key(row.contract.reference))!))
-    .filter(item => matches(item, options, words, taskId)).sort((a,b) => compare(a.operation, b.operation));
-  const tail = filtered.filter(row => !options.after || compare(row.operation, options.after) > 0);
+    .filter(item => matches(item, options, words, taskId)).sort((a,b) => order(a.operation, b.operation));
+  const tail = filtered.filter(row => !options.after || order(row.operation, options.after) > 0);
   const page = tail.slice(0, options.limit ?? 15);
   return {...reply, result: { view: "discovery", readiness: reply.result.readiness!,
     total: rows.length, matched: filtered.length, operations: page,
     next_after: tail.length > page.length ? page[page.length-1]!.operation : null,
     next_action: page.length ? "inspect_exact_revision_with_get_operation" : "broaden_filters_or_restart_paging" }};
+}
+
+export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof inspection>, "view" | "port">): NativeResponse {
+  if (!view || reply.status !== "available" || reply.action !== "get_operation") return reply;
+  const detail = operationDetail.parse(reply.result);
+  const {operation, operation_readiness: state, owner_schema: schema} = detail;
+  if (!schema) return {
+    action: reply.action, request_id: reply.request_id, schema_revision: 1,
+    status: "not_ready", code: "installation_unavailable",
+    diagnostic: {stage:"operation_view", code:"owner_schema_missing", next_action:"inspect_owner_export_and_installed_catalog"},
+  };
+  const all = view === "failure" ? {failure: schema.failure} : schema[view];
+  if (port !== undefined && !Object.hasOwn(all, port)) return {
+    action: reply.action, request_id: reply.request_id, schema_revision: 1,
+    status: "invalid", code: "invalid_payload",
+    diagnostic: {stage:"operation_view", code:"unknown_port", next_action:"repeat_view_without_port_to_list_names"},
+  };
+  const selected = (name: string) => port === undefined || name === port;
+  const links = detail.structural_port_compatibility;
+  const related = view === "inputs" ? links?.producers_by_input
+    : view === "outputs" ? links?.consumers_by_output : undefined;
+  return {...reply, result: {
+    view, operation: operation.contract.reference, owner: operation.contract.owner,
+    contract_hash: operation.contract_hash, owner_schema_hash: schema.fingerprint,
+    readiness: detail.readiness, start_mode: state.native_start_mode ?? "not_assessed",
+    input_shape: detail.native_single_input?.shape ?? "not_assessed",
+    schemas: Object.fromEntries(Object.entries(all).filter(([name]) => selected(name))),
+    ...(related ? {structural_port_compatibility: {
+      [view === "inputs" ? "producers_by_input" : "consumers_by_output"]:
+        Object.fromEntries(Object.entries(related).filter(([name]) => selected(name))),
+    }} : {}),
+  }};
 }
 
 type DiagnosticRun = z.infer<typeof diagnosticRun>;
@@ -178,17 +221,23 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
     return {...reply, result: {...run, ...base, failure_context: failureContext(run), next_action }};
   }
   if (reply.action === "get_operation") {
-    const row = declarationSchema.parse(reply.result.operation);
-    const state = readiness.parse(reply.result.operation_readiness);
+    const detail = operationDetail.parse(reply.result);
+    const {operation: row, operation_readiness: state} = detail;
     const item = overview(row, state);
     const missing = [
       ...(!item.schema_pinned ? ["owner_schema"] : []),
       ...(item.route !== "pinned_in_trusted_catalog" ? ["route_pin"] : []),
-      ...(["unavailable", "not_assessed"].includes(item.start_mode) ? ["native_start_mode"] : []),
+      ...(item.start_mode === "not_assessed" ? ["native_start_mode"] : []),
     ];
+    const next_action = missing.length ? "inspect_owner_export_and_installed_catalog"
+      : item.start_mode === "unavailable" ? "no_native_start_for_this_revision"
+      : item.start_mode === "installed_policy" ? "check_effect_policy_and_validate_inputs"
+      : "inspect_schema_and_validate_inputs";
     return {...reply, result: {...base, ...item, ...routePrerequisite(item.operation), contract_hash: row.contract_hash,
+      input_shape: detail.native_single_input?.shape ?? "not_assessed",
+      structural_port_compatibility: detail.structural_port_compatibility ?? null,
       owner_schema_hash: row.owner_schema_hash, missing_or_unassessed: missing,
-      next_action: missing.length ? "inspect_owner_export_and_installed_catalog" : "inspect_schema_and_validate_inputs" }};
+      next_action }};
   }
   if (reply.action !== "diagnostics") return reply;
   const checks = ["catalog", "temporal_configuration", "temporal_namespace_read"];
