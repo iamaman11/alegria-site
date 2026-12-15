@@ -34,6 +34,21 @@ class RustArtifactTests(unittest.TestCase):
         path.chmod(0o755)
         return path
 
+    def test_full_catalog_cli_handoff_is_exact_and_distinct(self) -> None:
+        source = self.executable("cli_tools", b"native-catalog-assembler")
+        bundle = self.root / "catalog_cli"
+        with patch.object(artifacts, "TARGET", self.target):
+            manifest = artifacts.package("catalog_cli", SHA, bundle)
+        self.assertEqual(set(manifest["files"]), {"cli_tools"})
+        target = self.root / "installed"
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            artifacts.install("legacy", SHA, bundle, target=target)
+        artifacts.install("catalog_cli", SHA, bundle, target=target)
+        self.assertEqual((target / "cli_tools").read_bytes(), source.read_bytes())
+        (bundle / "cli_tools").write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            artifacts.install("catalog_cli", SHA, bundle, target=self.root / "bad")
+
     def test_harness_bundle_content_exact_and_non_overwriting(self) -> None:
         source = self.executable("original-test-binary")
         bundle = self.root / "bundle"
