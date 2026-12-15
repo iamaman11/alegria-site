@@ -1351,6 +1351,7 @@ SUITE_OWNERS = {
             "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v6_tenant_ingress_tests.rs",
         },
         "prefixes": (
+            "examples/green-card-ru/",
             "app/rust/crates/integration_pg_v3_e2e/",
             "app/rust/crates/editorial_core/",
             "app/rust/crates/editorial_domain/",
@@ -1804,6 +1805,7 @@ PG_EFFECT_SHARDS = {
         "pg_v3_raw_source_concurrent_update_is_fenced",
         "pg_v3_truth_source_observation_independent_policy_and_exact_bytes",
         "pg_v3_knowledge_vector_native_owner_denies_unadmitted_start",
+        "pg_v3_mixed_site_planning_and_sources",
     ),
     # Full CI #1311: these five #[serial] tests took 104.34s on
     # one runner. Split by measured runtime, not by test count; each
@@ -1827,7 +1829,7 @@ PG_EFFECT_SHARDS = {
     ),
 }
 PG_EFFECT_TEST_NAMES = frozenset(name for names in PG_EFFECT_SHARDS.values() for name in names)
-if (len(PG_EFFECT_TEST_NAMES) != 17
+if (len(PG_EFFECT_TEST_NAMES) != 18
         or sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES)):
     raise ValueError("PG effect shard partition lost or duplicated a mandatory test")
 

@@ -418,10 +418,13 @@ def check() -> None:
     # into the six independently scheduled physical E2E slots.
     for removed in (
         "cargo build", "cargo test", "--scoped-suite", "rust-toolchain@",
-        "mozilla-actions/sccache-action@", "actions/cache/restore@",
+        "mozilla-actions/sccache-action@",
         "RUSTC_WRAPPER", "SCCACHE_GHA", "install_ci_native_tools.sh",
     ):
         assert removed not in scoped_e2e, removed
+    assert scoped_e2e.count("uses: actions/cache/restore@v4") == 1
+    assert scoped_e2e.count("uses: actions/cache/save@v4") == 1
+    assert "cargo-registry-" not in scoped_e2e
     assert "scoped_ci_artifacts.py --install \\" in scoped_e2e
     assert "--report automation/reports/ci_impact.json" in scoped_e2e
     assert "python3 automation/scoped_ci_artifacts.py" in scoped_e2e
@@ -821,7 +824,7 @@ def check() -> None:
     author_step = "      - name: Authenticate exact independent planning owner\n"
     assert pg_runner.count(author_step) == 1
     author_install = pg_runner.split(author_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in author_install
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'" in author_install
     assert '--kind seo_steps_pure --source-sha "$GITHUB_SHA"' in author_install
     assert pg_runner.index(author_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
@@ -857,8 +860,9 @@ def check() -> None:
     assert 'ALEGRIA_ASTRO_NODE=$(command -v node)' in astro_install
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
-    assert pg_runner.count("if: matrix.shard") == 7
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'") == 5
+    assert pg_runner.count("if: matrix.shard") == 8
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'\n") == 4
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'\n") == 2
     assert pg_runner.count("if: matrix.shard == 'pg_effect_site_plan'\n") == 2
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1
@@ -884,7 +888,30 @@ def check() -> None:
     assert "run: bash automation/provision_ci_browser.sh" in browser_provision
     browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert "playwright@1.64.0" in browser_provision
-    assert 'node "$cli" install --with-deps chromium' in browser_provision
+    assert 'node "$cli" install-deps --dry-run chromium' in browser_provision
+    assert 'node "$cli" install-deps chromium' in browser_provision
+    assert 'node "$cli" install chromium' in browser_provision
+    assert 'install --with-deps' not in browser_provision
+    assert 'CI_BROWSER_PHASE_BEGIN=' in browser_provision
+    assert 'CI_BROWSER_PHASE_END=' in browser_provision
+    assert 'test "$(node "$cli" --version)" = "Version 1.64.0"' in browser_provision
+    assert 'timeout --kill-after=5s' in browser_provision
+    for job in (pg_runner, scoped_e2e):
+        restore = job.index("name: Restore exact Playwright downloads")
+        provision = job.index("name: Provision exact Playwright browser")
+        save = job.index("name: Save verified Playwright downloads (single writer)")
+        assert restore < provision < save
+        assert "uses: actions/cache/restore@v4" in job[restore:provision]
+        assert "timeout-minutes: 5" in job[provision:save]
+        save_step = job[save:].split("\n      - ", 1)[0]
+        assert "uses: actions/cache/save@v4" in save_step
+        assert "steps.qa_browser_cache.outputs.cache-hit != 'true'" in save_step
+        for step in (job[restore:provision], save_step):
+            assert "qa-chromium" in step and "qa-playwright-npm/_cacache" in step
+            assert "hashFiles('automation/provision_ci_browser.sh')" in step
+            assert "restore-keys:" not in step
+        assert "runner.os" in save_step and "runner.arch" in save_step
+    assert "matrix.shard == 'pg_effect_site_plan' && steps.qa_browser_cache" in pg_runner
     assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision
     assert "PLAYWRIGHT_BROWSERS_PATH=/usr/lib/alegria-ci-chromium" in browser_provision
     assert "sudo chown -R root:root /usr/lib/alegria-ci-chromium" in browser_provision

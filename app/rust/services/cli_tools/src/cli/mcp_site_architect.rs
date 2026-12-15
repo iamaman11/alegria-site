@@ -1027,6 +1027,7 @@ fn mcp_site_architect_call(
 
     match name {
         PLAN_PREVIEW_TOOL => mcp_plan_preview(args),
+        source_preview::TOOL => source_preview::call(args),
         "site_architect_tools" => {
             let parsed: std::result::Result<serde_json::Map<String, Value>, _> =
                 serde_json::from_value(if args.is_null() { json!({}) } else { args });
@@ -1646,6 +1647,52 @@ mod site_architect_mcp_tests {
     }
 
     #[test]
+    fn supplied_source_preview_has_no_capture_authority() {
+        let page = mcp_plan_preview_page();
+        let tool = &page["tools"][1];
+        assert_eq!(tool["name"], source_preview::TOOL);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let args = json!({
+            "scope":{"tenant_id":"demo","site_key":"example","topic_key":"guides"},
+            "source_url":"https://example.org/article", "observed_at_utc_seconds":123,
+            "html":"<main><p>Article</p></main><footer>Menu</footer>"
+        });
+        let preview = |input| tool_call(source_preview::TOOL, input)["result"].clone();
+        let result = preview(args.clone());
+        assert_eq!(result["isError"], false, "{result}");
+        let report = &result["structuredContent"];
+        assert_eq!(report["source_authenticated"], false);
+        assert_eq!(report["write_started"], false);
+        let material: truth_domain::authored_source::AuthoredSourceImportV1 =
+            serde_json::from_value(report["import_input"].clone()).unwrap();
+        material.validate_authored_input("demo").unwrap();
+        assert_eq!(material.text, "Article");
+        assert_eq!(report["import_input"]["origin"], "supplied_document");
+        assert_eq!(report["import_input"]["permission"], "internal_research");
+        let mut newer = args.clone();
+        newer["html"] = json!("<main>Article</main>");
+        let other = preview(newer);
+        assert_eq!(report["summary"], other["structuredContent"]["summary"]);
+        assert_ne!(report["html_hash"], other["structuredContent"]["html_hash"]);
+        for (field, value, code) in [
+            ("path", json!("/tmp/example"), "invalid_tool_arguments"),
+            ("source_url", json!("https://user:pass@example.org"), "source.invalid_url"),
+            ("observed_at_utc_seconds", json!(0), "source.invalid_observation_time"),
+            ("html", json!("<main>1</main><main>2</main>"), "source.ambiguous_article"),
+            ("html", json!("<script>1</script>"), "source.no_article_text"),
+            ("html", json!("a".repeat(2 * 1024 * 1024 + 1)), "source.html_too_large"),
+        ] {
+            let mut input = args.clone();
+            input[field] = value;
+            let response = preview(input);
+            assert_eq!(response["isError"], true);
+            assert_eq!(response["structuredContent"]["code"], code);
+            assert!(!response.to_string().contains("user:pass"));
+        }
+    }
+
+    #[test]
     fn plan_preview_is_discoverable_and_never_opens_paths_or_starts_workflows() {
         let first = mcp_site_architect_tools();
         let list = |cursor: Value| mcp_site_architect_message(
@@ -1655,6 +1702,9 @@ mod site_architect_mcp_tests {
         let page = list(first["nextCursor"].clone());
         let tool = &page["result"]["tools"][0];
         assert_eq!(tool["name"], PLAN_PREVIEW_TOOL);
+        for field in ["visa_type", "country_code", "applicant_profile", "VisaPlanningScopeV1"] {
+            assert!(!tool.to_string().contains(field), "unexpected field {field}");
+        }
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"]["properties"]["edits"].is_object());
@@ -1680,6 +1730,27 @@ mod site_architect_mcp_tests {
         assert_eq!(report["snapshot_verified"], false);
         assert_eq!(report["changes"]["pages"].as_array().unwrap().len(), 2);
         assert_eq!(report["changes"]["links"].as_array().unwrap().len(), 2);
+        for scope in [
+            json!({"market":"example","locale":"en","country_code":"US",
+                "visa_type":"immigrant","applicant_profile":"standard"}),
+            json!({"market":"example","locale":"en","site_key":"example",
+                "topic_key":"guides","applicant_profile":"standard"}),
+        ] {
+            let mut input = args.clone();
+            input["current"]["scope"] = scope;
+            let rejected = tool_call(PLAN_PREVIEW_TOOL, input);
+            assert_eq!(rejected["result"]["isError"], true);
+            assert_eq!(rejected["result"]["structuredContent"]["code"], "invalid_tool_arguments");
+        }
+        let mut invalid = args.clone();
+        invalid["current"]["scope"]["topic_key"] = json!("private-unsupported!");
+        let refused = tool_call(PLAN_PREVIEW_TOOL, invalid);
+        assert_eq!(refused["result"]["isError"], true);
+        let failure = &refused["result"]["structuredContent"];
+        assert_eq!(failure["write_started"], false);
+        assert_eq!(failure["diagnostic"], json!({"code":"planning.invalid_scope","item_index":null}));
+        assert_eq!(failure["next_action"], "check_current_scope");
+        assert!(!refused.to_string().contains("private-unsupported"));
         let mut missing = args.clone();
         missing["edits"]["links"] = json!([{
             "action":"add","from":{"kind":"authored","key":"cities"},

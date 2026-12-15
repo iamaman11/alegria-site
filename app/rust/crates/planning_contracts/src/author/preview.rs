@@ -1,8 +1,26 @@
 //! Read-only projection of an evaluated plan. Identity survives URL changes.
-use crate::{IaBuildOutputV1, LinkPlanOutputV1, SiteChangesV1};
+use crate::{IaBuildOutputV1, LinkPlanOutputV1, SiteChangesV1, TopicPlanningScopeV1};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Authoring accepts only a topic snapshot. The versioned operation still
+/// understands historical snapshots for existing executions and replay.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicPlanPreviewInputV1 {
+    pub current: TopicPlanSnapshotV1,
+    pub edits: super::SitePlanEditsV1,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicPlanSnapshotV1 {
+    pub scope: TopicPlanningScopeV1,
+    pub tree: IaBuildOutputV1,
+    pub links: LinkPlanOutputV1,
+    pub published_page_keys: Vec<String>,
+}
 
 #[derive(Serialize, JsonSchema)]
 pub struct SitePlanPreview<'a> {

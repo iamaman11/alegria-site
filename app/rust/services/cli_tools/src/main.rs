@@ -10,6 +10,8 @@ mod site_architect_docker;
 include!("cli/types.rs");
 include!("cli/site_architect.rs");
 include!("cli/plan_preview.rs");
+#[path = "cli/source_preview.rs"]
+mod source_preview;
 include!("cli/mcp_site_architect.rs");
 include!("cli/report_helpers.rs");
 include!("cli/contract_gates.rs");

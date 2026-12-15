@@ -1015,9 +1015,27 @@ jobs:
       - name: Provision exact Astro builder for scoped PG acceptance
         if: matrix.suite == 'pg_effect_v3'
         run: bash automation/provision_ci_astro.sh
+      - name: Restore exact Playwright downloads
+        if: matrix.suite == 'pg_effect_v3'
+        id: qa_browser_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/qa-chromium
+            ${{ runner.temp }}/qa-playwright-npm/_cacache
+          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for scoped PG acceptance
         if: matrix.suite == 'pg_effect_v3'
+        timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
+      - name: Save verified Playwright downloads (single writer)
+        if: ${{ matrix.suite == 'pg_effect_v3' && steps.qa_browser_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/qa-chromium
+            ${{ runner.temp }}/qa-playwright-npm/_cacache
+          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
       - name: Execute exact scoped Rust CDP redirected stylesheet test
         if: matrix.suite == 'pg_effect_v3'
         run: bash automation/check_ci_browser_adapter.sh
@@ -2365,12 +2383,12 @@ jobs:
           name: rust-e2e-web-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/web_owner
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'
         with:
           name: rust-e2e-seo-steps-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/seo_steps_pure
       - name: Authenticate exact independent planning owner
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind seo_steps_pure --source-sha "$GITHUB_SHA" \
@@ -2460,10 +2478,28 @@ jobs:
       - name: Provision exact Astro builder for native preview acceptance
         if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
         run: bash automation/provision_ci_astro.sh
+      - name: Restore exact Playwright downloads
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        id: qa_browser_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/qa-chromium
+            ${{ runner.temp }}/qa-playwright-npm/_cacache
+          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for native QA observation
         if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
         shell: bash
+        timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
+      - name: Save verified Playwright downloads (single writer)
+        if: ${{ matrix.shard == 'pg_effect_site_plan' && steps.qa_browser_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/qa-chromium
+            ${{ runner.temp }}/qa-playwright-npm/_cacache
+          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
       - uses: actions/download-artifact@v7
         if: matrix.shard == 'pg_effect_site_plan'
         with:
@@ -3074,7 +3110,8 @@ jobs:
           foreach ($relativePath in @(
             'infra/local/windows_site_architect_control.ps1',
             'infra/local/windows_site_architect_pilot_acceptance.ps1',
-            'infra/local/windows_site_architect_direct_pure.ps1'
+            'infra/local/windows_site_architect_direct_pure.ps1',
+            'infra/local/windows_site_architect_image_verify.ps1'
           )) {
             $scriptPath = (Resolve-Path -LiteralPath $relativePath).Path
             $tokens = $null
@@ -3090,13 +3127,21 @@ jobs:
         shell: pwsh
         run: |
           python automation/check_windows_staging_rollback.py
+          if ($LASTEXITCODE -ne 0) { throw 'automation/check_windows_staging_rollback.py failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_reconcile.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_staging_reconcile.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_docker_boundary.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_staging_docker_boundary.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_staging_image_artifact.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_staging_image_artifact.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_image_artifact.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_site_architect_image_artifact.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_pilot_acceptance.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_site_architect_pilot_acceptance.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_site_architect_direct_pure.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_site_architect_direct_pure.ps1 failed' }
           pwsh -NoProfile -NonInteractive -File automation/smoke_windows_stack.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'automation/smoke_windows_stack.ps1 failed' }
 
   gate:
     name: CI

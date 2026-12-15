@@ -1,0 +1,26 @@
+[
+  {
+    "observed_at_utc_seconds": 1797285143,
+    "origin": "supplied_document",
+    "origin_reference": "https://www.usa.gov/renew-green-card",
+    "permission": "internal_research",
+    "scope": {
+      "site_key": "moving-to-us",
+      "tenant_id": "planning-tenant",
+      "topic_key": "green-card"
+    },
+    "text": "If you are a lawful permanent resident, you can renew or replace your Green Card. If you are a conditional permanent resident, you can only replace your Green Card."
+  },
+  {
+    "observed_at_utc_seconds": 1797285146,
+    "origin": "supplied_document",
+    "origin_reference": "https://consumer.ftc.gov/articles/rental-listing-scams",
+    "permission": "internal_research",
+    "scope": {
+      "site_key": "moving-to-us",
+      "tenant_id": "planning-tenant",
+      "topic_key": "housing"
+    },
+    "text": "Search online for the name of the property owner or rental company with the words “complaint,” “review,” or “scam.” See what other people say about their experiences."
+  }
+]

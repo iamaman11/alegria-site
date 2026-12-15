@@ -38,15 +38,22 @@ fn site_architect_preview_data(current: Vec<u8>, edits: Vec<u8>) -> std::result:
             SeoStepsPureWireError::DiagnosedFailure { .. } => "plan_edit_rejected",
             _ => "invalid_plan_input",
         };
+        let diagnostic = error.diagnostic();
+        let next_action = match diagnostic.as_ref().map(|d| d.code.as_str()) {
+            Some("planning.invalid_scope") => "check_current_scope",
+            Some("planning.invalid_snapshot") => "reload_current_snapshot",
+            Some("planning.published_identity_changed") => "preserve_published_page_identity",
+            _ => "review_snapshot_and_edits",
+        };
         json!(PlanPreviewFailure {
             status: "invalid",
             code,
             write_started: false,
-            diagnostic: error.diagnostic().map(|d| PlanPreviewDiagnostic {
+            diagnostic: diagnostic.map(|d| PlanPreviewDiagnostic {
                 code: d.code,
                 item_index: d.item_index,
             }),
-            next_action: "review_snapshot_and_edits",
+            next_action,
         })
     })?;
     Ok(json!(PlanPreviewReport {
@@ -71,24 +78,24 @@ enum McpPlanPreviewOutput {
 }
 
 fn mcp_plan_preview_page() -> Value {
-    // This tool has its own page, so its complete schemas fit without reducing
+    // Both previews share a page, so their complete schemas fit without reducing
     // the field coverage or changing the size budget of the existing catalog.
     let mut output = json!(schemars::schema_for!(McpPlanPreviewOutput));
     output["type"] = json!("object");
     json!({"tools": [{
         "name": PLAN_PREVIEW_TOOL,
         "title": "Preview site plan edits",
-        "description": "Compare local current (planning.site_plan.read@1 output) and edits. Returns page and link changes without saving, publishing or checking snapshot freshness. On failure inspect the zero-based diagnostic.item_index.",
-        "inputSchema": mcp_input_dto_schema::<seo_steps::site_plan_author::AuthorSitePlanInputV1>(),
+        "description": "Preview edits to a topic snapshot from planning.site_plan.read@1. Identify the topic by site_key, topic_key, market and locale. No save, publication or freshness check. On failure inspect diagnostic.code and the zero-based diagnostic.item_index.",
+        "inputSchema": mcp_input_dto_schema::<seo_steps::site_plan_author::preview::TopicPlanPreviewInputV1>(),
         "outputSchema": output,
         "annotations": {"readOnlyHint":true, "openWorldHint":false}
-    }]})
+    }, source_preview::descriptor()]})
 }
 
 fn mcp_plan_preview(args: Value) -> (Value, bool) {
-    use seo_steps::site_plan_author::AuthorSitePlanInputV1;
+    use seo_steps::site_plan_author::preview::TopicPlanPreviewInputV1;
 
-    let input = match serde_json::from_value::<AuthorSitePlanInputV1>(args) {
+    let input = match serde_json::from_value::<TopicPlanPreviewInputV1>(args) {
         Ok(input) => input,
         Err(error) => return (mcp_bad_arguments(error), true),
     };

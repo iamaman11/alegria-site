@@ -257,7 +257,7 @@ fn network_failure(error: RuntimeWebFetchError) -> Failure {
         E::InvalidRedirect | E::RedirectLoop => Failure::BrowserRedirectRejected,
         E::NotHtmlSuccess | E::NotResourceSuccess => Failure::BrowserResponseRejected,
         E::InvalidContentHash => Failure::BrowserContentIntegrityFailed,
-        E::TransportFailed => Failure::BrowserNetworkCaptureFailed,
+        E::TransportFailed | E::DirectConnectionFailed => Failure::BrowserNetworkCaptureFailed,
         E::ProbeRequestTimedOut => Failure::BrowserTimedOut,
     };
     tracing::warn!(failure = ?failure, "guarded browser HTTPS request refused or failed");
@@ -1426,6 +1426,10 @@ mod tests {
             (E::RedirectLoop, Failure::BrowserRedirectRejected),
             (E::NotResourceSuccess, Failure::BrowserResponseRejected),
             (E::ProbeRequestTimedOut, Failure::BrowserTimedOut),
+            (
+                E::DirectConnectionFailed,
+                Failure::BrowserNetworkCaptureFailed,
+            ),
             (
                 E::InvalidContentHash,
                 Failure::BrowserContentIntegrityFailed,

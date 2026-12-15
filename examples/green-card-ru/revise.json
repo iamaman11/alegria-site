@@ -1,0 +1,42 @@
+{
+  "pages": [
+    {
+      "action": "move",
+      "page": {
+        "kind": "authored",
+        "key": "apply"
+      },
+      "url_path": "/process/",
+      "parent": {
+        "kind": "authored",
+        "key": "home"
+      },
+      "menu_group": "main"
+    },
+    {
+      "action": "create",
+      "key": "renew",
+      "url_path": "/renew/",
+      "kind": "article",
+      "parent": {
+        "kind": "authored",
+        "key": "home"
+      },
+      "intent": "informational",
+      "menu_group": "main"
+    }
+  ],
+  "links": [
+    {
+      "action": "add",
+      "from": {
+        "kind": "authored",
+        "key": "apply"
+      },
+      "to": {
+        "kind": "authored",
+        "key": "renew"
+      }
+    }
+  ]
+}
