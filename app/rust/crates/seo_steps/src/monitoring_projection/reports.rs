@@ -28,6 +28,9 @@ pub enum SearchConsoleProjectionMetricV1 {
     Position,
 }
 
+/// Use a final Search Console report from this run with no dimensions
+/// or filters and start_row 0. The report must have one total row,
+/// no incomplete period and by_property or by_page aggregation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchConsoleProjectionSelectionV1 {
@@ -65,6 +68,9 @@ pub enum AnalyticsProjectionMetricV1 {
     Users,
 }
 
+/// Use a GA4 report from this run with no dimensions and offset 0.
+/// Request sessions for the sessions metric or totalUsers for users.
+/// The report must include its time zone and exactly one total row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyticsProjectionSelectionV1 {
