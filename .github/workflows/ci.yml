@@ -4156,11 +4156,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver)
+          # Export once from orchestrator. Its build graph includes both the
+          # common builder and the native-policy binary in native-command-builder.
+          owners=(pg acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver orchestrator)
           for owner in "${owners[@]}"; do
             tag="alegria-site-architect-${owner}:${SOURCE_SHA}"
-            # All targets share one Rust builder in this runner. Export its
-            # cache only once, after the final target.
             export_cache=()
             if [[ "$owner" == "${owners[-1]}" ]]; then
               export_cache=(--cache-to 'type=gha,scope=site-architect-native,mode=max,compression=zstd,compression-level=1')

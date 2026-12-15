@@ -254,11 +254,19 @@ def check() -> None:
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
-    assert "owners=(pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver)" in site_architect
+    assert "owners=(pg acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver orchestrator)" in site_architect
     assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'graph', 'editorial-provider', 'google', 'access-approver')" in site_architect
     assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver; do" in site_architect
     assert "semantic:temporal_semantic_pure" in site_architect
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
+    # The sole cache export must include the policy-enabled build stage.
+    assert 'if [[ "$owner" == "${owners[-1]}" ]]; then' in site_architect
+    assert site_architect.count("--cache-to") == 1
+    assert "FROM builder AS native-command-builder" in native_dockerfile
+    orchestrator_stage = native_dockerfile.split("FROM runtime AS orchestrator", 1)[1].split("\nFROM ", 1)[0]
+    assert "COPY --from=native-command-builder " in orchestrator_stage
+    native_ignore = (ROOT / "infra/site_architect/Dockerfile.images.dockerignore").read_text(encoding="utf-8")
+    assert "app/rust/crates/integration_pg_v3_e2e/src/tests/" in native_ignore.splitlines()
     assert "-p temporal_semantic_pure" in native_dockerfile
     assert "FROM runtime AS semantic" in native_dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
