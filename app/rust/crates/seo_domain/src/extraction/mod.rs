@@ -19,6 +19,67 @@ mod tests {
     use super::{editorial_topics, entity_spans, layer_routing, operational_entities};
 
     #[test]
+    fn amounts_retain_local_meaning_through_canonical_mapping() {
+        use crate::canonical_mapping::{map_mentions, MentionForMapping};
+        let result = entity_spans::execute(&entity_spans::EntitySpanInput {
+            section_id: "pricing".into(),
+            raw_text: concat!(
+                "Mandatory visa fee is 80 EUR. Price: 800 EUR. Цена — 70 евро. ",
+                "Замер стоит 20 €. Booking fee 10 EUR. 90 EUR. Консульский сбор 40 EUR."
+            )
+            .into(),
+        });
+        let mentions = result
+            .mentions
+            .into_iter()
+            .map(|m| MentionForMapping {
+                raw_text: m.raw_text,
+                entity_type: m.entity_type,
+            })
+            .collect::<Vec<_>>();
+        let output = map_mentions(&mentions);
+        let keys = output
+            .mappings
+            .iter()
+            .map(|m| m.canonical_key.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "consular_fee",
+                "price",
+                "price",
+                "price",
+                "fee",
+                "amount",
+                "consular_fee"
+            ]
+        );
+    }
+
+    #[test]
+    fn commercial_price_and_opening_hours_are_detected_independently() {
+        let input = layer_routing::LayerRouterInput {
+            section_id: "services".into(),
+            heading_text: "Consultation".into(),
+            raw_text: "Price: 40 EUR. Service hours Monday to Friday.".into(),
+            source_tier: "official".into(),
+            block_type: "content".into(),
+        };
+        let routed = layer_routing::execute(&input);
+        assert!(routed.layer_scores.commercial > routed.layer_scores.procedural);
+        let output =
+            operational_entities::execute(&operational_entities::OperationalExtractionInput {
+                section_id: input.section_id,
+                raw_text: input.raw_text,
+            });
+        assert!(output
+            .entities
+            .iter()
+            .any(|e| e.entity_kind == "office_schedule"));
+    }
+
+    #[test]
     fn multilingual_factual_section_flows_through_routing_and_extraction() {
         let text = concat!(
             "Паспорт и страховка обязательны. Сбор 80 EUR, срок 15 дней. ",

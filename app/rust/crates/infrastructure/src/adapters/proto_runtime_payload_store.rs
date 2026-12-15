@@ -95,7 +95,7 @@ mod semantic_extraction_payload_tests {
         let json: serde_json::Value =
             serde_json::from_slice(&mentions.encode_payload_bytes().unwrap()).unwrap();
         let first = &json["mentions"][0];
-        assert_eq!(first["entity_type"], "fee");
+        assert_eq!(first["entity_type"], "amount");
         assert_eq!(first["has_numeric"], true);
         assert_eq!(first["is_central"], true);
         assert!(first["confidence"].as_f64().unwrap() > 0.9);

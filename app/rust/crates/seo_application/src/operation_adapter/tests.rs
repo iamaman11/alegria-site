@@ -83,7 +83,7 @@ fn router_input() -> layer_routing::LayerRouterInput {
         section_id: "verified-visa".into(),
         heading_text: "Документы и сбор".into(),
         raw_text: concat!(
-            "Паспорт и страховка обязательны. Сбор 80 EUR, ",
+            "Паспорт и страховка обязательны. Консульский сбор 80 EUR, ",
             "срок 15 дней. Почему отказ?"
         )
         .into(),
@@ -495,7 +495,7 @@ fn real_operations_execute_in_a_composable_order_without_a_site_pipeline() {
     assert!(spans
         .mentions
         .iter()
-        .any(|mention| { mention.entity_type == "fee" && mention.raw_text == "80 EUR" }));
+        .any(|mention| { mention.entity_type == "consular_fee" && mention.raw_text == "80 EUR" }));
     let topics: editorial_topics::EditorialExtractionOutput = result(&executed, "editorial-output");
     assert!(topics
         .topics

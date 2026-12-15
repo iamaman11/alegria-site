@@ -1287,7 +1287,7 @@ async fn one_step_grant_native_v1_approved_acquisition_start_and_replay_refusal(
             assert!(typed.mentions.iter().any(|item|
                 item.raw_text == "15 дней" && item.entity_type == "timeline"));
             assert!(typed.mentions.iter().any(|item|
-                item.raw_text == "80 EUR" && item.entity_type == "fee"));
+                item.raw_text == "80 EUR" && item.entity_type == "price"));
         }
         let history = pure_parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
             .into_events().await.expect("real pure grant parent History");

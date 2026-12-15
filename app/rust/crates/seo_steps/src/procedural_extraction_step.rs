@@ -134,6 +134,9 @@ fn numeric_candidate(
     prefixes: &[&str],
 ) -> Result<Option<String>, ProceduralReviewReasonV1> {
     use ProceduralReviewReasonV1 as Review;
+    let matches_kind = |entity_type: &str| {
+        entity_type == kind || (kind == "fee" && entity_type == "consular_fee")
+    };
     let mut values = BTreeSet::new();
     for clause in clauses {
         if let Some(value) = prefixes
@@ -167,7 +170,7 @@ fn numeric_candidate(
         return if input
             .mentions
             .iter()
-            .any(|mention| mention.entity_type == kind && mention.has_numeric)
+            .any(|mention| matches_kind(&mention.entity_type) && mention.has_numeric)
         {
             Err(Review::UnsupportedScalarStatement)
         } else {
@@ -178,7 +181,7 @@ fn numeric_candidate(
         .mentions
         .iter()
         .find(|mention| {
-            mention.entity_type == kind
+            matches_kind(&mention.entity_type)
                 && mention.has_numeric
                 && mention.confidence > 0.0
                 && mention.confidence <= 1.0
