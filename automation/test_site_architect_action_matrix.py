@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_operation_inventory as ledger
-from assemble_site_architect_release_catalog import compare_release_audits, previous_release_catalog
+from assemble_site_architect_release_catalog import validate_complete_audit, check_catalog_bytes, MAX_CATALOG_BYTES
 from check_site_architect_action_matrix import (
     MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, describe_typed_rust_operation, validate,
 )
@@ -57,137 +56,72 @@ impl Operation for Example {
                                '"example.validate"'), "example.validate", 2)
 
 
-class ReleaseCompatibilityTests(unittest.TestCase):
-    OLD = "a" * 40
-    NEW = "b" * 40
+class CurrentReleaseAuditTests(unittest.TestCase):
+    SOURCE = "b" * 40
 
     @staticmethod
-    def report(source: str, *revisions: int) -> dict:
-        dto = {"schema_id": "knowledge.schema", "revision": 1, "format": "json_schema2020_12"}
-        return {"schema_revision": 1, "status": "structurally_valid_only",
-                "operations": [{
-                    "operation": {"id": "knowledge.schema.validate", "revision": revision},
-                    "owner": "truth", "build_id": source, "route_declared": True,
-                    "contract_hash": "1" * 64, "schema_hash": "2" * 64,
-                    "inputs": {"input": dto}, "outputs": {"output": dto}, "failure": dto,
-                } for revision in revisions]}
+    def report(source: str) -> dict:
+        matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
+        operations = sorted(set(matrix["declared_rust_contracts"]) | {
+            "acquisition.prepare_entity_span_input@1",
+            "seo_steps.prepare_opportunity_input@1",
+            "pg.truth_source.observe@1",
+        })
+        dto = {"schema_id": "example.schema", "revision": 1, "format": "json_schema2020_12"}
+        rows = []
+        for operation in operations:
+            name, revision = operation.rsplit("@", 1)
+            rows.append({
+                "operation": {"id": name, "revision": int(revision)},
+                "owner": "example", "build_id": source, "route_declared": True,
+                "contract_hash": "1" * 64, "schema_hash": "2" * 64,
+                "inputs": {"input": dto}, "outputs": {"output": dto}, "failure": dto,
+            })
+        return {"schema_revision": 1, "status": "structurally_valid_only", "operations": rows}
 
-    def compare(self, before: dict, after: dict) -> dict:
-        return compare_release_audits(before, self.OLD, after, self.NEW)
+    def test_exact_current_inventory_without_historical_release(self) -> None:
+        report = self.report(self.SOURCE)
+        product, planned = validate_complete_audit(report, self.SOURCE)
+        self.assertEqual(len(report["operations"]), product + 3)
+        self.assertGreaterEqual(planned, product)
+        # A fresh, self-consistent build is not required to retain the schema
+        # fingerprints of a retired experimental release.
+        report["operations"][0]["schema_hash"] = "3" * 64
+        self.assertEqual((product, planned), validate_complete_audit(report, self.SOURCE))
 
-    def test_build_change_is_not_contract_change(self) -> None:
-        result = self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1))
-        self.assertEqual(["knowledge.schema.validate@1"], result["unchanged"])
-        self.assertEqual("not_checked", result["runtime_readiness"])
-        self.assertEqual("requires_owner_review", result["semantic_compatibility"])
-
-    def test_exact_revision_rejects_contract_schema_port_and_owner_drift(self) -> None:
-        for field, value in (("contract_hash", "3" * 64), ("schema_hash", "4" * 64),
-                             ("owner", "other"), ("inputs", {}), ("outputs", {}),
-                             ("failure", {"schema_id": "knowledge.failure", "revision": 2,
-                                          "format": "json_schema2020_12"})):
+    def test_wrong_source_route_fingerprints_and_duplicate_fail(self) -> None:
+        for field, value in (("build_id", "a" * 40), ("route_declared", False),
+                             ("schema_hash", "invalid"), ("contract_hash", "invalid"),
+                             ("inputs", {"input": {"schema_id": "bad"}})):
             with self.subTest(field=field):
-                after = self.report(self.NEW, 1)
-                after["operations"][0][field] = value
-                with self.assertRaisesRegex(ValueError, "knowledge.schema.validate@1: same revision changed"):
-                    self.compare(self.report(self.OLD, 1), after)
-
-    def test_new_revision_can_replace_old_without_silent_recipe_migration(self) -> None:
-        result = self.compare(self.report(self.OLD, 1), self.report(self.NEW, 2))
-        self.assertEqual(["knowledge.schema.validate@2"], result["added"])
-        self.assertEqual([{"operation": "knowledge.schema.validate@1",
-                           "successors": ["knowledge.schema.validate@2"],
-                           "saved_recipe": "incompatible_requires_explicit_revision"}],
-                         result["retired_revisions"])
-
-    def test_keep_old_revision_requires_unchanged_contract(self) -> None:
-        after = self.report(self.NEW, 1, 2)
-        after["operations"][0]["schema_hash"] = "3" * 64
-        with self.assertRaisesRegex(ValueError, "same revision changed"):
-            self.compare(self.report(self.OLD, 1), after)
-
-    def test_missing_operation_and_downgrade_fail_closed(self) -> None:
-        after = self.report(self.NEW, 2)
-        after["operations"][0]["operation"]["id"] = "knowledge.claims.validate"
-        with self.assertRaisesRegex(ValueError, "reviewed retirement required"):
-            self.compare(self.report(self.OLD, 1), after)
-        with self.assertRaisesRegex(ValueError, "lower revision introduced"):
-            self.compare(self.report(self.OLD, 2), self.report(self.NEW, 1, 2))
-
-    def test_malformed_duplicate_or_mixed_build_audit_rejected(self) -> None:
-        for field, value in (("build_id", self.OLD), ("route_declared", False),
-                             ("schema_hash", "unverified")):
-            with self.subTest(field=field):
-                after = self.report(self.NEW, 1)
-                after["operations"][0][field] = value
+                report = self.report(self.SOURCE)
+                report["operations"][0][field] = value
                 with self.assertRaises(ValueError):
-                    self.compare(self.report(self.OLD, 1), after)
+                    validate_complete_audit(report, self.SOURCE)
+        report = self.report(self.SOURCE)
+        report["operations"].append(copy.deepcopy(report["operations"][0]))
         with self.assertRaisesRegex(ValueError, "duplicate audited operation"):
-            self.compare(self.report(self.OLD, 1), self.report(self.NEW, 1, 1))
+            validate_complete_audit(report, self.SOURCE)
 
+    def test_missing_and_replaced_public_operation_fail(self) -> None:
+        report = self.report(self.SOURCE)
+        report["operations"].pop()
+        with self.assertRaisesRegex(ValueError, "incorrect build or inventory"):
+            validate_complete_audit(report, self.SOURCE)
+        report = self.report(self.SOURCE)
+        declared = set(json.loads(MATRIX.read_text(encoding="utf-8"))["declared_rust_contracts"])
+        row = next(row for row in report["operations"]
+                   if f'{row["operation"]["id"]}@{row["operation"]["revision"]}' in declared)
+        row["operation"]["id"] = "example.unexpected"
+        with self.assertRaisesRegex(ValueError, "incorrect build or inventory"):
+            validate_complete_audit(report, self.SOURCE)
 
-class PriorReleaseSelectionTests(unittest.TestCase):
-    REPO = "example/site"
-    SOURCE = "b" * 40
-    PREVIOUS = "a" * 40
-
-    def select(self, destination: Path, *, expired: bool = False) -> tuple:
-        current = {"head_sha": self.SOURCE, "head_branch": "main",
-                   "event": "workflow_dispatch", "workflow_id": 7, "run_number": 10}
-        runs = [{"id": 9, "run_number": 9, "head_sha": "c" * 40},
-                {"id": 8, "run_number": 8, "head_sha": self.PREVIOUS},
-                {"id": 7, "run_number": 7, "head_sha": "d" * 40}]
-
-        def pages(endpoint: str) -> list[dict]:
-            if "/workflows/7/runs?" in endpoint:
-                return [{"workflow_runs": runs}]
-            if "/runs/9/jobs?" in endpoint:
-                return [{"jobs": [{"name": "package-site-architect", "conclusion": "skipped"}]}]
-            if "/runs/8/jobs?" in endpoint:
-                return [{"jobs": [{"name": "package-site-architect", "conclusion": "success"}]}]
-            if "/runs/8/artifacts?" in endpoint:
-                return [{"artifacts": [
-                    {"name": f"site-architect-catalog-{self.PREVIOUS}", "expired": expired},
-                    {"name": f"site-architect-images-{self.PREVIOUS}", "expired": False},
-                ]}]
-            self.fail(f"unexpected API call or older release fallback: {endpoint}")
-
-        def capture(args: list[str], **kwargs: object) -> bytes:
-            if args[:2] == ["gh", "api"]:
-                self.assertEqual(["gh", "api", f"repos/{self.REPO}/actions/runs/10"], args)
-                return json.dumps(current).encode()
-            if args[:2] == ["git", "merge-base"]:
-                self.assertEqual(["git", "merge-base", "--is-ancestor", self.PREVIOUS, self.SOURCE], args)
-                return b""
-            if args[:3] == ["gh", "run", "download"]:
-                self.assertIn(f"site-architect-catalog-{self.PREVIOUS}", args)
-                self.assertEqual("8", args[3])
-                (destination / "trusted-owner-catalog.json").write_bytes(b"fixture")
-                return b""
-            if args[:3] == ["gh", "attestation", "verify"]:
-                self.assertIn(self.PREVIOUS, args)
-                self.assertIn(f"{self.REPO}/.github/workflows/ci.yml", args)
-                self.assertIn("refs/heads/main", args)
-                self.assertIn("--deny-self-hosted-runners", args)
-                return b""
-            self.fail(f"unexpected release command: {args}")
-
-        with patch.dict(os.environ, {"GITHUB_REPOSITORY": self.REPO, "GITHUB_RUN_ID": "10"}), \
-                patch("assemble_site_architect_release_catalog.gh_pages", side_effect=pages), \
-                patch("assemble_site_architect_release_catalog.capture", side_effect=capture) as commands:
-            selected = previous_release_catalog(destination, self.SOURCE)
-            self.assertEqual(4, commands.call_count)
-            return selected
-
-    def test_select_latest_successful_package_and_attest(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual((self.PREVIOUS, 8, Path(directory) / "trusted-owner-catalog.json"),
-                             self.select(Path(directory)))
-
-    def test_expired_latest_never_falls_back_to_full_archive_or_older_release(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(ValueError, "previous release 8 catalog unavailable"):
-                self.select(Path(directory), expired=True)
+    def test_size_bound_is_not_removed(self) -> None:
+        check_catalog_bytes(b"x" * (4 * 1024 * 1024 + 1), "catalog")
+        check_catalog_bytes(b"x" * MAX_CATALOG_BYTES, "catalog")
+        for size in (0, MAX_CATALOG_BYTES + 1):
+            with self.assertRaisesRegex(ValueError, "outside catalog budget"):
+                check_catalog_bytes(b"x" * size, "catalog")
 
 
 class ActionMatrixTests(unittest.TestCase):

@@ -66,8 +66,13 @@ impl Operation for Example {
         self.assertEqual(len(compare_audits(audit, audit)["unchanged"]), 3)
         changed = copy.deepcopy(audit)
         changed["operations"][1]["inputs"]["current"]["revision"] = 2
-        with self.assertRaisesRegex(ValueError, "same revision changed"):
-            compare_audits(audit, changed)
+        diff = compare_audits(audit, changed)
+        self.assertEqual(diff["status"], "diagnostic_only")
+        self.assertEqual(diff["changed"], {operation: ["inputs"]})
+        self.assertEqual(diff["runtime_readiness"], "not_checked")
+        removed = copy.deepcopy(changed)
+        removed["operations"].pop(1)
+        self.assertEqual(compare_audits(audit, removed)["removed"], [operation])
         changed["operations"][1]["build_id"] = "d" * 40
         with self.assertRaisesRegex(ValueError, "one build"):
             compare_audits(audit, changed)

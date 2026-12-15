@@ -8,6 +8,7 @@ import io
 import json
 import os
 import textwrap
+import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
@@ -104,7 +105,10 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
                  squash: bool = False,
                  wrong_pr_base: bool = False,
                  wrong_pr_head: bool = False,
-                 no_parents: bool = False) -> tuple[bool, str, set[str]]:
+                 no_parents: bool = False,
+                 catalog_preflight: bool = True,
+                 scoped_release: bool = False,
+                 event: str = "push") -> tuple[bool, str, set[str]]:
     calls: set[str] = set()
     # Full CI has its scoped compiler owners explicitly skipped. A scoped
     # accepted PR has them successful; both outcomes are individually gated
@@ -120,6 +124,17 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
         jobs += [{"name": (name if scoped_matrix_name is None
                           else f"{name} ({scoped_matrix_name})"), "conclusion": "skipped"}
                  for name in E2E_RUNNER_PARTITIONS]
+    if scoped_release:
+        for job in jobs:
+            if job["name"] in ("rust-e2e-pure-owners", "rust-e2e-effect-owners",
+                               "rust-e2e-v3-binaries", "rust-e2e-legacy-binaries"):
+                job["conclusion"] = "skipped"
+    for job in jobs:
+        if job["name"] == "CI":
+            job["steps"] = [{"name": name, "conclusion": (
+                "success" if catalog_preflight and not scoped_release else "skipped"
+            )} for name in ("Assemble and audit complete native catalog before release",
+                            "Preserve complete native PR catalog preflight evidence")]
     responses = {
         f"commits/{MERGE}": {"parents": ([] if no_parents else
                                          [{"sha": BASE}] if squash else
@@ -155,9 +170,10 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
         return io.BytesIO(json.dumps(responses[path]).encode("utf-8"))
 
     output = io.StringIO()
-    with contextlib.redirect_stdout(output), patch.dict(os.environ, {
+    with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(output), patch.dict(os.environ, {
         "REPO_NAME": "iamaman11/alegria-site", "MERGE_SHA": MERGE,
-        "GITHUB_TOKEN": "offline-test-token",
+        "GITHUB_TOKEN": "offline-test-token", "GITHUB_EVENT_NAME": event,
+        "GITHUB_OUTPUT": str(Path(directory) / "outputs"),
     }), patch("urllib.request.urlopen", side_effect=urlopen), patch("time.sleep") as sleep:
         try:
             exec(main_gate_source(), {"__name__": "__main__"})
@@ -193,6 +209,17 @@ class MainMergeProvenanceTests(unittest.TestCase):
         self.assertIn("CI_GATE=PASS", message)
         self.assertIn(f"git/commits/{MERGE}", calls)
         self.assertIn(f"git/commits/{SOURCE}", calls)
+
+    def test_full_release_requires_catalog_preflight_and_uses_only_push(self) -> None:
+        ok, message, _ = execute_gate(catalog_preflight=False)
+        self.assertFalse(ok, message)
+        self.assertIn("complete native catalog preflight", message)
+        for kwargs, expected in (({}, "true"), ({"scoped_release": True}, "false"),
+                                 ({"event": "workflow_dispatch"}, "false")):
+            with self.subTest(kwargs=kwargs):
+                ok, message, _ = execute_gate(**kwargs)
+                self.assertTrue(ok, message)
+                self.assertIn("site_architect_release=" + expected, message)
 
     def test_exact_github_squash_is_accepted_with_its_independent_tested_head(self) -> None:
         ok, message, calls = execute_gate(squash=True)

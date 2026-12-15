@@ -1423,6 +1423,16 @@ class ImpactFixtures(unittest.TestCase):
         self.assertTrue(decision["worker_required"])
         self.assertEqual(decision["reason"], "explicit_accepted_main_rebuild")
 
+    def test_full_catalog_release_requires_one_same_source_worker_package(self) -> None:
+        paths = [".github/workflows/ci.yml"]
+        report = self.impact(*paths)
+        decision = worker_release_decision(report, paths, manual=False, complete_release=True)
+        self.assertTrue(decision["worker_required"])
+        self.assertTrue(decision["cache_export_required"])
+        self.assertEqual(decision["reason"], "accepted_complete_catalog_release")
+        with self.assertRaises(ValueError):
+            worker_release_decision(report, paths, manual=True, complete_release=True)
+
     def test_image_selector_rejects_unsafe_status_or_empty_main_diff(self) -> None:
         report = self.impact(".github/workflows/ci.yml")
         for changed, malformed in (

@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 import audit_operation_inventory as ledger
-from assemble_site_architect_release_catalog import compare_release_audits
+from assemble_site_architect_release_catalog import audit_index
 from check_site_architect_action_matrix import (
     ACTION_ID, MATRIX, ROOT, LIFECYCLE_GROUPS, audit_operations, describe_typed_rust_operation, validate,
 )
@@ -168,13 +168,33 @@ def inspect_operations(matrix: dict, operation: str | None, audit: dict | None) 
 
 
 def compare_audits(before: dict, after: dict) -> dict:
-    def source(report: dict) -> str:
+    """Optional diagnostic diff, never a release gate or a migration recipe."""
+    def index(report: dict) -> tuple[str, dict]:
         audit_operations(report)
         builds = {row["build_id"] for row in report["operations"]}
         if len(builds) != 1:
             raise ValueError("expected one build per audit")
-        return builds.pop()
-    return compare_release_audits(before, source(before), after, source(after))
+        source = builds.pop()
+        return source, audit_index(report, source)
+
+    old_source, old = index(before)
+    new_source, new = index(after)
+    unchanged = []
+    changed = {}
+    for key in sorted(old.keys() & new.keys()):
+        fields = [field for field in ("owner", "contract_hash", "schema_hash",
+                                      "inputs", "outputs", "failure")
+                  if old[key][field] != new[key][field]]
+        if fields:
+            changed[key] = fields
+        else:
+            unchanged.append(key)
+    return {
+        "status": "diagnostic_only", "previous_source_sha": old_source,
+        "candidate_source_sha": new_source, "unchanged": unchanged,
+        "changed": changed, "added": sorted(new.keys() - old.keys()),
+        "removed": sorted(old.keys() - new.keys()), "runtime_readiness": "not_checked",
+    }
 
 
 def main() -> int:
@@ -188,7 +208,7 @@ def main() -> int:
     check.add_argument("operation", nargs="?")
     for command in (explain, check):
         command.add_argument("--audit", type=Path, help="JSON output from site-architect catalog-audit")
-    diff = commands.add_parser("diff", help="compare two structural audits under release compatibility rules")
+    diff = commands.add_parser("diff", help="report structural differences between two audits; no release admission")
     diff.add_argument("previous", type=Path)
     diff.add_argument("candidate", type=Path)
     bind = commands.add_parser("bind", help="check a proposed source change and print its diff")

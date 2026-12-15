@@ -159,7 +159,7 @@ $packageJob = @($run.jobs | Where-Object {
 })
 if ($run.databaseId -ne $RunId -or $run.headSha -cne $SourceSha -or $run.headBranch -cne 'main' -or
     $run.workflowName -cne 'ci' -or
-    $run.event -cne 'workflow_dispatch' -or $run.conclusion -cne 'success' -or
+    $run.event -cnotin @('push', 'workflow_dispatch') -or $run.conclusion -cne 'success' -or
     $packageJob.Count -ne 1) {
     throw 'siteArchitect image release is not a successful accepted-main packaging run'
 }
