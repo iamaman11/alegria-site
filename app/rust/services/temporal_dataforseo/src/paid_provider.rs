@@ -244,14 +244,41 @@ pub(super) fn parse_post_receipt(
     })
 }
 
-fn parse_organic_hits(value: &Value, depth: u32) -> Result<Vec<DataForSeoOrganicHitV1>> {
+fn parse_organic_hits(
+    value: &Value,
+    input: &DataForSeoGoogleOrganicSearchInputV2,
+) -> Result<Vec<DataForSeoOrganicHitV1>> {
+    let depth = input.depth;
     let mut hits = Vec::new();
     let mut ranks = std::collections::BTreeSet::new();
     let results = value["result"]
         .as_array()
         .context("missing completed provider result")?;
     ensure!(!results.is_empty(), "completed provider result is empty");
+    if let Some(count) = value.get("result_count") {
+        ensure!(
+            count.as_u64() == u64::try_from(results.len()).ok(),
+            "SERP result count differs from returned results"
+        );
+    }
     for result in results {
+        // Some responses omit task.data. Check every identity field that
+        // accompanies the ranked items, even when the task echo matched.
+        ensure!(
+            result
+                .get("keyword")
+                .is_none_or(|v| v.as_str() == Some(input.keyword.as_str()))
+                && result
+                    .get("language_code")
+                    .is_none_or(|v| v.as_str() == Some(input.language_code.as_str()))
+                && result
+                    .get("location_code")
+                    .is_none_or(|v| v.as_i64() == Some(input.location_code))
+                && result
+                    .get("type")
+                    .is_none_or(|v| v.as_str() == Some("organic")),
+            "DataForSEO result differs from approved organic query"
+        );
         let items = result["items"]
             .as_array()
             .context("missing or invalid SERP items")?;
@@ -345,7 +372,7 @@ pub(super) fn parse_get_response(
         status == 20000,
         "DataForSEO task_get returned a terminal error"
     );
-    let hits = parse_organic_hits(&task, input.depth)?;
+    let hits = parse_organic_hits(&task, input)?;
     let cost = usd_micros(&task["cost"])?;
     ensure!(
         cost <= input.max_cost_usd_micros,
@@ -836,6 +863,41 @@ mod tests {
             output.provider_response_hash,
             blake3::hash(&get()).to_hex().to_string()
         );
+    }
+
+    #[test]
+    fn completed_serp_must_match_query_even_without_task_echo() {
+        let input = query();
+        let posted = parse_post_receipt(&post(), &input).unwrap();
+        let mut response: Value = serde_json::from_slice(&get()).unwrap();
+        let task = &mut response["tasks"][0];
+        task["result_count"] = json!(1);
+        let result = &mut task["result"][0];
+        result["keyword"] = json!(input.keyword);
+        result["location_code"] = json!(input.location_code);
+        result["language_code"] = json!(input.language_code);
+        result["type"] = json!("organic");
+        let read = |response: &Value| {
+            parse_get_response(
+                &serde_json::to_vec(response).unwrap(),
+                &posted.task_id,
+                &input,
+            )
+        };
+        assert!(matches!(read(&response), Ok(TaskRead::Completed(_))));
+        for (field, wrong) in [
+            ("keyword", json!("unrelated search")),
+            ("location_code", json!(2124)),
+            ("language_code", json!("fr")),
+            ("type", json!("images")),
+            ("location_code", Value::Null),
+        ] {
+            let mut changed = response.clone();
+            changed["tasks"][0]["result"][0][field] = wrong;
+            assert!(read(&changed).is_err(), "accepted conflicting {field}");
+        }
+        response["tasks"][0]["result_count"] = json!(2);
+        assert!(read(&response).is_err());
     }
 
     #[test]
