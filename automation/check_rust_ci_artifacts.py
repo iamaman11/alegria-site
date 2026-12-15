@@ -75,6 +75,52 @@ class RustArtifactTests(unittest.TestCase):
                 owners = [kind for kind, names in artifacts.KINDS.items() if binary in names]
                 self.assertEqual(len(owners), 1, owners)
 
+    def test_release_stage_reuses_only_exact_release_bundle_members(self) -> None:
+        tree = "c" * 40
+        release = self.target.with_name("release")
+        release.mkdir()
+        bundles = self.root / "downloaded"
+        bundles.mkdir()
+        with patch.object(artifacts, "TARGET", self.target):
+            for kind, prefix in artifacts.RELEASE_ARTIFACTS.items():
+                for name in artifacts.KINDS[kind]:
+                    binary = release / name
+                    binary.write_bytes(name.encode())
+                    binary.chmod(0o755)
+                artifacts.package(kind, SHA, bundles / f"{prefix}-{SHA}", build_profile="release")
+        with patch.object(artifacts.subprocess, "check_output", return_value=tree + "\n"):
+            destination = self.root / "staged"
+            evidence = artifacts.stage_release(SHA, SHA, tree, bundles, destination)
+            expected = artifacts.shipped_binaries()
+            self.assertEqual(set(evidence["files"]), expected)
+            self.assertEqual({p.name for p in destination.iterdir()}, expected | {"manifest.json"})
+            self.assertEqual(evidence["source_tree"], tree)
+            for name in expected:
+                self.assertEqual((destination / name).read_bytes(), name.encode())
+            with self.assertRaisesRegex(ValueError, "overwrite"):
+                artifacts.stage_release(SHA, SHA, tree, bundles, destination)
+            with self.assertRaisesRegex(ValueError, "tree"):
+                artifacts.stage_release(SHA, SHA, "d" * 40, bundles, self.root / "wrong-tree")
+            bundle = bundles / f"native-release-starter-{SHA}"
+            manifest_path = bundle / "manifest.json"
+            original = manifest_path.read_text(encoding="utf-8")
+            manifest = json.loads(original)
+            manifest["build_profile"] = "dev"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            bad = self.root / "wrong-profile"
+            with self.assertRaisesRegex(ValueError, "release profile"):
+                artifacts.stage_release(SHA, SHA, tree, bundles, bad)
+            self.assertFalse(bad.exists())
+            manifest_path.write_text(original, encoding="utf-8")
+            (bundle / "temporal_starter").write_bytes(b"tampered")
+            bad = self.root / "tampered-release"
+            with self.assertRaisesRegex(ValueError, "digest"):
+                artifacts.stage_release(SHA, SHA, tree, bundles, bad)
+            self.assertFalse(bad.exists())
+            bundle.rename(self.root / "missing-bundle")
+            with self.assertRaisesRegex(ValueError, "complete set"):
+                artifacts.stage_release(SHA, SHA, tree, bundles, self.root / "missing-release")
+
     def test_release_auxiliary_binaries_are_exact_and_tamper_evident(self) -> None:
         for kind, name in (("release_starter", "temporal_starter"),
                            ("release_access_approver", "one_step_access_approver")):

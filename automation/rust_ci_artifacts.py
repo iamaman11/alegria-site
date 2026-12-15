@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from ci_impact import ROOT, WORKSPACE
@@ -68,6 +69,43 @@ KINDS = {
 }
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 TARGET = WORKSPACE / "target" / "debug"
+
+# Reuse the exact producer artifacts already exercised by the full PR gate.
+# Only these auxiliary bundle members are not part of Site Architect shipping.
+RELEASE_ARTIFACTS = {
+    "acquisition_pure": "rust-e2e-acquisition-pure",
+    "seo_steps_pure": "rust-e2e-seo-steps-pure",
+    "truth_pure": "rust-e2e-truth-pure",
+    "semantic_pure": "rust-e2e-semantic-pure",
+    "dataforseo_effects": "rust-e2e-dataforseo-effects",
+    "editorial_provider": "rust-e2e-editorial-provider",
+    "google_owner": "rust-e2e-google-owner",
+    "knowledge_vector": "rust-e2e-knowledge-vector",
+    "graph_owner": "rust-e2e-graph-owner",
+    "web_owner": "rust-e2e-web-owner",
+    "one_step_request_issuer": "rust-e2e-one-step-request-issuer",
+    "acquisition_source_issuer": "rust-e2e-acquisition-source-issuer",
+    "release_access_approver": "native-release-access-approver",
+    "v3": "rust-e2e-v3",
+    "legacy": "rust-e2e-legacy",
+    "catalog_cli": "native-catalog-cli",
+    "release_starter": "native-release-starter",
+}
+NON_SHIPPED_RELEASE_MEMBERS = frozenset({"outbox_worker", "editorial_generation_issuer"})
+
+
+def shipped_binaries() -> frozenset[str]:
+    from site_architect_images import IMAGES
+
+    expected = frozenset(image.binary for image in IMAGES) | {
+        "temporal_worker", "temporal_starter", "cli_tools",
+        "temporal_orchestrator_native_policy",
+    }
+    members = [name for kind in RELEASE_ARTIFACTS for name in KINDS[kind]]
+    if (len(members) != len(set(members))
+            or set(members) != expected | NON_SHIPPED_RELEASE_MEMBERS):
+        raise ValueError("release artifact inventory differs from shipped image inventory")
+    return expected
 
 
 def assert_source_sha(source_sha: str) -> None:
@@ -147,8 +185,13 @@ def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = 
 
 
 def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) -> dict:
-    began = time.monotonic()
     assert_source_sha(source_sha)
+    return _install_verified(kind, source_sha, bundle, target=target)
+
+
+def _install_verified(kind: str, source_sha: str, bundle: Path, *, target: Path,
+                      expected_profile: str | None = None) -> dict:
+    began = time.monotonic()
     if kind not in KINDS or not bundle.is_dir() or bundle.is_symlink():
         raise ValueError("invalid Rust CI artifact owner or bundle directory")
     manifest_file = bundle / "manifest.json"
@@ -161,6 +204,8 @@ def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) 
             or set(manifest.get("files", {})) != set(KINDS[kind])
             or set(path.name for path in bundle.iterdir()) != {"manifest.json", *KINDS[kind]}):
         raise ValueError("artifact manifest does not match selected exact-source owner")
+    if expected_profile is not None and manifest["build_profile"] != expected_profile:
+        raise ValueError(f"{kind}: artifact is not compiled in the required {expected_profile} profile")
     try:
         total_bytes = sum(entry["size"] for entry in manifest["files"].values())
     except (TypeError, KeyError) as error:
@@ -202,15 +247,79 @@ def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) 
     return manifest
 
 
+def stage_release(accepted_sha: str, tested_sha: str, accepted_tree: str,
+                  bundles: Path, destination: Path) -> dict:
+    """Stage only the release bytes from a proven exact-tree PR run.
+
+    The protected main gate must supply the tested commit and its verified
+    tree. Recheck that tree against the actual accepted checkout here.
+    The existing manifest/digest verifier is used for every artifact member.
+    No unverified bundle or dev-profile executable may enter the context.
+    """
+    assert_source_sha(accepted_sha)
+    if not SHA.fullmatch(tested_sha) or not SHA.fullmatch(accepted_tree):
+        raise ValueError("invalid tested source or accepted tree SHA")
+    actual_tree = subprocess.check_output(
+        ["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True,
+    ).strip()
+    if actual_tree != accepted_tree:
+        raise ValueError("accepted release checkout differs from proven PR tree")
+    expected = shipped_binaries()
+    expected_dirs = {f"{prefix}-{tested_sha}" for prefix in RELEASE_ARTIFACTS.values()}
+    if not bundles.is_dir() or bundles.is_symlink() or {
+        path.name for path in bundles.iterdir()
+    } != expected_dirs:
+        raise ValueError("release requires the exact complete set of PR artifact bundles")
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("refuse to overwrite a staged release")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    receipt: dict[str, dict[str, str | int]] = {}
+    with tempfile.TemporaryDirectory(prefix=".release-stage-", dir=destination.parent) as temp:
+        stage = Path(temp) / "binaries"
+        for kind, prefix in RELEASE_ARTIFACTS.items():
+            manifest = _install_verified(kind, tested_sha, bundles / f"{prefix}-{tested_sha}",
+                                         target=stage, expected_profile="release")
+            for name in KINDS[kind]:
+                if name in expected:
+                    receipt[name] = manifest["files"][name]
+                else:
+                    (stage / name).unlink()
+        if {path.name for path in stage.iterdir()} != expected or set(receipt) != expected:
+            raise ValueError("staged release does not match shipped image inventory")
+        evidence = {
+            "format": "alegria-accepted-release-binaries@1",
+            "source_sha": accepted_sha, "tested_sha": tested_sha,
+            "source_tree": accepted_tree, "build_profile": "release", "files": receipt,
+        }
+        (stage / "manifest.json").write_text(json.dumps(evidence, sort_keys=True) + "\n",
+                                              encoding="utf-8")
+        stage.rename(destination)
+    print(f"ACCEPTED_RELEASE_BINARIES=PASS source={accepted_sha} tested={tested_sha} "
+          f"tree={accepted_tree} binaries={len(receipt)}", flush=True)
+    return evidence
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("pack", "install"))
-    parser.add_argument("--kind", choices=tuple(KINDS), required=True)
+    parser.add_argument("operation", choices=("pack", "install", "stage-release"))
+    parser.add_argument("--kind", choices=tuple(KINDS))
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--harness", type=Path)
     parser.add_argument("--build-profile", choices=("dev", "release"))
+    parser.add_argument("--tested-sha")
+    parser.add_argument("--accepted-tree")
+    parser.add_argument("--destination", type=Path)
     args = parser.parse_args(argv)
+    if args.operation == "stage-release":
+        if (args.kind or args.harness or args.build_profile or not args.tested_sha
+                or not args.accepted_tree or args.destination is None):
+            parser.error("stage-release requires tested SHA, accepted tree and destination only")
+        stage_release(args.source_sha, args.tested_sha, args.accepted_tree,
+                      args.directory, args.destination)
+        return 0
+    if not args.kind or args.tested_sha or args.accepted_tree or args.destination:
+        parser.error("pack/install require an artifact kind, not release promotion parameters")
     if args.operation == "pack":
         package(args.kind, args.source_sha, args.directory, harness=args.harness,
                 build_profile=args.build_profile or "dev")
