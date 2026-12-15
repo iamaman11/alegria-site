@@ -76,6 +76,19 @@ def check() -> None:
             assert service["image"] == (f"alegria-site-architect-{image}:{SHA}" if image else WORKER_ID)
             assert service["profiles"] == [profile]
             assert set(service["networks"]) == networks
+    root = services["publishing-runtime"]["environment"]["SEO_STATIC_RELEASE_ROOT"]
+    for name, service in services.items():
+        media = [row for row in service["volumes"] if row["source"] == "publication-data"]
+        if name == "publishing-runtime":
+            assert len(media) == 1 and media[0]["target"] == root and not media[0].get("read_only")
+        elif name in ("pg", "knowledge-vector"):
+            assert service["environment"]["SEO_STATIC_RELEASE_ROOT"] == root
+            assert len(media) == 1 and media[0]["read_only"]
+            assert media[0]["target"] == f"{root}/media-assets-v1"
+            assert media[0]["volume"]["subpath"] == "media-assets-v1"
+            assert media[0]["volume"]["nocopy"]
+        else:
+            assert not media
     pg = services["pg"]
     assert pg["environment"]["ALEGRIA_ENABLE_PG_OWNER_V1"] == "true"
     dsns = [value for key, value in pg["environment"].items() if key.endswith("_DATABASE_URL_FILE")]

@@ -327,6 +327,15 @@ Multimodal uses the same run budget and paid-dispatch ledger, with separate inst
 - `pipeline.authorize_multimodal_read_v1(uuid,text,bytea,text,bytea)`
 - `pipeline.authorize_multimodal_search_v1(uuid,text,bytea,text,bytea,bytea)`
 
+Release Compose mounts only the `media-assets-v1` subdirectory of
+`alegria_site_architect_publication_data` read-only for PostgreSQL document
+imports and the vector worker. Provision that subdirectory before enabling
+either profile. Docker requires an existing volume subpath. The publication
+worker runs as UID/GID 65532 and needs a writable private volume root and
+a `media-assets-v1` directory owned by 65532 with mode 0700. Use a Docker
+Engine and Compose version supporting volume subpaths. The two readers
+receive no mount of the incoming files, private builds or delivery state.
+
 Multimodal read/search use the same vector worker and task queue. Search
 accepts a confirmed query reference plus a modality and result count;
 the owner reads the confirmed document snapshot in bounded batches.
