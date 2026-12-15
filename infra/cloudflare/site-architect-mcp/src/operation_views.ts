@@ -30,14 +30,40 @@ function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof 
     start_mode: state.native_start_mode ?? "not_assessed", runtime: row.runtime_proof };
 }
 
-function matches(item: ReturnType<typeof overview>, options: Options, words: string[]) {
+// Optional search vocabulary for common tasks. Only installed declarations
+// can match. A phrase never selects a revision, binds a port or grants Start.
+const taskPhrases = new Map<string, string>();
+function indexPhrases(id: string, ...phrases: string[]) {
+  for (const phrase of phrases) taskPhrases.set(phrase, id);
+}
+indexPhrases("site.project.commit", "create site", "create website", "create a website", "create a site", "создать сайт", "создать проект");
+indexPhrases("site.project.list", "list sites", "find site", "найти сайт", "список сайтов", "найти проект");
+indexPhrases("site.topic.commit", "create topic", "создать тему", "добавить тему");
+indexPhrases("site.topic.list", "list topics", "список тем", "найти тему");
+indexPhrases("planning.site_inventory.read", "list pages", "список страниц", "страницы сайта");
+indexPhrases("planning.site_plan.read", "read site plan", "структура сайта", "план сайта");
+indexPhrases("planning.site_plan.author", "create page", "add page", "создать страницу", "добавить страницу", "изменить структуру сайта");
+indexPhrases("planning.site_plan.commit", "save site plan", "сохранить план сайта");
+indexPhrases("planning.page_route.commit", "redirect", "move published page", "редирект", "настроить редирект", "перенести опубликованную страницу");
+indexPhrases("cms.content.read", "read page", "открыть страницу", "прочитать страницу");
+indexPhrases("cms.content.commit", "edit page", "change title", "edit title", "редактировать страницу", "изменить страницу", "изменить заголовок", "поменять заголовок");
+indexPhrases("cms.content.history", "page history", "история страницы", "история изменений страницы");
+indexPhrases("cms.content.compare", "compare revisions", "сравнить версии", "сравнить редакции");
+indexPhrases("cms.content.review", "review page", "approve page", "согласовать страницу", "одобрить страницу");
+indexPhrases("design.site_spec.commit", "save design", "изменить дизайн", "сохранить дизайн");
+indexPhrases("media.library.list", "list media", "медиатека", "список медиа");
+indexPhrases("publishing.preview.build", "preview site", "build preview", "предпросмотр", "предпросмотр сайта");
+indexPhrases("publishing.release.prepare", "prepare release", "подготовить публикацию");
+indexPhrases("publishing.release.verify_astro", "verify publication", "проверить публикацию");
+
+function matches(item: ReturnType<typeof overview>, options: Options, words: string[], taskId?: string) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
     !ref || Object.values(ports).some(p => compare(p, ref) === 0);
   if ((options.owner && item.owner !== options.owner)
     || (options.start_mode && item.start_mode !== options.start_mode)
     || (options.idempotency && item.idempotency !== options.idempotency)
     || !has(item.inputs, options.accepts) || !has(item.outputs, options.produces)) return false;
-  if (!words.length) return true;
+  if (!words.length || item.operation.id === taskId) return true;
   const refs = [key(item.operation), ...Object.values(item.inputs).map(key),
     ...Object.values(item.outputs).map(key)].map(ref => ref.toLowerCase());
   const fields = [...refs, item.owner, ...item.effects].join(" ").toLowerCase();
@@ -53,8 +79,9 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
   const states = z.array(readiness).parse(reply.result.operation_readiness);
   const index = new Map(states.map(s => [key(s.operation), s]));
   const words = options.query?.toLowerCase().split(/\s+/) ?? [];
+  const taskId = taskPhrases.get(words.join(" "));
   const filtered = rows.map(row => overview(row, index.get(key(row.contract.reference))!))
-    .filter(item => matches(item, options, words)).sort((a,b) => compare(a.operation, b.operation));
+    .filter(item => matches(item, options, words, taskId)).sort((a,b) => compare(a.operation, b.operation));
   const tail = filtered.filter(row => !options.after || compare(row.operation, options.after) > 0);
   const page = tail.slice(0, options.limit ?? 15);
   return {...reply, result: { view: "discovery", readiness: reply.result.readiness!,

@@ -144,3 +144,30 @@ test("route denial preserves the shared owner code and explains public state wit
   }
   assert.doesNotMatch(inspect("knowledge.schema.read"), /prerequisite/);
 });
+
+test("task phrases supplement discovery without bypassing installed revisions or filters", () => {
+  const ids = ["site.project.commit", "cms.content.commit", "planning.page_route.commit",
+    "publishing.preview.build", "cms.content.commit"];
+  const refs = ids.map((id, i) => ({id, revision: i === 4 ? 2 : 1}));
+  const tasks = {...catalog, result: {...catalog.result,
+    operations: refs.map(reference => ({...declarations[0]!, contract: {...declarations[0]!.contract, reference}})),
+    operation_readiness: refs.map(operation => ({operation, native_start_mode:"installed_policy"})),
+  }};
+  for (const [query, index] of [["СОЗДАТЬ   сайт", 0], ["create site", 0], ["change title", 1],
+    ["редактировать страницу", 1], ["redirect", 2], ["предпросмотр сайта", 3]] as const) {
+    const page = result(browse(tasks, {query, limit: 1}));
+    assert.ok(Array.isArray(page.operations));
+    assert.deepEqual((page.operations[0] as {operation: unknown}).operation, refs[index]);
+  }
+  const first = result(browse(tasks, {query:"изменить заголовок", limit:1}));
+  assert.deepEqual(first.next_after,refs[1]);
+  const next = result(browse(tasks, {query:"изменить заголовок", limit:1, after:refs[1]!}));
+  assert.equal(next.next_after,null);
+  assert.ok(Array.isArray(next.operations));
+  assert.deepEqual((next.operations[0] as {operation: unknown}).operation, refs[4]);
+  assert.equal(result(browse(tasks,{query:"change title",start_mode:"pure"})).matched,0);
+  assert.equal(result(browse(tasks,{query:"change title",owner:"other"})).matched,0);
+  assert.equal(result(browse(tasks,{query:"change title",accepts:{id:"other",revision:1}})).matched,0);
+  assert.equal(result(browse(tasks,{query:"create site@1"})).matched,0);
+  assert.equal(result(browse(catalog,{query:"создать сайт"})).matched,0);
+});
