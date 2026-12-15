@@ -3946,11 +3946,14 @@ jobs:
       artifact-metadata: write
     env:
       SOURCE_SHA: ${{ github.sha }}
+      COMPLETE_CATALOG_RELEASE: ${{ github.event_name == 'push' && needs.gate.outputs.site_architect_release == 'true' }}
+      EXPORT_WORKER_CACHE: ${{ needs.select-image.outputs.cache_export_required }}
     steps:
       - name: Checkout exact accepted main source
         uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
 
       - name: Verify requested commit identity
         shell: bash
@@ -3964,36 +3967,24 @@ jobs:
         with:
           toolchain: "1.100.1"
 
-      - name: Prepare exact-source dependency-scoped Worker Docker context
-        env:
-          RELEASE_CONTEXT: ${{ runner.temp }}/alegria-worker-context
+      - name: Prepare one exact-source release graph
         run: |
-          python3 automation/prepare_worker_build_context.py \
-            --source-sha "$SOURCE_SHA" --destination "$RELEASE_CONTEXT"
+          set -euo pipefail
+          python3 automation/prepare_worker_build_context.py --source-sha "$SOURCE_SHA" --destination .native-release
+          flags=()
+          if [[ "$COMPLETE_CATALOG_RELEASE" != true ]]; then flags+=(--publishing-only); fi
+          if [[ "$EXPORT_WORKER_CACHE" != true ]]; then flags+=(--skip-publishing-cache-export); fi
+          python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" --plan .native-release "${flags[@]}"
 
       - name: Set up official Docker Buildx builder
         uses: docker/setup-buildx-action@v4
 
-      - name: Build canonical Temporal Worker release image with persistent layers
-        uses: docker/build-push-action@v7
+      - name: Build all selected images in one graph with separate runtime targets
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         with:
-          context: ${{ runner.temp }}/alegria-worker-context
-          file: ${{ github.workspace }}/app/rust/services/temporal/Dockerfile
-          push: false
-          load: true
-          tags: alegria-seo-temporal:ci
-          labels: |
-            org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
-            by.alegria.source-head-sha=${{ env.SOURCE_SHA }}
-          cache-from: type=gha,scope=alegria-temporal-worker
-          # The previous successful image already cached the entire native
-          # builder for assets-only changes. Rebasing assets does not change
-          # Cargo objects or Node dependencies, so skip a redundant multi-GB
-          # max-mode export. Any changed compiled source, dependency, Docker
-          # recipe, unknown input or explicit rebuild exports the cache for
-          # future source and asset releases. Keep cache-from and runtime
-          # startup/source verification unchanged even when export is skipped.
-          cache-to: ${{ needs.select-image.outputs.cache_export_required == 'true' && 'type=gha,scope=alegria-temporal-worker,mode=max,compression=zstd,compression-level=1' || '' }}
+          source: .
+          files: .native-release/bake.json
+          targets: default
 
       - name: Verify runtime startup, source identity and native deployment tools
         run: |
@@ -4045,6 +4036,119 @@ jobs:
         with:
           name: temporal-worker-image-${{ env.SOURCE_SHA }}
           path: ${{ runner.temp }}/temporal-worker-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Verify all native labels, image IDs and entrypoints offline
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        run: |
+          python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" \
+            --verify "$RUNNER_TEMP/native-images.json"
+
+      - name: Verify the packaged native policy client and unchanged worker entrypoint
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="alegria-site-architect-orchestrator:${SOURCE_SHA}"
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --entrypoint /bin/sh "$tag" -ec '
+              test -x /usr/local/bin/temporal_orchestrator
+              test -x /usr/local/bin/temporal_orchestrator_native_policy
+              if output=$(/usr/local/bin/temporal_orchestrator_native_policy 2>&1); then
+                exit 1
+              fi
+              case "$output" in
+                *"native-policy executable is a client only; use the default worker binary"*) ;;
+                *) exit 1 ;;
+              esac
+            '
+
+      - name: Verify same-run Publishing image identity before native catalog export
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          worker="$RUNNER_TEMP/temporal-worker-artifact"
+          test "$(cat "$worker/source-sha.txt")" = "$SOURCE_SHA"
+          test "$(docker image inspect --format '{{.Id}}' alegria-seo-temporal:ci)" = "$(cat "$worker/image-id.txt")"
+          test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' alegria-seo-temporal:ci)" = "$SOURCE_SHA"
+
+      - name: Assemble and audit actual native owner catalog before release
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_DIR: ${{ runner.temp }}/site-architect-image-artifact
+        run: |
+          python3 automation/assemble_site_architect_release_catalog.py \
+            --source-sha "$SOURCE_SHA" --destination "$ARTIFACT_DIR"
+
+      - name: Create exact-SHA multi-image receipt and archive
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        shell: bash
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/site-architect-image-artifact
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACT_DIR"
+          cp "$RUNNER_TEMP/native-images.json" "$ARTIFACT_DIR/manifest.json"
+          jq -er '.images[].tag' "$ARTIFACT_DIR/manifest.json" > "$RUNNER_TEMP/native-tags"
+          mapfile -t tags < "$RUNNER_TEMP/native-tags"
+          docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"
+          (cd "$ARTIFACT_DIR" && sha256sum site-architect-images.tar.gz > site-architect-images.tar.gz.sha256)
+          # Bind the signed manifest's exact image IDs to the exact
+          # signed tar.gz bytes, not just their common source commit.
+          ARCHIVE_SHA="$(cut -d ' ' -f1 "$ARTIFACT_DIR/site-architect-images.tar.gz.sha256")" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          manifest_path = Path(os.environ['ARTIFACT_DIR']) / 'manifest.json'
+          manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+          manifest['schema_revision'] = 3
+          manifest['archive_sha256'] = os.environ['ARCHIVE_SHA']
+          manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+          PY
+
+      - name: Attest exact image archive provenance
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-image-artifact/site-architect-images.tar.gz
+
+      # The sidecar maps the owner names/tags to image IDs. Its bytes
+      # must be independently signed before Windows may trust an already
+      # installed tag and skip docker load (strict no-op).
+      - name: Attest exact siteArchitect image identity manifest
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-image-artifact/manifest.json
+
+      - name: Attest complete native owner catalog candidate
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json
+
+      - name: Upload signed current release catalog and native audit
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-architect-catalog-${{ env.SOURCE_SHA }}
+          path: |
+            ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json
+            ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog-audit.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload attested siteArchitect runtime images
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-architect-images-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/site-architect-image-artifact/
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
@@ -4134,172 +4238,6 @@ jobs:
 
   # The accepted full PR preflight activates one complete release on main.
   # Reuse the canonical Worker archive from this same workflow; no second run.
-  package-site-architect:
-    needs: [gate, package]
-    if: >-
-      ${{ !cancelled() && needs.gate.result == 'success' && needs.package.result == 'success' &&
-      github.event_name == 'push' && needs.gate.outputs.site_architect_release == 'true' &&
-      github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 65
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    env:
-      SOURCE_SHA: ${{ github.sha }}
-    steps:
-      - name: Checkout exact accepted source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          fetch-depth: 0
-
-      - name: Refuse an unaccepted or ambiguous image source
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
-      - name: Set up official Docker Buildx builder
-        uses: docker/setup-buildx-action@v4
-
-      - name: Prepare the shared Rust dependency stage from the accepted checkout
-        run: |
-          python3 automation/prepare_worker_build_context.py --source-sha "$SOURCE_SHA" --destination .native-release
-          python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" --plan .native-release
-
-      - name: Build all native images in one graph with separate runtime targets
-        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
-        with:
-          source: .
-          files: .native-release/bake.json
-          targets: default
-
-      - name: Verify all native labels, image IDs and entrypoints offline
-        run: |
-          python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" \
-            --verify "$RUNNER_TEMP/native-images.json"
-
-      - name: Verify the packaged native policy client and unchanged worker entrypoint
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="alegria-site-architect-orchestrator:${SOURCE_SHA}"
-          docker run --rm --network none --read-only --cap-drop ALL \
-            --entrypoint /bin/sh "$tag" -ec '
-              test -x /usr/local/bin/temporal_orchestrator
-              test -x /usr/local/bin/temporal_orchestrator_native_policy
-              if output=$(/usr/local/bin/temporal_orchestrator_native_policy 2>&1); then
-                exit 1
-              fi
-              case "$output" in
-                *"native-policy executable is a client only; use the default worker binary"*) ;;
-                *) exit 1 ;;
-              esac
-            '
-
-      - name: Download canonical same-source Worker image for offline catalog export
-        uses: actions/download-artifact@v7
-        with:
-          name: temporal-worker-image-${{ env.SOURCE_SHA }}
-          path: ${{ runner.temp }}/site-architect-catalog-worker
-
-      - name: Verify and load existing canonical Publishing and CLI image
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          worker="$RUNNER_TEMP/site-architect-catalog-worker"
-          test "$(cat "$worker/source-sha.txt")" = "$SOURCE_SHA"
-          (cd "$worker" && sha256sum -c temporal-worker.tar.gz.sha256)
-          gh attestation verify "$worker/temporal-worker.tar.gz" \
-            -R "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
-            --source-digest "$SOURCE_SHA" --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-          docker load --input "$worker/temporal-worker.tar.gz"
-          test "$(docker image inspect --format '{{.Id}}' alegria-seo-temporal:ci)" = "$(cat "$worker/image-id.txt")"
-          test "$(docker image inspect --format '{{index .Config.Labels "by.alegria.source-head-sha"}}' alegria-seo-temporal:ci)" = "$SOURCE_SHA"
-
-      - name: Assemble and audit actual native owner catalog before release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_DIR: ${{ runner.temp }}/site-architect-image-artifact
-        run: |
-          python3 automation/assemble_site_architect_release_catalog.py \
-            --source-sha "$SOURCE_SHA" --destination "$ARTIFACT_DIR"
-
-      - name: Create exact-SHA multi-image receipt and archive
-        shell: bash
-        env:
-          ARTIFACT_DIR: ${{ runner.temp }}/site-architect-image-artifact
-        run: |
-          set -euo pipefail
-          mkdir -p "$ARTIFACT_DIR"
-          cp "$RUNNER_TEMP/native-images.json" "$ARTIFACT_DIR/manifest.json"
-          jq -er '.images[].tag' "$ARTIFACT_DIR/manifest.json" > "$RUNNER_TEMP/native-tags"
-          mapfile -t tags < "$RUNNER_TEMP/native-tags"
-          docker save "${tags[@]}" | gzip -1 > "$ARTIFACT_DIR/site-architect-images.tar.gz"
-          (cd "$ARTIFACT_DIR" && sha256sum site-architect-images.tar.gz > site-architect-images.tar.gz.sha256)
-          # Bind the signed manifest's exact image IDs to the exact
-          # signed tar.gz bytes, not just their common source commit.
-          ARCHIVE_SHA="$(cut -d ' ' -f1 "$ARTIFACT_DIR/site-architect-images.tar.gz.sha256")" python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          manifest_path = Path(os.environ['ARTIFACT_DIR']) / 'manifest.json'
-          manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-          manifest['schema_revision'] = 3
-          manifest['archive_sha256'] = os.environ['ARCHIVE_SHA']
-          manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
-          PY
-
-      - name: Attest exact image archive provenance
-        uses: actions/attest@v4
-        with:
-          subject-path: ${{ runner.temp }}/site-architect-image-artifact/site-architect-images.tar.gz
-
-      # The sidecar maps the owner names/tags to image IDs. Its bytes
-      # must be independently signed before Windows may trust an already
-      # installed tag and skip docker load (strict no-op).
-      - name: Attest exact siteArchitect image identity manifest
-        uses: actions/attest@v4
-        with:
-          subject-path: ${{ runner.temp }}/site-architect-image-artifact/manifest.json
-
-      - name: Attest complete native owner catalog candidate
-        uses: actions/attest@v4
-        with:
-          subject-path: ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json
-
-      - name: Upload signed current release catalog and native audit
-        uses: actions/upload-artifact@v7
-        with:
-          name: site-architect-catalog-${{ env.SOURCE_SHA }}
-          path: |
-            ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog.json
-            ${{ runner.temp }}/site-architect-image-artifact/trusted-owner-catalog-audit.json
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Upload attested siteArchitect runtime images
-        uses: actions/upload-artifact@v7
-        with:
-          name: site-architect-images-${{ env.SOURCE_SHA }}
-          path: ${{ runner.temp }}/site-architect-image-artifact/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
-
   # A manual lockfile refresh is also a mode of this single workflow. It may
   # update only a reviewed non-main branch; its candidate still needs PR CI.
   dependency-refresh:
