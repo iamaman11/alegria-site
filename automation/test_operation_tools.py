@@ -1,15 +1,17 @@
 """Fail-closed tests for the source editor and per-operation CI report."""
 import copy
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 from check_site_architect_action_matrix import MATRIX, describe_typed_rust_operation
 from manage_operation import (
     compare_audits, describe_binding, discover_source, inspect_operations, propose, save, validated_details,
 )
-from report_operation_acceptance import coverage, inspect_run, read_feedback, REPO
+from report_operation_acceptance import collect, coverage, inspect_run, read_feedback, REPO
 from run_scoped_cargo_feedback import GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE
 
 
@@ -154,7 +156,60 @@ impl Operation for Example {
         with self.assertRaises(ValueError):
             coverage(self.data, {"site.project.commit@99": {"job": markers}})
         composed = {self.op: {"job": ["composed_child_history_result_readback"]}}
-        self.assertEqual(coverage(self.data, composed)["signals"]["independent_result"], 0)
+        overview = coverage(self.data, composed)
+        self.assertEqual(overview["signals"]["independent_result"], 0)
+        self.assertEqual(overview["composed_result"], 1)
+        self.assertEqual(overview["with_result"], 1)
+        composed[self.op]["another job"] = markers
+        overview = coverage(self.data, composed)
+        self.assertEqual(overview["with_result"], 1)
+        self.assertEqual(next(r for r in overview["operations"] if r["operation"] == self.op)["result_paths"],
+                         ["independent", "composed"])
+
+    def test_public_web_requires_complete_success_and_same_native_checkout(self):
+        selected = set(self.data["declared_rust_contracts"])
+        public = ["web.public_page.fetch@1", "web.public_pdf.fetch@1", "web.site.crawl@1",
+                  "monitoring.availability.observe@2", "evidence.raw_source.register@1"]
+        sha = "a" * 40
+        checkout = f"time [command]/usr/bin/git log -1 --format=%H\ntime {sha}\n"
+        row = {"runner": "precompiled-e2e-test-process", "exit_code": 0, "matched_tests": 1,
+               "required_exact_tests": 1, "gate_a_fixture_observations": {
+                   "status": "passed_fixture_suite", "operations": [
+                       {"operation": public[0], "in_canonical_matrix": True, "live_acceptance": False,
+                        "evidence": [GATE_A_NEGATIVE_PURE]}]}}
+        native = checkout + "time CARGO_FEEDBACK_JSON=" + json.dumps(row)
+        log = checkout
+        for op in public:
+            proof = ("verified_archive_registration_sql_receipt_both_replays" if op == public[-1]
+                     else "public_https_native_child_sql_receipt_both_replays")
+            for kind in (proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay"):
+                log += f"time CI_GATE_A_OPERATION={op} evidence={kind}\n"
+        log += "time test result: ok. 1 passed; 0 failed; 0 ignored\n"
+        log += "time CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=5 deployed_user_acceptance=false\n"
+
+        def run(web_log, status="success", include_native=True):
+            jobs = [{"name": "rust-pg-e2e (pg)", "conclusion": "success", "html_url": "native"},
+                    {"name": "public-web-acceptance", "conclusion": status, "html_url": "web"}]
+            with zipfile.ZipFile(io.BytesIO(), "w") as archive:
+                if include_native:
+                    archive.writestr("1_rust-pg-e2e (pg).txt", native)
+                if web_log:
+                    archive.writestr("2_public-web-acceptance.txt", web_log)
+                return collect(archive, jobs, selected)
+
+        tested, observed = run(log)
+        self.assertEqual(tested, sha)
+        self.assertEqual(set(observed), set(public))
+        self.assertEqual(set(observed[public[0]]), {"native", "web"})
+        self.assertEqual(coverage(self.data, observed)["signals"]["independent_result"], 5)
+        self.assertEqual(coverage(self.data, run(log, "skipped")[1])["with_result"], 0)
+        for bad in ("", log.replace(sha, "b" * 40), log.replace("1 passed", "0 passed"),
+                    log.replace("=PASS", "=FAIL"), log.replace("time CI_GATE", "ignored", 1),
+                    log.replace("readback_and_replay", "unknown", 1)):
+            with self.assertRaises(ValueError):
+                run(bad)
+        with self.assertRaises(ValueError):
+            run(log, include_native=False)
 
     def test_replay_of_a_refusal_is_not_a_positive_result(self):
         for kind, validation, execution in (

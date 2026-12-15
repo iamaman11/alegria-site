@@ -1,6 +1,6 @@
 //! Typed projection of the official provider response, at the wire boundary.
 //! This is not a trusted observation until the real owner seals its receipt.
-use super::wire::{aggregation, category, crux_metric, form_factor, GoogleCommand};
+use super::wire::{category, crux_metric, form_factor, GoogleCommand};
 use super::*;
 use serde::de::DeserializeOwned;
 
@@ -73,10 +73,11 @@ struct PerformanceRow {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PerformanceMetadata {
-    #[serde(rename = "first_incomplete_date")]
+    #[serde(alias = "first_incomplete_date")]
     first_incomplete_date: Option<String>,
-    #[serde(rename = "first_incomplete_hour")]
+    #[serde(alias = "first_incomplete_hour")]
     first_incomplete_hour: Option<String>,
 }
 
@@ -140,15 +141,16 @@ fn performance(
     bytes: &[u8],
 ) -> Result<GoogleResult, Failure> {
     let wire: PerformanceResponse = parse(bytes)?;
-    let observed_aggregation = [
-        SearchAggregationV1::Auto,
-        SearchAggregationV1::ByPage,
-        SearchAggregationV1::ByProperty,
-        SearchAggregationV1::ByNewsShowcasePanel,
-    ]
-    .into_iter()
-    .find(|value| aggregation(*value) == wire.response_aggregation_type)
-    .ok_or(Failure::InvalidResponse)?;
+    // Accept the Search Console discovery enum and the Webmasters v3 spelling.
+    let observed_aggregation = match wire.response_aggregation_type.as_str() {
+        "auto" | "AUTO" => SearchAggregationV1::Auto,
+        "byPage" | "BY_PAGE" => SearchAggregationV1::ByPage,
+        "byProperty" | "BY_PROPERTY" => SearchAggregationV1::ByProperty,
+        "byNewsShowcasePanel" | "BY_NEWS_SHOWCASE_PANEL" => {
+            SearchAggregationV1::ByNewsShowcasePanel
+        }
+        _ => return Err(Failure::InvalidResponse),
+    };
     let rows = wire
         .rows
         .into_iter()
@@ -1041,6 +1043,60 @@ mod tests {
         let invalid = br#"{"responseAggregationType":"byPage","rows":[{"keys":["2026-10-01","https://example.org/cities"],"clicks":11,"impressions":10,"ctr":1,"position":1}]}"#;
         assert!(matches!(
             decode_fixture(command, 200, invalid),
+            Err(Failure::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn search_performance_preserves_incomplete_periods_across_wire_formats() {
+        let request = SearchPerformanceRequestV1 {
+            property: property(),
+            dates: dates(),
+            search_type: SearchTypeV1::Web,
+            dimensions: vec![SearchDimensionV1::Date],
+            filters: vec![],
+            aggregation: SearchAggregationV1::ByProperty,
+            data_state: SearchDataStateV1::All,
+            start_row: 0,
+            row_limit: 10,
+        };
+        let day = "2026-10-28";
+        let hour = "2026-10-28T10:00:00-07:00";
+        for (aggregation, field, value, hourly) in [
+            ("byProperty", "firstIncompleteDate", day, false),
+            ("BY_PROPERTY", "firstIncompleteHour", hour, true),
+            ("byProperty", "first_incomplete_date", day, false),
+            ("byProperty", "first_incomplete_hour", hour, true),
+        ] {
+            let mut query = request.clone();
+            if hourly {
+                query.dimensions = vec![SearchDimensionV1::Hour];
+                query.data_state = SearchDataStateV1::HourlyAll;
+            }
+            let raw = serde_json::json!({
+                "responseAggregationType": aggregation,
+                "metadata": { (field): value },
+            });
+            let GoogleResult::SearchPerformance(result) = decode_fixture(
+                GoogleCommand::SearchPerformance(query),
+                200,
+                &serde_json::to_vec(&raw).unwrap(),
+            )
+            .unwrap() else {
+                panic!("unexpected report")
+            };
+            assert_eq!(
+                result.first_incomplete_date.as_deref(),
+                (!hourly).then_some(day)
+            );
+            assert_eq!(
+                result.first_incomplete_hour.as_deref(),
+                hourly.then_some(hour)
+            );
+        }
+        let ambiguous = br#"{"responseAggregationType":"byProperty","metadata":{"firstIncompleteDate":"2026-10-27","first_incomplete_date":"2026-10-28"}}"#;
+        assert!(matches!(
+            decode_fixture(GoogleCommand::SearchPerformance(request), 200, ambiguous),
             Err(Failure::InvalidResponse)
         ));
     }
