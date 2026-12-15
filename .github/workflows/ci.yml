@@ -3347,6 +3347,7 @@ jobs:
       pull-requests: read
     outputs:
       site_architect_release: ${{ steps.provenance.outputs.site_architect_release }}
+      release_pr_run: ${{ steps.provenance.outputs.release_pr_run }}
     steps:
       - name: Checkout exact CI plan owner registry
         # The protected main provenance script imports the SAME checked-out
@@ -3612,6 +3613,7 @@ jobs:
           release = full_catalog and os.environ["GITHUB_EVENT_NAME"] == "push"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write("site_architect_release=" + str(release).lower() + "\n")
+              output.write(f"release_pr_run={run['id']}\n")
           print(f"CI_GATE=PASS merge={merge_sha} pr={matches[0]['number']} source={source_sha} full_ci={run['id']} site_architect_release={str(release).lower()}")
           PY
 
@@ -4054,6 +4056,7 @@ jobs:
     timeout-minutes: 65
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
       artifact-metadata: write
@@ -4080,12 +4083,27 @@ jobs:
         with:
           toolchain: "1.100.1"
 
+      - name: Stage immutable executables from the accepted full PR
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED_PR_RUN: ${{ needs.gate.outputs.release_pr_run }}
+        run: |
+          set -euo pipefail
+          python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" \
+            --stage-pr-run "$ACCEPTED_PR_RUN" --repository "$GITHUB_REPOSITORY" \
+            --release-binaries "$RUNNER_TEMP/native-release-binaries"
+
       - name: Prepare one exact-source release graph
         run: |
           set -euo pipefail
           python3 automation/prepare_worker_build_context.py --source-sha "$SOURCE_SHA" --destination .native-release
           flags=()
-          if [[ "$COMPLETE_CATALOG_RELEASE" != true ]]; then flags+=(--publishing-only); fi
+          if [[ "$COMPLETE_CATALOG_RELEASE" == true ]]; then
+            flags+=(--release-binaries "$RUNNER_TEMP/native-release-binaries")
+          else
+            flags+=(--publishing-only)
+          fi
           if [[ "$EXPORT_WORKER_CACHE" != true ]]; then flags+=(--skip-publishing-cache-export); fi
           python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" --plan .native-release "${flags[@]}"
 
@@ -4098,6 +4116,12 @@ jobs:
           source: .
           files: .native-release/bake.json
           targets: default
+
+      - name: Verify image executables match accepted PR bytes
+        if: env.COMPLETE_CATALOG_RELEASE == 'true'
+        run: |
+          python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" \
+            --verify-pr-bytes --release-binaries "$RUNNER_TEMP/native-release-binaries"
 
       - name: Verify runtime startup, source identity and native deployment tools
         run: |

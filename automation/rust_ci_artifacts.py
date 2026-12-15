@@ -147,8 +147,18 @@ def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = 
 
 
 def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) -> dict:
-    began = time.monotonic()
     assert_source_sha(source_sha)
+    return install_verified_source(kind, source_sha, bundle, target=target)
+
+
+def install_verified_source(
+    kind: str, source_sha: str, bundle: Path, *, target: Path,
+    expected_profile: str | None = None,
+) -> dict:
+    """Install from a caller-verified source; cross-commit use requires equal Git trees."""
+    began = time.monotonic()
+    if not SHA.fullmatch(source_sha):
+        raise ValueError("invalid verified Rust artifact source")
     if kind not in KINDS or not bundle.is_dir() or bundle.is_symlink():
         raise ValueError("invalid Rust CI artifact owner or bundle directory")
     manifest_file = bundle / "manifest.json"
@@ -158,6 +168,7 @@ def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) 
     if (not isinstance(manifest, dict) or manifest.get("format") != FORMAT
             or manifest.get("source_sha") != source_sha or manifest.get("kind") != kind
             or manifest.get("build_profile") not in {"dev", "release"}
+            or (expected_profile is not None and manifest.get("build_profile") != expected_profile)
             or set(manifest.get("files", {})) != set(KINDS[kind])
             or set(path.name for path in bundle.iterdir()) != {"manifest.json", *KINDS[kind]}):
         raise ValueError("artifact manifest does not match selected exact-source owner")

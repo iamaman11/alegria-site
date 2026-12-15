@@ -48,7 +48,7 @@ RUN cargo build --release --locked \
 
 # The same Temporal worker owns native Cloudflare static release deployment.
 # Node hosts the pinned official cf CLI and the canonical Astro builder.
-FROM node:26.13.1-bookworm-slim AS publishing
+FROM node:26.13.1-bookworm-slim AS publishing-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates python3 \
@@ -89,6 +89,15 @@ COPY --link automation/deploy_seo_static_cloudflare.py \
      automation/check_public_http_readback.py \
      automation/check_first_site_release.py /app/automation/
 COPY --link worker-context.json /app/worker-context.json
+# Full accepted PR releases copy their already tested bytes, with no Rust build stage.
+FROM publishing-base AS publishing-prebuilt
+COPY --link --from=release-binaries /temporal_worker /usr/local/bin/temporal_worker
+COPY --link --from=release-binaries /temporal_starter /usr/local/bin/temporal_starter
+COPY --link --from=release-binaries /cli_tools /usr/local/bin/cli_tools
+ENTRYPOINT ["/usr/local/bin/temporal_worker"]
+
+# Explicit publishing-only releases keep the existing dependency-scoped builder.
+FROM publishing-base AS publishing
 COPY --link --from=builder /app/app/rust/target/release/temporal_worker /usr/local/bin/temporal_worker
 COPY --link --from=builder /app/app/rust/target/release/temporal_starter /usr/local/bin/temporal_starter
 COPY --link --from=builder /app/app/rust/target/release/cli_tools /usr/local/bin/cli_tools

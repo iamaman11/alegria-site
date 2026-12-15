@@ -235,6 +235,11 @@ def check() -> None:
                                  if not line.lstrip().startswith("#"))
     assert not re.search(r"\bdocker\s+(?:image\s+)?load\b", package_commands)
     assert "uses: actions/download-artifact@" not in site_architect
+    assert "ACCEPTED_PR_RUN: ${{ needs.gate.outputs.release_pr_run }}" in site_architect
+    assert '--stage-pr-run "$ACCEPTED_PR_RUN"' in site_architect
+    assert "--verify-pr-bytes" in site_architect
+    assert site_architect.index("Stage immutable executables") < site_architect.index("Build all selected images")
+    assert site_architect.index("Verify image executables match accepted PR bytes") < site_architect.index("Sign source-specific archive provenance")
     assert 'test "$(cat "$worker/source-sha.txt")" = "$SOURCE_SHA"' in site_architect
     assert "Verify same-run Publishing image identity before native catalog export" in site_architect
     assert site_architect.index("Sign source-specific archive provenance") < site_architect.index("Verify same-run Publishing image identity")
@@ -269,18 +274,20 @@ def check() -> None:
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
-    assert "FROM release-deps AS builder" in native_dockerfile
+    assert "FROM release-deps" not in native_dockerfile
+    assert "RUN cargo" not in native_dockerfile
     assert "FROM rust:" not in native_dockerfile
+    assert "FROM publishing-base AS publishing-prebuilt" in dockerfile
+    assert "COPY --link --from=release-binaries /temporal_worker" in dockerfile
     assert "FROM rust:1.100.0-slim-bookworm AS release-deps" in dockerfile
     assert "FROM release-deps AS builder" in dockerfile
     assert dockerfile.index("WORKDIR /deps") < dockerfile.index("xargs cargo clean --locked --offline --release") < dockerfile.index("WORKDIR /app")
     assert "< ./app/workspace-packages" in dockerfile
-    assert "FROM builder AS native-command-builder" in native_dockerfile
     orchestrator_stage = native_dockerfile.split("FROM runtime AS orchestrator", 1)[1].split("\nFROM ", 1)[0]
-    assert "COPY --from=native-command-builder " in orchestrator_stage
+    assert "COPY --from=release-binaries /temporal_orchestrator_native_policy" in orchestrator_stage
     native_ignore = (ROOT / "infra/site_architect/Dockerfile.images.dockerignore").read_text(encoding="utf-8")
     assert "app/rust/crates/integration_pg_v3_e2e/src/tests/" in native_ignore.splitlines()
-    assert "-p temporal_semantic_pure" in native_dockerfile
+    assert "COPY --from=release-binaries /temporal_semantic_pure" in native_dockerfile
     assert "FROM runtime AS semantic" in native_dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/temporal_semantic_pure"]' in native_dockerfile
     image_verify = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
@@ -346,30 +353,33 @@ def check() -> None:
         assert entrypoint in workflow
     assert "--bin cli_tools --bin temporal_starter" in workflow
     source = "e" * 40
-    plan = bake_plan(source, ".native-release")
+    plan = bake_plan(source, ".native-release", release_binaries="/verified/pr-binaries")
     assert plan["group"]["default"]["targets"] == ["publishing", *[owner for owner, _ in image_owners]]
     targets = plan["target"]
-    assert len(targets) == 17 and targets["dependencies"]["target"] == "release-deps"
+    assert len(targets) == 16 and "dependencies" not in targets
     publishing = targets["publishing"]
-    assert publishing["context"] == targets["dependencies"]["context"]
-    assert publishing["dockerfile"] == targets["dependencies"]["dockerfile"]
-    assert publishing["target"] == "publishing"
+    assert publishing["context"] == ".native-release"
+    assert publishing["dockerfile"] == "Dockerfile.dependencies"
+    assert publishing["target"] == "publishing-prebuilt"
+    assert publishing["contexts"] == {"release-binaries": "/verified/pr-binaries"}
     assert publishing["tags"] == ["alegria-seo-temporal:ci"] and publishing["output"] == ["type=docker"]
     assert publishing["labels"]["by.alegria.source-head-sha"] == source
-    assert publishing["cache-from"] == targets["dependencies"]["cache-from"]
+    assert "type=gha,scope=alegria-temporal-worker" in publishing["cache-from"]
     assert "scope=alegria-temporal-worker" in publishing["cache-to"][0]
     for cache_export in (True, False):
         scoped = bake_plan(source, ".native-release", complete=False, cache_export=cache_export)
         assert scoped["group"]["default"]["targets"] == ["publishing"]
         assert set(scoped["target"]) == {"dependencies", "publishing"}
         assert ("cache-to" in scoped["target"]["publishing"]) == cache_export
-    assert "type=gha,scope=alegria-temporal-worker" in targets["dependencies"]["cache-from"]
-    assert "output" not in targets["dependencies"]
+        assert scoped["target"]["publishing"]["target"] == "publishing"
+        assert "contexts" not in scoped["target"]["publishing"]
+        assert scoped["target"]["dependencies"]["target"] == "release-deps"
+        assert "output" not in scoped["target"]["dependencies"]
     assert [name for name, row in targets.items() if "cache-to" in row] == ["publishing", "orchestrator"]
     for image in IMAGES:
         owner, binary = image.owner, image.binary
         row = targets[owner]
-        assert row["contexts"] == {"release-deps": "target:dependencies"}
+        assert row["contexts"] == {"release-binaries": "/verified/pr-binaries"}
         assert row["target"] == owner and row["platforms"] == ["linux/amd64"]
         assert row["tags"] == [f"alegria-site-architect-{owner}:{source}"] and row["output"] == ["type=docker"]
         assert row["cache-from"] == ["type=gha,scope=site-architect-native"]
@@ -389,10 +399,8 @@ def check() -> None:
                 assert owner in str(exc)
             else:
                 raise AssertionError(f"{owner}: accepted inconsistent image metadata")
-        package = "one_step_request_issuer" if owner == "access-approver" else binary
-        assert f"-p {package}" in native_dockerfile
         stage = native_dockerfile.split(f"FROM runtime AS {owner}\n", 1)[1].split("\nFROM ", 1)[0]
-        assert f"/target/release/{binary} /usr/local/bin/{binary}" in stage
+        assert f"COPY --from=release-binaries /{binary} /usr/local/bin/{binary}" in stage
         assert f'ENTRYPOINT ["/usr/local/bin/{binary}"]' in stage
         assert re.search(rf"(?m)^    '?{re.escape(owner)}'? = '{re.escape(binary)}'$", windows_installer)
     assert "temporal_worker" not in native_dockerfile
