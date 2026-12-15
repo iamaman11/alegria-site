@@ -14,7 +14,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_operation_inventory as ledger
-from assemble_site_architect_release_catalog import compare_release_audits, previous_release_catalog
+from assemble_site_architect_release_catalog import (
+    compare_release_audits, previous_release_catalog, PUBLISHING_CUTOVER_SOURCE, PUBLISHING_RETIREMENTS,
+)
 from check_site_architect_action_matrix import (
     MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, describe_typed_rust_operation, validate,
 )
@@ -114,6 +116,33 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lower revision introduced"):
             self.compare(self.report(self.OLD, 2), self.report(self.NEW, 1, 2))
 
+    def test_reviewed_publishing_retirement_is_exact_baseline_only(self) -> None:
+        operation = "publishing.render_candidate@1"
+        contract_hash, schema_hash, successors, _ = PUBLISHING_RETIREMENTS[operation]
+        before = self.report(PUBLISHING_CUTOVER_SOURCE, 1)
+        before["operations"][0].update(
+            operation={"id": operation.rsplit("@", 1)[0], "revision": 1},
+            contract_hash=contract_hash, schema_hash=schema_hash,
+        )
+        after = self.report(self.NEW, *([1] * len(successors)))
+        for row, successor in zip(after["operations"], successors, strict=True):
+            name, revision = successor.rsplit("@", 1)
+            row["operation"] = {"id": name, "revision": int(revision)}
+        result = compare_release_audits(before, PUBLISHING_CUTOVER_SOURCE, after, self.NEW)
+        self.assertEqual(result["retired_operations"][0]["saved_recipe"], "incompatible_requires_reauthoring")
+        for field in ("schema_hash", "contract_hash"):
+            bad = copy.deepcopy(before)
+            bad["operations"][0][field] = "9" * 64
+            with self.assertRaisesRegex(ValueError, "reviewed retirement does not match"):
+                compare_release_audits(bad, PUBLISHING_CUTOVER_SOURCE, after, self.NEW)
+        with self.assertRaisesRegex(ValueError, "replacement inventory"):
+            compare_release_audits(before, PUBLISHING_CUTOVER_SOURCE,
+                                   {**after, "operations": after["operations"][:1]}, self.NEW)
+        bad = copy.deepcopy(before)
+        bad["operations"][0]["build_id"] = self.OLD
+        with self.assertRaisesRegex(ValueError, "reviewed retirement required"):
+            self.compare(bad, after)
+
     def test_malformed_duplicate_or_mixed_build_audit_rejected(self) -> None:
         for field, value in (("build_id", self.OLD), ("route_declared", False),
                              ("schema_hash", "unverified")):
@@ -131,12 +160,17 @@ class PriorReleaseSelectionTests(unittest.TestCase):
     SOURCE = "b" * 40
     PREVIOUS = "a" * 40
 
-    def select(self, destination: Path, *, expired: bool = False) -> tuple:
-        current = {"head_sha": self.SOURCE, "head_branch": "main",
-                   "event": "workflow_dispatch", "workflow_id": 7, "run_number": 10}
-        runs = [{"id": 9, "run_number": 9, "head_sha": "c" * 40},
-                {"id": 8, "run_number": 8, "head_sha": self.PREVIOUS},
-                {"id": 7, "run_number": 7, "head_sha": "d" * 40}]
+    def select(self, destination: Path, *, expired: bool = False,
+               event: str = "workflow_dispatch", previous_event: str = "workflow_dispatch") -> tuple:
+        current = {"head_sha": "e" * 40 if event == "pull_request" else self.SOURCE,
+                   "head_branch": "candidate" if event == "pull_request" else "main",
+                   "event": event, "workflow_id": 7, "run_number": 10}
+        runs = [{"id": 9, "run_number": 9, "head_sha": "c" * 40,
+                 "event": "push", "head_branch": "main"},
+                {"id": 8, "run_number": 8, "head_sha": self.PREVIOUS,
+                 "event": previous_event, "head_branch": "main"},
+                {"id": 7, "run_number": 7, "head_sha": "d" * 40,
+                 "event": "workflow_dispatch", "head_branch": "main"}]
 
         def pages(endpoint: str) -> list[dict]:
             if "/workflows/7/runs?" in endpoint:
@@ -156,6 +190,10 @@ class PriorReleaseSelectionTests(unittest.TestCase):
             if args[:2] == ["gh", "api"]:
                 self.assertEqual(["gh", "api", f"repos/{self.REPO}/actions/runs/10"], args)
                 return json.dumps(current).encode()
+            if args == ["git", "rev-parse", "HEAD"]:
+                return self.SOURCE.encode()
+            if args == ["git", "rev-parse", "HEAD^2"]:
+                return current["head_sha"].encode()
             if args[:2] == ["git", "merge-base"]:
                 self.assertEqual(["git", "merge-base", "--is-ancestor", self.PREVIOUS, self.SOURCE], args)
                 return b""
@@ -172,17 +210,24 @@ class PriorReleaseSelectionTests(unittest.TestCase):
                 return b""
             self.fail(f"unexpected release command: {args}")
 
-        with patch.dict(os.environ, {"GITHUB_REPOSITORY": self.REPO, "GITHUB_RUN_ID": "10"}), \
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": self.REPO, "GITHUB_RUN_ID": "10",
+                                     "GITHUB_BASE_REF": "main"}), \
                 patch("assemble_site_architect_release_catalog.gh_pages", side_effect=pages), \
                 patch("assemble_site_architect_release_catalog.capture", side_effect=capture) as commands:
             selected = previous_release_catalog(destination, self.SOURCE)
-            self.assertEqual(4, commands.call_count)
+            self.assertEqual(6 if event == "pull_request" else 4, commands.call_count)
             return selected
 
     def test_select_latest_successful_package_and_attest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual((self.PREVIOUS, 8, Path(directory) / "trusted-owner-catalog.json"),
                              self.select(Path(directory)))
+
+    def test_pr_merge_and_main_push_use_same_signed_baseline(self) -> None:
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                self.assertEqual((self.PREVIOUS, 8, Path(directory) / "trusted-owner-catalog.json"),
+                                 self.select(Path(directory), event=event, previous_event="push"))
 
     def test_expired_latest_never_falls_back_to_full_archive_or_older_release(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

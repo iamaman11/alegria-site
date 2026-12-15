@@ -854,7 +854,7 @@ Evidence jobs from CI #1443: [semantic](https://github.com/iamaman11/alegria-sit
 [PG app delivery](https://github.com/iamaman11/alegria-site/actions/runs/47728763867/job/146334558208).
 
 The current Windows control/pilot helpers are not a full production installer
-for the expanded 14-image inventory. Image import and catalog assembly alone
+for the expanded 15-image inventory. Image import and catalog assembly alone
 do not activate owners, provision their separate roles, grant approved effects
 or configure credentials. Before claiming install-ready, verify the existing
 release workflow, complete catalog artifact and least-privilege owner activation
@@ -866,6 +866,15 @@ logs. No external effect or production deployment is authorized by this audit.
 Follow #150: complete the individual technical gaps, then installed individual
 acceptance 76/76, then arbitrary type-compatible composition. No new operations,
 workers, alternative executor or forced subject workflow.
+
+A full PR CI assembles and audits the exact native catalog and compares it
+against the latest independently attested release before merge. The successful
+full PR enables the single automatic main workflow to build the canonical
+Worker once and package the fifteen native owner images using that same-run
+Worker artifact. Scoped PRs without complete catalog preflight do not produce a
+full siteArchitect installation package. Do not dispatch a second main
+siteArchitect release workflow. The separate historical Worker/Outbox manual
+maintenance mode is not the siteArchitect release path.
 
 The Windows image installer now requires the separately attested complete
 catalog, verifies its exact source, bounded V3 route envelope and original bytes

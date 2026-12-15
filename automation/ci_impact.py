@@ -1440,7 +1440,8 @@ IMAGE_OWNERS = {
 }
 
 
-def worker_release_decision(report: dict[str, Any], changed: list[str], *, manual: bool) -> dict[str, Any]:
+def worker_release_decision(report: dict[str, Any], changed: list[str], *, manual: bool,
+                            complete_release: bool = False) -> dict[str, Any]:
     """Reuse the single impact report for an exact accepted-main image decision.
 
     CI control changes still get full PR acceptance. They must not rebuild the
@@ -1453,9 +1454,12 @@ def worker_release_decision(report: dict[str, Any], changed: list[str], *, manua
             or (status == "selected") != ("temporal-worker" in report.get("selected_images", []))
             or not changed or any(not isinstance(path, str) or not path for path in changed)
             or sorted(set(changed)) != report.get("changed_paths")
-            or not isinstance(manual, bool)):
+            or not isinstance(manual, bool) or not isinstance(complete_release, bool)
+            or (manual and complete_release)):
         raise ValueError("WORKER_IMAGE_SELECTION=FAIL invalid exact-source impact")
-    if manual:
+    if complete_release:
+        required, reason = True, "accepted_complete_catalog_release"
+    elif manual:
         required, reason = True, "explicit_accepted_main_rebuild"
     elif set(changed) <= NON_WORKER_DELIVERY_INPUTS:
         required, reason = False, "ci_operator_maintenance_only"
@@ -1477,7 +1481,7 @@ def worker_release_decision(report: dict[str, Any], changed: list[str], *, manua
     )
     return {
         "worker_required": required,
-        "cache_export_required": required and (manual or not static_delivery_only),
+        "cache_export_required": required and (manual or complete_release or not static_delivery_only),
         "reason": reason,
         "changed_paths": sorted(set(changed)),
     }

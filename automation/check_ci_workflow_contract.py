@@ -92,7 +92,7 @@ def check() -> None:
     assert "  push:\n    branches: [main]\n" in workflow
     assert "  workflow_dispatch:\n" in workflow
     # Only accepted-main manual releases may join the standard CI gate.
-    assert "  gate:\n    name: CI\n    if: always() && (github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && contains(fromJSON('[\"worker-image\",\"site-architect-images\"]'), inputs.operation) && github.ref == 'refs/heads/main'))\n" in workflow
+    assert "  gate:\n    name: CI\n    if: always() && (github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' && github.ref == 'refs/heads/main'))\n" in workflow
     assert "toJSON(needs)" in workflow and "CI_PLAN_SHA" in workflow
     assert "selected = json.loads(os.environ['SELECTED_CI_JOBS'])" in workflow
     gate = workflow.split("  gate:\n", 1)[1]
@@ -164,7 +164,7 @@ def check() -> None:
     assert "    needs: gate\n" in release
     assert "!cancelled() && needs.gate.result == 'success'" in release
     assert "!cancelled() && needs.gate.result == 'success' && needs.select-image.result == 'success'" in release
-    assert """(github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation) && github.ref == 'refs/heads/main')""" in release
+    assert """(github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' && github.ref == 'refs/heads/main')""" in release
     assert "python3 automation/ci_impact.py" in release
     assert "--head \"$SOURCE_SHA\"" in release
     assert "worker_release_decision(" in release
@@ -200,14 +200,17 @@ def check() -> None:
     assert "    needs: [gate, package]\n" in site_architect
     assert "needs.package.result == 'success'" in site_architect
     assert "needs.gate.result == 'success'" in site_architect
-    assert "github.event_name == 'workflow_dispatch'" in site_architect
-    assert "inputs.operation == 'site-architect-images'" in site_architect
+    assert "github.event_name == 'push' && needs.gate.outputs.site_architect_release == 'true'" in site_architect
+    assert "inputs.operation == 'site-architect-images'" not in workflow
+    assert "          - site-architect-images\n" not in workflow
+    assert "COMPLETE_CATALOG_RELEASE: ${{ needs.gate.outputs.site_architect_release == 'true' }}" in release
+    assert "complete_release=os.environ['COMPLETE_CATALOG_RELEASE'] == 'true'" in release
     assert "github.ref == 'refs/heads/main'" in site_architect
     assert "      id-token: write\n      attestations: write\n      artifact-metadata: write\n" in site_architect
     assert "docker buildx build --load --platform linux/amd64" in site_architect
     assert "uses: actions/attest@v4" in site_architect
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
-    assert """MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["worker-image","site-architect-images"]'), inputs.operation) }}""" in release
+    assert """MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' }}""" in release
     assert "name: temporal-worker-image-${{ env.SOURCE_SHA }}" in site_architect
     assert 'gh attestation verify "$worker/temporal-worker.tar.gz"' in site_architect
     assert 'docker load --input "$worker/temporal-worker.tar.gz"' in site_architect
@@ -229,6 +232,9 @@ def check() -> None:
     assert "Assemble and audit complete native catalog before release" in catalog_gate
     assert "--preflight-audit" in catalog_gate and "--kind catalog_cli" in catalog_gate
     assert "needs.impact.outputs.cargo_scope == 'full' && success()" in catalog_gate
+    assert "signed-baseline preflight" in catalog_gate
+    assert "NATIVE_OWNER_CONTRACT_PREFLIGHT=PASS" in catalog_python
+    assert "previous_release_catalog(Path(directory), source)" in catalog_python
     assert "actions: read" in site_architect
     assert "fetch-depth: 0" in site_architect
     assert "name: site-architect-catalog-${{ env.SOURCE_SHA }}" in site_architect

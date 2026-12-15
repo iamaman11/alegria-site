@@ -23,6 +23,48 @@ WORKER = "alegria-seo-temporal:ci"
 EXPORT = "--export-trusted-catalog-v3"
 MAX_CATALOG_BYTES = 8 * 1024 * 1024
 CI_BIN = ROOT / "app/rust/target/debug"
+PUBLISHING_CUTOVER_SOURCE = "f9c8cc707c7e70f85b191e9563e1a317cdf26a0e"
+# Exact signed baseline #1450; normative #150 / matrix PUB-01 and PUB-03.
+# This is release evidence only: no old route, runtime alias or recipe migration.
+PUBLISHING_RETIREMENTS = {
+    "publishing.artifact.materialize@1": (
+        "0d94a02f2750e577edf23273674496ce22cc1648d680b311117a77f681c9b7ab",
+        "75f80f6942211d466319f7f60a1f2df432d576aa190951101e62ef8c80efd4ab",
+        ("publishing.preview.build@1", "publishing.release.prepare@1"),
+        "Canonical Astro artifact produced from the exact site revision; separate preview and preparation.",
+    ),
+    "publishing.release.check@1": (
+        "5ca7aa1a043be1d5021cefb02da83cc1acc1c364337235237cd32bf12f5db623",
+        "4bae7f0e69dfd6ecdfea030a824fccb5b2ad53547594446d11bdf87cbf63deec",
+        ("publishing.release.check_astro@1",),
+        "Replace historical release check with the native Astro artifact admission.",
+    ),
+    "publishing.release.deliver@1": (
+        "be6feba8e2503399c03cb4ec4d5561e72e54c6741b145aa01a7733c4965403dc",
+        "665f838308cd48a7cccdb6a5f8c7be8df2eeec3a7946431729cc5e430845f731",
+        ("publishing.release.deliver_astro@1",),
+        "Replace the old delivery contract with exact Astro delivery.",
+    ),
+    "publishing.release.rollback@1": (
+        "eb5d572c15639e050700d62a4573a22ce45bb26d854bcf9164680bf25e5ce946",
+        "c2d6f93252e505aadf26ebf8703cad62674283242b35d57f4ff4f8d551c47c70",
+        ("publishing.release.prepare@1", "publishing.release.check_astro@1", "publishing.release.deliver_astro@1", "publishing.release.verify_astro@1"),
+        "No legacy rollback operation; an explicitly chosen business revision requires a new prepared, checked, delivered and independently verified publication.",
+    ),
+    "publishing.release.verify@1": (
+        "d68b68ac9abae992ac8b49a30cf4d5413def9d1dc84b9a755d78af4b5eb661dc",
+        "027c653318481be3f826638eb5e22680923e999d45165768acbbee8e8e87ed9a",
+        ("publishing.release.verify_astro@1",),
+        "Use the independent native Astro delivery readback.",
+    ),
+    "publishing.render_candidate@1": (
+        "24239ded270d623396619698a4931cca5768ad82bca3f00901b06c7be2650cce",
+        "6d8eecfa798fc5b9753e3cf92b1c1d774f343759ade95fc232bf0d8a235e0e1a",
+        ("publishing.preview.build@1", "publishing.preview.validate@1"),
+        "Replace historical renderer with the canonical Astro preview and validation.",
+    ),
+}
+
 # Commands (not reconstructed contracts) of the actual native exporters.
 PG_EXPORTS = (
     "manual-editorial",
@@ -74,6 +116,7 @@ def compare_release_audits(previous: dict, previous_source: str,
     after = audit_index(candidate, candidate_source)
     unchanged = []
     retired = []
+    retired_operations = []
     added = sorted(set(after) - set(before))
     errors = []
     for key, old in sorted(before.items()):
@@ -94,7 +137,18 @@ def compare_release_audits(previous: dict, previous_source: str,
             and row["operation"]["revision"] > op["revision"]
         )
         if not successors:
-            errors.append(f"{key}: removed without higher revision; reviewed retirement required")
+            decision = PUBLISHING_RETIREMENTS.get(key) if previous_source == PUBLISHING_CUTOVER_SOURCE else None
+            if decision is None:
+                errors.append(f"{key}: removed without higher revision; reviewed retirement required")
+                continue
+            contract_hash, schema_hash, replacements, reason = decision
+            if (old["contract_hash"] != contract_hash or old["schema_hash"] != schema_hash
+                    or any(replacement not in after for replacement in replacements)):
+                errors.append(f"{key}: reviewed retirement does not match signed baseline or replacement inventory")
+                continue
+            retired_operations.append({"operation": key, "successors": list(replacements),
+                                       "reason": reason,
+                                       "saved_recipe": "incompatible_requires_reauthoring"})
         else:
             retired.append({"operation": key, "successors": successors,
                             "saved_recipe": "incompatible_requires_explicit_revision"})
@@ -110,6 +164,7 @@ def compare_release_audits(previous: dict, previous_source: str,
     return {"schema_revision": 1, "status": "structural_contracts_checked",
             "previous_source_sha": previous_source, "candidate_source_sha": candidate_source,
             "unchanged": unchanged, "added": added, "retired_revisions": retired,
+            "retired_operations": retired_operations,
             "semantic_compatibility": "requires_owner_review",
             "runtime_readiness": "not_checked"}
 
@@ -126,13 +181,19 @@ def previous_release_catalog(destination: Path, source: str) -> tuple[str, int, 
     repo = os.environ["GITHUB_REPOSITORY"]
     run_id = int(os.environ["GITHUB_RUN_ID"])
     current = json.loads(capture(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
-    if (current["head_sha"] != source or current["head_branch"] != "main"
-            or current["event"] != "workflow_dispatch"):
+    if current["event"] == "pull_request":
+        if (os.environ.get("GITHUB_BASE_REF") != "main"
+                or capture(["git", "rev-parse", "HEAD"]).decode().strip() != source
+                or capture(["git", "rev-parse", "HEAD^2"]).decode().strip() != current["head_sha"]):
+            raise ValueError("release comparison requires exact PR merge checkout targeting main")
+    elif (current["event"] not in ("push", "workflow_dispatch")
+          or current["head_sha"] != source or current["head_branch"] != "main"):
         raise ValueError("release comparison requires exact main packaging run")
     endpoint = (f"repos/{repo}/actions/workflows/{current['workflow_id']}/runs"
-                "?branch=main&event=workflow_dispatch&status=success&per_page=100")
+                "?branch=main&status=success&per_page=100")
     runs = [run for page in gh_pages(endpoint) for run in page["workflow_runs"]
-            if run["run_number"] < current["run_number"]]
+            if run["id"] != run_id and run["head_branch"] == "main"
+            and run["event"] in ("push", "workflow_dispatch")]
     for run in sorted(runs, key=lambda row: row["run_number"], reverse=True):
         prior_id = run["id"]
         jobs = [job for page in gh_pages(f"repos/{repo}/actions/runs/{prior_id}/jobs?per_page=100")
@@ -261,6 +322,23 @@ def preflight_audit(source: str, exports: Path, destination: Path) -> None:
     report = json.loads(audit)
     product, planned = validate_complete_audit(report, source)
     (destination / "trusted-owner-catalog-audit.json").write_bytes(audit)
+    # Use the same signed baseline and native audit as the image release.
+    # An incompatible contract must fail the mandatory PR gate, not packaging.
+    with tempfile.TemporaryDirectory(prefix="site-architect-pr-baseline-") as directory:
+        previous_source, previous_run, previous_path = previous_release_catalog(Path(directory), source)
+        previous_audit = json.loads(capture(cli + [
+            "catalog-audit", "--catalog-file", str(previous_path.resolve()),
+        ]))
+    comparison = compare_release_audits(previous_audit, previous_source, report, source)
+    comparison["previous_run_id"] = previous_run
+    (destination / "trusted-owner-catalog-compatibility.json").write_text(
+        json.dumps(comparison, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+    )
+    print(f"NATIVE_OWNER_CONTRACT_PREFLIGHT=PASS previous={previous_source} "
+          f"previous_run={previous_run} candidate={source} "
+          f"unchanged={len(comparison['unchanged'])} added={len(comparison['added'])} "
+          f"retired={len(comparison['retired_revisions'])} "
+          f"retired_operations={len(comparison['retired_operations'])}", flush=True)
     print(f"NATIVE_OWNER_CATALOG_PREFLIGHT=PASS product={product} internal=3 "
           f"exports={len(expected)} planned={planned - product} bytes={len(catalog)} "
           f"limit={MAX_CATALOG_BYTES} source_sha={source} readiness=NOT_CHECKED")
@@ -344,7 +422,8 @@ def assemble(source: str, destination: Path) -> None:
         comparison["previous_run_id"] = previous_run
         print(f"NATIVE_OWNER_CONTRACT_COMPATIBILITY=PASS previous={previous_source} "
               f"candidate={source} unchanged={len(comparison['unchanged'])} "
-              f"added={len(comparison['added'])} retired={len(comparison['retired_revisions'])}")
+              f"added={len(comparison['added'])} retired={len(comparison['retired_revisions'])} "
+              f"retired_operations={len(comparison['retired_operations'])}")
         # No trusted root writes. Publish evidence only after both native
         # validation passes and compatibility checks.
         (destination / names[0]).write_bytes(catalog)
