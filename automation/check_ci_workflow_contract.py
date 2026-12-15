@@ -302,6 +302,10 @@ def check() -> None:
         "Run native Windows-only staging regression"
     )
     windows_installer = (ROOT / "infra/local/windows_site_architect_images.ps1").read_text(encoding="utf-8")
+    assert "$_.name -ceq 'package' -and $_.conclusion -ceq 'success'" in windows_installer
+    assert "'package-site-architect'" not in windows_installer
+    for step in ("Upload attested siteArchitect runtime images", "Upload signed current release catalog and native audit"):
+        assert f"$_.name -ceq '{step}' -and $_.conclusion -ceq 'success'" in windows_installer
     assert "docker load" in windows_installer
     assert "gh attestation verify $catalog.Path" in windows_installer
     assert windows_installer.index("gh attestation verify $catalog.Path") < windows_installer.index("$load = Invoke-BoundedImageDocker")

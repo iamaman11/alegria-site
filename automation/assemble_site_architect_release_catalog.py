@@ -171,8 +171,8 @@ def validate_complete_audit(report: dict, source: str) -> tuple[int, int]:
 
 def assemble(source: str, destination: Path) -> None:
     assert_source(source)
-    # Same-run Worker archive has already been attested and loaded by the
-    # release job. Check every export image against this exact source again.
+    # The unified release job has already verified the same-run Publishing
+    # image and attested its archive. Check every export image again.
     owners = dict.fromkeys(row[2] for row in export_specs() if row[2] != "publishing")
     images = [BY_OWNER[owner].tag(source) for owner in owners] + [WORKER]
     for image in images:

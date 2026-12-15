@@ -167,7 +167,13 @@ $rawRun = & gh run view $RunId -R $repo --json 'databaseId,headSha,headBranch,ev
 if ($LASTEXITCODE -ne 0) { throw 'Cannot verify canonical GitHub Actions run' }
 $run = ($rawRun | Out-String) | ConvertFrom-Json
 $packageJob = @($run.jobs | Where-Object {
-    $_.name -eq 'package-site-architect' -and $_.conclusion -eq 'success'
+    $_.name -ceq 'package' -and $_.conclusion -ceq 'success' -and
+    @($_.steps | Where-Object {
+        $_.name -ceq 'Upload attested siteArchitect runtime images' -and $_.conclusion -ceq 'success'
+    }).Count -eq 1 -and
+    @($_.steps | Where-Object {
+        $_.name -ceq 'Upload signed current release catalog and native audit' -and $_.conclusion -ceq 'success'
+    }).Count -eq 1
 })
 if ($run.databaseId -ne $RunId -or $run.headSha -cne $SourceSha -or $run.headBranch -cne 'main' -or
     $run.workflowName -cne 'ci' -or
