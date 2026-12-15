@@ -78,7 +78,7 @@ function Read-SiteArchitect-ReleaseCatalog {
     }
     $length = (Get-Item -LiteralPath $path).Length
     # Same deployment-file bound as trusted_owner_catalog::MAX_CATALOG_BYTES.
-    if ($length -lt 1 -or $length -gt 4MB) {
+    if ($length -lt 1 -or $length -gt 8MB) {
         throw 'Release catalog file size outside native trust-root budget'
     }
     $bytes = [IO.File]::ReadAllBytes($path)

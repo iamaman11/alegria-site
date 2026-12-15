@@ -44,6 +44,9 @@ RUNTIME_KIND_ORDER = (
     "semantic_pure", "one_step_request_issuer", "qdrant_effects",
     "dataforseo_effects", "editorial_provider", "knowledge_vector", "graph_owner", "web_owner", "google_owner", "legacy", "legacy_qdrant_parent",
 )
+# Full PR catalog preflight has its own existing compiler producer.
+# It must not be added to the scoped runtime selection or compile plan.
+FULL_ONLY_KINDS = frozenset({"catalog_cli"})
 AUXILIARY_TEST_PACKAGES = {"browser_adapter_test": "infrastructure"}
 HARNESS_KIND_ORDER = (*HARNESS_KIND_BY_PACKAGE.values(), *AUXILIARY_TEST_PACKAGES)
 RUNTIME_KIND_BY_BINARY = {
@@ -131,8 +134,11 @@ def planned_artifacts_for_report(report: dict) -> dict[str, list[str]]:
     assignments = suite_commands_by_ci_job(report)["architecture-and-rust"]
     if suites != [name for name, _ in assignments]:
         raise ValueError("scoped artifact plan diverged from the source-owned suite selection")
-    if (set(RUNTIME_KIND_ORDER) & set(HARNESS_KIND_ORDER)
-            or set(RUNTIME_KIND_ORDER) | set(HARNESS_KIND_ORDER) != set(KINDS)):
+    runtime_kinds = set(RUNTIME_KIND_ORDER)
+    harness_kinds = set(HARNESS_KIND_ORDER)
+    if (runtime_kinds & harness_kinds
+            or FULL_ONLY_KINDS & (runtime_kinds | harness_kinds)
+            or runtime_kinds | harness_kinds | FULL_ONLY_KINDS != set(KINDS)):
         raise ValueError("new Rust runtime artifact kind requires an explicit build recipe")
     if len(RUNTIME_KIND_BY_BINARY) != sum(len(KINDS[kind]) for kind in RUNTIME_KIND_ORDER):
         raise ValueError("runtime executable belongs to more than one artifact kind")

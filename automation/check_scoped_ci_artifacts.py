@@ -18,7 +18,7 @@ from scoped_ci_artifacts import (
     install_selected, verify_role_bundle, assert_safe_combined_features,
     provider_free_combined_command, RUNTIME_COMMANDS,
     combined_effect_command, combined_historical_command, EFFECT_KIND_PACKAGES,
-    build_native_policy_client,
+    build_native_policy_client, FULL_ONLY_KINDS,
 )
 
 
@@ -196,6 +196,21 @@ class ScopedArtifactPlanTests(unittest.TestCase):
         }):
             with self.assertRaisesRegex(ValueError, "no verified E2E harness"):
                 planned_artifacts_for_report(report_for("cms_review_revision"))
+
+    def test_catalog_cli_is_full_preflight_only_and_unknown_kinds_fail_closed(self) -> None:
+        self.assertEqual(FULL_ONLY_KINDS, {"catalog_cli"})
+        self.assertEqual(KINDS["catalog_cli"], ("cli_tools",))
+        self.assertNotIn("cli_tools", RUNTIME_KIND_BY_BINARY)
+        plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
+        self.assertNotIn("catalog_cli", plan["runtime"] + plan["harness"])
+        with patch.dict(SUITE_OWNERS["cms_review_revision"], {
+            "runtime_binaries": {"RUNTIME_BIN": "cli_tools"},
+        }):
+            with self.assertRaisesRegex(ValueError, "no exact-source Rust runtime"):
+                planned_artifacts_for_report(report_for("cms_review_revision"))
+        with patch.dict(KINDS, {"future_kind": ("future_binary",)}):
+            with self.assertRaisesRegex(ValueError, "explicit build recipe"):
+                planned_artifacts_for_report(report_for("pg_effect_v3"))
 
     def test_feature_alias_cannot_be_turned_into_default_temporal_binary(self) -> None:
         with patch.dict(SUITE_OWNERS["temporal_qdrant_v8"], {

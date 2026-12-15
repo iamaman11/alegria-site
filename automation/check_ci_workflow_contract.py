@@ -212,6 +212,23 @@ def check() -> None:
     assert 'gh attestation verify "$worker/temporal-worker.tar.gz"' in site_architect
     assert 'docker load --input "$worker/temporal-worker.tar.gz"' in site_architect
     assert "automation/assemble_site_architect_release_catalog.py" in site_architect
+    catalog_rust = (ROOT / "app/rust/crates/trusted_owner_catalog/src/lib.rs").read_text(encoding="utf-8")
+    catalog_python = (ROOT / "automation/assemble_site_architect_release_catalog.py").read_text(encoding="utf-8")
+    catalog_windows = (ROOT / "infra/local/windows_site_architect_image_verify.ps1").read_text(encoding="utf-8")
+    # Keep one byte budget across the native trust root and both release readers.
+    rust_mb = int(re.search(r"MAX_CATALOG_BYTES: u64 = (\d+) \* 1024 \* 1024;", catalog_rust).group(1))
+    python_mb = int(re.search(r"MAX_CATALOG_BYTES = (\d+) \* 1024 \* 1024", catalog_python).group(1))
+    windows_mb = int(re.search(r"\$length -gt (\d+)MB", catalog_windows).group(1))
+    assert rust_mb == python_mb == windows_mb and rust_mb >= 8
+    for group, owner in (("pure", "rust-e2e-pure-owners"), ("effect", "rust-e2e-effect-owners"),
+                         ("pg", "rust-e2e-v3-binaries"), ("publishing", "rust-e2e-legacy-binaries")):
+        job = re.split(r"\n  [a-z][a-z0-9-]+:\n", workflow.split(f"  {owner}:\n", 1)[1], maxsplit=1)[0]
+        assert f"--preflight-export {group}" in job
+        assert f"name: native-catalog-{group}-${{{{ github.sha }}}}" in job
+    catalog_gate = workflow.split("  gate:\n", 1)[1].split("  comprehensive:\n", 1)[0]
+    assert "Assemble and audit complete native catalog before release" in catalog_gate
+    assert "--preflight-audit" in catalog_gate and "--kind catalog_cli" in catalog_gate
+    assert "needs.impact.outputs.cargo_scope == 'full' && success()" in catalog_gate
     assert "actions: read" in site_architect
     assert "fetch-depth: 0" in site_architect
     assert "name: site-architect-catalog-${{ env.SOURCE_SHA }}" in site_architect

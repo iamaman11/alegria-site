@@ -137,6 +137,21 @@ try {
         $catalog.Sha256 -cne (Get-FileHash -LiteralPath $catalogPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
         throw 'Exact release catalog bytes were not preserved'
     }
+    # Accept a complete valid document above the old 4 MiB limit, including
+    # at the exact new bound; reject one extra byte before JSON parsing.
+    $fixtureLength = (Get-Item -LiteralPath $catalogPath).Length
+    [IO.File]::AppendAllText($catalogPath, (' ' * (4MB + 1 - $fixtureLength)))
+    $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source -ExpectedPublicOperations $publicOperations
+    [IO.File]::AppendAllText($catalogPath, (' ' * (8MB - 4MB - 1)))
+    $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source -ExpectedPublicOperations $publicOperations
+    [IO.File]::AppendAllText($catalogPath, ' ')
+    try {
+        $null = Read-SiteArchitect-ReleaseCatalog -ArtifactDirectory $root -ExpectedSha $source -ExpectedPublicOperations $publicOperations
+        throw 'Over-budget catalog was accepted'
+    } catch {
+        if ($_.Exception.Message -cne 'Release catalog file size outside native trust-root budget') { throw }
+    }
+    Write-CatalogFixture
     # Revisions are positive integers; the inventory must contain unique IDs.
     $validPublicOperations = $publicOperations
     $publicOperations = @('test.operation_1@0')
