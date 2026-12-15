@@ -15,6 +15,9 @@ pub mod wire;
 
 pub const OWNER_ID: &str = "google";
 pub const MAX_ROWS: u32 = 25_000;
+const MAX_SEARCH_FILTERS: usize = 32;
+const MAX_ANALYTICS_DIMENSIONS: usize = 9;
+const MAX_ANALYTICS_METRICS: usize = 10;
 const MAX_ANALYTICS_ROWS: u32 = 250_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -215,7 +218,9 @@ dto!(SearchPerformanceRequestV1 {
     property: SearchPropertyV1,
     dates: DateRangeV1,
     search_type: SearchTypeV1,
+    #[schemars(extend("uniqueItems" = true))]
     dimensions: Vec<SearchDimensionV1>,
+    #[schemars(length(max = MAX_SEARCH_FILTERS))]
     filters: Vec<SearchFilterV1>,
     aggregation: SearchAggregationV1,
     data_state: SearchDataStateV1,
@@ -326,9 +331,12 @@ pub struct AnalyticsDimensionV1(pub String);
 pub struct AnalyticsMetricV1(pub String);
 
 dto!(AnalyticsReportRequestV1 {
+    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
     property_id: String,
     dates: DateRangeV1,
+    #[schemars(length(max = MAX_ANALYTICS_DIMENSIONS), extend("uniqueItems" = true))]
     dimensions: Vec<AnalyticsDimensionV1>,
+    #[schemars(length(min = 1, max = MAX_ANALYTICS_METRICS), extend("uniqueItems" = true))]
     metrics: Vec<AnalyticsMetricV1>,
     offset: u64,
     #[schemars(range(min = 1, max = MAX_ANALYTICS_ROWS))]
@@ -367,6 +375,7 @@ choice!(LighthouseCategoryV1 {
 dto!(PageSpeedRequestV1 {
     url: String,
     strategy: PageSpeedStrategyV1,
+    #[schemars(length(min = 1))]
     categories: BTreeSet<LighthouseCategoryV1>,
     locale: Option<String>,
 });
@@ -414,6 +423,7 @@ pub enum CruxTargetV1 {
 dto!(CruxRequestV1 {
     target: CruxTargetV1,
     form_factor: Option<CruxFormFactorV1>,
+    #[schemars(length(min = 1))]
     metrics: BTreeSet<CruxMetricV1>,
 });
 dto!(CruxHistogramBinV1 {
@@ -458,7 +468,7 @@ impl GoogleInputV1 for SearchPerformanceRequestV1 {
                 .filters
                 .iter()
                 .any(|f| !bounded_text(&f.expression, 4096))
-            || self.filters.len() > 32
+            || self.filters.len() > MAX_SEARCH_FILTERS
             || (self.data_state == SearchDataStateV1::HourlyAll)
                 != self.dimensions.contains(&SearchDimensionV1::Hour)
         {
@@ -512,8 +522,8 @@ impl GoogleInputV1 for AnalyticsReportRequestV1 {
             .property_id
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && n.to_string() == self.property_id)
-            || self.dimensions.len() > 9
-            || !(1..=10).contains(&self.metrics.len())
+            || self.dimensions.len() > MAX_ANALYTICS_DIMENSIONS
+            || !(1..=MAX_ANALYTICS_METRICS).contains(&self.metrics.len())
             || !distinct(&self.dimensions)
             || !distinct(&self.metrics)
             || self.dimensions.iter().any(|d| !analytics_name(&d.0))
@@ -744,6 +754,25 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn report_and_measurement_schemas_expose_collection_limits() {
+        let analytics = schemars::schema_for!(AnalyticsReportRequestV1);
+        let fields = &analytics.as_value()["properties"];
+        assert_eq!(fields["metrics"]["minItems"], 1);
+        assert_eq!(fields["metrics"]["maxItems"], MAX_ANALYTICS_METRICS);
+        assert_eq!(fields["dimensions"]["maxItems"], MAX_ANALYTICS_DIMENSIONS);
+        assert_eq!(fields["dimensions"]["uniqueItems"], true);
+        let search = schemars::schema_for!(SearchPerformanceRequestV1);
+        assert_eq!(
+            search.as_value()["properties"]["filters"]["maxItems"],
+            MAX_SEARCH_FILTERS
+        );
+        let speed = schemars::schema_for!(PageSpeedRequestV1);
+        let crux = schemars::schema_for!(CruxRequestV1);
+        assert_eq!(speed.as_value()["properties"]["categories"]["minItems"], 1);
+        assert_eq!(crux.as_value()["properties"]["metrics"]["minItems"], 1);
     }
 
     #[test]

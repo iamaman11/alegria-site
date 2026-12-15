@@ -36,13 +36,26 @@ const key = (ref: Ref) => ref.id + "@" + ref.revision;
 function compositionHint({reference, inputs}: z.infer<typeof declarationSchema>["contract"]) {
   if (Object.keys(inputs).length !== 2) return {};
   if (reference.id.startsWith("monitoring.projection.") && inputs.selection && inputs.observation) {
-    return {composition_hint: "execute_dag_with_external_selection_and_same_run_produced_observation"};
+    // Three owners share the same selection union. Preflight accepts just
+    // one variant per operation. Keep the actual descriptor intact.
+    const variant = inputs.selection.id === "monitoring.projection.dataforseo_selection"
+      && inputs.selection.revision === 1 ? paidSelectionKind(reference) : undefined;
+    return {composition_hint: "execute_dag_with_external_selection_and_same_run_produced_observation",
+      ...(variant ? {selection_hint: {field: "selection.kind", value: variant}} : {})};
   }
   if (reference.id === "monitoring.series.compare_pages" && reference.revision === 1
       && inputs.baseline && inputs.current) {
     return {composition_hint: "use_two_external_pages_or_two_same_run_produced_pages"};
   }
   return {};
+}
+function paidSelectionKind(operation: Ref) {
+  switch (key(operation)) {
+    case "monitoring.projection.dataforseo_rank@2": return "organic_rank";
+    case "monitoring.projection.dataforseo_ideas@1":
+    case "monitoring.projection.dataforseo_metrics@1": return "monthly_demand";
+    default: return undefined;
+  }
 }
 function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof readiness>) {
   const {reference, owner, inputs, outputs, effects, idempotency} = row.contract;

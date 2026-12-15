@@ -29,9 +29,13 @@ pub const MAX_CRAWL_TOTAL_SECONDS_V1: u16 = 300;
 #[serde(deny_unknown_fields)]
 pub struct SiteCrawlRequestV1 {
     pub seed: WebFetchRequestV1,
+    #[schemars(range(min = 1, max = MAX_CRAWL_PAGES_V1))]
     pub max_pages: u16,
+    #[schemars(range(max = MAX_CRAWL_DEPTH_V1))]
     pub max_depth: u8,
+    #[schemars(range(min = 1, max = MAX_CRAWL_TOTAL_BYTES_V1))]
     pub max_total_bytes: u32,
+    #[schemars(range(min = 1, max = MAX_CRAWL_TOTAL_SECONDS_V1))]
     pub max_total_seconds: u16,
 }
 

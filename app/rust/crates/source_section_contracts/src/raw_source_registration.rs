@@ -14,8 +14,10 @@ pub const RAW_SOURCE_REGISTER_ID: &str = "evidence.raw_source.register";
 #[serde(deny_unknown_fields)]
 pub struct RawSourceCaptureV1 {
     pub context_key: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub capture_dispatch_key: String,
     pub source_url: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub content_hash: String,
 }
 

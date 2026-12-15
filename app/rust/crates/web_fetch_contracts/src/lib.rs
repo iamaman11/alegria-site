@@ -55,9 +55,13 @@ pub fn snapshot_schema_v1() -> ArtifactSchema {
 pub struct WebFetchRequestV1 {
     pub tenant_id: String,
     pub source_url: String,
+    #[schemars(length(min = 1, max = MAX_ALLOWED_HOSTS_V1))]
     pub allowed_hosts: BTreeSet<String>,
+    #[schemars(range(min = 1, max = MAX_RESPONSE_BYTES_V1))]
     pub max_response_bytes: u32,
+    #[schemars(range(max = MAX_REDIRECTS_V1))]
     pub max_redirects: u8,
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_SECONDS_V1))]
     pub timeout_seconds: u8,
 }
 
@@ -498,6 +502,30 @@ mod tests {
             candidate.allowed_hosts = hosts;
             assert!(validate_static_web_fetch_request_v1(&candidate).is_err());
         }
+    }
+
+    #[test]
+    fn published_request_budgets_match_static_fetch_and_crawl_checks() {
+        let fetch = schemars::schema_for!(WebFetchRequestV1);
+        let fields = &fetch.as_value()["properties"];
+        assert_eq!(fields["allowed_hosts"]["minItems"], 1);
+        assert_eq!(fields["allowed_hosts"]["maxItems"], MAX_ALLOWED_HOSTS_V1);
+        assert_eq!(
+            fields["max_redirects"]["maximum"].as_f64(),
+            Some(f64::from(MAX_REDIRECTS_V1))
+        );
+        assert_eq!(fields["timeout_seconds"]["minimum"].as_f64(), Some(1.0));
+        assert_eq!(
+            fields["max_response_bytes"]["maximum"].as_f64(),
+            Some(f64::from(MAX_RESPONSE_BYTES_V1))
+        );
+        let crawl = schemars::schema_for!(site_crawl::SiteCrawlRequestV1);
+        let fields = &crawl.as_value()["properties"];
+        assert_eq!(
+            fields["max_pages"]["maximum"].as_f64(),
+            Some(f64::from(site_crawl::MAX_CRAWL_PAGES_V1))
+        );
+        assert_eq!(fields["max_depth"]["minimum"].as_f64(), Some(0.0));
     }
 
     #[test]

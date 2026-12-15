@@ -90,12 +90,16 @@ pub enum CompetitorItemTypeV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompetitorDomainsRequestV1 {
+    #[schemars(extend("const" = SCHEMA_REVISION))]
     pub schema_revision: u16,
     pub scope: RunScope,
     pub domain: String,
+    #[schemars(range(min = 1))]
     pub location_code: i64,
+    #[schemars(length(min = 2, max = 8), regex(pattern = "^[a-z]+(-[a-z]+)?$"))]
     pub language_code: String,
     /// Order is significant to the provider.
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
     pub item_types: Vec<CompetitorItemTypeV1>,
     #[schemars(range(min = 1, max = MAX_COMPETITOR_ROWS))]
     pub limit: u32,
@@ -103,6 +107,7 @@ pub struct CompetitorDomainsRequestV1 {
     #[schemars(range(min = 1, max = MAX_RANK_GROUP))]
     pub max_rank_group: u32,
     pub exclude_top_domains: bool,
+    #[schemars(range(min = 1, max = MAX_REQUEST_COST_USD_MICROS))]
     pub max_cost_usd_micros: u64,
 }
 
@@ -197,6 +202,7 @@ impl BacklinkRankScaleV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BacklinksSummaryRequestV1 {
+    #[schemars(extend("const" = SCHEMA_REVISION))]
     pub schema_revision: u16,
     pub scope: RunScope,
     pub target: BacklinkTargetV1,
@@ -205,6 +211,7 @@ pub struct BacklinksSummaryRequestV1 {
     pub exclude_internal_backlinks: bool,
     pub status: BacklinkStatusV1,
     pub rank_scale: BacklinkRankScaleV1,
+    #[schemars(range(min = 1, max = MAX_REQUEST_COST_USD_MICROS))]
     pub max_cost_usd_micros: u64,
 }
 

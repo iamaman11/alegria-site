@@ -16,6 +16,7 @@ pub const MAX_CANONICAL_CANDIDATES: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateQueryV1 {
+    #[schemars(length(min = 1, max = MAX_CANONICAL_QUERY_TEXTS), extend("uniqueItems" = true))]
     pub texts: Vec<String>,
 }
 

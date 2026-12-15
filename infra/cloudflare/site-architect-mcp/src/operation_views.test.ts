@@ -324,3 +324,23 @@ test("task search distinguishes provider calls, projections and unavailable revi
   }
   assert.equal(result(browse(sample,{query:"создать черновик",start_mode:"installed_policy"})).matched,0);
 });
+
+test("the shared paid selection port gets revision-specific guidance only", () => {
+  const hint = (name:string, revision:number, portRevision=1) => {
+    const operation = {id:"monitoring.projection."+name,revision};
+    const inputs = {selection:{id:"monitoring.projection.dataforseo_selection",revision:portRevision},
+      observation:{id:"provider.result",revision:1}};
+    const row = {...declarations[0]!,contract:{...declarations[0]!.contract,reference:operation,inputs}};
+    const sample = {...catalog,result:{...catalog.result,operations:[row],operation_readiness:[{operation}]}};
+    const page = result(browse(sample,{limit:1})).operations;
+    assert.ok(Array.isArray(page));
+    return (page[0] as {selection_hint?:unknown}).selection_hint;
+  };
+  assert.deepEqual(hint("dataforseo_rank",2),{field:"selection.kind",value:"organic_rank"});
+  for (const id of ["dataforseo_ideas","dataforseo_metrics"]) {
+    assert.deepEqual(hint(id,1),{field:"selection.kind",value:"monthly_demand"});
+  }
+  assert.equal(hint("dataforseo_rank",1),undefined);
+  assert.equal(hint("dataforseo_rank",2,2),undefined);
+  assert.equal(hint("other",1),undefined);
+});

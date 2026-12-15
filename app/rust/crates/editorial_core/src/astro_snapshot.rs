@@ -203,7 +203,9 @@ impl Operation for BuildPrivateAstroPreview {
 pub struct AstroCandidateReferenceV1 {
     pub scope: SiteDesignScopeV1,
     pub build_run_id: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub dispatch_key: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub snapshot_hash: String,
 }
 
@@ -269,6 +271,7 @@ pub struct PreparedAstroReleaseV1 {
 #[serde(deny_unknown_fields)]
 pub struct AstroReleaseCheckRequestV1 {
     pub prepared: AstroCandidateReferenceV1,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub delivery_manifest_hash: String,
 }
 
@@ -292,9 +295,12 @@ impl AstroReleaseCheckRequestV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AstroReleaseAdmissionV1 {
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub admission_key: String,
     pub request: AstroReleaseCheckRequestV1,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub approval_hash: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub prepared_content_hash: String,
     pub origin: String,
 }
@@ -326,8 +332,10 @@ impl AstroReleaseAdmissionV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AstroDeliveryReceiptV1 {
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub delivery_key: String,
     pub admission: AstroReleaseAdmissionV1,
+    #[schemars(regex(pattern = "^release-[0-9a-f]{64}-published$"))]
     pub release_key: String,
     pub activated_at: String,
 }
