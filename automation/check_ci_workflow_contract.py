@@ -186,12 +186,10 @@ def check() -> None:
     assert "      id-token: write\n      attestations: write\n      artifact-metadata: write\n" in release
     assert "worker-image-impact-${{ env.SOURCE_SHA }}" in release
     assert "SOURCE_SHA: ${{ github.sha }}" in release
-    assert "file: ${{ github.workspace }}/app/rust/services/temporal/Dockerfile" in release
     assert "python3 automation/prepare_worker_build_context.py" in release
-    assert "--source-sha \"$SOURCE_SHA\" --destination \"$RELEASE_CONTEXT\"" in release
-    assert "context: ${{ runner.temp }}/alegria-worker-context" in release
-    assert "cache-from: type=gha,scope=alegria-temporal-worker" in release
-    assert "cache-to: ${{ needs.select-image.outputs.cache_export_required == 'true' && 'type=gha,scope=alegria-temporal-worker,mode=max" in release
+    assert '--source-sha "$SOURCE_SHA" --destination .native-release' in release
+    assert "EXPORT_WORKER_CACHE: ${{ needs.select-image.outputs.cache_export_required }}" in release
+    assert "--skip-publishing-cache-export" in release
     assert "test -f /app/worker-context.json" in release
     assert "env -u DATABASE_URL temporal_worker" in release
     assert "DATABASE_URL must be set" in release
@@ -201,16 +199,22 @@ def check() -> None:
     dockerfile = (ROOT / "app/rust/services/temporal/Dockerfile").read_text(encoding="utf-8")
     assert dockerfile.index("RUN cargo build --release --locked") < dockerfile.index("FROM node:")
     assert dockerfile.index("FROM node:") < dockerfile.index("COPY infra/cloudflare/seo-static")
-    assert "by.alegria.source-head-sha=${{ env.SOURCE_SHA }}" in release
+    assert "by.alegria.source-head-sha" in release
     assert "uses: actions/attest@v4" in release
     assert "temporal-worker-image-${{ env.SOURCE_SHA }}" in release
     # siteArchitect images are built only by Actions from accepted main;
     # the Windows operator can load attested images but cannot build them.
-    site_architect = release.split("  package-site-architect:\n", 1)[1]
-    assert "    needs: [gate, package]\n" in site_architect
-    assert "needs.package.result == 'success'" in site_architect
+    assert "  package-site-architect:\n" not in workflow
+    site_architect = release.split("  package:\n", 1)[1].split("  package-outbox:\n", 1)[0]
+    assert "needs: [gate, select-image]" in site_architect
     assert "needs.gate.result == 'success'" in site_architect
     assert "github.event_name == 'push' && needs.gate.outputs.site_architect_release == 'true'" in site_architect
+    assert site_architect.count("uses: docker/bake-action@") == 1
+    assert "docker/build-push-action" not in site_architect
+    assert "--publishing-only" in site_architect
+    native_steps = site_architect.split("      - name: Verify all native labels", 1)[1]
+    for step in re.split(r"\n      - name: ", native_steps):
+        assert "if: env.COMPLETE_CATALOG_RELEASE == 'true'" in step
     assert "inputs.operation == 'site-architect-images'" not in workflow
     assert "          - site-architect-images\n" not in workflow
     assert "COMPLETE_CATALOG_RELEASE: ${{ needs.gate.outputs.site_architect_release == 'true' }}" in release
@@ -226,8 +230,11 @@ def check() -> None:
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
     assert """MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' }}""" in release
     assert "name: temporal-worker-image-${{ env.SOURCE_SHA }}" in site_architect
-    assert 'gh attestation verify "$worker/temporal-worker.tar.gz"' in site_architect
-    assert 'docker load --input "$worker/temporal-worker.tar.gz"' in site_architect
+    assert "Download canonical same-source Worker image" not in site_architect
+    assert "docker load" not in site_architect
+    assert 'test "$(cat "$worker/source-sha.txt")" = "$SOURCE_SHA"' in site_architect
+    assert "Verify same-run Publishing image identity before native catalog export" in site_architect
+    assert site_architect.index("Sign source-specific archive provenance") < site_architect.index("Verify same-run Publishing image identity")
     assert "automation/assemble_site_architect_release_catalog.py" in site_architect
     catalog_rust = (ROOT / "app/rust/crates/trusted_owner_catalog/src/lib.rs").read_text(encoding="utf-8")
     catalog_python = (ROOT / "automation/assemble_site_architect_release_catalog.py").read_text(encoding="utf-8")
@@ -251,7 +258,6 @@ def check() -> None:
     assert "previous_release_catalog" not in catalog_python
     assert "compare_release_audits" not in catalog_python
     assert "trusted-owner-catalog-compatibility.json" not in workflow
-    assert "actions: read" in site_architect
     assert "fetch-depth: 0" in site_architect
     assert "name: site-architect-catalog-${{ env.SOURCE_SHA }}" in site_architect
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Upload signed current release catalog and native audit")
@@ -326,12 +332,25 @@ def check() -> None:
     assert tuple((image.owner, image.binary) for image in IMAGES) == image_owners
     source = "e" * 40
     plan = bake_plan(source, ".native-release")
-    assert plan["group"]["default"]["targets"] == [owner for owner, _ in image_owners]
+    assert plan["group"]["default"]["targets"] == ["publishing", *[owner for owner, _ in image_owners]]
     targets = plan["target"]
-    assert len(targets) == 16 and targets["dependencies"]["target"] == "release-deps"
+    assert len(targets) == 17 and targets["dependencies"]["target"] == "release-deps"
+    publishing = targets["publishing"]
+    assert publishing["context"] == targets["dependencies"]["context"]
+    assert publishing["dockerfile"] == targets["dependencies"]["dockerfile"]
+    assert publishing["target"] == "publishing"
+    assert publishing["tags"] == ["alegria-seo-temporal:ci"] and publishing["output"] == ["type=docker"]
+    assert publishing["labels"]["by.alegria.source-head-sha"] == source
+    assert publishing["cache-from"] == targets["dependencies"]["cache-from"]
+    assert "scope=alegria-temporal-worker" in publishing["cache-to"][0]
+    for cache_export in (True, False):
+        scoped = bake_plan(source, ".native-release", complete=False, cache_export=cache_export)
+        assert scoped["group"]["default"]["targets"] == ["publishing"]
+        assert set(scoped["target"]) == {"dependencies", "publishing"}
+        assert ("cache-to" in scoped["target"]["publishing"]) == cache_export
     assert "type=gha,scope=alegria-temporal-worker" in targets["dependencies"]["cache-from"]
     assert "output" not in targets["dependencies"]
-    assert [name for name, row in targets.items() if "cache-to" in row] == ["orchestrator"]
+    assert [name for name, row in targets.items() if "cache-to" in row] == ["publishing", "orchestrator"]
     for image in IMAGES:
         owner, binary = image.owner, image.binary
         row = targets[owner]

@@ -63,8 +63,9 @@ class BakePlan(TypedDict):
     target: dict[str, BakeTarget]
 
 
-def bake_plan(source: str, context: str) -> BakePlan:
-    """Share the exact dependency stage without exporting a builder image."""
+def bake_plan(source: str, context: str, *, complete: bool = True,
+              cache_export: bool = True) -> BakePlan:
+    """Build publishing and selected native owners in one dependency graph."""
     if len(BY_OWNER) != len(IMAGES) or "orchestrator" not in BY_OWNER or "dependencies" in BY_OWNER:
         raise ValueError("duplicate native owner or missing policy client")
     targets: dict[str, BakeTarget] = {
@@ -74,7 +75,17 @@ def bake_plan(source: str, context: str) -> BakePlan:
             "cache-from": [WORKER_CACHE, NATIVE_CACHE],
         },
     }
-    for image in IMAGES:
+    publishing: BakeTarget = {
+        "context": context, "dockerfile": "Dockerfile.dependencies",
+        "target": "publishing", "platforms": ["linux/amd64"],
+        "tags": ["alegria-seo-temporal:ci"], "cache-from": [WORKER_CACHE, NATIVE_CACHE],
+        "labels": {"org.opencontainers.image.revision": source, "by.alegria.source-head-sha": source},
+        "output": ["type=docker"],
+    }
+    if cache_export:
+        publishing["cache-to"] = [WORKER_CACHE + ",mode=max,compression=zstd,compression-level=1"]
+    targets["publishing"] = publishing
+    for image in IMAGES if complete else ():
         target: BakeTarget = {
             "context": ".", "dockerfile": "infra/site_architect/Dockerfile.images",
             "contexts": {"release-deps": "target:dependencies"},
@@ -87,7 +98,7 @@ def bake_plan(source: str, context: str) -> BakePlan:
         if image.owner == "orchestrator":
             target["cache-to"] = [NATIVE_CACHE + ",mode=max,compression=zstd,compression-level=1"]
         targets[image.owner] = target
-    return {"group": {"default": {"targets": list(BY_OWNER)}}, "target": targets}
+    return {"group": {"default": {"targets": ["publishing", *(BY_OWNER if complete else ())]}}, "target": targets}
 
 
 class Config(TypedDict):
@@ -135,7 +146,11 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan", type=Path, help="Prepared Worker context under the checkout")
     mode.add_argument("--verify", type=Path, help="Write verified image receipt")
+    parser.add_argument("--publishing-only", action="store_true")
+    parser.add_argument("--skip-publishing-cache-export", action="store_true")
     args = parser.parse_args()
+    if args.verify and (args.publishing_only or args.skip_publishing_cache_export):
+        parser.error("build selection flags require --plan")
     source = args.source_sha
     if not re.fullmatch("[0-9a-f]{40}", source) or subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True,
@@ -146,7 +161,9 @@ def main() -> None:
         if json.loads((context / "worker-context.json").read_text())["source_sha"] != source:
             raise ValueError("Worker dependency context differs from native image source")
         (context / "Dockerfile.dependencies").write_bytes(Path(WORKER_FILE).read_bytes())
-        (context / "bake.json").write_text(json.dumps(bake_plan(source, str(context)), indent=2) + "\n")
+        plan = bake_plan(source, str(context), complete=not args.publishing_only,
+                         cache_export=not args.skip_publishing_cache_export)
+        (context / "bake.json").write_text(json.dumps(plan, indent=2) + "\n")
     else:
         manifest = {"schema_revision": 1, "source_sha": source, "images": verify(source)}
         args.verify.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")

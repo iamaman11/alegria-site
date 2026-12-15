@@ -48,7 +48,7 @@ RUN cargo build --release --locked \
 
 # The same Temporal worker owns native Cloudflare static release deployment.
 # Node hosts the pinned official cf CLI and the canonical Astro builder.
-FROM node:26.13.1-bookworm-slim
+FROM node:26.13.1-bookworm-slim AS publishing
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates python3 \
