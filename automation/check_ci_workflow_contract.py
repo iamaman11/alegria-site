@@ -7,8 +7,11 @@ Check actual gates and that expensive integration suites remain executable.
 from pathlib import Path
 import ast
 import re
+import subprocess
+import sys
 import textwrap
 import tomllib
+from tempfile import TemporaryDirectory
 from ci_impact import (
     CI_PR_OWNERS, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_RUNNER_PARTITIONS,
     E2E_PG_SHARDS, E2E_OUTBOX_SHARDS, NON_WORKER_DELIVERY_INPUTS,
@@ -916,7 +919,33 @@ def check() -> None:
     assert '"playwright@$version"' in browser_provision
     assert "PLAYWRIGHT_DRIVER_VERSION:" not in workflow
     assert 'node "$cli" install-deps --dry-run chromium' in browser_provision
-    assert 'node "$cli" install-deps chromium' in browser_provision
+    assert 'node "$cli" install-deps chromium' not in browser_provision
+    assert 'sudo apt-get install -y --no-install-recommends --no-upgrade "${missing[@]}"' in browser_provision
+    assert 'timed deps_recheck' in browser_provision
+    parser = browser_provision.split("<<'PY_MISSING'\n", 1)[1].split("\nPY_MISSING", 1)[0]
+    ast.parse(parser)
+    with TemporaryDirectory() as temp:
+        report = Path(temp) / "missing.txt"
+        valid = ("CI_BROWSER_PHASE_BEGIN=deps_check\n"
+                 "Missing system dependencies (2):\n"
+                 "  fonts-freefont-ttf\n  libx11-6:amd64\n"
+                 "CI_BROWSER_PHASE_END=deps_check elapsed_seconds=2 exit_code=1\n")
+        for sample, expected in (
+            (valid, ["fonts-freefont-ttf", "libx11-6:amd64"]),
+            (valid.replace("(2)", "(3)"), None),
+            (valid.replace("libx11-6:amd64", "fonts-freefont-ttf"), None),
+            (valid.replace("libx11-6:amd64", "--allow-unauthenticated"), None),
+            (valid.replace("libx11-6:amd64", "libx11-6-"), None),
+            (valid.replace("Missing system dependencies", "Unknown report"), None),
+        ):
+            report.write_text(sample, encoding="utf-8")
+            parsed = subprocess.run([sys.executable, "-c", parser, str(report)],
+                                    capture_output=True, text=True, check=False)
+            if expected is None:
+                assert parsed.returncode != 0, sample
+            else:
+                assert parsed.returncode == 0, parsed.stderr
+                assert parsed.stdout.splitlines() == expected
     assert 'node "$cli" install chromium' in browser_provision
     assert 'install --with-deps' not in browser_provision
     assert 'CI_BROWSER_PHASE_BEGIN=' in browser_provision

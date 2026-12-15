@@ -29,12 +29,42 @@ export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/qa-chromium"
 # Playwright 1.64 returns 1 for missing apt dependencies in dry-run mode.
 # Do not update/install the entire apt set if the host already satisfies it.
 if ! "$downloads_only"; then
-  if timed deps_check timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium; then
+  deps_report="$RUNNER_TEMP/qa-playwright-deps.txt"
+  if timed deps_check timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium 2>&1 | tee "$deps_report"; then
     echo CI_BROWSER_SYSTEM_DEPS=present
   else
     rc=$?
     test "$rc" -eq 1
-    timed deps_install timeout --kill-after=5s 90s node "$cli" install-deps chromium
+    # The pinned driver's dry-run is authoritative. Install only the missing
+    # package names, not the whole browser dependency list (which may upgrade
+    # already installed Ubuntu packages). Reject an unexpected report format.
+    missing_packages="$(python3 - "$deps_report" <<'PY_MISSING'
+import re
+import sys
+from pathlib import Path
+
+lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+headers = [(i, int(match.group(1))) for i, line in enumerate(lines)
+           if (match := re.fullmatch(r"Missing system dependencies \(([0-9]+)\):", line))]
+if len(headers) != 1:
+    raise SystemExit("unrecognized Playwright dependency report")
+start, count = headers[0]
+end = start + 1 + count
+packages = lines[start + 1:end]
+if (count < 1 or end >= len(lines)
+        or not lines[end].startswith("CI_BROWSER_PHASE_END=deps_check ")
+        or len(set(packages)) != count
+        or any(not re.fullmatch(r"  [a-z0-9](?:[a-z0-9+.-]*[a-z0-9])?(?::[a-z0-9][a-z0-9-]*)?", p)
+               for p in packages)):
+    raise SystemExit("invalid Playwright missing package inventory")
+print("\n".join(p.strip() for p in packages))
+PY_MISSING
+)"
+    mapfile -t missing <<< "$missing_packages"
+    test "${#missing[@]}" -gt 0
+    printf 'CI_BROWSER_MISSING_PACKAGES=%s\n' "${#missing[@]}"
+    timed deps_update timeout --kill-after=5s 30s sudo apt-get update
+    timed deps_install timeout --kill-after=5s 120s sudo apt-get install -y --no-install-recommends --no-upgrade "${missing[@]}"
     timed deps_recheck timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium
   fi
 fi
