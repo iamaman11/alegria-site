@@ -833,52 +833,34 @@ or staging mutation was performed in this source cut.
 
 ### Gate A — complete immutable native image inventory
 
-The accepted-main-only `site-architect-images` package now covers fifteen
-separate exact-source executable images: PG, Orchestrator, Acquisition,
-Semantic, request issuer, source issuer, SEO Steps, Truth, DataForSEO,
-Web, Knowledge Vector, Editorial provider, Google (`gsc_sync`) and the existing
-independent one-shot access approver (`one_step_access_approver`). Manifest revision 3 requires
-the entire ordered inventory, exact source SHA, fifteen distinct immutable
-image IDs, archive digest and both GitHub attestations. The old six-image
-manifest is not a complete release and the new importer rejects it. Existing
-installed images/containers are not removed or modified by this source cut.
-The expanded inventory does not advertise unimplemented healthcheck capabilities.
-Publishing continues to use the existing accepted-main `worker-image`
-package (`temporal_worker --publishing-owner`) with its real Cloudflare CLI,
-not a second Publishing implementation. Outbox remains separately packaged.
-This inventory is packaging only: catalog export/installation, owner routes,
-per-owner credentials/roles, activation and live independent Starts still
-require physical acceptance. No image release or deployment is claimed.
+Актуальный путь выпуска описан в [ci.yml](../.github/workflows/ci.yml).
+Полная проверка PR собирает и проверяет каталог. После слияния в `main`
+задача `package-site-architect` запускается при `site_architect_release=true`
+и успешных `gate` и `package`. Она использует подписанный образ Worker
+из того же запуска. Ручной режим `worker-image` обслуживает Worker и Outbox.
+Отдельного режима запуска `site-architect-images` нет.
+
+Архив `site-architect-images-<sha>` содержит 15 образов. Манифест версии 3
+фиксирует их порядок, идентификаторы, SHA исходного кода и хеш архива.
+Проверьте подписи архива, манифеста и каталога. Для публикации требуется
+отдельный образ `temporal-worker-image-<sha>` того же выпуска с CLI и
+`temporal_worker --publishing-owner`. Проверьте и его подпись.
 
 ### Complete native catalog candidate (offline, before installation)
 
-Use the existing native CLI `cli_tools site-architect catalog-assemble
---source-sha <accepted-sha> --export-file <native-export.json> ...` with
-all native owner exports from the same accepted release. It derives the
-76 product operation references from the bundled matrix and requires the
-three existing internal owner routes separately (79 total). Duplicate,
-missing, foreign, schema-only, legacy and mismatched-build entries are
-rejected. The same V3 typed loader verifies contract/schema fingerprints,
-descriptors, routes and the existing catalog size limit. Output is sorted
-by exact operation reference and written as candidate JSON on stdout.
-No trust root is installed and no Workflow is started. Export provenance
-must be verified by the operator against the attested image identities;
-structural validation of a JSON file cannot authenticate the exporter.
-The existing `catalog-audit` remains available for independent readback.
-Full native export collection and real complete-catalog size/coverage,
-immutable installation, owner activation and live acceptance are separate
-remaining checks. The old pure pilot catalog is not promoted to full.
+Список команд экспорта определяет [export_specs](../automation/assemble_site_architect_release_catalog.py).
+Для исходной версии `a1845d20` это 26 команд, включая 13 режимов PG,
+три режима Semantic, Graph и Publishing. Команды читают контракты
+из образов без сети. Сборка выполняется через
+`cli_tools site-architect catalog-assemble --source-sha <accepted-sha> --export-file <native-export.json> ...`.
+Для независимой сверки предусмотрен `catalog-audit`.
 
-The existing accepted-main `site-architect-images` dispatch now also invokes
-its existing canonical Worker package job, then verifies and loads that
-same-run attested archive for Publishing and CLI catalog export. No second
-Publishing runtime or compiler build is introduced. The release runs the
-24 native export commands in network-disabled read-only containers, including
-all three Semantic modes, twelve PG subcommands and the Google owner. The native CLI assembles and
-audits the real 79-route candidate before the release can be uploaded. It
-attests `trusted-owner-catalog.json` separately and preserves the audit report
-and exact byte count/hash. These are structural release evidence, not an
-installed or authorized runtime. The physical installation remains separate.
+В этом выпуске 171 операция для продукта и три внутренних маршрута.
+Для новой версии сверяйте [матрицу действий](../automation/check_site_architect_action_matrix.py)
+с `trusted-owner-catalog-audit.json` из артефакта `site-architect-catalog-<sha>`.
+Аудит проверяет состав, версии, типы, хеши и маршруты. Запуск обработчиков,
+подключение сервисов, проверка прав и выполнение сценариев через MCP и
+Temporal требуют отдельной проверки на установленной версии.
 
 ### Current technical inventory — 2026-12-07
 
