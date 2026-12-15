@@ -1127,6 +1127,50 @@ mod tests {
         }
     }
 
+    // Exercise the private Astro path independently of the dynamic script
+    // fixture. Both inputs come from a completed preview on the same host.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires a private Astro preview and sandboxed Chromium"]
+    async fn private_preview_renders_at_mobile_and_desktop_widths() {
+        use super::super::astro_build_adapter::{prepare_private_browser_page, private_work};
+        use seo_steps::publishing_operations::astro_snapshot::{
+            PrivateAstroBrowserRequestV1, PrivateAstroCandidateV1, PrivateAstroPageReadV1,
+        };
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Preview {
+            candidate: PrivateAstroCandidateV1,
+            page: PrivateAstroPageReadV1,
+        }
+        let root = std::env::var_os("SEO_STATIC_RELEASE_ROOT").unwrap();
+        let file = std::env::var_os("ALEGRIA_TEST_PRIVATE_PREVIEW").unwrap();
+        let Preview { candidate, page } =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let work = private_work(std::path::Path::new(&root), &page.dispatch_key).unwrap();
+        for width in [375, 1280] {
+            let verified =
+                prepare_private_browser_page(&work, &page.scope.tenant_id, &page, &candidate)
+                    .unwrap();
+            let hash = verified.page.content_hash.clone();
+            let request = PrivateAstroBrowserRequestV1 {
+                page: page.clone(),
+                viewport_width_css_px: width,
+                viewport_height_css_px: 800,
+            };
+            let result = observe_private(&request, verified).await.unwrap();
+            assert_eq!(result.content_hash, hash);
+            assert_eq!(result.request, request);
+            assert!(result.document_client_width_css_px > 0);
+            assert_eq!(
+                result.document_scroll_width_css_px,
+                result.document_client_width_css_px
+            );
+            assert_eq!(result.request_failure_count, 0);
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires provisioned sandboxed Chromium; executed by native QA CI"]
     async fn native_cdp_render_replays_redirected_css_at_final_url() {
