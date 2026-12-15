@@ -231,7 +231,10 @@ def check() -> None:
     assert """MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' }}""" in release
     assert "name: temporal-worker-image-${{ env.SOURCE_SHA }}" in site_architect
     assert "Download canonical same-source Worker image" not in site_architect
-    assert "docker load" not in site_architect
+    package_commands = "\n".join(line for line in site_architect.splitlines()
+                                 if not line.lstrip().startswith("#"))
+    assert not re.search(r"\bdocker\s+(?:image\s+)?load\b", package_commands)
+    assert "uses: actions/download-artifact@" not in site_architect
     assert 'test "$(cat "$worker/source-sha.txt")" = "$SOURCE_SHA"' in site_architect
     assert "Verify same-run Publishing image identity before native catalog export" in site_architect
     assert site_architect.index("Sign source-specific archive provenance") < site_architect.index("Verify same-run Publishing image identity")

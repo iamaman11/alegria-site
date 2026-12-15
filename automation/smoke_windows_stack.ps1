@@ -649,8 +649,8 @@ foreach ($required in @('schema_revision -ne 3',
     }
 }
 $ciWorkflow = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../.github/workflows/ci.yml'))
-$archiveAttestationStep = '(?m)^      - name: Attest exact image archive provenance\r?\n        uses: actions/attest@v4\r?\n        with:\r?\n          subject-path: .*site-architect-images\.tar\.gz\s*$'
-$manifestAttestationStep = '(?m)^      - name: Attest exact siteArchitect image identity manifest\r?\n        uses: actions/attest@v4\r?\n        with:\r?\n          subject-path: .*manifest\.json\s*$'
+$archiveAttestationStep = '(?m)^      - name: Attest exact image archive provenance\r?\n        if: env\.COMPLETE_CATALOG_RELEASE == ''true''\r?\n        uses: actions/attest@v4\r?\n        with:\r?\n          subject-path: .*site-architect-images\.tar\.gz\s*$'
+$manifestAttestationStep = '(?m)^      - name: Attest exact siteArchitect image identity manifest\r?\n        if: env\.COMPLETE_CATALOG_RELEASE == ''true''\r?\n        uses: actions/attest@v4\r?\n        with:\r?\n          subject-path: .*manifest\.json\s*$'
 $savePos = $ciWorkflow.IndexOf('docker save "${tags[@]}"')
 $archiveDigestPos = $ciWorkflow.IndexOf("manifest['archive_sha256'] = os.environ['ARCHIVE_SHA']")
 $manifestSchemaPos = $ciWorkflow.IndexOf("manifest['schema_revision'] = 3")
@@ -662,7 +662,7 @@ if (-not [regex]::IsMatch($ciWorkflow, $archiveAttestationStep) -or
     $savePos -lt 0 -or $archiveDigestPos -le $savePos -or
     $manifestSchemaPos -le $savePos -or $signArchivePos -le $archiveDigestPos -or
     $signManifestPos -le $signArchivePos -or $uploadPos -le $signManifestPos) {
-    throw 'GitHub release must sign archive and its SHA256-bound revision-2 identity manifest independently before upload'
+    throw 'GitHub release must sign archive and its SHA256-bound revision-3 identity manifest independently before upload'
 }
 $imageProgram = ($imageSource -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
 if ($imageProgram -match '(?m)^\s*&\s*\$docker\s+(?:build|pull|run|load|image\s+load)\b' -or
