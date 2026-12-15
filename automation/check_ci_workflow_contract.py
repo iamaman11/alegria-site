@@ -448,7 +448,7 @@ def check() -> None:
     ):
         assert removed not in scoped_e2e, removed
     assert scoped_e2e.count("uses: actions/cache/restore@v4") == 1
-    assert scoped_e2e.count("uses: actions/cache/save@v4") == 1
+    assert "uses: actions/cache/save@v4" not in scoped_e2e
     assert "cargo-registry-" not in scoped_e2e
     assert "scoped_ci_artifacts.py --install \\" in scoped_e2e
     assert "--report automation/reports/ci_impact.json" in scoped_e2e
