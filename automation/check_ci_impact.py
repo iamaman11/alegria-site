@@ -576,10 +576,12 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_site_plan_native_commit_and_stale_snapshot", physical_test_names)
         self.assertIn("pg_v3_mixed_site_planning_and_sources", physical_test_names)
         self.assertIn("pg_v3_mixed_site_planning_and_sources", PG_EFFECT_SHARDS["pg_effect_sources"])
+        self.assertIn("pg_v3_site_vector_receipts", PG_EFFECT_SHARDS["pg_effect_sources"])
+        self.assertNotIn("pg_v3_site_vector_receipts", PG_EFFECT_SHARDS["pg_effect_site_plan"])
         self.assertNotIn("pg_v3_mixed_site_planning_and_sources", PG_EFFECT_SHARDS["pg_effect_site_plan"])
         self.assertIn("pg_v3_cms_native_independent_review_and_selection", physical_test_names)
         self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 18)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 19)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
         self.assertEqual(len(physical_test_names), 19, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(explicit_live_test_names, [

@@ -1833,6 +1833,7 @@ PG_EFFECT_SHARDS = {
         "pg_v3_truth_source_observation_independent_policy_and_exact_bytes",
         "pg_v3_knowledge_vector_native_owner_denies_unadmitted_start",
         "pg_v3_mixed_site_planning_and_sources",
+        "pg_v3_site_vector_receipts",
     ),
     # Full CI #1311: these five #[serial] tests took 104.34s on
     # one runner. Split by measured runtime, not by test count; each
@@ -1856,7 +1857,7 @@ PG_EFFECT_SHARDS = {
     ),
 }
 PG_EFFECT_TEST_NAMES = frozenset(name for names in PG_EFFECT_SHARDS.values() for name in names)
-if (len(PG_EFFECT_TEST_NAMES) != 18
+if (len(PG_EFFECT_TEST_NAMES) != 19
         or sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES)):
     raise ValueError("PG effect shard partition lost or duplicated a mandatory test")
 
@@ -2463,7 +2464,7 @@ def analyze(
     for name, rule in SUITE_OWNERS.items():
         matched = [path for path in sorted(set(paths)) if path in rule["paths"] or path.startswith(rule["prefixes"])]
         # Both executable owners consume the same real provider fixtures;
-        # changes to that common setup require ALL mandatory 38 live checks,
+        # changes to that common setup require ALL mandatory live checks,
         # including architecture shards otherwise optional for global inputs.
         if shared_provider_fixture_changed and name != "truth_certification":
             matched.append("shared real provider fixture consumed by all mandatory E2E owners")
