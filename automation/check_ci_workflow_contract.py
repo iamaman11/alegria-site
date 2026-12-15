@@ -857,6 +857,11 @@ def check() -> None:
     for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job):
         assert "image: rust:1.100.0-slim-bookworm" in producer
         assert 'test "$VERSION_CODENAME" = bookworm' in producer
+        assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in producer
+        assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in producer
+        assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in producer
+        assert "safe.directory '*'" not in producer
+        assert producer.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"') < producer.index("cargo build --locked --release")
         for key, value in (("OPT_LEVEL", "0"), ("CODEGEN_UNITS", "256"), ("STRIP", "symbols")):
             yaml_value = value if key == "STRIP" else f'"{value}"'
             assert f"CARGO_PROFILE_RELEASE_{key}: {yaml_value}" in producer
