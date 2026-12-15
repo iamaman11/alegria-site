@@ -1093,6 +1093,17 @@ pub async fn node_similarity(
     .await
 }
 
+// GDS can round the cosine of identical neighborhoods one f64 step above
+// one. Normalize only this native result, before ordering and validation.
+// All other scores still pass through the strict result contract unchanged.
+fn native_similarity_score(metric: contracts::GraphSimilarityMetricV1, score: f64) -> f64 {
+    if metric == contracts::GraphSimilarityMetricV1::Cosine && score == 1.0 + f64::EPSILON {
+        1.0
+    } else {
+        score
+    }
+}
+
 async fn similarity_inner(
     graph: &Graph,
     request: &GraphSimilarityQueryV1,
@@ -1198,7 +1209,7 @@ async fn similarity_inner(
                 .get(&target)
                 .context(GraphFailureV1::ProjectionIncomplete)?
                 .clone(),
-            score: row.get("similarity")?,
+            score: native_similarity_score(selection.metric, row.get("similarity")?),
         });
     }
     result.pairs.sort_by(|a, b| {
@@ -1215,6 +1226,22 @@ async fn similarity_inner(
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn only_a_one_step_cosine_overshoot_is_normalized() {
+        use contracts::GraphSimilarityMetricV1::{Cosine, Jaccard, Overlap};
+        let rounded = 1.0 + f64::EPSILON;
+        assert_eq!(native_similarity_score(Cosine, rounded), 1.0);
+        for metric in [Jaccard, Overlap] {
+            assert_eq!(native_similarity_score(metric, rounded), rounded);
+        }
+        for score in [0.75, 1.0, 1.0 + 2.0 * f64::EPSILON, f64::INFINITY, f64::NAN] {
+            assert_eq!(
+                native_similarity_score(Cosine, score).to_bits(),
+                score.to_bits()
+            );
+        }
+    }
 
     #[test]
     fn analytics_cleanup_preserves_primary_failure_and_requires_confirmation() {
