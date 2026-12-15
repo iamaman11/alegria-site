@@ -20,6 +20,8 @@ fn bounded(value: &str, max: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+const MAX_CATALOG_ROWS: u16 = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceSnapshotRefV1 {
@@ -271,6 +273,7 @@ pub enum SourceCatalogSelectionV1 {
         source_key: Option<String>,
         filter: Option<SourceCatalogFilterV1>,
         after: Option<SourceSnapshotRefV1>,
+        #[schemars(range(min = 1, max = MAX_CATALOG_ROWS))]
         limit: u16,
     },
     ExactSection {
@@ -280,16 +283,19 @@ pub enum SourceCatalogSelectionV1 {
     ListSections {
         snapshot: SourceSnapshotRefV1,
         offset: u32,
+        #[schemars(range(min = 1, max = MAX_CATALOG_ROWS))]
         limit: u16,
     },
     /// Walk every registered snapshot, without a separate snapshot-list read.
     ListCorpusSections {
         after: Option<SourceCorpusCursorV1>,
+        #[schemars(range(min = 1, max = MAX_CATALOG_ROWS))]
         limit: u16,
     },
     ListObservations {
         source_key: String,
         after: Option<SourceObservationCursorV1>,
+        #[schemars(range(min = 1, max = MAX_CATALOG_ROWS))]
         limit: u16,
     },
 }
@@ -313,7 +319,7 @@ impl SourceCatalogReadV1 {
                 after,
                 limit,
             } => {
-                (1..=16).contains(limit)
+                (1..=MAX_CATALOG_ROWS).contains(limit)
                     && filter.as_ref().is_none_or(SourceCatalogFilterV1::valid)
                     && source_key.as_deref().is_none_or(source_key_valid)
                     && after.as_ref().is_none_or(|cursor| {
@@ -328,9 +334,14 @@ impl SourceCatalogReadV1 {
                 snapshot,
                 offset,
                 limit,
-            } => snapshot.valid() && *offset <= i32::MAX as u32 && (1..=16).contains(limit),
+            } => {
+                snapshot.valid()
+                    && *offset <= i32::MAX as u32
+                    && (1..=MAX_CATALOG_ROWS).contains(limit)
+            }
             SourceCatalogSelectionV1::ListCorpusSections { after, limit } => {
-                (1..=16).contains(limit) && after.as_ref().is_none_or(SourceCorpusCursorV1::valid)
+                (1..=MAX_CATALOG_ROWS).contains(limit)
+                    && after.as_ref().is_none_or(SourceCorpusCursorV1::valid)
             }
             SourceCatalogSelectionV1::ListObservations {
                 source_key,
@@ -338,7 +349,7 @@ impl SourceCatalogReadV1 {
                 limit,
             } => {
                 source_key_valid(source_key)
-                    && (1..=16).contains(limit)
+                    && (1..=MAX_CATALOG_ROWS).contains(limit)
                     && after.as_ref().is_none_or(SourceObservationCursorV1::valid)
             }
         };

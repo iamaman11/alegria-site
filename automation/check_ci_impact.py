@@ -164,6 +164,48 @@ class ImpactFixtures(unittest.TestCase):
         decision = worker_release_decision(report, [path], manual=False)
         self.assertFalse(decision["worker_required"])
 
+    def test_exact_mcp_tests_select_worker_checks_without_rust_or_release(self) -> None:
+        for path in (
+            "infra/cloudflare/site-architect-mcp/src/operation_views.test.ts",
+            "infra/cloudflare/site-architect-mcp/src/run_outputs.test.ts",
+            "infra/cloudflare/site-architect-mcp/src/saved_input.test.ts",
+            "infra/cloudflare/site-architect-mcp/src/site_plan_view.test.ts",
+            "infra/cloudflare/site-architect-mcp/test/worker-mcp.test.mjs",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertEqual(report["scope"], "none")
+                self.assertEqual(report["selected_ci_jobs"], ["cloudflare-static-build"])
+                self.assertFalse(report["selected_suites"])
+                self.assertFalse(report["selected_images"])
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+                self.assertFalse(main_cache_prime_required([path]))
+                mixed = self.impact(path, "app/rust/Cargo.toml")
+                self.assertEqual(mixed["scope"], "full")
+                self.assertEqual(set(mixed["selected_ci_jobs"]), NONTRUTH_FULL_CI_OWNERS)
+        for path in (
+            "infra/cloudflare/site-architect-mcp/src/native.ts",
+            "infra/cloudflare/site-architect-mcp/src/new.test.ts",
+            "infra/cloudflare/site-architect-mcp/test/loopback-admission.ts",
+            "infra/cloudflare/site-architect-mcp/package-lock.json",
+        ):
+            self.assertEqual(self.impact(path)["scope"], "full")
+
+    def test_windows_staging_regressions_do_not_compile_rust(self) -> None:
+        for path in (
+            "automation/check_windows_staging_rollback.py",
+            "automation/smoke_windows_staging_reconcile.ps1",
+            "automation/smoke_windows_staging_docker_boundary.ps1",
+            "automation/smoke_windows_staging_image_artifact.ps1",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertEqual(report["scope"], "none")
+                self.assertEqual(set(report["selected_ci_jobs"]), {"verify", "windows-operator-smoke"})
+                self.assertFalse(report["selected_suites"])
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+        self.assertEqual(self.impact("infra/local/windows_staging_image.ps1")["scope"], "full")
+
     def test_site_architect_control_is_a_native_parser_only_input(self) -> None:
         path = "infra/local/windows_site_architect_control.ps1"
         report = self.impact(path)
@@ -385,7 +427,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 78)
+                             for _, _, _, count in rows), 79)
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -499,7 +541,7 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_manual_editorial_task_tests.rs": 1,
                     "pg_v3_automatic_editorial_owner_tests.rs": 1,
                     "pg_v3_knowledge_vector_owner_tests.rs": 2,
-                    "pg_v3_site_plan_owner_tests.rs": 2,
+                    "pg_v3_site_plan_owner_tests.rs": 3,
                     "pg_v3_cms_review_owner_tests.rs": 1,
                     "pg_v3_native_web_owner_tests.rs": 2,
                     "pg_v3_admission_race_tests.rs": 3,
@@ -533,19 +575,22 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_knowledge_vector_native_owner_denies_unadmitted_start", physical_test_names)
         self.assertIn("pg_v3_site_plan_native_commit_and_stale_snapshot", physical_test_names)
         self.assertIn("pg_v3_mixed_site_planning_and_sources", physical_test_names)
+        self.assertIn("pg_v3_site_vector_receipts", physical_test_names)
         self.assertIn("pg_v3_mixed_site_planning_and_sources", PG_EFFECT_SHARDS["pg_effect_sources"])
+        self.assertIn("pg_v3_site_vector_receipts", PG_EFFECT_SHARDS["pg_effect_sources"])
+        self.assertNotIn("pg_v3_site_vector_receipts", PG_EFFECT_SHARDS["pg_effect_site_plan"])
         self.assertNotIn("pg_v3_mixed_site_planning_and_sources", PG_EFFECT_SHARDS["pg_effect_site_plan"])
         self.assertIn("pg_v3_cms_native_independent_review_and_selection", physical_test_names)
         self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 18)
+        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 19)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 19, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), 20, "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(explicit_live_test_names, [
             "live_paid_editorial_independent_generate",
             "live_paid_knowledge_vector_independent_search",
             "live_native_web_owner_capture_and_raw_registration",
         ])
-        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 22)
+        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 23)
         for name in explicit_live_test_names:
             self.assertNotIn("pg_v3_", name)
             self.assertNotIn("temporal_effect_v3_", name)
@@ -563,7 +608,7 @@ class ImpactFixtures(unittest.TestCase):
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
         self.assertEqual(quarantine["scope"], "full")
         self.assertIn("pg_effect_v3", quarantine["selected_suites"])
-        self.assertEqual(sorted(len(E2E_SHARD_RUNS[shard]) for shard in PG_EFFECT_SHARDS), [1, 1, 3, 4, 4, 5])
+        self.assertEqual(sorted(len(E2E_SHARD_RUNS[shard]) for shard in PG_EFFECT_SHARDS), [1, 1, 3, 4, 4, 6])
         self.assertIn(("pure_dag_v3", "pure_v3_", 1), E2E_SHARD_RUNS["temporal_pure"])
         self.assertEqual(E2E_SHARD_RUNS["pg_temporal"], (("pg_temporal_v3", "temporal_effect_v3_", 1),))
 
@@ -813,7 +858,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_79_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_80_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -829,7 +874,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 54
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 55
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25
@@ -1225,6 +1270,10 @@ class ImpactFixtures(unittest.TestCase):
         self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
         self.assertFalse(main_cache_prime_required(["app/rust/crates/integration_harness/src/tests/foo.rs"]))
+        pg_test = "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs"
+        self.assertFalse(main_cache_prime_required([pg_test]))
+        self.assertTrue(main_cache_prime_required([pg_test, old]))
+        self.assertTrue(main_cache_prime_required(["app/rust/crates/integration_pg_v3_e2e/Cargo.toml"]))
         self.assertFalse(main_cache_prime_required(["app/rust/services/temporal/Dockerfile"]))
         self.assertFalse(main_cache_prime_required([TRUTH_FIXTURE_PREFIX + "source.html"]))
         self.assertTrue(main_cache_prime_required(["app/rust/crates/integration_harness/src/lib.rs"]))

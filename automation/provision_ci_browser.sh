@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# playwright-rs 0.20.1 pins its driver to 1.64.0.
+# The installed Worker and CI share the exact Playwright manifest pin.
+# Accepted main may cache downloaded bytes without installing or launching.
+if (( $# > 1 )); then exit 2; fi
+case "${1:-}" in
+  "") downloads_only=false ;;
+  --downloads-only) downloads_only=true ;;
+  *) echo "unknown browser provisioning mode" >&2; exit 2 ;;
+esac
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+version="$(node -p 'require(process.argv[1]).devDependencies["playwright-core"]' "$repo_root/infra/cloudflare/seo-static/package.json")"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 # Cache only downloaded dependencies, not the privileged installation or
 # security evidence. A cache hit must still pass every native probe below.
 timed() {
@@ -12,23 +22,32 @@ timed() {
   return "$rc"
 }
 timed npm timeout --kill-after=5s 60s npm install --prefix "$RUNNER_TEMP/qa-playwright" \
-  --cache "$RUNNER_TEMP/qa-playwright-npm" --prefer-offline --no-audit --no-fund --save-exact playwright@1.64.0
+  --cache "$RUNNER_TEMP/qa-playwright-npm" --prefer-offline --no-audit --no-fund --save-exact "playwright@$version"
 cli="$RUNNER_TEMP/qa-playwright/node_modules/playwright/cli.js"
-test "$(node "$cli" --version)" = "Version 1.64.0"
+test "$(node "$cli" --version)" = "Version $version"
 export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/qa-chromium"
-# Playwright 1.64 returns 1 for missing apt dependencies in dry-run mode.
-# Do not update/install the entire apt set if the host already satisfies it.
-if timed deps_check timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium; then
-  echo CI_BROWSER_SYSTEM_DEPS=present
-else
-  rc=$?
-  test "$rc" -eq 1
-  timed deps_install timeout --kill-after=5s 90s node "$cli" install-deps chromium
-  timed deps_recheck timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium
+# The official dry-run checks both missing and outdated dependencies.
+# Use the same native resolver to install them; do not parse apt output or
+# suppress required upgrades. The CI step has a bounded total deadline.
+if ! "$downloads_only"; then
+  if timed deps_check timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium; then
+    echo CI_BROWSER_SYSTEM_DEPS=present
+  else
+    rc=$?
+    test "$rc" -eq 1
+    timed deps_install timeout --kill-after=5s 180s node "$cli" install-deps chromium
+    timed deps_recheck timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium
+  fi
 fi
 # The official installer resolves the exact browser revision on every run.
 # On a warm cache it does not download the installed revision again.
 timed chromium timeout --kill-after=5s 90s node "$cli" install chromium
+if "$downloads_only"; then
+  mapfile -t downloaded < <(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome -o -name chrome-headless-shell \) -executable | sort)
+  test "${#downloaded[@]}" -eq 2
+  echo "CI_BROWSER_DOWNLOADS_ONLY=PASS version=$version"
+  exit 0
+fi
 # Ubuntu's AppArmor userns restriction also applies to downloaded
 # Chromium. Permit user namespaces only for the exact installed
 # root-owned executables, not for the runner or arbitrary processes.

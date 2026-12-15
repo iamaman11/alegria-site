@@ -17,6 +17,8 @@ use crate::knowledge_schema_store::{
 };
 use crate::source_policy::{PolicySourceV1, RecordedSourcePolicyV1, SourcePolicyStatusV1};
 
+const MAX_DECISION_ROWS: u16 = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KnowledgeCandidateCommitV1 {
@@ -397,6 +399,7 @@ pub struct ExpertDecisionQueryV1 {
     pub claim_key: Option<String>,
     pub view: ExpertDecisionViewV1,
     pub after: Option<ExpertDecisionCursorV1>,
+    #[schemars(range(min = 1, max = MAX_DECISION_ROWS))]
     pub limit: u16,
 }
 
@@ -405,7 +408,7 @@ impl ExpertDecisionQueryV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !(1..=16).contains(&self.limit)
+        if !(1..=MAX_DECISION_ROWS).contains(&self.limit)
             || self.claim_key.as_ref().is_some_and(|key| !key_valid(key))
             || self.after.as_ref().is_some_and(|cursor| {
                 !cursor.valid()
