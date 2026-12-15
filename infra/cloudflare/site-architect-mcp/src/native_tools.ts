@@ -69,17 +69,15 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
       : { steps, ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Use site_plan_step with an exact step ID (one_step for independent execute) to display page and link changes from a completed planning.site_changes@1 result. For a preview, first run only planning.site_plan.read and planning.site_plan.author without commit. With view=diagnostics read only a compact plan trace, observed time span and failures. Otherwise read the exact Temporal parent History and observed status by request UUID, including progress, observed failed operation/phase and safe owner diagnostic code/location when available, and observed receipt. Owner receipt is not independently verified. With target=schedule, inspect the saved schedule, paused state, next times and recent occurrence request IDs. Read each occurrence as an ordinary run. With archive_page={step,offset,limit}, read a verified page from an existing completed keyword-demand or competitor result (one_step for independent execute; exact step ID for a recipe). Limit 1–250 for demand and 1–100 for competitors; offset is relative to already returned paid rows. Checks exact History and immutable paid receipt, never starts or pays again. Never starts or retries.",
+    description: "Read a run by request_id. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
     inputSchema: nativePayloadSchemas.get_run.safeExtend({
       request_id: nativeRequestIdSchema,
       site_plan_step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
-    }).refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page),
+    }).refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page || args.output),
       "Choose one run view"), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id, target, archive_page, view, site_plan_step }) => {
-    const reply = await readOrDispatch("get_run", request_id, view ? { view } : {
-      ...(target === undefined ? {} : { target }), ...(archive_page === undefined ? {} : { archive_page }),
-    });
+  }, async ({ request_id, site_plan_step, ...selection }) => {
+    const reply = await readOrDispatch("get_run", request_id, selection);
     return output(site_plan_step ? previewRun(reply, site_plan_step) : reply);
   });
 

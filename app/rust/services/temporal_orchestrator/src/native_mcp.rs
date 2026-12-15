@@ -23,7 +23,7 @@ use operation_protocol::{
         verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
         NATIVE_MCP_MAX_REPLY_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
     },
-    OperationRef,
+    OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +36,41 @@ use crate::{
 };
 
 const MAX_REPLY_BYTES: usize = NATIVE_MCP_MAX_REPLY_BYTES;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum RunRead {
+    View(RunView),
+    Output {
+        step: OperationInstanceId,
+        port: PortId,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RunView {
+    Diagnostics,
+    Outputs,
+}
+
+impl RunRead {
+    fn valid(&self) -> bool {
+        let Self::Output { step, port } = self else {
+            return true;
+        };
+        let valid = |text: &str| {
+            (1..=64).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        };
+        valid(step.as_str())
+            && valid(port.as_str())
+            && port.as_str().as_bytes()[0].is_ascii_lowercase()
+            && !port.as_str().bytes().any(|b| b.is_ascii_uppercase())
+    }
+}
 
 #[derive(Clone)]
 struct Config {
@@ -328,15 +363,14 @@ async fn dispatch(
             }
         };
     }
-    let diagnostic_view = command.action == GetRun && payload == json!({"view":"diagnostics"});
-    if matches!(
-        command.action,
-        ListOperations | GetRun | CancelRun | Diagnostics
-    ) && payload != json!({})
-        && !diagnostic_view
-    {
-        return invalid();
-    }
+    let read = match command.action {
+        GetRun if payload != json!({}) => match serde_json::from_value::<RunRead>(payload.take()) {
+            Ok(view) if view.valid() => Some(view),
+            _ => return invalid(),
+        },
+        ListOperations | CancelRun | Diagnostics if payload != json!({}) => return invalid(),
+        _ => None,
+    };
     match command.action {
         Diagnostics => {
             let application = direct_pure::installed_application().ok();
@@ -566,10 +600,27 @@ async fn dispatch(
                     match pure_application::observe(client, &config, &request_id, &tenant, policy)
                         .await
                     {
-                        Ok(result) if diagnostic_view => {
-                            Reply::result(command, Status::Observed, result.diagnostic_view())
-                        }
-                        Ok(result) => Reply::result(command, Status::Observed, result),
+                        Ok(result) => match read {
+                            None => Reply::result(command, Status::Observed, result),
+                            Some(RunRead::View(RunView::Diagnostics)) => {
+                                Reply::result(command, Status::Observed, result.diagnostic_view())
+                            }
+                            Some(selection) => {
+                                let selected = match &selection {
+                                    RunRead::Output { step, port } => Some((step, port)),
+                                    RunRead::View(_) => None,
+                                };
+                                match result.outputs_view(tenant.as_str(), selected) {
+                                    Some(outputs) => {
+                                        Reply::result(command, Status::Observed, outputs)
+                                    }
+                                    None => Reply::application(
+                                        command,
+                                        PureApplicationError::InvalidSavedInput,
+                                    ),
+                                }
+                            }
+                        },
                         Err(error) => Reply::application(command, error),
                     }
                 }
@@ -763,6 +814,24 @@ mod tests {
                 .as_slice(),
         ] {
             assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
+        }
+    }
+
+    #[test]
+    fn run_output_reads_are_exclusive_and_only_accept_typed_locators() {
+        let valid = |input| serde_json::from_value::<RunRead>(input).is_ok_and(|v| v.valid());
+        let target = json!({"step":"one_step","port":"output"});
+        assert!(valid(json!({"view":"outputs"})));
+        assert!(valid(json!({"output":target})));
+        for input in [
+            json!({"view":"outputs","output":target}),
+            json!({"output":target,"target":"schedule"}),
+            json!({"output":{"step":"a","port":"output","tenant":"other"}}),
+            json!({"output":{"step":"a/b","port":"output"}}),
+            json!({"output":{"step":"a","port":""}}),
+            json!({"output":{"step":"a","port":"Output"}}),
+        ] {
+            assert!(!valid(input));
         }
     }
 
