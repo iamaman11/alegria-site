@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 
 from check_site_architect_action_matrix import audit_operations
+from site_architect_images import BY_OWNER
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = "alegria-seo-temporal:ci"
@@ -72,23 +73,17 @@ def offline_run() -> list[str]:
 # schema is recreated in Python; every row comes from the actual Rust owner.
 def export_specs() -> list[tuple[str, str, str, str, list[str], list[str]]]:
     specs = []
-    for group, owner, binary in (
-        ("pure", "acquisition", "temporal_acquisition_pure"),
-        ("pure", "seo-steps", "temporal_seo_steps_pure"),
-        ("pure", "truth", "temporal_truth_pure"),
-        ("effect", "dataforseo", "temporal_dataforseo"),
-        ("effect", "web", "temporal_web_fetch"),
-        ("effect", "knowledge-vector", "temporal_knowledge_vector"),
-        ("effect", "graph", "temporal_graph_owner"),
-        ("effect", "editorial-provider", "temporal_editorial_provider"),
-        ("effect", "google", "gsc_sync"),
+    for group, owners in (
+        ("pure", ("acquisition", "seo-steps", "truth")),
+        ("effect", ("dataforseo", "web", "knowledge-vector", "graph", "editorial-provider", "google")),
     ):
-        specs.append((group, owner, owner, binary, [], [EXPORT]))
+        for owner in owners:
+            specs.append((group, owner, owner, BY_OWNER[owner].binary, [], [EXPORT]))
     for kind in ("semantic", "seo_signals", "commercial_signals"):
-        specs.append(("pure", kind, "semantic", "temporal_semantic_pure",
+        specs.append(("pure", kind, "semantic", BY_OWNER["semantic"].binary,
                       [f"ALEGRIA_SEMANTIC_PURE_WORKER_KIND={kind}"], [EXPORT]))
     for kind in PG_EXPORTS:
-        specs.append(("pg", f"pg-{kind}", "pg", "temporal_pg_effects", [],
+        specs.append(("pg", f"pg-{kind}", "pg", BY_OWNER["pg"].binary, [],
                       [f"--export-{kind}-catalog"]))
     specs.append(("publishing", "publishing", "publishing", "temporal_worker",
                   [], ["--publishing-owner", EXPORT]))
@@ -98,7 +93,7 @@ def export_specs() -> list[tuple[str, str, str, str, list[str], list[str]]]:
 def export_commands(source: str) -> list[tuple[str, list[str]]]:
     commands = []
     for _, name, owner, _, extra_env, args in export_specs():
-        image = WORKER if owner == "publishing" else f"alegria-site-architect-{owner}:{source}"
+        image = WORKER if owner == "publishing" else BY_OWNER[owner].tag(source)
         env_args = [item for value in [f"WORKER_BUILD_ID={source}", *extra_env]
                     for item in ("-e", value)]
         commands.append((name, offline_run() + env_args + [image, *args]))
@@ -178,10 +173,8 @@ def assemble(source: str, destination: Path) -> None:
     assert_source(source)
     # Same-run Worker archive has already been attested and loaded by the
     # release job. Check every export image against this exact source again.
-    images = [f"alegria-site-architect-{owner}:{source}" for owner in (
-        "acquisition", "seo-steps", "truth", "dataforseo", "web",
-        "knowledge-vector", "graph", "editorial-provider", "google", "semantic", "pg",
-    )] + [WORKER]
+    owners = dict.fromkeys(row[2] for row in export_specs() if row[2] != "publishing")
+    images = [BY_OWNER[owner].tag(source) for owner in owners] + [WORKER]
     for image in images:
         label = capture([
             "docker", "image", "inspect", "--format",

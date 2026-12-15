@@ -9,3 +9,6 @@
 docs/
 automation/reports/
 app/rust/crates/integration_harness/src/tests/
+# PG V3 E2E cases are compiled only by test runners. Preserve the workspace
+# member, manifest and library root for locked Cargo resolution.
+app/rust/crates/integration_pg_v3_e2e/src/tests/

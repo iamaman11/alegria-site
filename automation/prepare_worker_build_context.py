@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import tomllib
@@ -105,6 +106,14 @@ def write_dependency_skeleton(
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
 
+    # Cargo clean takes package selectors from the same workspace inventory.
+    # No paths, shell syntax or optional targets are accepted in this file.
+    packages = sorted(owners.values())
+    if not packages or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", name) for name in packages):
+        raise ValueError("invalid dependency skeleton package inventory")
+    (skeleton / "workspace-packages").write_text(
+        "".join(f"--package {name}\n" for name in packages), encoding="utf-8",
+    )
     stubs = dependency_skeleton_targets(metadata, owners, release, root=root)
     for relpath, content in sorted(stubs.items()):
         if not (destination / relpath).is_file():
