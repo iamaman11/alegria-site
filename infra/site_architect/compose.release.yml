@@ -63,23 +63,11 @@ services:
   semantic:
     <<: *owner
     image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    command: ["--serve-all"]
     environment:
       <<: *context
-      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: semantic
       ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1: "true"
-  seo-signals:
-    <<: *owner
-    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
-    environment:
-      <<: *context
-      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: seo_signals
       ALEGRIA_ENABLE_SEO_SIGNAL_PURE_OWNER_V1: "true"
-  commercial-signals:
-    <<: *owner
-    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
-    environment:
-      <<: *context
-      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: commercial_signals
       ALEGRIA_ENABLE_COMMERCIAL_SIGNAL_PURE_OWNER_V1: "true"
   seo-steps:
     <<: *owner

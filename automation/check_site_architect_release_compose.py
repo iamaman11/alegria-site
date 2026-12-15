@@ -13,11 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
 WORKER_ID = "sha256:" + "b" * 64
-PURE = {
-    "orchestrator": "orchestrator", "acquisition": "acquisition",
-    "semantic": "semantic", "seo-signals": "semantic",
-    "commercial-signals": "semantic", "seo-steps": "seo-steps", "truth": "truth",
-}
+PURE = {"orchestrator", "acquisition", "semantic", "seo-steps", "truth"}
 EFFECT = {
     "pg": ("pg", "postgres", {"temporal-pg"}),
     "web": ("web", "web", {"temporal-pg", "web-egress"}),
@@ -70,7 +66,7 @@ def check() -> None:
         assert mounts["/etc/alegria"]["source"] == "trusted-catalog"
         assert mounts["/etc/alegria"]["read_only"] is True
         if name in PURE:
-            assert service["image"] == f"alegria-site-architect-{PURE[name]}:{SHA}"
+            assert service["image"] == f"alegria-site-architect-{name}:{SHA}"
             assert set(service["networks"]) == {"temporal-control"}
             assert not service.get("profiles")
             assert set(mounts) == {"/etc/alegria"}
@@ -104,14 +100,15 @@ def check() -> None:
     assert services["dataforseo"]["environment"]["ALEGRIA_ENABLE_DATAFORSEO_STUB_OWNER_V1"] == "false"
     assert "publishing-admission" not in services
     assert services["publishing-runtime"]["command"] == ["--publishing-owner", "publication_runtime"]
-    assert {services[name]["environment"]["ALEGRIA_SEMANTIC_PURE_WORKER_KIND"]
-            for name in ("semantic", "seo-signals", "commercial-signals")} == {
-                "semantic", "seo_signals", "commercial_signals",
-            }
+    semantic = services["semantic"]
+    assert semantic["command"] == ["--serve-all"]
+    assert "ALEGRIA_SEMANTIC_PURE_WORKER_KIND" not in semantic["environment"]
+    for owner in ("SEMANTIC", "SEO_SIGNAL", "COMMERCIAL_SIGNAL"):
+        assert semantic["environment"][f"ALEGRIA_ENABLE_{owner}_PURE_OWNER_V1"] == "true"
     assert all(volume["external"] for volume in data["volumes"].values())
     assert data["volumes"]["trusted-catalog"]["name"] == f"alegria_site_architect_catalog_release_{SHA}"
     assert all(data["networks"][name]["external"] for name in ("temporal-control", "temporal-pg", "vector-data", "graph-data"))
-    print("SITE_ARCHITECT_RELEASE_COMPOSE=PASS pure=7 effects=9 external_effects=NOT_EXECUTED")
+    print(f"SITE_ARCHITECT_RELEASE_COMPOSE=PASS pure={len(PURE)} effects={len(EFFECT)} external_effects=NOT_EXECUTED")
 
 
 if __name__ == "__main__":

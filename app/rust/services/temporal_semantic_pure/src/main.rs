@@ -45,11 +45,9 @@ use tokio::{net::TcpStream, time::timeout};
 const SEMANTIC_QUEUE: &str = "alegria-semantic-pure-owner-v1";
 const ENTITY_SPANS_PRODUCED_PATCH: &str = "semantic-entity-spans-produced-v1";
 static OWNER_CATALOG: OnceLock<TrustedRouteCatalog> = OnceLock::new();
-static WORKER_KIND: OnceLock<WorkerKind> = OnceLock::new();
 
-/// Three independently installed owner identities share one small, pure
-/// executable. Every deployment listens on only its own task queue, validates
-/// only its own contracts, and publishes only its own owner-issued schemas.
+/// Each queue retains its pinned contracts and schemas even when workers
+/// share the same process, catalog and Temporal connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkerKind {
     Semantic,
@@ -58,6 +56,25 @@ enum WorkerKind {
 }
 
 impl WorkerKind {
+    const ALL: [Self; 3] = [Self::Semantic, Self::SeoSignals, Self::CommercialSignals];
+
+    fn for_queue(queue: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.queue() == queue)
+            .context("unrecognized semantic owner queue")
+    }
+
+    fn require_enabled(self) -> Result<()> {
+        ensure!(
+            std::env::var(self.opt_in()).as_deref() == Ok("true"),
+            "{} requires explicit {}=true",
+            self.owner(),
+            self.opt_in()
+        );
+        Ok(())
+    }
+
     fn from_env() -> Result<Self> {
         match std::env::var("ALEGRIA_SEMANTIC_PURE_WORKER_KIND") {
             Err(std::env::VarError::NotPresent) => Ok(Self::Semantic),
@@ -143,13 +160,6 @@ impl WorkerKind {
             }
         })
     }
-}
-
-fn installed_kind() -> Result<WorkerKind> {
-    WORKER_KIND
-        .get()
-        .copied()
-        .context("semantic owner kind is unavailable")
 }
 
 fn fail(error: impl std::fmt::Display) -> WorkflowTermination {
@@ -383,7 +393,7 @@ impl AlegriaOwnerValidateV1Workflow {
             && !request.produced_input_ports.is_empty()
             && ctx.patched(ENTITY_SPANS_PRODUCED_PATCH);
         verify_validation(
-            installed_kind().map_err(fail)?,
+            WorkerKind::for_queue(ctx.info().task_queue()).map_err(fail)?,
             installed_catalog().map_err(fail)?,
             &request,
             spans_produced_enabled,
@@ -421,7 +431,7 @@ impl AlegriaOwnerOperationV1Workflow {
                 .values()
                 .any(|bound| matches!(bound.source, ArtifactBinding::Produced { .. }))
             && ctx.patched(ENTITY_SPANS_PRODUCED_PATCH);
-        let kind = installed_kind().map_err(fail)?;
+        let kind = WorkerKind::for_queue(ctx.info().task_queue()).map_err(fail)?;
         checked_input(kind, catalog, &invocation, spans_produced_enabled).map_err(fail)?;
         if ctx.info().workflow_id()
             != owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key)
@@ -474,12 +484,11 @@ impl SemanticHistoryActivities {
     ) -> Result<()> {
         let catalog = installed_catalog()?;
         // The operation Workflow records the patch before it schedules this Activity.
-        let kind = installed_kind()?;
+        let kind = WorkerKind::for_queue(&ctx.info().task_queue)?;
         checked_input(kind, catalog, invocation, true)?;
         let info = ctx.info();
         ensure!(
-            info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1)
-                && info.task_queue == kind.queue(),
+            info.workflow_type.as_deref() == Some(OWNER_OPERATION_CHILD_TYPE_V1),
             "History attestation belongs to the semantic owner Child"
         );
         let execution = TemporalExecutionIdentityV4 {
@@ -586,14 +595,10 @@ fn build_catalog(
     ))
 }
 
-async fn run_worker() -> Result<()> {
-    let kind = installed_kind()?;
-    ensure!(
-        std::env::var(kind.opt_in()).as_deref() == Ok("true"),
-        "{} requires explicit {}=true",
-        kind.owner(),
-        kind.opt_in(),
-    );
+async fn run_workers(kinds: &[WorkerKind]) -> Result<()> {
+    for kind in kinds {
+        kind.require_enabled()?;
+    }
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     ensure!(
         !namespace.is_empty() && namespace.trim() == namespace,
@@ -604,7 +609,11 @@ async fn run_worker() -> Result<()> {
         ConnectionOptions::new(endpoint)
             .identity(format!(
                 "alegria-{}-pure-owner:{}",
-                kind.owner(),
+                if kinds.len() == 1 {
+                    kinds[0].owner()
+                } else {
+                    "semantic-group"
+                },
                 std::process::id()
             ))
             .build(),
@@ -617,29 +626,30 @@ async fn run_worker() -> Result<()> {
             .build()
             .map_err(|error| anyhow::anyhow!("{error}"))?,
     )?;
-    let mut options = WorkerOptions::new(kind.queue())
-        .register_activities(SemanticHistoryActivities {
-            client: client.clone(),
-            namespace,
-        })
-        .build();
-    options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
-    options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
-    Worker::new(&runtime, client, options)
-        .map_err(|error| anyhow::anyhow!("{error}"))?
-        .run()
-        .await?;
+    // Build every poller before starting any queue. A startup error must fail the group.
+    let mut workers = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let mut options = WorkerOptions::new(kind.queue())
+            .register_activities(SemanticHistoryActivities {
+                client: client.clone(),
+                namespace: namespace.clone(),
+            })
+            .build();
+        options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
+        options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+        workers.push(
+            Worker::new(&runtime, client.clone(), options)
+                .map_err(|error| anyhow::anyhow!("{error}"))?,
+        );
+    }
+    futures::future::try_join_all(workers.iter_mut().map(|worker| worker.run())).await?;
     Ok(())
 }
 
 /// Docker readiness is only a local configuration and Temporal dependency
 /// probe. It does not start a Workflow, issue a grant or assert Access admission.
 async fn check_owner_dependency_health(kind: WorkerKind) -> Result<()> {
-    ensure!(
-        std::env::var(kind.opt_in()).as_deref() == Ok("true"),
-        "{} health requires explicit opt-in",
-        kind.owner()
-    );
+    kind.require_enabled()?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     ensure!(
         !namespace.is_empty() && namespace.trim() == namespace,
@@ -659,25 +669,28 @@ async fn check_owner_dependency_health(kind: WorkerKind) -> Result<()> {
     Ok(())
 }
 
-fn runtime_catalog(
-    compiled: TrustedRouteCatalog,
-    document: &CatalogDocument,
-) -> Result<TrustedRouteCatalog> {
+fn runtime_catalog(kinds: &[WorkerKind], build_id: &str) -> Result<TrustedRouteCatalog> {
     let Some(path) = std::env::var_os("TEMPORAL_OPERATION_DAG_CATALOG_PATH") else {
-        return Ok(compiled);
+        ensure!(
+            kinds.len() == 1,
+            "shared queues require a trusted operation catalog"
+        );
+        return Ok(build_catalog(kinds[0], build_id)?.0);
     };
     let bundle = trusted_owner_catalog::load_trusted_owner_bundle(Path::new(&path))?;
-    let schemas = document
-        .entries
-        .iter()
-        .map(|entry| (entry.contract.reference.clone(), entry.owner_schema.clone()))
-        .collect();
-    bundle.verify_compiled_owner_routes(&compiled, &schemas)?;
+    for &kind in kinds {
+        let (compiled, document) = build_catalog(kind, build_id)?;
+        let schemas = document
+            .entries
+            .iter()
+            .map(|entry| (entry.contract.reference.clone(), entry.owner_schema.clone()))
+            .collect();
+        bundle.verify_compiled_owner_routes(&compiled, &schemas)?;
+    }
     Ok(bundle.routes)
 }
 
-async fn replay_history(path: &Path) -> Result<()> {
-    let kind = installed_kind()?;
+async fn replay_history(path: &Path, kind: WorkerKind) -> Result<()> {
     let history = WorkflowHistory::from_json(&std::fs::read(path)?)
         .map_err(|error| anyhow::anyhow!("invalid semantic owner History: {error}"))?;
     let mut options = WorkflowReplayerOptions::new()
@@ -701,20 +714,32 @@ async fn replay_history(path: &Path) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let kind = WorkerKind::from_env()?;
-    let (catalog, document) = build_catalog(kind, &std::env::var("WORKER_BUILD_ID")?)?;
+    let build_id = std::env::var("WORKER_BUILD_ID")?;
     let mut args = std::env::args_os().skip(1);
     let flag = args.next();
     if flag.as_deref() == Some(std::ffi::OsStr::new("--export-trusted-catalog-v3")) {
         ensure!(args.next().is_none(), "unexpected catalog export argument");
+        let (_, document) = build_catalog(kind, &build_id)?;
         println!("{}", serde_json::to_string(&document)?);
         return Ok(());
     }
-    WORKER_KIND
-        .set(kind)
-        .map_err(|_| anyhow::anyhow!("semantic owner kind already initialized"))?;
+    let grouped = flag.as_deref() == Some(std::ffi::OsStr::new("--serve-all"));
+    let kinds = if grouped {
+        ensure!(
+            args.next().is_none()
+                && std::env::var_os("ALEGRIA_SEMANTIC_PURE_WORKER_KIND").is_none(),
+            "--serve-all cannot select an individual semantic worker"
+        );
+        &WorkerKind::ALL[..]
+    } else {
+        std::slice::from_ref(&kind)
+    };
     OWNER_CATALOG
-        .set(runtime_catalog(catalog, &document)?)
+        .set(runtime_catalog(kinds, &build_id)?)
         .map_err(|_| anyhow::anyhow!("semantic catalog already initialized"))?;
+    if grouped {
+        return run_workers(kinds).await;
+    }
     if flag.as_deref() == Some(std::ffi::OsStr::new("--healthcheck")) {
         ensure!(args.next().is_none(), "unexpected healthcheck argument");
         return check_owner_dependency_health(kind).await;
@@ -723,14 +748,23 @@ async fn main() -> Result<()> {
         ensure!(flag == "--replay-history", "unknown semantic owner command");
         let path = args.next().context("missing History path")?;
         ensure!(args.next().is_none(), "unexpected replay argument");
-        return replay_history(Path::new(&path)).await;
+        return replay_history(Path::new(&path), kind).await;
     }
-    run_worker().await
+    run_workers(kinds).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_identity_is_unique_and_never_defaults_to_semantic() {
+        for kind in WorkerKind::ALL {
+            assert_eq!(WorkerKind::for_queue(kind.queue()).unwrap(), kind);
+            assert!(WorkerKind::for_queue(kind.owner()).is_err());
+        }
+        assert!(WorkerKind::for_queue("").is_err());
+    }
 
     #[test]
     fn each_pure_owner_exports_only_its_own_pinned_v3_routes() {
