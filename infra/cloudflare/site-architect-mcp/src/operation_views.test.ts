@@ -144,6 +144,11 @@ test("route denial preserves the shared owner code and explains public state wit
     assert.doesNotMatch(inspect(id,1,"other.failure"), /prerequisite/);
   }
   assert.doesNotMatch(inspect("knowledge.schema.read"), /prerequisite/);
+  const graph = "graph.projection.materialize";
+  assert.match(inspect(graph,1,"graph.admission_denied"), /saved.*produced.*bytes/);
+  assert.doesNotMatch(inspect(graph,2,"graph.admission_denied"), /prerequisite/);
+  assert.doesNotMatch(inspect(graph,1,"other.failure"), /prerequisite/);
+  assert.doesNotMatch(inspect("graph.site.prepare",1,"graph.admission_denied"), /prerequisite/);
 });
 
 test("task phrases supplement discovery without bypassing installed revisions or filters", () => {
@@ -242,11 +247,14 @@ test("maintenance queries select installed revisions and explain monitoring prov
     ({...declarations[0]!, contract:{...declarations[0]!.contract,reference:{id,revision},inputs}});
   const operations = [
     form("design.site_spec.validate",2), form("site.state.read",1), form("planning.page_route.read",1),
-    form("publishing.release.deliver_astro",1), form("publishing.release.verify_astro",1),
+    form("publishing.release.deliver_astro",1), form("publishing.release.verify_astro",1,{input:{id:"publishing.release.astro_delivery",revision:1}}),
     form("monitoring.projection.http_probe",2,{selection:page,observation:page}),
     form("monitoring.projection.dataforseo_receipt",1),
     form("monitoring.series.compare_pages",1,{baseline:page,current:page}),
     form("other.compare",1,{baseline:page,current:page}),
+    form("graph.projection.materialize",1,{input:{id:"graph.snapshot",revision:1}}),
+    form("publishing.release.verify_astro",2,{input:{id:"publishing.release.astro_delivery",revision:1}}),
+    form("graph.projection.materialize",2,{input:{id:"graph.snapshot",revision:1}}),
   ];
   const sample = {...catalog,result:{...catalog.result,operations,
     operation_readiness:operations.map(({contract})=>({operation:contract.reference}))}};
@@ -263,6 +271,11 @@ test("maintenance queries select installed revisions and explain monitoring prov
   assert.match(first("compare observation pages").composition_hint!,/two_external_pages_or_two_same_run/);
   assert.equal(first("monitoring.projection.dataforseo_receipt@1").composition_hint,undefined);
   assert.equal(first("other.compare@1").composition_hint,undefined);
+  assert.match(first("graph.projection.materialize@1").composition_hint!,/execute_dag.*saved.*produced/);
+  assert.equal(first("graph.projection.materialize@2").composition_hint,undefined);
+  assert.match(first("publishing.release.verify_astro@1").composition_hint!,/separate run.*saved.*produced/);
+  assert.equal(first("publishing.release.verify_astro@2").composition_hint,undefined);
+  assert.equal(first("publishing.release.deliver_astro@1").composition_hint,undefined);
 });
 
 test("compact reads retain paid effects and the installed command scope without inventing a path", () => {
