@@ -65,8 +65,8 @@ def validate_cache_policy(workflow: str) -> None:
             break
         physical_body.append(line)
     physical = "\n".join(physical_body)
-    # The only permitted cache steps on this physical consumer restore
-    # and save the exact Playwright download cache, never compiler artifacts.
+    # The physical consumer may restore only exact Playwright downloads.
+    # The accepted-main job is the sole browser download cache writer.
     cache_steps = [step for step in re.split(r"\n      - ", physical)
                    if "uses: actions/cache" in step]
     cache_paths = (
@@ -74,16 +74,12 @@ def validate_cache_policy(workflow: str) -> None:
         "            ${{ runner.temp }}/qa-chromium\n"
         "            ${{ runner.temp }}/qa-playwright-npm/_cacache\n"
     )
-    cache_key = "          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}"
+    cache_key = "          key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}"
     expected_cache_steps = [
         "name: Restore exact Playwright downloads\n"
         "        if: matrix.suite == 'pg_effect_v3'\n"
         "        id: qa_browser_cache\n"
         "        uses: actions/cache/restore@v4\n"
-        "        with:\n" + cache_paths + cache_key,
-        "name: Save verified Playwright downloads (single writer)\n"
-        "        if: ${{ matrix.suite == 'pg_effect_v3' && steps.qa_browser_cache.outputs.cache-hit != 'true' }}\n"
-        "        uses: actions/cache/save@v4\n"
         "        with:\n" + cache_paths + cache_key,
     ]
     if [step.strip() for step in cache_steps] != expected_cache_steps:
@@ -280,11 +276,22 @@ class CargoCachePolicy(unittest.TestCase):
         for old, new in (
             ("${{ runner.temp }}/qa-chromium", "~/.cargo/registry"),
             ("${{ runner.temp }}/qa-playwright-npm/_cacache", "app/rust/target"),
-            ("qa-playwright-v1-${{ runner.os }}", "cargo-registry-${{ runner.os }}"),
+            ("qa-playwright-v2-${{ runner.os }}", "cargo-registry-${{ runner.os }}"),
         ):
             with self.subTest(path=new):
+                changed = original.replace(old, new, 1)
+                self.assertNotEqual(original, changed)
                 with self.assertRaisesRegex(ValueError, "exact Playwright downloads"):
-                    validate_cache_policy(original.replace(old, new, 1))
+                    validate_cache_policy(changed)
+        start = original.index(f"  {SCOPED_PHYSICAL_E2E}:\n")
+        for old, new in (
+            ("uses: actions/cache/restore@v4", "uses: actions/cache/save@v4"),
+            ("          key: qa-playwright-v2-", "          restore-keys: qa-playwright-v2-"),
+        ):
+            changed = original[:start] + original[start:].replace(old, new, 1)
+            self.assertNotEqual(original, changed)
+            with self.assertRaisesRegex(ValueError, "exact Playwright downloads"):
+                validate_cache_policy(changed)
 
     def test_unbounded_target_regression_is_rejected(self) -> None:
         original = (ROOT / ".github/workflows/ci.yml").read_text()
