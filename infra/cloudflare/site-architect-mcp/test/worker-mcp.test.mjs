@@ -63,6 +63,8 @@ export default {
                 readiness: "declarations_only; live_temporal_owner_and_history_not_assessed" };
               break;
             case "get_operation":
+              if (Object.keys(payload).join() !== "operation") throw Error("view crossed the native boundary");
+              if (mode === "mismatch") descriptor.revision = 2;
               result = { operation: declaration, operation_readiness: readiness,
                 owner_schema: { fingerprint, inputs: { input: descriptor }, outputs: { output: descriptor },
                   failure: { ...descriptor, json_schema: false } },
@@ -302,6 +304,18 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(opCheck.result.runtime, "not_assessed");
       assert.deepEqual(opCheck.result.missing_or_unassessed, []);
       assert.equal(opCheck.result.owner_schema, undefined);
+      const selected = (await call("get_operation", {operation, view:"inputs", port:"input"}, "native")).structuredContent.result;
+      assert.deepEqual(Object.keys(selected.result.schemas), ["input"]);
+      assert.equal(selected.result.schemas.input.schema_id, artifact.id);
+      assert.equal(selected.result.owner_schema, undefined);
+      const failure = (await call("get_operation", {operation, view:"failure"}, "native")).structuredContent.result;
+      assert.equal(failure.result.schemas.failure.json_schema, false);
+      const badPort = await call("get_operation", {operation, view:"outputs", port:"input"}, "native");
+      assert.equal(badPort.isError, true);
+      assert.equal(badPort.structuredContent.result.diagnostic.code, "unknown_port");
+      const mixed = await call("get_operation", {operation, view:"inputs"}, "mismatch");
+      assert.equal(mixed.isError, true);
+      assert.equal(mixed.structuredContent.result.code, "native_reply_unattested");
       const preview = (await call("get_run", {request_id, site_plan_step:"author"}, "native")).structuredContent.result;
       assert.equal(preview.result.view, "site_plan_preview");
       assert.equal(preview.result.status, "temporal_failed");

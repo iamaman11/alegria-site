@@ -967,6 +967,14 @@ def check() -> None:
     assert '"playwright@$version"' in browser_provision
     assert "PLAYWRIGHT_DRIVER_VERSION:" not in workflow
     assert 'node "$cli" install-deps --dry-run chromium' in browser_provision
+    # Limit the privileged system installation to Ubuntu's own repositories.
+    # The normal dry-run still checks for upgrades after the temporary scope.
+    install_scope = browser_provision.split('test "$rc" -eq 1', 1)[1].split('timed deps_recheck', 1)[0]
+    assert 'sudo mktemp /etc/apt/apt.conf.d/99alegria-browser-XXXXXXXX' in install_scope
+    assert 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' in install_scope
+    assert 'Dir::Etc::sourceparts "-";' in install_scope
+    assert install_scope.index('sudo unlink -- "$browser_apt_conf"') < install_scope.index('sudo tee') < install_scope.index('timed deps_install')
+    assert install_scope.strip().startswith("(") and install_scope.strip().endswith(")")
     assert 'timed deps_install timeout --kill-after=5s 180s node "$cli" install-deps chromium' in browser_provision
     assert 'timed deps_recheck timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium' in browser_provision
     assert "PY_MISSING" not in browser_provision

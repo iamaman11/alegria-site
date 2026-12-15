@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {browse, diagnose, diagnosis, discovery} from "./operation_views.ts";
-import type {NativeResponse} from "./native.ts";
+import {browse, diagnose, diagnosis, discovery, inspect, inspection} from "./operation_views.ts";
+import {operationDetail, type NativeResponse} from "./native.ts";
 
 const request_id = "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca";
 const reference = (revision: number) => ({id:"demo.create", revision});
@@ -70,6 +70,7 @@ test("installation and operation checks cannot turn missing evidence into permis
   assert.deepEqual(policy(true).unresolved,[]);
   const check = result(diagnose({...catalog,action:"get_operation",result:{
     operation:declarations[0]!,operation_readiness:{operation:reference(20)},
+    owner_schema:null,readiness:"declaration_only; runtime_not_attested",
   }}, 4));
   assert.deepEqual(check.missing_or_unassessed,["owner_schema","route_pin","native_start_mode"]);
   assert.equal(check.runtime,"not_assessed");
@@ -170,4 +171,96 @@ test("task phrases supplement discovery without bypassing installed revisions or
   assert.equal(result(browse(tasks,{query:"change title",accepts:{id:"other",revision:1}})).matched,0);
   assert.equal(result(browse(tasks,{query:"create site@1"})).matched,0);
   assert.equal(result(browse(catalog,{query:"создать сайт"})).matched,0);
+});
+
+test("task priority survives alphabetical cursor boundaries without hiding other matches", () => {
+  const ops = ["a.read_site_plan", "planning.site_plan.read", "z.read_site_plan"];
+  const refs = ops.map(id => ({id, revision:1}));
+  const tasks = {...catalog,result:{...catalog.result,
+    operations:refs.map(reference => ({...declarations[0]!,contract:{...declarations[0]!.contract,reference}})),
+    operation_readiness:refs.map(operation=>({operation})),
+  }};
+  let after;
+  for (const index of [1,0,2]) {
+    const page = result(browse(tasks,{query:"Read site plan",limit:1,after}));
+    assert.ok(Array.isArray(page.operations));
+    assert.deepEqual((page.operations[0] as {operation:unknown}).operation,refs[index]);
+    after = page.next_after ? refs[index] : undefined;
+  }
+  assert.equal(after,undefined);
+});
+
+test("operation inspection keeps exact per-port schemas and distinguishes unavailable from missing", () => {
+  const operation = reference(1);
+  const pin = "f".repeat(64);
+  const field = {id:"page",revision:1};
+  const contract = { ...declarations[0]!.contract,reference:operation, inputs:{page:field,edits:field} };
+  const descriptor = {schema_id:"page",revision:1,format:"json_schema2020_12",json_schema:{type:"object"}};
+  const producers = {page:[{operation:reference(2),port:"saved_page"}],edits:[]};
+  const detail = {
+    operation:{...declarations[0]!,contract,owner_schema_hash:pin},
+    owner_schema:{fingerprint:pin,inputs:{page:descriptor,edits:descriptor},outputs:{},failure:descriptor},
+    operation_readiness:{operation,native_start_mode:"unavailable",evidence:{route_pin:"pinned_in_trusted_catalog"}},
+    native_single_input:{shape:"port_objects",input_ports:contract.inputs,output_ports:{}},
+    structural_port_compatibility:{schema_revision:1,producers_by_input:producers,consumers_by_output:{}},
+    readiness:"declaration_only; runtime_not_attested",
+  };
+  const reply: NativeResponse = {...catalog,action:"get_operation",result:detail};
+  assert.equal(inspect(reply,{}),reply);
+  const diag = result(diagnose(reply,2));
+  assert.equal(diag.next_action,"no_native_start_for_this_revision");
+  assert.deepEqual(diag.missing_or_unassessed,[]);
+  assert.equal(diag.input_shape,"port_objects");
+  assert.deepEqual(diag.structural_port_compatibility,detail.structural_port_compatibility);
+  const selected = result(inspect(reply,{view:"inputs",port:"page"}));
+  assert.deepEqual(selected.schemas,{page:descriptor});
+  assert.deepEqual(selected.structural_port_compatibility,{producers_by_input:{page:producers.page}});
+  assert.equal(selected.owner_schema_hash,pin);
+  assert.equal(selected.owner_schema,undefined);
+  assert.equal(inspect(reply,{view:"inputs",port:"missing"}).status,"invalid");
+  assert.equal(inspect(reply,{view:"inputs",port:"constructor"}).status,"invalid");
+  assert.equal(inspection.safeParse({operation,port:"page"}).success,false);
+  assert.equal(inspection.safeParse({operation,view:"failure",port:"page"}).success,false);
+  assert.equal(operationDetail.safeParse(detail).success,true);
+  for (const inputs of [{page:descriptor},{...detail.owner_schema.inputs,extra:descriptor},
+    {page:{...descriptor,revision:2},edits:descriptor},{page:descriptor,edits:{...descriptor,schema_id:"other"}}]) {
+    assert.equal(operationDetail.safeParse({...detail,owner_schema:{...detail.owner_schema,inputs}}).success,false);
+  }
+  assert.equal(operationDetail.safeParse({...detail,native_single_input:{
+    ...detail.native_single_input,shape:"owner_dto"}}).success,false);
+  assert.equal(operationDetail.safeParse({...detail,structural_port_compatibility:{
+    ...detail.structural_port_compatibility,producers_by_input:{page:[]}}}).success,false);
+  assert.equal(operationDetail.safeParse({...detail,operation_readiness:{
+    ...detail.operation_readiness,contract_hash:"b".repeat(64)}}).success,false);
+  assert.equal(inspect({...reply,result:{...detail,owner_schema:null,
+    operation:{...detail.operation,owner_schema_hash:null}}},{view:"inputs"}).status,"not_ready");
+});
+
+test("maintenance queries select installed revisions and explain monitoring provenance", () => {
+  const page = {id:"monitoring.observations.page",revision:1};
+  const form = (id:string, revision:number, inputs:Record<string,typeof page> = {input:page}) =>
+    ({...declarations[0]!, contract:{...declarations[0]!.contract,reference:{id,revision},inputs}});
+  const operations = [
+    form("design.site_spec.validate",2), form("site.state.read",1), form("planning.page_route.read",1),
+    form("publishing.release.deliver_astro",1), form("publishing.release.verify_astro",1),
+    form("monitoring.projection.http_probe",2,{selection:page,observation:page}),
+    form("monitoring.projection.dataforseo_receipt",1),
+    form("monitoring.series.compare_pages",1,{baseline:page,current:page}),
+    form("other.compare",1,{baseline:page,current:page}),
+  ];
+  const sample = {...catalog,result:{...catalog.result,operations,
+    operation_readiness:operations.map(({contract})=>({operation:contract.reference}))}};
+  function first(query:string) {
+    const rows = result(browse(sample,{query})).operations;
+    assert.ok(Array.isArray(rows) && rows.length);
+    return rows[0] as {operation:unknown, composition_hint?:string};
+  }
+  for(const [index,query] of ["проверить дизайн","site state","опубликованный адрес",
+    "опубликовать сайт","проверить публикацию"].entries()) {
+    assert.deepEqual(first(query).operation,operations[index]!.contract.reference);
+  }
+  assert.match(first("monitoring.projection.http_probe@2").composition_hint!,/same_run_produced_observation/);
+  assert.match(first("compare observation pages").composition_hint!,/two_external_pages_or_two_same_run/);
+  assert.equal(first("monitoring.projection.dataforseo_receipt@1").composition_hint,undefined);
+  assert.equal(first("other.compare@1").composition_hint,undefined);
 });

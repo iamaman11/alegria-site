@@ -35,7 +35,22 @@ if ! "$downloads_only"; then
   else
     rc=$?
     test "$rc" -eq 1
-    timed deps_install timeout --kill-after=5s 180s node "$cli" install-deps chromium
+    (
+      # Playwright runs apt-get update via sudo. On hosted Ubuntu, an
+      # unrelated vendor feed can fail that update before Chromium installs.
+      # Use the runner's signed Ubuntu sources (including security updates)
+      # only during this install. Leave the runner's source files untouched.
+      if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+        browser_apt_conf="$(sudo mktemp /etc/apt/apt.conf.d/99alegria-browser-XXXXXXXX)"
+        trap 'sudo unlink -- "$browser_apt_conf"' EXIT
+        printf '%s\n' \
+          'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' \
+          'Dir::Etc::sourceparts "-";' | sudo tee "$browser_apt_conf" >/dev/null
+        sudo chmod 0644 "$browser_apt_conf"
+        echo CI_BROWSER_APT_SOURCES=ubuntu.sources
+      fi
+      timed deps_install timeout --kill-after=5s 180s node "$cli" install-deps chromium
+    )
     timed deps_recheck timeout --kill-after=5s 20s node "$cli" install-deps --dry-run chromium
   fi
 fi

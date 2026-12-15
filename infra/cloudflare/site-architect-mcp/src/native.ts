@@ -18,9 +18,10 @@ export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
   revision: z.number().int().min(1).max(4_294_967_295),
 });
+export const portName = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const stepPort = {
   step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-  port: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+  port: portName,
 };
 const savedSource = z.strictObject({ kind: z.literal("saved"), request_id: nativeRequestIdSchema, ...stepPort });
 const selectedOutput = z.strictObject(stepPort);
@@ -33,7 +34,7 @@ export const pureRecipeSchema = z.strictObject({
   steps: z.array(z.strictObject({
     id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     operation: operationRefSchema,
-    inputs: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), recipeSourceSchema),
+    inputs: z.record(portName, recipeSourceSchema),
     after: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(64).optional(),
   })).min(1).max(64),
 });
@@ -145,7 +146,13 @@ const ownerSchema = z.strictObject({
   fingerprint, inputs: z.record(z.string(), descriptor), outputs: z.record(z.string(), descriptor),
   failure: descriptor,
 });
+const pins = {
+  contract_hash: fingerprint, owner_schema_hash: fingerprint.nullable(),
+  owner_schema_build_id: z.string().min(1).nullable().optional(),
+};
 export const readiness = z.object({
+  contract_hash: pins.contract_hash.optional(), owner_schema_hash: pins.owner_schema_hash.optional(),
+  owner_schema_build_id: pins.owner_schema_build_id,
   operation: operationRefSchema,
   native_start_mode: z.enum(["pure", "installed_policy", "unavailable"]).optional(),
   evidence: z.object({ route_pin: z.enum(["pinned_in_trusted_catalog", "not_present", "not_assessed"]) }).optional(),
@@ -155,12 +162,58 @@ export const declarationSchema = z.object({
   contract: z.object({ reference: operationRefSchema, owner: z.string().min(1),
     inputs: z.record(z.string(), artifact), outputs: z.record(z.string(), artifact),
     effects: z.array(z.string()), idempotency: z.enum(["pure", "idempotent", "at_most_once"]) }),
-  contract_hash: fingerprint, owner_schema_hash: fingerprint.nullable(),
+  ...pins,
   runtime_proof: z.literal("not_assessed"),
 });
 function sameOperation(a: z.infer<typeof operationRefSchema>, b: z.infer<typeof operationRefSchema>) {
   return a.id === b.id && a.revision === b.revision;
 }
+// A readiness row can come from an older client without the optional pins.
+// When supplied, the pins must identify the same revision of the same contract.
+function matchesDeclaration(row: z.infer<typeof declarationSchema>, state: z.infer<typeof readiness>) {
+  return sameOperation(row.contract.reference, state.operation)
+    && (state.contract_hash === undefined || state.contract_hash === row.contract_hash)
+    && (state.owner_schema_hash === undefined || state.owner_schema_hash === row.owner_schema_hash)
+    && (state.owner_schema_build_id === undefined || row.owner_schema_build_id === undefined
+      || state.owner_schema_build_id === row.owner_schema_build_id);
+}
+
+const compatiblePorts = z.record(portName, z.array(z.strictObject({operation: operationRefSchema, port: portName})));
+const nativeInput = z.object({
+  shape: z.enum(["owner_dto", "port_objects"]),
+  input_ports: z.record(portName, artifact), output_ports: z.record(portName, artifact),
+});
+const compatibility = z.object({
+  schema_revision: z.literal(1), producers_by_input: compatiblePorts, consumers_by_output: compatiblePorts,
+});
+
+type Ports = Record<string, z.infer<typeof artifact>>;
+function samePorts<T>(declared: Ports, observed: Record<string, T>, matches: (port: Ports[string], value: T) => boolean) {
+  return Object.keys(declared).length === Object.keys(observed).length
+    && Object.entries(declared).every(([name, port]) => Object.hasOwn(observed, name) && matches(port, observed[name]!));
+}
+const matchesDescriptor = (port: Ports[string], dto: z.infer<typeof descriptor>) =>
+  port.id === dto.schema_id && port.revision === dto.revision;
+
+// Use the native declaration as the port inventory. A matching fingerprint
+// field alone cannot establish that the returned port descriptors agree.
+export const operationDetail = z.object({
+  operation: declarationSchema, owner_schema: ownerSchema.nullable(), operation_readiness: readiness,
+  native_single_input: nativeInput.nullish(), structural_port_compatibility: compatibility.nullish(),
+  readiness: z.literal("declaration_only; runtime_not_attested"),
+}).refine(({operation, operation_readiness, owner_schema, native_single_input: single,
+  structural_port_compatibility: links}) => {
+  const {inputs, outputs} = operation.contract;
+  return matchesDeclaration(operation, operation_readiness)
+    && (owner_schema?.fingerprint ?? null) === operation.owner_schema_hash
+    && (!owner_schema || (samePorts(inputs, owner_schema.inputs, matchesDescriptor)
+      && samePorts(outputs, owner_schema.outputs, matchesDescriptor)))
+    && (!single || (single.shape === (Object.keys(inputs).length === 1 ? "owner_dto" : "port_objects")
+      && samePorts(inputs, single.input_ports, sameOperation) && samePorts(outputs, single.output_ports, sameOperation)))
+    && (!links || (samePorts(inputs, links.producers_by_input, () => true)
+      && samePorts(outputs, links.consumers_by_output, () => true)));
+}, "Operation declaration, readiness and port metadata disagree");
+
 const scheduleObservationSchema = z.strictObject({
   kind: z.literal("schedule"), request_id: nativeRequestIdSchema,
   schedule_id: z.string().regex(/^alegria-schedule-v1-[0-9a-f]{64}-[0-9a-f-]{36}$/),
@@ -375,19 +428,17 @@ function nativeResultMatchesAction(
       if (!parsed.success) return false;
       const key = (operation: z.infer<typeof operationRefSchema>) => operation.id + "@" + operation.revision;
       const ids = new Set(parsed.data.operations.map(row => key(row.contract.reference)));
-      const readyIds = new Set(parsed.data.operation_readiness.map(row => key(row.operation)));
-      return ids.size === parsed.data.operations.length && readyIds.size === parsed.data.operation_readiness.length
-        && ids.size === readyIds.size && [...ids].every(id => readyIds.has(id));
+      const states = new Map(parsed.data.operation_readiness.map(row => [key(row.operation), row]));
+      return ids.size === parsed.data.operations.length && states.size === parsed.data.operation_readiness.length
+        && ids.size === states.size && parsed.data.operations.every(row => {
+          const state = states.get(key(row.contract.reference));
+          return state !== undefined && matchesDeclaration(row, state);
+        });
     }
     case "get_operation": {
-      const parsed = z.object({ operation: declarationSchema, owner_schema: ownerSchema.nullable(),
-        operation_readiness: readiness,
-        readiness: z.literal("declaration_only; runtime_not_attested") }).safeParse(result);
+      const parsed = operationDetail.safeParse(result);
       const requested = operationRefSchema.safeParse(payload.operation);
-      return parsed.success && requested.success
-        && sameOperation(parsed.data.operation.contract.reference, requested.data)
-        && sameOperation(parsed.data.operation_readiness.operation, requested.data)
-        && (parsed.data.owner_schema?.fingerprint ?? null) === parsed.data.operation.owner_schema_hash;
+      return parsed.success && requested.success && sameOperation(parsed.data.operation.contract.reference, requested.data);
     }
     case "validate": {
       if (payload.mode === "owners") {
