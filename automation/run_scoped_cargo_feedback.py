@@ -174,6 +174,21 @@ GATE_A_PURE_SUITE_PATHS = {
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
 
 
+def parse_gate_a_markers(marker_lines: list[str], canonical: set[str]) -> dict[str, set[str]]:
+    observations: dict[str, set[str]] = {}
+    for line in marker_lines:
+        match = GATE_A_MARKER.fullmatch(line.rstrip("\r\n"))
+        if match is None:
+            raise ValueError("invalid bounded Gate A evidence marker")
+        operation, evidence = match.groups()
+        if operation not in canonical and operation not in GATE_A_INTERNAL_OPERATIONS:
+            raise ValueError(f"Gate A observation has unknown operation: {operation}")
+        if evidence not in GATE_A_EVIDENCE_KINDS:
+            raise ValueError(f"Gate A observation has unknown evidence kind: {evidence}")
+        observations.setdefault(operation, set()).add(evidence)
+    return observations
+
+
 def gate_a_fixture_observations(
     suite: str, marker_lines: list[str], *, successful: bool,
 ) -> dict:
@@ -189,17 +204,7 @@ def gate_a_fixture_observations(
     canonical = set(matrix["declared_rust_contracts"])
     if canonical & GATE_A_INTERNAL_OPERATIONS:
         raise ValueError("Gate A internal operation is now part of the canonical matrix")
-    observations: dict[str, set[str]] = {}
-    for line in marker_lines:
-        match = GATE_A_MARKER.fullmatch(line.rstrip("\r\n"))
-        if match is None:
-            raise ValueError("invalid bounded Gate A evidence marker")
-        operation, evidence = match.groups()
-        if operation not in canonical and operation not in GATE_A_INTERNAL_OPERATIONS:
-            raise ValueError(f"Gate A observation has unknown operation: {operation}")
-        if evidence not in GATE_A_EVIDENCE_KINDS:
-            raise ValueError(f"Gate A observation has unknown evidence kind: {evidence}")
-        observations.setdefault(operation, set()).add(evidence)
+    observations = parse_gate_a_markers(marker_lines, canonical)
     required_paths = GATE_A_PURE_SUITE_PATHS.get(suite)
     expected = None
     produced_only = set()
@@ -274,6 +279,12 @@ def gate_a_fixture_observations(
 def public_web_acceptance_observations(marker_lines: list[str]) -> dict:
     """Check only explicit public success proofs, retaining all refusal diagnostics."""
     report = gate_a_fixture_observations("pg_effect_v3", marker_lines, successful=True)
+    observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
+    report["public_operations"] = sorted(verified_public_web_operations(observed))
+    return report
+
+
+def verified_public_web_operations(observed: dict[str, set[str]]) -> set[str]:
     public = "public_https_native_child_sql_receipt_both_replays"
     registration = "verified_archive_registration_sql_receipt_both_replays"
     expected = {
@@ -283,7 +294,6 @@ def public_web_acceptance_observations(marker_lines: list[str]) -> dict:
         "monitoring.availability.observe@2": public,
         "evidence.raw_source.register@1": registration,
     }
-    observed = {row["operation"]: set(row["evidence"]) for row in report["operations"]}
     proofs = {
         (operation, kind)
         for operation, kinds in observed.items()
@@ -295,8 +305,7 @@ def public_web_acceptance_observations(marker_lines: list[str]) -> dict:
         required = {proof, "one_node_typed_result_child_readback", "validate_only_readback_and_replay"}
         if not required <= observed[operation]:
             raise ValueError(f"incomplete real public Web acceptance proof: {operation}")
-    report["public_operations"] = sorted(expected)
-    return report
+    return set(expected)
 
 
 def cargo_commands_for_ci(

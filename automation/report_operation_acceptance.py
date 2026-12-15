@@ -19,6 +19,7 @@ import zipfile
 from check_site_architect_action_matrix import MATRIX, ROOT
 from run_scoped_cargo_feedback import (
     GATE_A_EVIDENCE_KINDS, GATE_A_NEGATIVE_PURE, GATE_A_POSITIVE_PURE,
+    parse_gate_a_markers, verified_public_web_operations,
 )
 
 REPO = "iamaman11/alegria-site"
@@ -106,16 +107,40 @@ def read_feedback(log: str, selected: set[str]) -> dict[str, set[str]]:
     return found
 
 
+PUBLIC_JOB = "public-web-acceptance"
+PUBLIC_PASS = "CI_PUBLIC_WEB_ACCEPTANCE=PASS operations=5 deployed_user_acceptance=false"
+
+
+def read_public_web(log: str, selected: set[str]) -> dict[str, set[str]]:
+    # Use the same proof checks as the dispatch job, with the tested PR matrix.
+    lines = [line.partition(" ")[2] for line in log.splitlines()]
+    if (lines.count(PUBLIC_PASS) != 1
+            or sum(line.startswith("test result: ok. 1 passed; 0 failed;") for line in lines) != 1):
+        raise ValueError("incomplete public Web test or acceptance summary")
+    markers = [line for line in lines if line.startswith("CI_GATE_A_OPERATION=")]
+    found = parse_gate_a_markers(markers, selected)
+    return {op: found[op] for op in verified_public_web_operations(found)}
+
+
 def collect(archive: zipfile.ZipFile, jobs: list[dict], selected: set[str]) -> tuple[str, dict]:
     successful = {j["name"]: j["html_url"] for j in jobs if j["conclusion"] == "success"}
     observed: dict[str, dict[str, list[str]]] = defaultdict(dict)
     sources: set[str] = set()
+    public_seen = False
+    native_seen = False
     for file in archive.namelist():
-        match = re.fullmatch(r"\d+_(rust-[^/]+-e2e \([a-z0-9_]+\))\.txt", file)
+        match = re.fullmatch(rf"\d+_({PUBLIC_JOB}|rust-[^/]+-e2e \([a-z0-9_]+\))\.txt", file)
         if not match or match[1] not in successful:
             continue
         log = archive.read(file).decode("utf-8-sig")
-        entries = read_feedback(log, selected)
+        if match[1] == PUBLIC_JOB:
+            if public_seen:
+                raise ValueError("duplicate public Web job log")
+            entries = read_public_web(log, selected)
+            public_seen = True
+        else:
+            entries = read_feedback(log, selected)
+            native_seen |= bool(entries)
         if entries:
             checkouts = set(CHECKOUT.findall(log))
             if len(checkouts) != 1:
@@ -123,7 +148,9 @@ def collect(archive: zipfile.ZipFile, jobs: list[dict], selected: set[str]) -> t
             sources.update(checkouts)
             for op, kinds in entries.items():
                 observed[op][successful[match[1]]] = sorted(kinds)
-    if len(sources) != 1:
+    if PUBLIC_JOB in successful and not public_seen:
+        raise ValueError("missing successful public Web job log")
+    if not native_seen or len(sources) != 1:
         raise ValueError("missing or mixed full native PR evidence")
     return sources.pop(), observed
 
@@ -142,10 +169,18 @@ def coverage(matrix: dict, observed: dict) -> dict:
         kinds = {kind for markers in jobs.values() for kind in markers}
         missing = [key for key, required in SIGNALS.items() if not required & kinds]
         counts.update(set(SIGNALS) - set(missing))
+        paths = []
+        if "independent_result" not in missing:
+            paths.append("independent")
+        if "composed_child_history_result_readback" in kinds:
+            paths.append("composed")
+        counts.update(paths)
         rows.append({"operation": op, "candidates": sorted(by_id[op]),
                      "source": matrix["declared_rust_contracts"][op],
-                     "jobs": jobs, "missing": missing})
+                     "jobs": jobs, "result_paths": paths, "missing": missing})
     return {"selected": len(rows), "with_observations": len(observed),
+            "with_result": sum(bool(row["result_paths"]) for row in rows),
+            "composed_result": counts["composed"],
             "signals": {key: counts[key] for key in SIGNALS},
             "all_signals": sum(not row["missing"] for row in rows),
             "operations": rows}
@@ -172,7 +207,7 @@ def report(run_id: int, expected: str) -> dict:
         raise ValueError("tested tree differs from the requested PR head")
     return {"run": run["html_url"], "head": expected, "checkout": tested,
             "tree": merge["tree"]["sha"], "wall_seconds": elapsed,
-            "within_180_seconds": elapsed <= 180, "scope": "native_fixture_observations_only",
+            "within_180_seconds": elapsed <= 180, "scope": "native_ci_observations_only",
             "installed": "not_assessed", "external_providers": "not_assessed",
             "signed_release": "not_assessed", **coverage(data, observed)}
 
