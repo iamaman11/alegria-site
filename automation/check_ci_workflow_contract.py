@@ -337,6 +337,14 @@ def check() -> None:
         ("access-approver", "one_step_access_approver"),
     )
     assert tuple((image.owner, image.binary) for image in IMAGES) == image_owners
+    for kind, artifact, entrypoint in (
+        ("release_starter", "native-release-starter", "temporal_starter --help"),
+        ("release_access_approver", "native-release-access-approver", "test \"$status\" -eq 1"),
+    ):
+        assert f"--kind {kind}" in workflow
+        assert f"name: {artifact}-${{{{ github.sha }}}}" in workflow
+        assert entrypoint in workflow
+    assert "--bin cli_tools --bin temporal_starter" in workflow
     source = "e" * 40
     plan = bake_plan(source, ".native-release")
     assert plan["group"]["default"]["targets"] == ["publishing", *[owner for owner, _ in image_owners]]

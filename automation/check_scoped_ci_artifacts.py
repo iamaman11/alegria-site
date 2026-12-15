@@ -198,11 +198,13 @@ class ScopedArtifactPlanTests(unittest.TestCase):
                 planned_artifacts_for_report(report_for("cms_review_revision"))
 
     def test_catalog_cli_is_full_preflight_only_and_unknown_kinds_fail_closed(self) -> None:
-        self.assertEqual(FULL_ONLY_KINDS, {"catalog_cli"})
+        self.assertEqual(FULL_ONLY_KINDS, {"catalog_cli", "release_starter", "release_access_approver"})
         self.assertEqual(KINDS["catalog_cli"], ("cli_tools",))
         self.assertNotIn("cli_tools", RUNTIME_KIND_BY_BINARY)
         plan = planned_artifacts_for_report(report_for("pg_effect_v3"))
-        self.assertNotIn("catalog_cli", plan["runtime"] + plan["harness"])
+        self.assertFalse(FULL_ONLY_KINDS & set(plan["runtime"] + plan["harness"]))
+        self.assertNotIn("temporal_starter", RUNTIME_KIND_BY_BINARY)
+        self.assertNotIn("one_step_access_approver", RUNTIME_KIND_BY_BINARY)
         with patch.dict(SUITE_OWNERS["cms_review_revision"], {
             "runtime_binaries": {"RUNTIME_BIN": "cli_tools"},
         }):
