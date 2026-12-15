@@ -13,15 +13,14 @@ use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::{descriptor, owner_schema, WireRole};
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, ArtifactSchema,
-    Operation, OperationContract, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    Operation, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
+    PinnedOwnerOperationSchemaV3, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::truth_review_effect_v3::{
-    assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
+    assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE,
 };
-use serde::Serialize;
+
 use sqlx::PgPool;
 use temporalio_client::Client;
 use temporalio_sdk::{
@@ -31,24 +30,6 @@ use temporalio_sdk::{
 use uuid::Uuid;
 
 pub(crate) use dataforseo_contracts::SERP_PERSIST_OPERATION_ID as OPERATION_ID;
-
-fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
-    ensure!(
-        build.len() == 40
-            && build.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && build.bytes().any(|byte| byte != b'0'),
-        "SERP persistence requires immutable build SHA"
-    );
-    let contract = PersistSerpSnapshotV2::contract();
-    Ok(PinnedOwnerRouteV1 {
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        contract_hash: contract.fingerprint()?,
-        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: PG_OWNER_TASK_QUEUE_V1.into(),
-        build_id: build.into(),
-    })
-}
 
 fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
     Ok(owner_schema::<PersistSerpSnapshotV2>(
@@ -62,41 +43,8 @@ fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
     )?)
 }
 
-#[derive(Serialize)]
-struct ParameterSchema {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(rename = "additionalProperties")]
-    additional_properties: bool,
-}
-
-#[derive(Serialize)]
-struct CatalogEntry {
-    contract: OperationContract,
-    route: PinnedOwnerRouteV1,
-    parameter_schema: ParameterSchema,
-    owner_schema: PinnedOwnerOperationSchemaV3,
-}
-
-#[derive(Serialize)]
-struct Catalog {
-    schema_revision: u16,
-    entries: Vec<CatalogEntry>,
-}
-
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
-    Ok(serde_json::to_string(&Catalog {
-        schema_revision: 3,
-        entries: vec![CatalogEntry {
-            contract: PersistSerpSnapshotV2::contract(),
-            route: route(build)?,
-            parameter_schema: ParameterSchema {
-                kind: "object",
-                additional_properties: false,
-            },
-            owner_schema: schema()?,
-        }],
-    })?)
+    crate::pg_catalog::export(build, None, [(PersistSerpSnapshotV2::contract(), schema())])
 }
 
 pub(crate) fn validate_preflight(
@@ -243,7 +191,7 @@ impl SerpSnapshotOwner {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                    == vec![route(&build)?],
+                    == vec![crate::pg_catalog::route(&contract, &build)?],
             "SERP writer route differs from compiled owner"
         );
         bundle.verify_caller_schema(&contract.reference, &schema()?)?;

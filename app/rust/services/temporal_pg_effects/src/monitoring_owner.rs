@@ -9,22 +9,17 @@ use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
     decode_unique_schema_json, Operation, OperationContract, OperationRef, OwnerInvocationV1,
     OwnerPayloadResultError, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    PinnedOwnerOperationSchemaV3, TrustedRouteCatalog, DAG_MAX_INPUT_BYTES,
 };
 use planning_contracts::monitoring::{
     DataForSeoProjectionRequestV1, MonitoringFailureV1 as Failure, MonitoringPersistRequestV1,
     MonitoringQueryRequestV1, MonitoringRevisionRequestV1, PersistMonitoringObservationsV1,
     ProjectDataForSeoReceiptV1, QueryMonitoringObservationsV1, ResolveMonitoringRevisionV1,
 };
-use postgres_store::{
-    monitoring_observations::{
-        persist, project_dataforseo, project_dataforseo_fresh, query, resolve_revision,
-        MonitoringRun,
-    },
-    truth_review_effect_v3::PG_OWNER_TASK_QUEUE_V1,
+use postgres_store::monitoring_observations::{
+    persist, project_dataforseo, project_dataforseo_fresh, query, resolve_revision, MonitoringRun,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sqlx::PgPool;
 use temporalio_client::Client;
 use temporalio_sdk::{
@@ -65,23 +60,6 @@ fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> 
     })
 }
 
-fn route(contract: &OperationContract, build: &str) -> Result<PinnedOwnerRouteV1> {
-    ensure!(
-        build.len() == 40
-            && build.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && build.bytes().any(|byte| byte != b'0'),
-        "Observation requires immutable build SHA"
-    );
-    Ok(PinnedOwnerRouteV1 {
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        contract_hash: contract.fingerprint()?,
-        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: PG_OWNER_TASK_QUEUE_V1.into(),
-        build_id: build.into(),
-    })
-}
-
 fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
     ensure!(supports(operation), "Unknown observation operation");
     if paid_projection::supports(operation) {
@@ -98,29 +76,6 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
     })
 }
 
-#[derive(Serialize)]
-struct ParameterSchema {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(rename = "additionalProperties")]
-    additional_properties: bool,
-}
-
-#[derive(Serialize)]
-struct CatalogEntry {
-    contract: OperationContract,
-    route: PinnedOwnerRouteV1,
-    parameter_schema: ParameterSchema,
-    owner_schema: PinnedOwnerOperationSchemaV3,
-    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
-}
-
-#[derive(Serialize)]
-struct Catalog {
-    schema_revision: u16,
-    entries: Vec<CatalogEntry>,
-}
-
 fn contracts() -> Vec<OperationContract> {
     [
         PersistMonitoringObservationsV1::contract(),
@@ -134,26 +89,14 @@ fn contracts() -> Vec<OperationContract> {
 }
 
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
-    let entries = contracts()
-        .into_iter()
-        .map(|contract| {
-            Ok(CatalogEntry {
-                route: route(&contract, build)?,
-                owner_schema: schema(&contract.reference)?,
-                native_effect_admission:
-                    trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
-                contract,
-                parameter_schema: ParameterSchema {
-                    kind: "object",
-                    additional_properties: false,
-                },
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Catalog {
-        schema_revision: 3,
-        entries,
-    })?)
+    crate::pg_catalog::export(
+        build,
+        Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1),
+        contracts().into_iter().map(|contract| {
+            let pinned = schema(&contract.reference);
+            (contract, pinned)
+        }),
+    )
 }
 
 pub(crate) enum Request {
@@ -278,7 +221,7 @@ impl MonitoringOwner {
             ensure!(
                 bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                     && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                        == vec![route(&contract, &build)?]
+                        == vec![crate::pg_catalog::route(&contract, &build)?]
                     && bundle.native_start_mode(&contract.reference)
                         == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
                 "Observation route differs from compiled owner"

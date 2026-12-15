@@ -5,10 +5,10 @@ use anyhow::{ensure, Context, Result};
 use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
-    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
-    OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1,
-    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
-    TrustedRouteCatalog, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
+    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OwnerInvocationV1,
+    OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
+    PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use planning_contracts::{
     operation_owner_schema_json::{decode_site_plan_changes, encode_site_plan_receipt},
@@ -16,10 +16,9 @@ use planning_contracts::{
     CommitSitePlan, SiteChangesV1, SitePlanCommitFailureV1 as Failure,
 };
 use postgres_store::{
-    site_plan_commit::commit_site_plan_typed,
-    truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
+    site_plan_commit::commit_site_plan_typed, truth_review_effect_v3::PG_EFFECT_TASK_QUEUE,
 };
-use serde::Serialize;
+
 use sqlx::PgPool;
 use temporalio_client::Client;
 use temporalio_sdk::{
@@ -30,65 +29,16 @@ use uuid::Uuid;
 
 pub(crate) const OPERATION_ID: &str = "planning.site_plan.commit";
 
-fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
-    ensure!(
-        build.len() == 40
-            && build.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && build.bytes().any(|byte| byte != b'0'),
-        "Site plan requires immutable build SHA"
-    );
-    let contract = CommitSitePlan::contract();
-    Ok(PinnedOwnerRouteV1 {
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        contract_hash: contract.fingerprint()?,
-        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: PG_OWNER_TASK_QUEUE_V1.into(),
-        build_id: build.into(),
-    })
-}
-
 fn schema() -> Result<PinnedOwnerOperationSchemaV3> {
     Ok(typed_owner_schema::<CommitSitePlan>()?)
 }
 
-#[derive(Serialize)]
-struct ParameterSchema {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(rename = "additionalProperties")]
-    additional_properties: bool,
-}
-
-#[derive(Serialize)]
-struct CatalogEntry {
-    contract: OperationContract,
-    route: PinnedOwnerRouteV1,
-    parameter_schema: ParameterSchema,
-    owner_schema: PinnedOwnerOperationSchemaV3,
-    native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1,
-}
-
-#[derive(Serialize)]
-struct Catalog {
-    schema_revision: u16,
-    entries: Vec<CatalogEntry>,
-}
-
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
-    Ok(serde_json::to_string(&Catalog {
-        schema_revision: 3,
-        entries: vec![CatalogEntry {
-            contract: CommitSitePlan::contract(),
-            route: route(build)?,
-            parameter_schema: ParameterSchema {
-                kind: "object",
-                additional_properties: false,
-            },
-            owner_schema: schema()?,
-            native_effect_admission: trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
-        }],
-    })?)
+    crate::pg_catalog::export(
+        build,
+        Some(trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1),
+        [(CommitSitePlan::contract(), schema())],
+    )
 }
 
 fn decode(bytes: &[u8]) -> Result<SiteChangesV1, Failure> {
@@ -208,7 +158,7 @@ impl SitePlanOwner {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                    == vec![route(&build)?]
+                    == vec![crate::pg_catalog::route(&contract, &build)?]
                 && bundle.native_start_mode(&contract.reference)
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "Site plan route differs from compiled owner"

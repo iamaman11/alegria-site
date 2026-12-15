@@ -14,12 +14,11 @@ use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, Operation, OperationContract,
     OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
-    OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId,
-    TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use postgres_store::truth_review_effect_v3::{
-    assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1,
+    assert_unprivileged_pg_effect_role, PG_EFFECT_TASK_QUEUE,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use sqlx::{types::Json, PgPool, Postgres, Transaction};
@@ -60,65 +59,18 @@ pub(crate) fn prepare_invocation(
     prepare_pg_cms_invocation(invocation)
 }
 
-fn route(build: &str, contract: &OperationContract) -> Result<PinnedOwnerRouteV1> {
-    ensure!(
-        build.len() == 40
-            && build.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && build.bytes().any(|byte| byte != b'0'),
-        "CMS requires immutable build SHA"
-    );
-    Ok(PinnedOwnerRouteV1 {
-        operation: contract.reference.clone(),
-        owner: contract.owner.clone(),
-        contract_hash: contract.fingerprint()?,
-        workflow_type: OWNER_OPERATION_CHILD_TYPE_V1.into(),
-        task_queue: PG_OWNER_TASK_QUEUE_V1.into(),
-        build_id: build.into(),
-    })
-}
-
-#[derive(Serialize)]
-struct ParameterSchema {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    #[serde(rename = "additionalProperties")]
-    additional_properties: bool,
-}
-
-#[derive(Serialize)]
-struct CatalogEntry {
-    contract: OperationContract,
-    route: PinnedOwnerRouteV1,
-    parameter_schema: ParameterSchema,
-    owner_schema: PinnedOwnerOperationSchemaV3,
-}
-
-#[derive(Serialize)]
-struct Catalog {
-    schema_revision: u16,
-    entries: Vec<CatalogEntry>,
-}
-
 pub(crate) fn catalog_document(build: &str) -> Result<String> {
-    let schemas = cms_review_owner_schemas()?;
-    let entries = contracts()
-        .into_iter()
-        .map(|contract| {
-            Ok(CatalogEntry {
-                route: route(build, &contract)?,
-                owner_schema: schemas[&contract.reference].clone(),
-                contract,
-                parameter_schema: ParameterSchema {
-                    kind: "object",
-                    additional_properties: false,
-                },
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_string(&Catalog {
-        schema_revision: 3,
-        entries,
-    })?)
+    let mut schemas = cms_review_owner_schemas()?;
+    crate::pg_catalog::export(
+        build,
+        None,
+        contracts().into_iter().map(|contract| {
+            let schema = schemas
+                .remove(&contract.reference)
+                .context("missing CMS review schema");
+            (contract, schema)
+        }),
+    )
 }
 
 pub(crate) struct CmsReviewOwner {
@@ -192,7 +144,7 @@ impl CmsReviewOwner {
                 ensure!(
                     actual == &contract
                         && bundle.routes.trusted_snapshot_for([&contract.reference])?
-                            == vec![route(&build, &contract)?],
+                            == vec![crate::pg_catalog::route(&contract, &build)?],
                     "CMS installed route differs from compiled owner"
                 );
                 bundle.verify_caller_schema(&contract.reference, &schemas[&contract.reference])?;
@@ -467,8 +419,10 @@ mod tests {
             schemas[&contract.reference].validate(&contract).unwrap();
             assert!(document.contains(contract.reference.id.as_str()));
             assert_eq!(
-                route(&build, &contract).unwrap().task_queue,
-                PG_OWNER_TASK_QUEUE_V1
+                crate::pg_catalog::route(&contract, &build)
+                    .unwrap()
+                    .task_queue,
+                crate::PG_OWNER_TASK_QUEUE_V1
             );
         }
         assert!(catalog_document("dev").is_err());

@@ -62,6 +62,7 @@ mod operator_single_step_start_v2;
 mod operator_v4;
 mod operator_vector_projection_v1;
 mod operator_vector_projection_v2;
+mod pg_catalog;
 mod raw_source_owner;
 mod scoped_observation_owner;
 mod serp_snapshot_owner;
