@@ -4092,7 +4092,7 @@ jobs:
           set -euo pipefail
           python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" \
             --stage-pr-run "$ACCEPTED_PR_RUN" --repository "$GITHUB_REPOSITORY" \
-            --release-binaries "$RUNNER_TEMP/native-release-binaries"
+            --release-binaries .native-release-binaries
 
       - name: Prepare one exact-source release graph
         run: |
@@ -4100,7 +4100,7 @@ jobs:
           python3 automation/prepare_worker_build_context.py --source-sha "$SOURCE_SHA" --destination .native-release
           flags=()
           if [[ "$COMPLETE_CATALOG_RELEASE" == true ]]; then
-            flags+=(--release-binaries "$RUNNER_TEMP/native-release-binaries")
+            flags+=(--release-binaries .native-release-binaries)
           else
             flags+=(--publishing-only)
           fi
@@ -4121,7 +4121,7 @@ jobs:
         if: env.COMPLETE_CATALOG_RELEASE == 'true'
         run: |
           python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" \
-            --verify-pr-bytes --release-binaries "$RUNNER_TEMP/native-release-binaries"
+            --verify-pr-bytes --release-binaries .native-release-binaries
 
       - name: Verify runtime startup, source identity and native deployment tools
         run: |
