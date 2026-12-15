@@ -77,7 +77,8 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
       "Choose one run view"), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ request_id, site_plan_step, ...selection }) => {
-    const reply = await readOrDispatch("get_run", request_id, selection);
+    const reply = await readOrDispatch("get_run", request_id,
+      site_plan_step ? {output:{step:site_plan_step, port:"changes"}} : selection);
     return output(site_plan_step ? previewRun(reply, site_plan_step) : reply);
   });
 

@@ -206,7 +206,8 @@ const ownerValidationReport = z.strictObject({
     deferred_input_ports: z.array(z.string().min(1)),
   })),
 });
-const outputView = z.strictObject({
+export const outputView = z.strictObject({
+  parent_workflow_run_id: z.string().min(1),
   view: z.literal("outputs"), request_id: nativeRequestIdSchema,
   status: z.literal("completed_history_observed_owner_unverified"),
   history_receipt_plan_consistency_verified: z.literal(true),
@@ -447,13 +448,12 @@ function nativeResultMatchesAction(
           : Array.isArray(payload.steps) ? payload.steps.length : -1);
     }
     case "get_run": {
-      if (payload.view === "outputs" || payload.output !== undefined) {
-        return matchesOutputs(result, requestId, payload.output);
-      }
-      if (payload.view === "diagnostics") {
+      const outputs = payload.view === "outputs" || payload.output !== undefined;
+      if (payload.view === "diagnostics" || (outputs && result.view === "diagnostics")) {
         const trace = diagnosticRun.safeParse(result);
-        return trace.success && trace.data.request_id === requestId;
+        return trace.success && trace.data.request_id === requestId && (!outputs || !trace.data.receipt_present);
       }
+      if (outputs) return matchesOutputs(result, requestId, payload.output);
       if (payload.target === "schedule") return matchesScheduleObservation(result, requestId) !== null;
       if (payload.archive_page !== undefined) return matchesArchivePage(result, requestId, payload.archive_page);
       const parsed = observedRunResultSchema.safeParse(result);

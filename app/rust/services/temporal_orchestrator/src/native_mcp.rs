@@ -605,6 +605,9 @@ async fn dispatch(
                             Some(RunRead::View(RunView::Diagnostics)) => {
                                 Reply::result(command, Status::Observed, result.diagnostic_view())
                             }
+                            Some(_) if !result.has_completed_execution() => {
+                                Reply::result(command, Status::Observed, result.diagnostic_view())
+                            }
                             Some(selection) => {
                                 let selected = match &selection {
                                     RunRead::Output { step, port } => Some((step, port)),

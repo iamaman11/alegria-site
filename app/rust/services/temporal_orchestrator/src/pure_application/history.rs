@@ -220,6 +220,7 @@ enum SavedSource<'a> {
 struct RunOutputs<'a> {
     view: &'static str,
     request_id: &'a str,
+    parent_workflow_run_id: &'a str,
     status: PureRunStatus,
     history_receipt_plan_consistency_verified: bool,
     owner_receipt_independently_verified: bool,
@@ -227,6 +228,11 @@ struct RunOutputs<'a> {
 }
 
 impl PureRunObservation {
+    pub(crate) fn has_completed_execution(&self) -> bool {
+        self.status == PureRunStatus::CompletedHistoryObservedOwnerUnverified
+            && self.history_receipt_plan_consistency_verified
+    }
+
     pub(crate) fn saved_output(
         &self,
         step: &OperationInstanceId,
@@ -249,9 +255,7 @@ impl PureRunObservation {
         port: &PortId,
         tenant: &str,
     ) -> Option<&operation_protocol::AdmittedArtifactV1> {
-        if self.status != PureRunStatus::CompletedHistoryObservedOwnerUnverified
-            || !self.history_receipt_plan_consistency_verified
-        {
+        if !self.has_completed_execution() {
             return None;
         }
         let receipt = self.receipt.as_ref()?;
@@ -314,6 +318,7 @@ impl PureRunObservation {
         Some(RunOutputs {
             view: "outputs",
             request_id: &self.request_id,
+            parent_workflow_run_id: &self.parent_workflow_run_id,
             status: self.status,
             history_receipt_plan_consistency_verified: self
                 .history_receipt_plan_consistency_verified,

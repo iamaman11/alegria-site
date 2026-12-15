@@ -11,7 +11,7 @@ const row = {source, operation:{id:"site.state.read",revision:1},
 const read = (selection: Record<string, unknown>, outputs: unknown[], extra = {}) => invokeNativeCommand(
   {fetch: async () => Response.json({
     schema_revision:1, action:"get_run", request_id, status:"observed",
-    result:{view:"outputs", request_id, status:"completed_history_observed_owner_unverified",
+    result:{view:"outputs", request_id, parent_workflow_run_id:"run", status:"completed_history_observed_owner_unverified",
       history_receipt_plan_consistency_verified:true, owner_receipt_independently_verified:false,
       outputs, ...extra}
   })},
