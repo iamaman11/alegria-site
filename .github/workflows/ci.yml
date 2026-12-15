@@ -377,8 +377,15 @@ jobs:
             "$RUNNER_TEMP/alegria-worker-context/app/rust/Cargo.toml" \
             "$RUNNER_TEMP/alegria-worker-context/dependency-skeleton/app/rust/Cargo.toml"
           python3 automation/site_architect_images.py --source-sha "$(git rev-parse HEAD)" \
-            --plan "$RUNNER_TEMP/alegria-worker-context"
+            --plan "$RUNNER_TEMP/alegria-worker-context" --publishing-only
           docker buildx bake -f "$RUNNER_TEMP/alegria-worker-context/bake.json" --print > /dev/null
+          python3 automation/prepare_worker_build_context.py \
+            --source-sha "$(git rev-parse HEAD)" \
+            --destination "$RUNNER_TEMP/alegria-prebuilt-context" --runtime-only
+          mkdir .ci-prebuilt-binaries
+          python3 automation/site_architect_images.py --source-sha "$(git rev-parse HEAD)" \
+            --plan "$RUNNER_TEMP/alegria-prebuilt-context" --release-binaries .ci-prebuilt-binaries
+          docker buildx bake -f "$RUNNER_TEMP/alegria-prebuilt-context/bake.json" --print > /dev/null
 
       # Same impact report drives local and CI Cargo feedback. Full scope is
       # delegated to the independent mandatory verify/E2E jobs above.

@@ -141,7 +141,34 @@ def shipped_binaries() -> set[str]:
     }
 
 
-def select_release_checkout(artifacts: list[dict]) -> str:
+class ReleaseArtifact(TypedDict):
+    name: str
+    expired: bool
+
+
+class ReleaseArtifactListing(TypedDict):
+    total_count: int
+    artifacts: list[ReleaseArtifact]
+
+
+class AcceptedWorkflowRun(TypedDict):
+    id: int
+    name: str
+    event: str
+    status: str
+    conclusion: str
+    head_sha: str
+
+
+class GitTree(TypedDict):
+    sha: str
+
+
+class GitCommit(TypedDict):
+    tree: GitTree
+
+
+def select_release_checkout(artifacts: list[ReleaseArtifact]) -> str:
     """The successful full PR preflight names its actual checkout, not PR head."""
     matches = [
         match.group(1) for item in artifacts
@@ -178,21 +205,27 @@ def stage_pr_release(source: str, run_id: int, repository: str, destination: Pat
     if run_id <= 0 or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid accepted PR run identity")
 
-    def api(path: str) -> dict:
-        return json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"]))
+    def api(path: str) -> bytes:
+        return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"])
 
-    run = api(f"actions/runs/{run_id}")
+    def tree(sha: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("invalid accepted PR checkout SHA")
+        commit: GitCommit = json.loads(api(f"git/commits/{sha}"))
+        return commit["tree"]["sha"]
+
+    run: AcceptedWorkflowRun = json.loads(api(f"actions/runs/{run_id}"))
     if (run["id"] != run_id or run["name"] != "ci" or run["event"] != "pull_request"
             or run["status"] != "completed" or run["conclusion"] != "success"):
         raise ValueError("release executable source is not an accepted PR CI")
     main_tree = subprocess.check_output(["git", "rev-parse", f"{source}^{{tree}}"], text=True).strip()
-    require_same_tree(main_tree, api(f"git/commits/{run['head_sha']}")["tree"]["sha"])
-    listing = api(f"actions/runs/{run_id}/artifacts?per_page=100")
+    require_same_tree(main_tree, tree(run["head_sha"]))
+    listing: ReleaseArtifactListing = json.loads(api(f"actions/runs/{run_id}/artifacts?per_page=100"))
     artifacts = listing["artifacts"]
     if listing["total_count"] != len(artifacts):
         raise ValueError("incomplete accepted PR artifact inventory")
     checkout = select_release_checkout(artifacts)
-    require_same_tree(main_tree, api(f"git/commits/{checkout}")["tree"]["sha"])
+    require_same_tree(main_tree, tree(checkout))
     names = [f"{prefix}-{checkout}" for prefix in RELEASE_ARTIFACTS.values()]
     for name in names:
         if sum(item["name"] == name and not item["expired"] for item in artifacts) != 1:

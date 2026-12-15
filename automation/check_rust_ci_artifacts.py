@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import rust_ci_artifacts as artifacts
 from site_architect_images import (
-    IMAGES, RELEASE_ARTIFACTS, install_release_bundles, require_same_tree,
+    IMAGES, RELEASE_ARTIFACTS, ReleaseArtifact, install_release_bundles, require_same_tree,
     select_release_checkout, shipped_binaries,
 )
 
@@ -102,7 +102,7 @@ class RustArtifactTests(unittest.TestCase):
             install_release_bundles(SHA, bundles, self.root / "wrong-profile")
 
     def test_pr_checkout_is_unique_and_tree_equivalent(self) -> None:
-        candidate = {"name": f"native-catalog-preflight-{SHA}", "expired": False}
+        candidate: ReleaseArtifact = {"name": f"native-catalog-preflight-{SHA}", "expired": False}
         self.assertEqual(select_release_checkout([candidate]), SHA)
         for inventory in ([], [candidate, candidate], [{**candidate, "expired": True}]):
             with self.assertRaisesRegex(ValueError, "exactly one"):

@@ -152,6 +152,9 @@ def check() -> None:
     # regression, not merely an opt-in comprehensive/deep check.
     architecture = workflow.split("  architecture-and-rust:\n", 1)[1].split("  rust-e2e-pure-owners:\n", 1)[0]
     assert "python3 automation/check_reliability_contracts.py" in architecture
+    assert '--plan "$RUNNER_TEMP/alegria-worker-context" --publishing-only' in architecture
+    assert '--plan "$RUNNER_TEMP/alegria-prebuilt-context" --release-binaries .ci-prebuilt-binaries' in architecture
+    assert 'docker buildx bake -f "$RUNNER_TEMP/alegria-prebuilt-context/bake.json" --print' in architecture
     for inventory_gate in (
         "python3 automation/check_temporal_activity_owner_inventory.py",
         "python3 automation/test_temporal_activity_owner_inventory.py",
