@@ -104,6 +104,8 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
                  omit_matrix_owner: str | None = None,
                  squash: bool = False,
                  wrong_pr_base: bool = False,
+                 stale_pr_base: bool = False,
+                 stale_source_behind: bool = False,
                  wrong_pr_head: bool = False,
                  no_parents: bool = False,
                  catalog_preflight: bool = True,
@@ -142,8 +144,18 @@ def execute_gate(*, equal_tree: bool = True, omit_job: str | None = None,
         f"commits/{MERGE}/pulls": [{"merged_at": "2026-11-20T21:00:00Z",
                                       "merge_commit_sha": MERGE,
                                       "head": {"sha": "w" * 40 if wrong_pr_head else SOURCE},
-                                      "base": {"ref": "main", "sha": "x" * 40 if wrong_pr_base else BASE},
+                                      "base": {"ref": "main", "sha": "x" * 40 if wrong_pr_base or stale_pr_base else BASE},
                                       "number": 38}],
+        f"compare/{'x' * 40}...{BASE}?per_page=1": {
+            "merge_base_commit": {"sha": "x" * 40 if stale_pr_base else "z" * 40},
+            "behind_by": 0 if stale_pr_base else 1,
+            "status": "ahead" if stale_pr_base else "diverged",
+        },
+        f"compare/{BASE}...{SOURCE}?per_page=1": {
+            "merge_base_commit": {"sha": "z" * 40 if stale_source_behind else BASE},
+            "behind_by": 1 if stale_source_behind else 0,
+            "status": "diverged" if stale_source_behind else "ahead",
+        },
         f"git/commits/{MERGE}": {"tree": {"sha": "a" * 40}},
         f"git/commits/{SOURCE}": {"tree": {"sha": ("a" if equal_tree else "c") * 40}},
         f"actions/runs?head_sha={SOURCE}&per_page=100": {"workflow_runs": ([{
@@ -226,6 +238,29 @@ class MainMergeProvenanceTests(unittest.TestCase):
         self.assertTrue(ok, message)
         self.assertIn(f"git/commits/{SOURCE}", calls)
         self.assertIn(f"actions/runs?head_sha={SOURCE}&per_page=100", calls)
+
+    def test_refreshed_pr_accepts_stale_base_only_with_git_ancestry(self) -> None:
+        for squash in (True, False):
+            with self.subTest(squash=squash):
+                ok, message, calls = execute_gate(squash=squash, stale_pr_base=True)
+                self.assertTrue(ok, message)
+                self.assertIn("CI_GATE_STALE_BASE=VERIFIED", message)
+                self.assertIn(f"compare/{'x' * 40}...{BASE}?per_page=1", calls)
+                self.assertIn(f"compare/{BASE}...{SOURCE}?per_page=1", calls)
+                self.assertIn(f"git/commits/{SOURCE}", calls)
+                self.assertIn(f"actions/runs?head_sha={SOURCE}&per_page=100", calls)
+
+    def test_stale_base_does_not_bypass_ancestry_tree_or_ci(self) -> None:
+        for params in (
+            {"stale_source_behind": True},
+            {"equal_tree": False},
+            {"accepted_run": False},
+            {"omit_job": "verify"},
+            {"missing_pr": True},
+        ):
+            with self.subTest(params=params):
+                ok, message, _ = execute_gate(squash=True, stale_pr_base=True, **params)
+                self.assertFalse(ok, message)
 
     def test_squash_rejects_unproven_or_wrong_base_and_mismatched_tree(self) -> None:
         for params in (

@@ -3410,7 +3410,6 @@ jobs:
                   pr for pr in pull_requests
                   if pr["merged_at"] and pr["merge_commit_sha"] == merge_sha
                   and pr["base"]["ref"] == "main"
-                  and pr["base"]["sha"] == parents[0]
                   and (len(parents) == 1 or pr["head"]["sha"] == parents[1])
               ]
               if len(matches) == 1 or attempt == 10:
@@ -3418,6 +3417,19 @@ jobs:
               time.sleep(3)
           require(len(matches) == 1, "merge commit does not match one accepted PR head")
           source_sha = matches[0]["head"]["sha"]
+          # A refreshed PR may retain its original base SHA in REST metadata.
+          # Accept that mismatch only when both ancestry relations are proven
+          # from Git: reported base -> actual main parent -> tested PR head.
+          # In particular, never accept a diverged or unupdated PR branch.
+          reported_base = matches[0]["base"]["sha"]
+          if reported_base != parents[0]:
+              for ancestor, descendant in ((reported_base, parents[0]), (parents[0], source_sha)):
+                  comparison = fetch(f"compare/{ancestor}...{descendant}?per_page=1")
+                  require(comparison["merge_base_commit"]["sha"] == ancestor
+                          and comparison["behind_by"] == 0
+                          and comparison["status"] in {"ahead", "identical"},
+                          "stale PR base is not supported by exact Git ancestry")
+              print(f"CI_GATE_STALE_BASE=VERIFIED reported={reported_base} actual={parents[0]} source={source_sha}")
           merge_tree = fetch(f"git/commits/{merge_sha}")["tree"]["sha"]
           source_tree = fetch(f"git/commits/{source_sha}")["tree"]["sha"]
           require(merge_tree == source_tree, "merge tree differs from fully tested PR source tree")
