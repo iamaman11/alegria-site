@@ -91,7 +91,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_diagnostics", {
-    description: "Diagnose the installation with {}, inspect an exact operation with {operation}, or trace a run with {request_id}. Run failure_context includes input producers, dependent steps from the plan and known edit paths. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
+    description: "Use {} to check the catalog, Temporal and effect policy configuration before execution. A configured policy still evaluates each request. Inspect an exact operation with {operation} or trace a run with {request_id}. Run failure_context includes input producers, dependent steps from the plan and known edit paths. One read only. The reply names the underlying diagnostics, get_operation or get_run action. Read time is not execution duration. No Start, retry or effect verification.",
     inputSchema: diagnosis, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ operation, request_id }) => {

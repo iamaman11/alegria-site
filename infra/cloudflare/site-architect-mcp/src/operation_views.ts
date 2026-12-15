@@ -153,6 +153,11 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
   if (reply.action !== "diagnostics") return reply;
   const checks = ["catalog", "temporal_configuration", "temporal_namespace_read"];
   const unresolved = checks.filter(check => reply.result[check] !== "verified");
-  return {...reply, result: {...reply.result, ...base, unresolved,
-    next_action: unresolved.length ? "inspect_" + unresolved[0] : "inspect_operation_or_run" }};
+  const configured = reply.result.effect_policy_configured;
+  if (configured === false) unresolved.push("effect_policy");
+  const next_action = unresolved[0] === "effect_policy" ? "configure_effect_policy_or_choose_pure"
+    : unresolved.length ? "inspect_" + unresolved[0] : "inspect_operation_or_run";
+  return {...reply, result: {...reply.result, ...base, unresolved, next_action,
+    effect_policy: configured === true ? "configured_admission_not_assessed"
+      : configured === false ? "not_configured" : "not_assessed" }};
 }

@@ -433,6 +433,7 @@ function nativeResultMatchesAction(
     case "diagnostics": {
       const check = z.enum(["verified", "unavailable", "timed_out", "not_assessed"]);
       return z.object({ catalog: check, temporal_configuration: check, temporal_namespace_read: check,
+        effect_policy_configured: z.boolean().optional(),
         owner_runtime: z.literal("not_assessed"), owner_history: z.literal("not_assessed"),
         user_acceptance: z.literal("not_assessed") }).safeParse(result).success;
     }

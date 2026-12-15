@@ -59,6 +59,15 @@ test("installation and operation checks cannot turn missing evidence into permis
   }}, 12));
   assert.deepEqual(installation.unresolved,["temporal_namespace_read"]);
   assert.equal(installation.next_action,"inspect_temporal_namespace_read");
+  assert.equal(installation.effect_policy,"not_assessed");
+  const policy = (configured:boolean) => result(diagnose({...catalog,action:"diagnostics",result:{
+    catalog:"verified",temporal_configuration:"verified",temporal_namespace_read:"verified",
+    effect_policy_configured:configured,
+  }}, 1));
+  assert.deepEqual(policy(false).unresolved,["effect_policy"]);
+  assert.equal(policy(false).next_action,"configure_effect_policy_or_choose_pure");
+  assert.equal(policy(true).effect_policy,"configured_admission_not_assessed");
+  assert.deepEqual(policy(true).unresolved,[]);
   const check = result(diagnose({...catalog,action:"get_operation",result:{
     operation:declarations[0]!,operation_readiness:{operation:reference(20)},
   }}, 4));

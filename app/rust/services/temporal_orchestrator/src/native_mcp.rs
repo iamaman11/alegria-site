@@ -46,6 +46,15 @@ struct Config {
     policy: Option<NativePolicy>,
 }
 
+// A configured policy still has to admit each plan. Diagnostics never
+// request admission or infer grants from the presence of configuration.
+#[derive(Serialize)]
+struct NativeDiagnostics {
+    #[serde(flatten)]
+    runtime: pure_application::PureRuntimeDiagnostic,
+    effect_policy_configured: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Status {
@@ -333,7 +342,11 @@ async fn dispatch(
             Reply::result(
                 command,
                 Status::Available,
-                pure_application::diagnostics(application.as_ref(), config.as_ref()).await,
+                NativeDiagnostics {
+                    runtime: pure_application::diagnostics(application.as_ref(), config.as_ref())
+                        .await,
+                    effect_policy_configured: policy.is_some(),
+                },
             )
         }
         ListOperations | GetOperation | Validate | Execute | ExecuteDag => {
@@ -734,6 +747,16 @@ mod tests {
         ] {
             assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
         }
+    }
+
+    #[tokio::test]
+    async fn diagnostics_disclose_missing_policy_without_claiming_execution_readiness() {
+        let reply = dispatch(&command(NativeMcpAction::Diagnostics, "{}"), None, None).await;
+        assert_eq!(reply.status, Status::Available);
+        let wire = serde_json::to_value(reply).unwrap();
+        assert_eq!(wire["result"]["effect_policy_configured"], false);
+        assert_eq!(wire["result"]["owner_runtime"], "not_assessed");
+        assert_eq!(wire["result"]["user_acceptance"], "not_assessed");
     }
 
     #[tokio::test]
