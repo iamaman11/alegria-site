@@ -23,10 +23,11 @@ use serde_json::Value;
 
 const TRUSTED_CATALOG_ROOT: &str = "/etc/alegria";
 // Aggregate deployment-file resource budget, not an operation count or a wire limit.
-// The 58-entry baseline used 918,577 bytes; the expanded inventory projects
-// about 1.2 MiB. Keep bounded decoding with headroom, and measure every release.
+// Full native export at a6f120a measured 4,204,331 input bytes across 26
+// exporters; the previous 4 MiB aggregate budget refused the assembled file.
+// Keep bounded decoding with headroom and measure every complete PR catalog.
 // Individual V3 descriptor limits and all trust checks remain unchanged.
-pub const MAX_CATALOG_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
 pub const TRUSTED_DECLARATION_SCHEMA_REVISION_V1: u16 = 1;
 
 #[cfg(unix)]
@@ -60,7 +61,9 @@ fn verify_immutable_file(path: &Path, trusted_uid: u32) -> Result<()> {
     );
     anyhow::ensure!(
         meta.len() <= MAX_CATALOG_BYTES,
-        "trusted owner route catalog exceeds the maximum size"
+        "trusted owner route catalog exceeds the maximum size: {} bytes (limit {})",
+        meta.len(),
+        MAX_CATALOG_BYTES
     );
     Ok(())
 }
@@ -372,7 +375,9 @@ pub fn assemble_v3_owner_catalog(
     for document in documents {
         anyhow::ensure!(
             document.len() as u64 <= MAX_CATALOG_BYTES,
-            "native owner export exceeds catalog size limit"
+            "native owner export exceeds catalog size limit: {} bytes (limit {})",
+            document.len(),
+            MAX_CATALOG_BYTES
         );
         let config: TrustedCatalogFileV1 =
             serde_json::from_value(decode_unique_schema_json(document)?)?;
@@ -969,7 +974,9 @@ pub fn load_trusted_owner_bundle(path: &Path) -> Result<TrustedOwnerCatalog> {
 fn decode_trusted_catalog(data: &[u8]) -> Result<TrustedOwnerCatalog> {
     anyhow::ensure!(
         data.len() as u64 <= MAX_CATALOG_BYTES,
-        "owner catalog exceeds the size limit"
+        "owner catalog exceeds the size limit: {} bytes (limit {})",
+        data.len(),
+        MAX_CATALOG_BYTES
     );
     let raw = decode_unique_schema_json(data).context("decode owner catalog as unique-key JSON")?;
     let config: TrustedCatalogFileV1 =
@@ -1218,7 +1225,7 @@ mod tests {
     #[test]
     fn catalog_accepts_growth_beyond_old_limit_and_bounds_decode() {
         let mut bytes = manifest(2, Some(json!({"type":"object"})));
-        bytes.resize(1024 * 1024 + 1, b' ');
+        bytes.resize(4 * 1024 * 1024 + 1, b' ');
         assert!(decode_trusted_catalog(&bytes).is_ok());
         bytes.resize(MAX_CATALOG_BYTES as usize, b' ');
         assert!(decode_trusted_catalog(&bytes).is_ok());
