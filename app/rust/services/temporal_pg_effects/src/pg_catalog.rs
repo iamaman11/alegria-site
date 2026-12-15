@@ -92,10 +92,8 @@ mod tests {
     fn rejects_invalid_build_duplicates_empty_and_wrong_schema() {
         let build = "a".repeat(40);
         let contract = CommitSitePlan::contract();
-        let doc = crate::site_plan_owner::catalog_document(&build).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&doc).unwrap();
-        let schema: PinnedOwnerOperationSchemaV3 =
-            serde_json::from_value(value["entries"][0]["owner_schema"].clone()).unwrap();
+        let schema =
+            operation_protocol::owner_schema_json::typed_owner_schema::<CommitSitePlan>().unwrap();
         assert!(export(&build, None, []).is_err());
         assert!(route(&contract, &"0".repeat(40)).is_err());
         assert!(export(
