@@ -50,6 +50,21 @@ class RustArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest"):
             artifacts.install("catalog_cli", SHA, bundle, target=self.root / "bad")
 
+    def test_release_pack_reads_only_release_binary_and_records_profile(self) -> None:
+        dev = self.executable("temporal_starter", b"dev")
+        release = self.target.with_name("release")
+        release.mkdir()
+        (release / dev.name).write_bytes(b"release")
+        (release / dev.name).chmod(0o755)
+        bundle = self.root / "release-bundle"
+        with patch.object(artifacts, "TARGET", self.target):
+            manifest = artifacts.package("release_starter", SHA, bundle, build_profile="release")
+        self.assertEqual(manifest["build_profile"], "release")
+        target = self.root / "test-runtime"
+        artifacts.install("release_starter", SHA, bundle, target=target)
+        self.assertEqual((target / dev.name).read_bytes(), b"release")
+        self.assertEqual(dev.read_bytes(), b"dev")
+
     def test_every_shipped_binary_has_one_exact_source_artifact_kind(self) -> None:
         shipped = {image.binary for image in IMAGES} | {
             "temporal_worker", "temporal_starter", "cli_tools",

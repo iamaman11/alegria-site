@@ -112,15 +112,18 @@ def check_catalog_bytes(data: bytes, label: str) -> None:
         raise ValueError(f"{label}: {len(data)} bytes outside catalog budget {MAX_CATALOG_BYTES}")
 
 
-def preflight_export(source: str, destination: Path, group: str) -> None:
+def preflight_export(source: str, destination: Path, group: str, *, build_profile: str = "dev") -> None:
     assert_source(source)
+    if build_profile not in {"dev", "release"}:
+        raise ValueError("invalid native preflight build profile")
+    binaries = CI_BIN if build_profile == "dev" else CI_BIN.with_name("release")
     destination.mkdir(parents=True, exist_ok=False)
     for spec_group, name, _, binary, extra_env, args in export_specs():
         if spec_group != group:
             continue
         # Export-only commands use no provider credentials or service URLs.
         data = capture(["env", "-i", "PATH=/usr/bin:/bin", f"WORKER_BUILD_ID={source}",
-                        *extra_env, str(CI_BIN / binary), *args])
+                        *extra_env, str(binaries / binary), *args])
         check_catalog_bytes(data, name)
         (destination / f"{name}.json").write_bytes(data)
         print(f"NATIVE_OWNER_PREFLIGHT_EXPORT=PASS owner={name} bytes={len(data)}", flush=True)
@@ -224,9 +227,13 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight-export", choices=("pure", "effect", "pg", "publishing"))
     mode.add_argument("--preflight-audit", type=Path, metavar="EXPORTS_DIR")
+    parser.add_argument("--build-profile", choices=("dev", "release"))
     args = parser.parse_args()
+    if args.build_profile and not args.preflight_export:
+        parser.error("--build-profile requires --preflight-export")
     if args.preflight_export:
-        preflight_export(args.source_sha, args.destination, args.preflight_export)
+        preflight_export(args.source_sha, args.destination, args.preflight_export,
+                         build_profile=args.build_profile or "dev")
     elif args.preflight_audit is not None:
         preflight_audit(args.source_sha, args.preflight_audit, args.destination)
     else:
