@@ -164,6 +164,48 @@ class ImpactFixtures(unittest.TestCase):
         decision = worker_release_decision(report, [path], manual=False)
         self.assertFalse(decision["worker_required"])
 
+    def test_exact_mcp_tests_select_worker_checks_without_rust_or_release(self) -> None:
+        for path in (
+            "infra/cloudflare/site-architect-mcp/src/operation_views.test.ts",
+            "infra/cloudflare/site-architect-mcp/src/run_outputs.test.ts",
+            "infra/cloudflare/site-architect-mcp/src/saved_input.test.ts",
+            "infra/cloudflare/site-architect-mcp/src/site_plan_view.test.ts",
+            "infra/cloudflare/site-architect-mcp/test/worker-mcp.test.mjs",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertEqual(report["scope"], "none")
+                self.assertEqual(report["selected_ci_jobs"], ["cloudflare-static-build"])
+                self.assertFalse(report["selected_suites"])
+                self.assertFalse(report["selected_images"])
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+                self.assertFalse(main_cache_prime_required([path]))
+                mixed = self.impact(path, "app/rust/Cargo.toml")
+                self.assertEqual(mixed["scope"], "full")
+                self.assertEqual(set(mixed["selected_ci_jobs"]), NONTRUTH_FULL_CI_OWNERS)
+        for path in (
+            "infra/cloudflare/site-architect-mcp/src/native.ts",
+            "infra/cloudflare/site-architect-mcp/src/new.test.ts",
+            "infra/cloudflare/site-architect-mcp/test/loopback-admission.ts",
+            "infra/cloudflare/site-architect-mcp/package-lock.json",
+        ):
+            self.assertEqual(self.impact(path)["scope"], "full")
+
+    def test_windows_staging_regressions_do_not_compile_rust(self) -> None:
+        for path in (
+            "automation/check_windows_staging_rollback.py",
+            "automation/smoke_windows_staging_reconcile.ps1",
+            "automation/smoke_windows_staging_docker_boundary.ps1",
+            "automation/smoke_windows_staging_image_artifact.ps1",
+        ):
+            with self.subTest(path=path):
+                report = self.impact(path)
+                self.assertEqual(report["scope"], "none")
+                self.assertEqual(set(report["selected_ci_jobs"]), {"verify", "windows-operator-smoke"})
+                self.assertFalse(report["selected_suites"])
+                self.assertFalse(worker_release_decision(report, [path], manual=False)["worker_required"])
+        self.assertEqual(self.impact("infra/local/windows_staging_image.ps1")["scope"], "full")
+
     def test_site_architect_control_is_a_native_parser_only_input(self) -> None:
         path = "infra/local/windows_site_architect_control.ps1"
         report = self.impact(path)
@@ -1225,6 +1267,10 @@ class ImpactFixtures(unittest.TestCase):
         self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
         self.assertFalse(main_cache_prime_required(["app/rust/crates/integration_harness/src/tests/foo.rs"]))
+        pg_test = "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs"
+        self.assertFalse(main_cache_prime_required([pg_test]))
+        self.assertTrue(main_cache_prime_required([pg_test, old]))
+        self.assertTrue(main_cache_prime_required(["app/rust/crates/integration_pg_v3_e2e/Cargo.toml"]))
         self.assertFalse(main_cache_prime_required(["app/rust/services/temporal/Dockerfile"]))
         self.assertFalse(main_cache_prime_required([TRUTH_FIXTURE_PREFIX + "source.html"]))
         self.assertTrue(main_cache_prime_required(["app/rust/crates/integration_harness/src/lib.rs"]))

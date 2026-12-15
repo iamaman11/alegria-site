@@ -112,6 +112,25 @@ WORKER_NONDELIVERY_FILES = frozenset({
     "infra/cloudflare/seo-static/README.md",
 })
 
+# Exact test modules executed by cloudflare-static-build. Production MCP
+# source, package/lock/config changes, loopback fixtures, and unknown tests
+# remain conservative until their complete consumer graph is proven.
+MCP_TEST_ONLY_FILES = frozenset({
+    "infra/cloudflare/site-architect-mcp/src/operation_views.test.ts",
+    "infra/cloudflare/site-architect-mcp/src/run_outputs.test.ts",
+    "infra/cloudflare/site-architect-mcp/src/saved_input.test.ts",
+    "infra/cloudflare/site-architect-mcp/src/site_plan_view.test.ts",
+    "infra/cloudflare/site-architect-mcp/test/worker-mcp.test.mjs",
+})
+
+# Exact offline Windows regression drivers, not shipped installer code.
+WINDOWS_STAGING_TEST_ONLY_FILES = frozenset({
+    "automation/check_windows_staging_rollback.py",
+    "automation/smoke_windows_staging_reconcile.ps1",
+    "automation/smoke_windows_staging_docker_boundary.ps1",
+    "automation/smoke_windows_staging_image_artifact.ps1",
+})
+
 # Explicitly verified CI-only inputs do not modify a Cargo compilation unit,
 # runtime image or live E2E fixture. Their source-level contract is executed by
 # the mandatory `verify` owner. Keep ci.yml, the impact planner itself, unknown
@@ -162,7 +181,7 @@ CI_ONLY_VERIFY_FILES = {
     "automation/smoke_windows_site_architect_image_artifact.ps1",
     "automation/smoke_windows_site_architect_direct_pure.ps1",
     "automation/smoke_windows_site_architect_direct_pure.ps1",
-} | PHYSICAL_STUDY_ONLY_FILES
+} | PHYSICAL_STUDY_ONLY_FILES | WINDOWS_STAGING_TEST_ONLY_FILES
 
 # Release packaging has a narrower input graph than PR verification. These
 # reviewed maintenance files do not enter the shipped Worker Docker context;
@@ -218,7 +237,7 @@ NON_WORKER_DELIVERY_INPUTS = frozenset({
     "automation/check_site_architect_release_compose.py",
     "docs/ci-fast-path.md",
     "docs/ARCHITECTURE_BOUNDARIES.md",
-}) | WORKER_NONDELIVERY_FILES | AUTOMATION_SOURCE_DOCUMENTS | PHYSICAL_STUDY_ONLY_FILES
+}) | WORKER_NONDELIVERY_FILES | AUTOMATION_SOURCE_DOCUMENTS | PHYSICAL_STUDY_ONLY_FILES | MCP_TEST_ONLY_FILES | WINDOWS_STAGING_TEST_ONLY_FILES
 
 TRUTH_FIXTURE_PREFIX = "app/rust/crates/integration_harness/fixtures/visa_truth_certification/"
 TRUTH_FIXTURE_ID = re.compile(r"[a-z][a-z0-9_]*\Z")
@@ -1503,7 +1522,8 @@ def main_cache_prime_required(changed: list[str]) -> bool:
     return any(
         path.startswith("app/rust/")
         and not path.startswith(("app/rust/crates/integration_harness/src/tests/",
-                                 "app/rust/crates/integration_outbox_e2e/src/tests/"))
+                                 "app/rust/crates/integration_outbox_e2e/src/tests/",
+                                 "app/rust/crates/integration_pg_v3_e2e/src/tests/"))
         and not path.startswith(TRUTH_FIXTURE_PREFIX)
         and not path.endswith("/Dockerfile")
         for path in changed
@@ -1626,6 +1646,8 @@ def ci_jobs_for_change(
     if any((path.startswith("infra/cloudflare/seo-static/") and path not in WORKER_NONDELIVERY_FILES)
            or path in WORKER_PACKAGING_FILES for path in changed):
         require("cloudflare-static-build", "Cloudflare static or delivered Python asset")
+    if changed & MCP_TEST_ONLY_FILES:
+        require("cloudflare-static-build", "exact MCP test module: Node checks and bundled Worker regression")
     if changed & WORKER_PACKAGING_FILES:
         require("product-truth", "first-site delivery and readback scripts feed Product smoke")
         require("verify", "delivered Python assets require source policy and lint")
@@ -1669,7 +1691,8 @@ def ci_jobs_for_change(
     # New narrow allowlists must name the executable owner explicitly. This
     # catches future additions to the non-Rust `scope=none` classification.
     uncovered = (changed - SOURCE_POLICY_DOCUMENTS - AUTOMATION_SOURCE_DOCUMENTS
-                 - DOCUMENTATION_FILES - CI_ONLY_VERIFY_FILES - WORKER_NONDELIVERY_FILES)
+                 - DOCUMENTATION_FILES - CI_ONLY_VERIFY_FILES - WORKER_NONDELIVERY_FILES
+                 - MCP_TEST_ONLY_FILES)
     uncovered = {path for path in uncovered
                  if not (path.startswith(DOCUMENTATION_PREFIXES) and path.endswith(".md"))
                  and not (path.startswith("docs/runs/") and path.endswith(".json"))
@@ -2378,6 +2401,9 @@ def analyze(
             continue
         if path in WORKER_PACKAGING_FILES or path.startswith("infra/cloudflare/seo-static/"):
             classified_inputs[path] = "known non-Rust input: temporal-worker image"
+            continue
+        if path in MCP_TEST_ONLY_FILES:
+            classified_inputs[path] = "known MCP test-only input: mandatory Cloudflare Worker regression"
             continue
         if path in CI_ONLY_VERIFY_FILES:
             classified_inputs[path] = "known CI-only input: mandatory verify contract, no Rust compilation"
