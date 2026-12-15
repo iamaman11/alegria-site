@@ -27,7 +27,7 @@ use dataforseo_contracts::{
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, AdmittedArtifactV1, Operation,
     OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1, OwnerValidationResultV1, PortId,
-    OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
+    OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -44,11 +44,12 @@ use temporalio_sdk::{
 use url::Url;
 use uuid::Uuid;
 
+mod access;
 mod operator;
 mod paid_provider;
 mod paid_runtime;
 
-use paid_provider::{LiveCredentials, LiveDataForSeoHttp, StandardTariff};
+use paid_provider::LiveDataForSeoHttp;
 use paid_runtime::{DemandSettings, PaidFailure, PaidRuntime};
 
 const PAID_ACTIVITY_QUEUE: &str = "alegria-dataforseo-paid-activities-v2";
@@ -1090,7 +1091,7 @@ fn database_secret_file() -> Result<String> {
         );
     }
     let value = std::fs::read_to_string(path)?
-        .trim_end_matches(|ch| ch == '\r' || ch == '\n')
+        .trim_end_matches(['\r', '\n'])
         .to_owned();
     ensure!(
         !value.is_empty() && value.trim() == value,
@@ -1287,19 +1288,16 @@ fn research_quote(operation: &operation_protocol::OperationRef) -> Result<Option
 }
 
 fn build_paid_runtime(pool: &PgPool) -> Result<PaidRuntime> {
-    let ceiling: u64 =
-        std::env::var("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")?.parse()?;
-    ensure!(
-        ceiling > 0 && ceiling <= dataforseo_contracts::MAX_REQUEST_COST_USD_MICROS,
-        "paid DataForSEO requires trusted positive Standard tariff ceiling"
-    );
-    let provider = LiveDataForSeoHttp::new(LiveCredentials::from_operator_file_env()?)?;
+    let settings = access::Settings::from_env()?;
+    let tariff = settings
+        .tariff
+        .context("paid DataForSEO requires trusted positive Standard tariff ceiling")?;
+    let provider = LiveDataForSeoHttp::new(settings.credentials)?;
     Ok(PaidRuntime::new(
         pool.clone(),
         provider,
-        StandardTariff {
-            normal_page_ceiling_usd_micros: ceiling,
-        },
+        tariff,
+        settings.max_request_usd_micros,
         demand_settings()?,
     ))
 }
@@ -1537,6 +1535,25 @@ async fn read_demand_result(path: &Path) -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next() {
+        if arg == "--check-access" {
+            let live = match args.next() {
+                None => false,
+                Some(flag) if flag == "--live" && args.next().is_none() => true,
+                _ => anyhow::bail!("usage: temporal_dataforseo --check-access [--live]"),
+            };
+            match access::check(live).await {
+                Ok(report) => println!("{}", serde_json::to_string(&report)?),
+                Err(error) => {
+                    let (code, next_step) = error.diagnostic();
+                    println!(
+                        "{}",
+                        json!({"status":"error","code":code,"next_step":next_step})
+                    );
+                    std::process::exit(2);
+                }
+            }
+            return Ok(());
+        }
         if arg == "--export-trusted-catalog-v3" {
             ensure!(
                 args.next().is_none(),
@@ -1580,7 +1597,7 @@ mod tests {
 
     use std::io::{Read, Write};
 
-    fn read_fixture_request(socket: &mut std::net::TcpStream) -> String {
+    pub(super) fn read_fixture_request(socket: &mut std::net::TcpStream) -> String {
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -1769,8 +1786,7 @@ mod tests {
             format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let serving = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 512];
-            socket.read(&mut request).unwrap();
+            assert!(read_fixture_request(&mut socket).starts_with("GET /v3/serp/"));
             socket.write_all(response.as_bytes()).unwrap();
         });
         let url = format!("http://{address}/v3/serp/google/organic/task_get/advanced/stub-serp-1");
@@ -1820,8 +1836,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let serving = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 512];
-            socket.read(&mut request).unwrap();
+            assert!(read_fixture_request(&mut socket).starts_with("GET /v3/serp/"));
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{}")
                 .unwrap();
@@ -1905,7 +1920,7 @@ mod tests {
         assert_ne!(DATAFORSEO_OWNER_QUEUE_V1, INPUT_PORT);
         assert!(DATAFORSEO_ACTIVITY_QUEUE_V1.contains("dataforseo"));
         assert_eq!(
-            OWNER_VALIDATION_CHILD_TYPE_V1,
+            operation_protocol::OWNER_VALIDATION_CHILD_TYPE_V1,
             "AlegriaOwnerValidateV1Workflow"
         );
     }

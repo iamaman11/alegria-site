@@ -161,7 +161,13 @@ impl<'a> PaidQuery<'a> {
         tariff: StandardTariff,
         demand_quote: Option<(&DemandPeriodV1, u64)>,
         research_quote: Option<u64>,
+        max_request_usd_micros: u64,
     ) -> Result<PreparedQuery<'a>, PaidFailure> {
+        // Apply the operator cap to the full declared exposure before a new
+        // SQL claim. Existing receipts and GET-only recovery remain available.
+        if !(1..=max_request_usd_micros).contains(&self.cap()) {
+            return Err(PaidFailure::BudgetDenied);
+        }
         match self {
             Self::Serp(input) => PreparedStandardPost::prepare(input, tariff)
                 .map(PreparedQuery::Serp)
@@ -389,6 +395,7 @@ pub(super) struct PaidRuntime {
     pool: PgPool,
     provider: LiveDataForSeoHttp,
     tariff: StandardTariff,
+    max_request_usd_micros: u64,
     demand: Option<DemandSettings>,
 }
 
@@ -397,12 +404,14 @@ impl PaidRuntime {
         pool: PgPool,
         provider: LiveDataForSeoHttp,
         tariff: StandardTariff,
+        max_request_usd_micros: u64,
         demand: Option<DemandSettings>,
     ) -> Self {
         Self {
             pool,
             provider,
             tariff,
+            max_request_usd_micros,
             demand,
         }
     }
@@ -516,7 +525,12 @@ impl PaidRuntime {
         if let Some(evidence) = self.evidence(admission, invocation, &query).await? {
             return self.resume(admission, invocation, &query, evidence).await;
         }
-        let prepared = query.prepare(self.tariff, demand_quote, research_quote)?;
+        let prepared = query.prepare(
+            self.tariff,
+            demand_quote,
+            research_quote,
+            self.max_request_usd_micros,
+        )?;
         match self.begin(admission, invocation, query.cap()).await? {
             Claim::Unknown => Err(PaidFailure::OutcomeUnknown),
             Claim::Posted | Claim::Confirmed => {
@@ -663,6 +677,29 @@ mod tests {
             target: SerpTarget::Desktop(DesktopOs::Windows),
             max_cost_usd_micros: 600,
         }
+    }
+
+    #[test]
+    fn operator_limit_bounds_the_declared_request_before_claim() {
+        let input = input();
+        let query = PaidQuery::Serp(&input);
+        let tariff = StandardTariff {
+            normal_page_ceiling_usd_micros: 600,
+        };
+        for limit in [0, 599] {
+            assert!(matches!(
+                query.prepare(tariff, None, None, limit),
+                Err(PaidFailure::BudgetDenied)
+            ));
+        }
+        assert!(query.prepare(tariff, None, None, 600).is_ok());
+        let expensive = StandardTariff {
+            normal_page_ceiling_usd_micros: 601,
+        };
+        assert!(matches!(
+            query.prepare(expensive, None, None, 601),
+            Err(PaidFailure::BudgetDenied)
+        ));
     }
 
     fn posted() -> StoredEvidence {

@@ -732,6 +732,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+        .env_remove("DATAFORSEO_AUTHORIZATION")
         .env_remove("DATABASE_URL").env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
         .env_remove("DATAFORSEO_PAID_STANDARD_PAGE_CEILING_USD_MICROS")
         .spawn().unwrap()};
@@ -2574,6 +2575,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                         .env_remove("GSC_ACCESS_TOKEN").env_remove("GSC_WRITE_ACCESS_TOKEN")
                         .env_remove("GA4_ACCESS_TOKEN").env_remove("PAGESPEED_API_KEY").env_remove("CRUX_API_KEY")
                         .env_remove("GOOGLE_CLIENT_ID").env_remove("GOOGLE_CLIENT_SECRET").env_remove("GOOGLE_REFRESH_TOKEN")
+                        .env_remove("DATAFORSEO_AUTHORIZATION")
                         .env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE").env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env_remove("PG_EFFECT_WORKER_DATABASE_URL").env_remove("PG_MONITORING_READER_DATABASE_URL_FILE")
                         .env_remove("PG_MONITORING_WRITER_DATABASE_URL_FILE")
@@ -2673,6 +2675,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                         .env("WORKER_BUILD_ID",&build)
                         .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
                         .env_remove("DATABASE_URL").env_remove("DATAFORSEO_OWNER_DATABASE_URL_FILE")
+                        .env_remove("DATAFORSEO_AUTHORIZATION")
                         .env_remove("DATAFORSEO_PAID_CREDENTIALS_FILE")
                         .env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
                     assert!(replay.status.success(),"Research {operation} replay: {}",
