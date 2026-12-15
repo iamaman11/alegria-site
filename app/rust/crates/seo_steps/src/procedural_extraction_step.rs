@@ -134,9 +134,8 @@ fn numeric_candidate(
     prefixes: &[&str],
 ) -> Result<Option<String>, ProceduralReviewReasonV1> {
     use ProceduralReviewReasonV1 as Review;
-    let matches_kind = |entity_type: &str| {
-        entity_type == kind || (kind == "fee" && entity_type == "consular_fee")
-    };
+    let matches_kind =
+        |entity_type: &str| entity_type == kind || (kind == "fee" && entity_type == "consular_fee");
     let mut values = BTreeSet::new();
     for clause in clauses {
         if let Some(value) = prefixes
