@@ -101,6 +101,30 @@ indexPhrases("monitoring.series.compare_pages", "compare observation pages", "с
 indexPhrases("google.pagespeed.audit", "page speed", "скорость сайта", "проверить скорость страницы");
 indexPhrases("google.search_console.sitemaps.list", "list sitemaps", "список карт сайта");
 indexPhrases("google.search_console.sitemap.submit", "submit sitemap", "отправить карту сайта");
+indexPhrases("dataforseo.backlinks_summary.read", "backlink summary", "сводка обратных ссылок", "проверить обратные ссылки");
+indexPhrases("dataforseo.competitor_domains.discover", "find competitors", "найти конкурентов");
+indexPhrases("dataforseo.google_organic.search", "google serp", "google organic search", "поисковая выдача google", "проверить выдачу");
+indexPhrases("dataforseo.keyword_ideas.discover", "keyword ideas", "подобрать ключевые слова");
+indexPhrases("dataforseo.keyword_metrics.query", "keyword volume", "частотность запросов");
+indexPhrases("editorial.draft.generate", "generate draft", "создать черновик");
+indexPhrases("evidence.raw_source.register", "register raw source", "зарегистрировать исходный материал");
+indexPhrases("google.analytics_data.report.query", "ga4 report", "отчет ga4", "отчёт ga4");
+indexPhrases("google.crux.metrics.query", "crux metrics", "метрики crux", "полевые данные crux");
+indexPhrases("google.search_console.performance.query", "search console performance", "эффективность search console", "отчёт gsc");
+indexPhrases("google.search_console.url_inspection.inspect", "inspect url", "проверить индексацию url", "проверить индексацию страницы");
+indexPhrases("knowledge.vector_candidates.search", "find vector candidates", "найти векторных кандидатов");
+indexPhrases("monitoring.projection.analytics", "project ga4 metric", "метрика ga4 для мониторинга");
+indexPhrases("monitoring.projection.crux", "project crux metric", "метрика crux для мониторинга");
+indexPhrases("monitoring.projection.dataforseo_ideas", "project keyword ideas", "идеи ключевых слов для мониторинга");
+indexPhrases("monitoring.projection.dataforseo_metrics", "project keyword metrics", "частотность для мониторинга");
+indexPhrases("monitoring.projection.dataforseo_rank", "project organic rank", "позиция в выдаче для мониторинга");
+indexPhrases("monitoring.projection.http_probe", "project availability", "доступность для мониторинга");
+indexPhrases("monitoring.projection.page_speed", "project pagespeed score", "оценка pagespeed для мониторинга");
+indexPhrases("monitoring.projection.search_console", "project search console metric", "метрика gsc для мониторинга");
+indexPhrases("seo.serp_snapshot.persist", "save serp snapshot", "сохранить снимок выдачи");
+indexPhrases("web.public_page.fetch", "fetch public page", "загрузить публичную страницу");
+indexPhrases("web.public_pdf.fetch", "fetch public pdf", "скачать pdf", "загрузить pdf");
+indexPhrases("web.site.crawl", "crawl site", "обойти сайт", "сканировать сайт");
 
 function matches(item: ReturnType<typeof overview>, options: Options, words: string[], taskId?: string) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
@@ -139,6 +163,13 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
     next_action: page.length ? "inspect_exact_revision_with_get_operation" : "broaden_filters_or_restart_paging" }};
 }
 
+// Preserve the installed path even in compact replies. The Worker never
+// chooses a tenant or rewrites caller input.
+function commandScope({native_command_scope_path: path}: z.infer<typeof operationDetail>) {
+  return path ? {native_command_scope_path: path,
+    scope_hint: "Use the installed tenant_id and the request UUID as run_id at this path within the input DTO. For a schedule use its request UUID."} : {};
+}
+
 export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof inspection>, "view" | "port">): NativeResponse {
   if (!view || reply.status !== "available" || reply.action !== "get_operation") return reply;
   const detail = operationDetail.parse(reply.result);
@@ -160,7 +191,8 @@ export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof
     : view === "outputs" ? links?.consumers_by_output : undefined;
   return {...reply, result: {
     view, operation: operation.contract.reference, owner: operation.contract.owner,
-    ...compositionHint(operation.contract),
+    ...compositionHint(operation.contract), effects: operation.contract.effects,
+    ...commandScope(detail),
     contract_hash: operation.contract_hash, owner_schema_hash: schema.fingerprint,
     readiness: detail.readiness, start_mode: state.native_start_mode ?? "not_assessed",
     input_shape: detail.native_single_input?.shape ?? "not_assessed",
@@ -272,7 +304,7 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
       : item.start_mode === "unavailable" ? "no_native_start_for_this_revision"
       : item.start_mode === "installed_policy" ? "check_effect_policy_and_validate_inputs"
       : "inspect_schema_and_validate_inputs";
-    return {...reply, result: {...base, ...item, ...routePrerequisite(item.operation), contract_hash: row.contract_hash,
+    return {...reply, result: {...base, ...item, ...commandScope(detail), ...routePrerequisite(item.operation), contract_hash: row.contract_hash,
       input_shape: detail.native_single_input?.shape ?? "not_assessed",
       structural_port_compatibility: detail.structural_port_compatibility ?? null,
       owner_schema_hash: row.owner_schema_hash, missing_or_unassessed: missing,
