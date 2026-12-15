@@ -476,6 +476,28 @@ impl NativeHttpsTransportV1 {
     }
 }
 
+// A timeout fetching robots.txt is a spent request budget even when
+// the subsequent operation would have been an availability probe.
+fn request_failure(
+    error: &reqwest::Error,
+    kind: Option<WebResponseKindV1>,
+) -> RuntimeWebFetchError {
+    if error.is_timeout() {
+        return request_timeout(kind);
+    }
+    if error.is_connect() {
+        return RuntimeWebFetchError::DirectConnectionFailed;
+    }
+    RuntimeWebFetchError::TransportFailed
+}
+
+fn request_timeout(kind: Option<WebResponseKindV1>) -> RuntimeWebFetchError {
+    match kind {
+        Some(WebResponseKindV1::AvailabilityProbe) => RuntimeWebFetchError::ProbeRequestTimedOut,
+        _ => RuntimeWebFetchError::RuntimeBudgetExceeded,
+    }
+}
+
 impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
     fn resolve_dns(&mut self, host: &str) -> Result<Vec<IpAddr>, RuntimeWebFetchError> {
         // Refuse a host whose DNS answer contains *any* unsafe IP, even when
@@ -528,7 +550,7 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
             .header(ACCEPT, "text/plain")
             .header(ACCEPT_ENCODING, "identity")
             .send()
-            .map_err(|_| RuntimeWebFetchError::TransportFailed)?;
+            .map_err(|error| request_failure(&error, None))?;
         self.verified_response(&response, hop)?;
         let status = response.status();
         // robots.txt 404 has the protocol meaning "no robots rules".
@@ -597,13 +619,7 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
             )
             .header(ACCEPT_ENCODING, "identity")
             .send()
-            .map_err(|error| {
-                if kind == WebResponseKindV1::AvailabilityProbe && error.is_timeout() {
-                    RuntimeWebFetchError::ProbeRequestTimedOut
-                } else {
-                    RuntimeWebFetchError::TransportFailed
-                }
-            })?;
+            .map_err(|error| request_failure(&error, Some(kind)))?;
         self.verified_response(&response, hop)?;
         let status = response.status().as_u16();
         let content_type = response
@@ -883,6 +899,19 @@ fn robots_prefix_pattern_matches_v1(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_timed_out_probe_request_is_a_probe_observation() {
+        use RuntimeWebFetchError::*;
+        use WebResponseKindV1::*;
+        for kind in [None, Some(HtmlDocument), Some(BrowserResource)] {
+            assert_eq!(request_timeout(kind), RuntimeBudgetExceeded);
+        }
+        assert_eq!(
+            request_timeout(Some(AvailabilityProbe)),
+            ProbeRequestTimedOut
+        );
+    }
+
     #[test]
     fn public_pdf_requires_exact_media_type_signature_and_complete_status() {
         let pdf = b"%PDF-1.7\n";

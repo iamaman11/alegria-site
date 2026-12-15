@@ -65,6 +65,31 @@ def validate_cache_policy(workflow: str) -> None:
             break
         physical_body.append(line)
     physical = "\n".join(physical_body)
+    # The only permitted cache steps on this physical consumer restore
+    # and save the exact Playwright download cache, never compiler artifacts.
+    cache_steps = [step for step in re.split(r"\n      - ", physical)
+                   if "uses: actions/cache" in step]
+    cache_paths = (
+        "          path: |\n"
+        "            ${{ runner.temp }}/qa-chromium\n"
+        "            ${{ runner.temp }}/qa-playwright-npm/_cacache\n"
+    )
+    cache_key = "          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}"
+    expected_cache_steps = [
+        "name: Restore exact Playwright downloads\n"
+        "        if: matrix.suite == 'pg_effect_v3'\n"
+        "        id: qa_browser_cache\n"
+        "        uses: actions/cache/restore@v4\n"
+        "        with:\n" + cache_paths + cache_key,
+        "name: Save verified Playwright downloads (single writer)\n"
+        "        if: ${{ matrix.suite == 'pg_effect_v3' && steps.qa_browser_cache.outputs.cache-hit != 'true' }}\n"
+        "        uses: actions/cache/save@v4\n"
+        "        with:\n" + cache_paths + cache_key,
+    ]
+    if [step.strip() for step in cache_steps] != expected_cache_steps:
+        raise ValueError("scoped physical E2E browser cache must contain only exact Playwright downloads")
+    for step in cache_steps:
+        physical = physical.replace(step, "", 1)
     # The physical job intentionally has NO Rust compiler, Cargo registry,
     # or sccache environment. Only the two exact-source producers may compile.
     if any(marker in physical for marker in (
@@ -249,6 +274,17 @@ class CargoCachePolicy(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "must be full-only"):
             validate_cache_policy(changed)
+
+    def test_physical_browser_cache_rejects_compiler_paths_and_fallback_keys(self) -> None:
+        original = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for old, new in (
+            ("${{ runner.temp }}/qa-chromium", "~/.cargo/registry"),
+            ("${{ runner.temp }}/qa-playwright-npm/_cacache", "app/rust/target"),
+            ("qa-playwright-v1-${{ runner.os }}", "cargo-registry-${{ runner.os }}"),
+        ):
+            with self.subTest(path=new):
+                with self.assertRaisesRegex(ValueError, "exact Playwright downloads"):
+                    validate_cache_policy(original.replace(old, new, 1))
 
     def test_unbounded_target_regression_is_rejected(self) -> None:
         original = (ROOT / ".github/workflows/ci.yml").read_text()

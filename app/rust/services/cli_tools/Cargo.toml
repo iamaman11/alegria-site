@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 google_connection = { path = "../../crates/google_connection" }
+source_html = { path = "../../crates/source_html" }
 tokio = { workspace = true }
 seo_steps = { path = "../../crates/seo_steps" }
 infrastructure = { path = "../../crates/infrastructure" }

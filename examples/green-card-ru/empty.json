@@ -1,0 +1,18 @@
+{
+  "scope": {
+    "market": "us",
+    "locale": "ru-ru",
+    "site_key": "moving-to-us",
+    "topic_key": "green-card"
+  },
+  "tree": {
+    "keyword_clusters": [],
+    "page_nodes": [],
+    "page_blueprints": [],
+    "cannibalization_conflicts": []
+  },
+  "links": {
+    "links": []
+  },
+  "published_page_keys": []
+}

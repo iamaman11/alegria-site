@@ -50,7 +50,7 @@ function Read-SiteArchitect-Verified-ImageArchive {
         }
     }
     if (@($manifest.images | ForEach-Object { $_.image_id } | Sort-Object -Unique).Count -ne $owners.Count) {
-        throw 'siteArchitect owners must have fourteen distinct native image IDs'
+        throw 'siteArchitect owners must have distinct native image IDs'
     }
     return [pscustomobject]@{
         Archive = $archive
@@ -92,7 +92,12 @@ function Read-SiteArchitect-ReleaseCatalog {
     }
     $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($operation in $ExpectedPublicOperations) {
-        if ($operation -cnotmatch '^[a-z0-9_]+(?:\.[a-z0-9_]+)+@[1-9][0-9]*
+        if ($operation -cnotmatch '^[a-z0-9_]+(?:\.[a-z0-9_]+)+@[1-9][0-9]*$' -or
+            -not $expected.Add($operation)) {
+            throw 'Invalid or duplicate canonical public operation'
+        }
+    }
+    if ($expected.Count -eq 0) { throw 'Canonical public inventory is empty' }
     $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($entry in $document.entries) {
         $reference = $entry.contract.reference
@@ -112,34 +117,6 @@ function Read-SiteArchitect-ReleaseCatalog {
     foreach ($operation in $expected) {
         if (-not $ids.Contains($operation)) {
             throw "Release catalog missing canonical public operation: $operation"
-        }
-    }
-    return [pscustomobject]@{
-        Path = $path
-        Text = $text
-        Sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-        RouteCount = $ids.Count
-    }
-}
- -or
-            -not $expected.Add($operation)) {
-            throw 'Invalid or duplicate canonical public operation'
-        }
-    }
-    if ($expected.Count -eq 0) { throw 'Canonical public inventory is empty' }
-    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($entry in $document.entries) {
-        $reference = $entry.contract.reference
-        if ($reference.id -cnotmatch '^[a-z0-9_]+(?:\.[a-z0-9_]+)+$' -or
-            $reference.revision -ne 1 -or
-            $entry.route.operation.id -cne $reference.id -or
-            $entry.route.operation.revision -ne $reference.revision -or
-            $entry.route.owner -cne $entry.contract.owner -or
-            [string]::IsNullOrWhiteSpace($entry.contract.owner) -or
-            $entry.route.build_id -cne $ExpectedSha -or
-            $null -eq $entry.owner_schema -or
-            -not $ids.Add($reference.id + '@' + $reference.revision)) {
-            throw 'Release catalog contains a duplicate, incomplete or mismatched native route'
         }
     }
     return [pscustomobject]@{

@@ -490,15 +490,16 @@ pub fn extract_sections_typed(html: &str, _url: &str) -> Vec<HtmlSection> {
     // and only include the scoped visible article, never script/nav/footer.
     if sections.is_empty() && !headings.is_empty() {
         if let Some(text) = fallback_main_article_text(&document) {
-            let (tag, heading, _) = headings
+            let (heading, level) = headings
                 .iter()
                 .find(|(tag, heading, _)| tag == "h1" && !heading.is_empty())
                 .or_else(|| headings.iter().find(|(_, heading, _)| !heading.is_empty()))
-                .expect("nonempty headings or no scoped article");
+                .map(|(tag, title, _)| (title.as_str(), heading_level(tag)))
+                .unwrap_or(("root", 0));
             let hash = content_hash_v1(&text);
             sections.push(HtmlSection {
-                heading_path: heading.clone(),
-                heading_level: heading_level(tag),
+                heading_path: heading.to_owned(),
+                heading_level: level,
                 section_order: 0,
                 section_type: identify_section_type(heading).to_string(),
                 content_md: text,
@@ -843,6 +844,15 @@ mod visible_text_tests {
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].heading_path, "Required documents");
         assert!(sections[0].content_md.contains("Valid passport"));
+    }
+
+    #[test]
+    fn blank_heading_in_main_keeps_text_without_panicking() {
+        let sections = extract_sections_typed("<main><h1> </h1><p>Details</p></main>", "");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].heading_path, "root");
+        assert_eq!(sections[0].heading_level, 0);
+        assert_eq!(sections[0].content_md, "Details");
     }
 
     #[test]

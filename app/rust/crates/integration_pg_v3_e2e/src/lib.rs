@@ -8,6 +8,9 @@
 mod containers;
 
 #[cfg(all(test, feature = "e2e"))]
+mod mixed_site;
+
+#[cfg(all(test, feature = "e2e"))]
 #[allow(unused, warnings)]
 mod tests {
     use super::containers::{PostgresHarness, TemporalHarness};

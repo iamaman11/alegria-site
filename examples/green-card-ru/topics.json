@@ -1,0 +1,16 @@
+[
+  {
+    "site_key": "moving-to-us",
+    "topic_key": "green-card",
+    "revision": 1,
+    "title": "Грин-карта США",
+    "purpose": "Основания, подача документов и замена карты постоянного жителя."
+  },
+  {
+    "site_key": "moving-to-us",
+    "topic_key": "housing",
+    "revision": 1,
+    "title": "Жильё",
+    "purpose": "Поиск жилья и аренда после переезда."
+  }
+]

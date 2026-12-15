@@ -1,0 +1,23 @@
+{
+  "pages": [
+    {
+      "action": "create",
+      "key": "housing",
+      "url_path": "/housing/",
+      "kind": "section",
+      "parent": null,
+      "intent": "informational",
+      "menu_group": "housing"
+    },
+    {
+      "action": "create",
+      "key": "rent",
+      "url_path": "/housing/rent/",
+      "kind": "article",
+      "parent": { "kind": "authored", "key": "housing" },
+      "intent": "informational",
+      "menu_group": "housing"
+    }
+  ],
+  "links": []
+}
