@@ -50,7 +50,7 @@ struct PureOperationCommand {
 
 /// This reviewed CLI adapter is the *only* point that decodes an arbitrary
 /// inline JSON-object DTO. The provider-neutral operation_protocol compiler
-/// sees only opaque canonical bytes and typed owner-declared port identities.
+/// sees only opaque validated bytes and typed owner-declared port identities.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PureRecipeCommand {
@@ -73,6 +73,13 @@ enum PureRecipeCommandSource {
     Literal {
         value: BTreeMap<String, serde_json::Value>,
     },
+    Saved {
+        request_id: String,
+        step: OperationInstanceId,
+        port: PortId,
+    },
+    #[serde(skip)]
+    Resolved(Vec<u8>),
     Produced {
         step: OperationInstanceId,
         port: PortId,
@@ -132,7 +139,7 @@ fn decode_command(bytes: &[u8]) -> Result<PureOperationCommand> {
     Ok(command)
 }
 
-fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
+fn parse_recipe(bytes: &[u8]) -> Result<PureRecipeCommand> {
     ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_RECIPE_COMMAND_BYTES,
         "pure recipe command exceeds input limit"
@@ -141,6 +148,87 @@ fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
         decode_unique_schema_json(bytes).context("decode unambiguous pure recipe JSON")?,
     )
     .context("decode strict pure recipe command")?;
+    ensure!(
+        command.steps.len() <= operation_protocol::DAG_MAX_NODES,
+        "recipe too large"
+    );
+    Ok(command)
+}
+
+fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
+    bind_recipe(parse_recipe(bytes)?)
+}
+
+// Resolve each previous run once, through the same tenant and policy checks as
+// GetRun. A previous result becomes a new external input, never a produced edge.
+pub(super) async fn native_recipe(
+    bytes: &[u8],
+    application: &PureApplication,
+    request_id: &RequestId,
+    policy: Option<&NativePolicy>,
+) -> Result<PureRequest, PureApplicationError> {
+    let invalid = || PureApplicationError::InvalidSavedInput;
+    let mut command = parse_recipe(bytes).map_err(|_| {
+        PureApplicationError::RecipeCompile(
+            operation_protocol::InlinePureRecipeError::InvalidBinding,
+        )
+    })?;
+    let mut reads = BTreeMap::new();
+    for step in &mut command.steps {
+        for (port, source) in &mut step.inputs {
+            if let PureRecipeCommandSource::Saved {
+                request_id: prior, ..
+            } = source
+            {
+                if prior == request_id.as_str() {
+                    return Err(invalid());
+                }
+                RequestId::parse(prior)?;
+                let schema = application
+                    .input_schema(&step.operation, port)
+                    .ok_or_else(invalid)?;
+                reads
+                    .entry(prior.clone())
+                    .or_insert_with(Vec::new)
+                    .push((schema, source));
+            }
+        }
+    }
+    if !reads.is_empty() {
+        let config = installed_temporal_config()
+            .map_err(|_| PureApplicationError::InvalidTemporalConfig("missing configuration"))?;
+        let client = config.connect().await?;
+        let mut remaining = MAX_INPUT_BYTES;
+        for (prior, bindings) in reads {
+            let prior = RequestId::parse(&prior)?;
+            let previous = pure_application::observe(
+                client.clone(),
+                &config,
+                &prior,
+                application.tenant(),
+                policy,
+            )
+            .await?;
+            for (schema, source) in bindings {
+                let PureRecipeCommandSource::Saved { step, port, .. } = source else {
+                    return Err(invalid());
+                };
+                let payload = previous
+                    .saved_output(step, port, schema, application.tenant().as_str())
+                    .ok_or_else(invalid)?;
+                remaining = remaining.checked_sub(payload.len()).ok_or_else(invalid)?;
+                *source = PureRecipeCommandSource::Resolved(payload.to_vec());
+            }
+        }
+    }
+    bind_recipe(command).map(PureRequest::Recipe).map_err(|_| {
+        PureApplicationError::RecipeCompile(
+            operation_protocol::InlinePureRecipeError::InvalidBinding,
+        )
+    })
+}
+
+fn bind_recipe(command: PureRecipeCommand) -> Result<InlinePureRecipe> {
     let steps = command
         .steps
         .into_iter()
@@ -156,6 +244,12 @@ fn decode_recipe(bytes: &[u8]) -> Result<InlinePureRecipe> {
                                 payload.len() <= MAX_INPUT_BYTES,
                                 "pure recipe inline DTO exceeds fixed budget"
                             );
+                            InlinePureSource::Literal { payload }
+                        }
+                        PureRecipeCommandSource::Saved { .. } => {
+                            anyhow::bail!("saved inputs require native History")
+                        }
+                        PureRecipeCommandSource::Resolved(payload) => {
                             InlinePureSource::Literal { payload }
                         }
                         PureRecipeCommandSource::Produced { step, port } => {
@@ -573,6 +667,37 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn saved_inputs_cannot_supply_resolved_bytes_or_skip_history() {
+        let recipe = |source: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({"steps":[{
+                "id":"load","operation":{"id":"demo.load","revision":1},
+                "inputs":{"input":source}
+            }]}))
+            .unwrap()
+        };
+        let raw = recipe(
+            serde_json::json!({"kind":"saved","request_id":"prior","step":"s","port":"output"}),
+        );
+        assert!(parse_recipe(&raw).is_ok());
+        assert!(decode_recipe(&raw).is_err());
+        assert!(parse_recipe(&recipe(
+            serde_json::json!({"kind":"resolved","payload":[123,125]})
+        ))
+        .is_err());
+        let mut parsed = parse_recipe(&raw).unwrap();
+        let bytes = br#"{ "z":2, "a":1.0 }"#;
+        parsed.steps[0].inputs.insert(
+            "input".into(),
+            PureRecipeCommandSource::Resolved(bytes.to_vec()),
+        );
+        let bound = bind_recipe(parsed).unwrap();
+        let InlinePureSource::Literal { payload } = &bound.steps[0].inputs[&"input".into()] else {
+            panic!()
+        };
+        assert_eq!(payload, bytes);
     }
 
     #[test]

@@ -195,6 +195,43 @@ struct DiagnosticView<'a> {
 }
 
 impl PureRunObservation {
+    pub(crate) fn saved_output(
+        &self,
+        step: &OperationInstanceId,
+        port: &PortId,
+        schema: &ArtifactSchema,
+        tenant: &str,
+    ) -> Option<&[u8]> {
+        if self.status != PureRunStatus::CompletedHistoryObservedOwnerUnverified
+            || !self.history_receipt_plan_consistency_verified
+        {
+            return None;
+        }
+        let receipt = self.receipt.as_ref()?;
+        let owner = receipt.owner_results.get(step)?;
+        let artifact = owner.outputs.get(port)?;
+        let mut matches = receipt
+            .produced_evidence
+            .iter()
+            .filter(|(_, e)| &e.producer == step && &e.port == port);
+        let (key, proof) = matches.next()?;
+        if matches.next().is_some()
+            || key != &proof.artifact_id
+            || receipt.artifacts.get(key)? != artifact
+            || &artifact.schema != schema
+            || artifact.scope.run_id != self.request_id
+            || artifact.scope.tenant_id != tenant
+            || proof.dispatch_execution_key != owner.dispatch_execution_key
+            || proof.payload_hash != owner_content_hash(&artifact.payload)
+            || !operation_protocol::decode_unique_schema_json(&artifact.payload)
+                .ok()?
+                .is_object()
+        {
+            return None;
+        }
+        Some(&artifact.payload)
+    }
+
     pub(crate) fn diagnostic_view(&self) -> impl Serialize + '_ {
         DiagnosticView {
             view: "diagnostics",

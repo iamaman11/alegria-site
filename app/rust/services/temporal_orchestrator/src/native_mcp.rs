@@ -125,8 +125,10 @@ impl Reply {
             | MissingServerRunId
             | PolicyAlreadyRecorded
             | PolicyOutcomeUnknown => Status::StartOutcomeUnknown,
-            InvalidRequestId | SingleCompile(_) | RecipeCompile(_) | InvalidRunComparison
-            | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => Status::Invalid,
+            InvalidSavedInput | InvalidRequestId | SingleCompile(_) | RecipeCompile(_)
+            | InvalidRunComparison | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => {
+                Status::Invalid
+            }
             InvalidTenant
             | CatalogUnavailable(_)
             | InvalidTemporalConfig(_)
@@ -388,8 +390,23 @@ async fn dispatch(
                         Ok(bytes) => bytes,
                         Err(_) => return invalid(),
                     };
-                    let Ok(request) = direct_pure::decode_request(&recipe_bytes, recipe) else {
-                        return invalid();
+                    let request = if recipe {
+                        match direct_pure::native_recipe(
+                            &recipe_bytes,
+                            &application,
+                            &request_id,
+                            policy,
+                        )
+                        .await
+                        {
+                            Ok(request) => request,
+                            Err(error) => return Reply::application(command, error),
+                        }
+                    } else {
+                        let Ok(request) = direct_pure::decode_request(&recipe_bytes, false) else {
+                            return invalid();
+                        };
+                        request
                     };
                     if command.action == Validate && mode == ValidationMode::Structure {
                         let validated = if timing.is_some() {

@@ -18,9 +18,14 @@ export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
   revision: z.number().int().min(1).max(4_294_967_295),
 });
+const stepPort = {
+  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  port: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+};
 export const recipeSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("literal"), value: z.record(z.string(), z.json()) }),
-  z.strictObject({ kind: z.literal("produced"), step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), port: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/) }),
+  z.strictObject({ kind: z.literal("produced"), ...stepPort }),
+  z.strictObject({ kind: z.literal("saved"), request_id: nativeRequestIdSchema, ...stepPort }),
 ]);
 export const pureRecipeSchema = z.strictObject({
   steps: z.array(z.strictObject({
