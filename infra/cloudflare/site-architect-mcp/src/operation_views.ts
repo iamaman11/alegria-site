@@ -7,6 +7,7 @@ import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnost
 export const discovery = z.strictObject({
   query: z.string().trim().min(1).max(128).optional(),
   owner: z.string().min(1).max(128).optional(),
+  start_mode: z.enum(["pure", "installed_policy", "unavailable"]).optional(),
   accepts: artifact.strict().optional(),
   produces: artifact.strict().optional(),
   idempotency: z.enum(["pure", "idempotent", "at_most_once"]).optional(),
@@ -29,15 +30,19 @@ function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof 
     start_mode: state.native_start_mode ?? "not_assessed", runtime: row.runtime_proof };
 }
 
-function matches(item: ReturnType<typeof overview>, options: Options) {
+function matches(item: ReturnType<typeof overview>, options: Options, words: string[]) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
     !ref || Object.values(ports).some(p => compare(p, ref) === 0);
-  const fields = [item.operation.id, item.owner, ...item.effects,
-    ...Object.values(item.inputs).map(key), ...Object.values(item.outputs).map(key)].join(" ").toLowerCase();
-  return (!options.owner || item.owner === options.owner)
-    && (!options.idempotency || item.idempotency === options.idempotency)
-    && has(item.inputs, options.accepts) && has(item.outputs, options.produces)
-    && (!options.query || options.query.toLowerCase().split(/\s+/).every(word => fields.includes(word)));
+  if ((options.owner && item.owner !== options.owner)
+    || (options.start_mode && item.start_mode !== options.start_mode)
+    || (options.idempotency && item.idempotency !== options.idempotency)
+    || !has(item.inputs, options.accepts) || !has(item.outputs, options.produces)) return false;
+  if (!words.length) return true;
+  const refs = [key(item.operation), ...Object.values(item.inputs).map(key),
+    ...Object.values(item.outputs).map(key)].map(ref => ref.toLowerCase());
+  const fields = [...refs, item.owner, ...item.effects].join(" ").toLowerCase();
+  // A pasted ID@revision is exact. In particular, @1 must never select @10.
+  return words.every(word => word.includes("@") ? refs.includes(word) : fields.includes(word));
 }
 
 // Projection is deliberately downstream of nativeResultMatchesAction, which
@@ -47,8 +52,9 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
   const rows = z.array(declarationSchema).parse(reply.result.operations);
   const states = z.array(readiness).parse(reply.result.operation_readiness);
   const index = new Map(states.map(s => [key(s.operation), s]));
+  const words = options.query?.toLowerCase().split(/\s+/) ?? [];
   const filtered = rows.map(row => overview(row, index.get(key(row.contract.reference))!))
-    .filter(item => matches(item, options)).sort((a,b) => compare(a.operation, b.operation));
+    .filter(item => matches(item, options, words)).sort((a,b) => compare(a.operation, b.operation));
   const tail = filtered.filter(row => !options.after || compare(row.operation, options.after) > 0);
   const page = tail.slice(0, options.limit ?? 15);
   return {...reply, result: { view: "discovery", readiness: reply.result.readiness!,

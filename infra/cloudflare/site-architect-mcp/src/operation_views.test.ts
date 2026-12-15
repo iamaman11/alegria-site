@@ -37,6 +37,21 @@ test("discovery preserves exact revisions across pages and joins reordered readi
   assert.equal(diagnosis.safeParse({request_id,operation:reference(1)}).success,false);
 });
 
+test("exact discovery distinguishes revisions and filters declared start modes", () => {
+  for (const revision of revisions) {
+    const page = result(browse(catalog,{query:"demo.create@" + revision}));
+    assert.equal(page.matched,1);
+    assert.ok(Array.isArray(page.operations));
+    assert.deepEqual((page.operations[0] as {operation:unknown}).operation,reference(revision));
+  }
+  assert.equal(result(browse(catalog,{query:"page@1"})).matched,1);
+  assert.equal(result(browse(catalog,{query:"demo.create@3"})).matched,0);
+  assert.equal(result(browse(catalog,{query:"CREATE demo",start_mode:"pure"})).matched,3);
+  assert.equal(result(browse(catalog,{start_mode:"unavailable"})).matched,1);
+  assert.equal(result(browse(catalog,{start_mode:"installed_policy"})).matched,0);
+  assert.equal(discovery.safeParse({start_mode:"ready"}).success,false);
+});
+
 test("installation and operation checks cannot turn missing evidence into permission", () => {
   const installation = result(diagnose({...catalog,action:"diagnostics",result:{
     catalog:"verified",temporal_configuration:"verified",temporal_namespace_read:"timed_out",
