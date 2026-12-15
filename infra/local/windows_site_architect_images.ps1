@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows_site_architect_image_verify.ps1')
 . (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
+. (Join-Path $PSScriptRoot 'windows_staging_image.ps1')
 
 $repo = 'iamaman11/alegria-site'
 $downloadRoot = 'B:\Alegria\runtime\site-architect-releases'
@@ -101,6 +102,8 @@ $entrypoints = @{
 }
 $healthcheckOwners = @('pg', 'orchestrator', 'acquisition', 'semantic')
 $healthcheckCapable = @{}
+$installedIds = @{}
+$configIds = $null
 function Read-InstalledImage([object]$ExpectedImage, [string]$ExpectedSha) {
     # One bounded native inspect per tag: image ID, provenance and entrypoint
     # are checked together. Do not expose labels or image environment in logs.
@@ -111,11 +114,19 @@ function Read-InstalledImage([object]$ExpectedImage, [string]$ExpectedSha) {
     $parts = $inspection.stdout.Trim() -split '\|', 4
     if ($parts.Count -ne 4) { throw "Invalid installed image identity: $($ExpectedImage.owner)" }
     $entrypoint = @(ConvertFrom-Json -InputObject $parts[2])
-    if ($parts[0] -cne $ExpectedImage.image_id -or $parts[1] -cne $ExpectedSha -or
+    $expectedId = $ExpectedImage.image_id
+    if ($parts[0] -cne $expectedId) {
+        if ($null -eq $script:configIds) {
+            $script:configIds = Read-AlegriaImageConfigIds -Archive $receipt.Archive -ManifestIds $receipt.Images.image_id
+        }
+        $expectedId = $script:configIds[$expectedId]
+    }
+    if (-not $expectedId -or $parts[0] -cne $expectedId -or $parts[1] -cne $ExpectedSha -or
         $entrypoint.Count -ne 1 -or
         $entrypoint[0] -cne ('/usr/local/bin/' + $script:entrypoints[$ExpectedImage.owner])) {
         throw "Existing immutable tag conflicts with attested release: $($ExpectedImage.owner)"
     }
+    $script:installedIds[$ExpectedImage.owner] = $parts[0]
     if ($ExpectedImage.owner -in $script:healthcheckOwners) {
         $script:healthcheckCapable[$ExpectedImage.owner] = $parts[3] -ceq 'true'
     }
@@ -137,7 +148,8 @@ if ($LASTEXITCODE -ne 0 -or $checkoutSha -cnotmatch '^[a-f0-9]{40}$') {
 }
 $installerFiles = @('infra/local/windows_site_architect_images.ps1',
     'infra/local/windows_site_architect_image_verify.ps1',
-    'infra/local/windows_site_architect_process.ps1')
+    'infra/local/windows_site_architect_process.ps1',
+    'infra/local/windows_staging_image.ps1')
 $modified = & git -C $repoRoot status --porcelain -- @installerFiles
 if ($LASTEXITCODE -ne 0 -or ($modified | Out-String).Trim().Length -ne 0) {
     throw 'Windows installer source files are modified or untracked'
@@ -288,7 +300,7 @@ if ($alreadyImported -eq $receipt.Images.Count) {
 # Reuse an already verified native image as an offline, temporary file writer;
 # no new runtime, external provider, role grant or workflow is started.
 $catalogVolume = 'alegria_site_architect_catalog_release_' + $SourceSha
-$pgImage = @($receipt.Images | Where-Object owner -CEQ 'pg')[0].image_id
+$pgImage = $installedIds['pg']
 $volumes = Invoke-BoundedImageDocker -Arguments @('volume','ls','--format','{{.Name}}')
 Assert-ImageDocker $volumes 'catalog volume inventory'
 $existingVolume = $catalogVolume -cin ($volumes.stdout -split '\r?\n')

@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../infra/local/windows_site_architect_image_verify.ps1')
 
+. (Join-Path $PSScriptRoot '../infra/local/windows_staging_image.ps1')
+
 $source = 'a' * 40
 $root = Join-Path ([IO.Path]::GetTempPath()) ('site-architect-artifact-test-' + [guid]::NewGuid().ToString('n'))
 $null = New-Item -ItemType Directory -Path $root
@@ -175,6 +177,34 @@ try {
     $catalogEntries[3] = $catalogEntries[2]
     Write-CatalogFixture
     Assert-CatalogRejected 'Duplicate release catalog route was accepted'
+    # Classic Docker returns the config ID after loading a containerd release.
+    $config = 'sha256:' + 'b' * 64
+    $manifestBytes = [Text.Encoding]::UTF8.GetBytes((@{
+        schemaVersion = 2
+        mediaType = 'application/vnd.oci.image.manifest.v1+json'
+        config = @{ mediaType = 'application/vnd.oci.image.config.v1+json'; digest = $config }
+    } | ConvertTo-Json -Compress))
+    $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifestBytes)).ToLowerInvariant()
+    $fixture = Join-Path $root 'oci.tar.gz'
+    $file = [IO.File]::Create($fixture)
+    $stream = [IO.Compression.GZipStream]::new($file, [IO.Compression.CompressionMode]::Compress)
+    $writer = [System.Formats.Tar.TarWriter]::new($stream)
+    try {
+        foreach ($name in @($digest, ('c' * 64))) {
+            $entry = [System.Formats.Tar.PaxTarEntry]::new(
+                [System.Formats.Tar.TarEntryType]::RegularFile, "blobs/sha256/$name")
+            $entry.DataStream = [IO.MemoryStream]::new($manifestBytes)
+            $writer.WriteEntry($entry)
+        }
+    } finally { $writer.Dispose() }
+    $ids = Read-AlegriaImageConfigIds $fixture @("sha256:$digest", ('sha256:' + 'd' * 64))
+    if ($ids.Count -ne 1 -or $ids["sha256:$digest"] -cne $config) { throw 'Incorrect OCI config lookup' }
+    try {
+        $null = Read-AlegriaImageConfigIds $fixture ('sha256:' + 'c' * 64)
+        throw 'Incorrect OCI digest was accepted'
+    } catch {
+        if ($_.Exception.Message -cne 'OCI manifest digest mismatch') { throw }
+    }
     Write-Output 'SITE_ARCHITECT_IMAGE_ARCHIVE_GUARDS=PASS'
     Write-Output 'SITE_ARCHITECT_RELEASE_CATALOG_GUARDS=PASS'
 } finally {
