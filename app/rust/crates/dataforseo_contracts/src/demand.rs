@@ -4,6 +4,7 @@ use super::*;
 
 pub const KEYWORD_IDEAS_ID: &str = "dataforseo.keyword_ideas.discover";
 pub const KEYWORD_METRICS_ID: &str = "dataforseo.keyword_metrics.query";
+const MAX_KEYWORD_CHARS: usize = 80;
 pub const MAX_IDEA_SEEDS: usize = 20;
 pub const MAX_METRIC_KEYWORDS: usize = 1000;
 pub const MAX_IDEA_RESULTS: usize = 20_000;
@@ -13,7 +14,9 @@ pub const MAX_IDEA_RESULTS: usize = 20_000;
 )]
 #[serde(deny_unknown_fields)]
 pub struct DemandMonthV1 {
+    #[schemars(range(min = 2000))]
     pub year: u16,
+    #[schemars(range(min = 1, max = 12))]
     pub month: u8,
 }
 
@@ -52,10 +55,13 @@ impl DemandModeV1 {
 #[serde(deny_unknown_fields)]
 pub struct DemandTargetV1 {
     pub scope: RunScope,
+    #[schemars(range(min = 1))]
     pub location_code: i64,
+    #[schemars(length(min = 2, max = 8), regex(pattern = "^[a-z]+(-[a-z]+)?$"))]
     pub language_code: String,
     pub search_partners: bool,
     pub period: DemandPeriodV1,
+    #[schemars(range(min = 1, max = MAX_REQUEST_COST_USD_MICROS))]
     pub max_cost_usd_micros: u64,
     #[serde(default, skip_serializing_if = "DemandModeV1::is_standard")]
     pub mode: DemandModeV1,
@@ -64,16 +70,20 @@ pub struct DemandTargetV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeywordIdeasRequestV1 {
+    #[schemars(extend("const" = SCHEMA_REVISION))]
     pub schema_revision: u16,
     pub target: DemandTargetV1,
+    #[schemars(length(min = 1, max = MAX_IDEA_SEEDS), inner(length(min = 1, max = MAX_KEYWORD_CHARS)), extend("uniqueItems" = true))]
     pub seed_keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeywordMetricsRequestV1 {
+    #[schemars(extend("const" = SCHEMA_REVISION))]
     pub schema_revision: u16,
     pub target: DemandTargetV1,
+    #[schemars(length(min = 1, max = MAX_METRIC_KEYWORDS), inner(length(min = 1, max = MAX_KEYWORD_CHARS)), extend("uniqueItems" = true))]
     pub keywords: Vec<String>,
 }
 
@@ -290,7 +300,7 @@ pub enum DemandFailureV1 {
 
 fn valid_keyword(keyword: &str) -> bool {
     !keyword.is_empty()
-        && keyword.chars().count() <= 80
+        && keyword.chars().count() <= MAX_KEYWORD_CHARS
         && keyword.trim() == keyword
         && !keyword.chars().any(char::is_control)
 }
@@ -584,6 +594,30 @@ mod tests {
         assert_eq!(metrics.idempotency, IdempotencyPolicy::AtMostOnce);
         keyword_ideas_schema_v3().unwrap();
         keyword_metrics_schema_v3().unwrap();
+    }
+
+    #[test]
+    fn published_limits_distinguish_seeds_from_metric_keywords() {
+        for (schema, field, limit) in [
+            (
+                schemars::schema_for!(KeywordIdeasRequestV1),
+                "seed_keywords",
+                MAX_IDEA_SEEDS,
+            ),
+            (
+                schemars::schema_for!(KeywordMetricsRequestV1),
+                "keywords",
+                MAX_METRIC_KEYWORDS,
+            ),
+        ] {
+            let properties = &schema.as_value()["properties"];
+            assert_eq!(properties["schema_revision"]["const"], SCHEMA_REVISION);
+            let terms = &properties[field];
+            assert_eq!(terms["minItems"], 1);
+            assert_eq!(terms["maxItems"], limit);
+            assert_eq!(terms["uniqueItems"], true);
+            assert_eq!(terms["items"]["maxLength"], MAX_KEYWORD_CHARS);
+        }
     }
 
     #[test]

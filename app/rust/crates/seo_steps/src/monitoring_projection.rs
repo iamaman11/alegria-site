@@ -41,6 +41,8 @@ pub enum HttpProbeMetricV1 {
     LatencyMs,
 }
 
+/// Use the availability probe from this run for the same tenant.
+/// Timeouts count as zero availability. Latency requires an HTTP status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpProbeProjectionSelectionV1 {
@@ -111,6 +113,8 @@ pub enum PageSpeedProjectionMetricV1 {
     Seo,
 }
 
+/// Request the selected category in the PageSpeed audit in this run.
+/// Use the final page URL. Redirected observations cannot be projected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PageSpeedProjectionSelectionV1 {
@@ -149,6 +153,9 @@ pub enum CruxProjectionMetricV1 {
     Cls,
 }
 
+/// Request the corresponding CrUX metric in this run. Use
+/// largest_contentful_paint for lcp_ms, interaction_to_next_paint
+/// for inp_ms and cumulative_layout_shift for cls. A p75 is required.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CruxProjectionSelectionV1 {

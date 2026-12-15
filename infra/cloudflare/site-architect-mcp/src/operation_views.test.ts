@@ -264,3 +264,83 @@ test("maintenance queries select installed revisions and explain monitoring prov
   assert.equal(first("monitoring.projection.dataforseo_receipt@1").composition_hint,undefined);
   assert.equal(first("other.compare@1").composition_hint,undefined);
 });
+
+test("compact reads retain paid effects and the installed command scope without inventing a path", () => {
+  const operation = {id:"dataforseo.keyword_ideas.discover", revision:1};
+  const contract = {...declarations[0]!.contract, reference:operation,
+    effects:["dataforseo.keyword_ideas.paid_task_post"], idempotency:"at_most_once"};
+  const pin = "f".repeat(64);
+  const dto = {schema_id:"page",revision:20,format:"json_schema2020_12",json_schema:{type:"object"}};
+  const detail = {
+    operation:{...declarations[0]!, contract, owner_schema_hash:pin},
+    owner_schema:{fingerprint:pin,inputs:{page:dto},outputs:{},failure:dto},
+    operation_readiness:{operation,native_start_mode:"installed_policy",evidence:{route_pin:"pinned_in_trusted_catalog"}},
+    readiness:"declaration_only; runtime_not_attested",
+  };
+  const reply: NativeResponse = {...catalog,action:"get_operation",result:detail};
+  const input = {view:"inputs",port:"page"} as const;
+  assert.equal(result(inspect(reply,input)).native_command_scope_path,undefined);
+  for (const path of [["scope"],["target","scope"]]) {
+    const scoped: NativeResponse = {...reply,result:{...detail,native_command_scope_path:path}};
+    for (const report of [result(inspect(scoped,input)),result(diagnose(scoped,1))]) {
+      assert.deepEqual(report.effects,contract.effects);
+      assert.deepEqual(report.native_command_scope_path,path);
+      assert.match(String(report.scope_hint),/request UUID/);
+    }
+  }
+  for (const path of [[],[""],["a.b"],["x".repeat(65)],["a","b","c","d","e"]]) {
+    assert.equal(operationDetail.safeParse({...detail,native_command_scope_path:path}).success,false);
+  }
+  for (const changed of [{effects:[]},{inputs:{...contract.inputs,other:contract.inputs.page}}]) {
+    const row = {...detail.operation,contract:{...contract,...changed}};
+    assert.equal(operationDetail.safeParse({...detail,owner_schema:null,
+      native_command_scope_path:["scope"],operation_readiness:{operation},
+      operation:{...row,owner_schema_hash:null}}).success,false);
+  }
+});
+
+test("task search distinguishes provider calls, projections and unavailable revisions", () => {
+  const targets = [
+    ["dataforseo.google_organic.search","проверить выдачу","google serp"],
+    ["dataforseo.keyword_metrics.query","частотность запросов","keyword volume"],
+    ["monitoring.projection.dataforseo_metrics","частотность для мониторинга","project keyword metrics"],
+    ["google.analytics_data.report.query","отчёт ga4","ga4 report"],
+    ["monitoring.projection.analytics","метрика ga4 для мониторинга","project ga4 metric"],
+    ["google.search_console.url_inspection.inspect","проверить индексацию страницы","inspect url"],
+    ["web.public_pdf.fetch","скачать pdf","fetch public pdf"],
+    ["editorial.draft.generate","создать черновик","generate draft"],
+  ] as const;
+  const operations = targets.map(([id],i)=>({...declarations[0]!,contract:{
+    ...declarations[0]!.contract,reference:{id,revision:i === 0 ? 2 : 1}}}));
+  const sample = {...catalog,result:{...catalog.result,operations,operation_readiness:operations.map(
+    ({contract})=>({operation:contract.reference,native_start_mode:contract.reference.id === "editorial.draft.generate"
+      ? "unavailable" : "installed_policy"}))}};
+  for (const [i,[,ru,en]] of targets.entries()) {
+    for (const query of [ru,en]) {
+      const rows = result(browse(sample,{query,limit:1})).operations;
+      assert.ok(Array.isArray(rows));
+      assert.deepEqual((rows[0] as {operation:unknown}).operation,operations[i]!.contract.reference);
+    }
+  }
+  assert.equal(result(browse(sample,{query:"создать черновик",start_mode:"installed_policy"})).matched,0);
+});
+
+test("the shared paid selection port gets revision-specific guidance only", () => {
+  const hint = (name:string, revision:number, portRevision=1) => {
+    const operation = {id:"monitoring.projection."+name,revision};
+    const inputs = {selection:{id:"monitoring.projection.dataforseo_selection",revision:portRevision},
+      observation:{id:"provider.result",revision:1}};
+    const row = {...declarations[0]!,contract:{...declarations[0]!.contract,reference:operation,inputs}};
+    const sample = {...catalog,result:{...catalog.result,operations:[row],operation_readiness:[{operation}]}};
+    const page = result(browse(sample,{limit:1})).operations;
+    assert.ok(Array.isArray(page));
+    return (page[0] as {selection_hint?:unknown}).selection_hint;
+  };
+  assert.deepEqual(hint("dataforseo_rank",2),{field:"selection.kind",value:"organic_rank"});
+  for (const id of ["dataforseo_ideas","dataforseo_metrics"]) {
+    assert.deepEqual(hint(id,1),{field:"selection.kind",value:"monthly_demand"});
+  }
+  assert.equal(hint("dataforseo_rank",1),undefined);
+  assert.equal(hint("dataforseo_rank",2,2),undefined);
+  assert.equal(hint("other",1),undefined);
+});

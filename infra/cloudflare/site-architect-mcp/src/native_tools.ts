@@ -37,7 +37,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   }, async options => output(browse(await readOrDispatch("list_operations", newReadId(), {}), options)));
 
   server.registerTool("site_architect_get_operation", {
-    description: "Inspect an exact installed operation. Omit view for the full contract and limits. For smaller replies choose view=inputs, outputs or failure. With inputs or outputs add port for just one schema, e.g. inputs and edits for planning.site_plan.author. Compatible ports match types only. Inspection grants no execution.",
+    description: "Inspect an exact installed operation. Omit view for the full contract and limits. For smaller replies choose view=inputs, outputs or failure. With inputs or outputs add port for just one schema, e.g. inputs and edits for planning.site_plan.author. Check effects and native_command_scope_path on inputs. Compatible ports match types only. Inspection grants no execution.",
     inputSchema: inspection, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async ({ operation, ...options }) =>

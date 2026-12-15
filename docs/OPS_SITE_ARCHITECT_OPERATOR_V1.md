@@ -146,6 +146,18 @@ Rust API — `site_architect` / `SiteArchitect*`, переменные окру�
 {"kind":"produced","step":"search","port":"organic_serp"}
 ```
 
+Три проекции DataForSEO используют общую схему порта `selection`.
+При запросе `get_operation` с `view=inputs` подсказка `selection_hint`
+указывает допустимый вариант внутри объекта этого порта.
+
+| Операция | Поле `selection.kind` внутри DTO | Остальные поля рядом с `kind` |
+|---|---|---|
+| `monitoring.projection.dataforseo_rank@2` | `organic_rank` | `url` с префиксом `https://` |
+| `monitoring.projection.dataforseo_ideas@1`, `monitoring.projection.dataforseo_metrics@1` | `monthly_demand` | `keyword`, `year` от 2000, `month` от 1 до 12 |
+
+В самом DTO также укажите `scope` с `tenant_id` и `context_key`. Выбор
+другого варианта пройдёт проверку общей схемы, но его отклонит владелец.
+
 Если уже есть подтверждённая квитанция DataForSEO, проверьте применимость
 `monitoring.projection.dataforseo_receipt@1`. У неё один вход `input`.
 Перед повторным платным запросом проверьте, достаточно ли этой квитанции.
@@ -189,6 +201,8 @@ GitHub Actions используется при сборке подписанно
 и `dataforseo.backlinks_summary.read@1`. Получите точную схему через
 `get_operation`; в старых исторических примерах ниже встречается @1 SERP.
 
+В ответе `get_operation` с `view=inputs` проверьте `effects` и
+`native_command_scope_path`. Путь отсчитывается от корня входного DTO.
 Сначала создайте UUID запроса. Для отдельного запуска укажите его в
 `execute.request_id` и во входном `scope.run_id` (для двух операций спроса
 — `target.scope.run_id`). Tenant берите из текущей установки. Для композиции

@@ -42,6 +42,8 @@ pub const SCHEMA_REVISION: u16 = 1;
 /// project budget exists. This is only an INPUT LIMIT, never a price estimate
 /// or evidence that the provider will charge less than this amount.
 pub const MAX_REQUEST_COST_USD_MICROS: u64 = 10_000_000;
+const MAX_SERP_KEYWORD_CHARS: usize = 700;
+const MAX_SERP_DEPTH: u32 = 100;
 pub const MAX_DISCOVERY_OUTPUT_BYTES: usize = 512 * 1024;
 /// Distinct owner Task Queue: the coordinator and other owners cannot poll it.
 pub const DATAFORSEO_OWNER_QUEUE_V1: &str = "alegria-dataforseo-owner-v1";
@@ -53,13 +55,19 @@ pub const DATAFORSEO_OPERATOR_SIGNAL_V1: &str = "operator_admission_ready_datafo
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataForSeoGoogleOrganicSearchInputV2 {
+    #[schemars(extend("const" = SERP_SCHEMA_REVISION))]
     pub schema_revision: u16,
     pub scope: RunScope,
+    #[schemars(length(min = 1, max = MAX_SERP_KEYWORD_CHARS))]
     pub keyword: String,
+    #[schemars(length(min = 2, max = 8), regex(pattern = "^[a-z]+(-[a-z]+)?$"))]
     pub language_code: String,
+    #[schemars(range(min = 1))]
     pub location_code: i64,
+    #[schemars(range(min = 1, max = MAX_SERP_DEPTH))]
     pub depth: u32,
     pub target: SerpTarget,
+    #[schemars(range(min = 1, max = MAX_REQUEST_COST_USD_MICROS))]
     pub max_cost_usd_micros: u64,
 }
 
@@ -90,11 +98,15 @@ pub struct DataForSeoOrganicHitV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataForSeoGoogleOrganicSearchOutputV2 {
+    #[schemars(extend("const" = SERP_SCHEMA_REVISION))]
     pub schema_revision: u16,
     pub target: SerpTarget,
     pub source_status: DataForSeoSourceStatusV1,
+    #[schemars(length(min = 1, max = 128))]
     pub provider_task_id: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub provider_response_hash: String,
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
     pub input_hash: String,
     pub provider_reported_cost_usd_micros: Option<u64>,
     pub organic_results: Vec<DataForSeoOrganicHitV1>,
@@ -392,7 +404,7 @@ pub fn validate_parameters_only(
     // DataForSEO Google Organic task_post documents a 700-character maximum;
     // do not accept an input that the actual paid provider will reject.
     if input.keyword.is_empty()
-        || input.keyword.chars().count() > 700
+        || input.keyword.chars().count() > MAX_SERP_KEYWORD_CHARS
         || input.keyword.trim() != input.keyword
         || input.keyword.chars().any(char::is_control)
     {
@@ -404,7 +416,7 @@ pub fn validate_parameters_only(
     if input.location_code <= 0 {
         return Err(DataForSeoContractError::Location);
     }
-    if !(1..=100).contains(&input.depth) {
+    if !(1..=MAX_SERP_DEPTH).contains(&input.depth) {
         return Err(DataForSeoContractError::Depth);
     }
     if !(1..=MAX_REQUEST_COST_USD_MICROS).contains(&input.max_cost_usd_micros) {
@@ -911,6 +923,15 @@ mod tests {
         assert_eq!(input["type"], "object");
         assert_eq!(input["additionalProperties"], false);
         assert!(input["properties"]["scope"].is_object());
+        let fields = &input["properties"];
+        assert_eq!(fields["schema_revision"]["const"], SERP_SCHEMA_REVISION);
+        assert_eq!(fields["keyword"]["maxLength"], MAX_SERP_KEYWORD_CHARS);
+        assert_eq!(fields["depth"]["maximum"].as_f64(), Some(100.0));
+        assert_eq!(fields["max_cost_usd_micros"]["minimum"].as_f64(), Some(1.0));
+        assert_eq!(
+            fields["max_cost_usd_micros"]["maximum"].as_f64(),
+            Some(MAX_REQUEST_COST_USD_MICROS as f64)
+        );
         let error = DataForSeoContractError::Paid(DataForSeoPaidFailureV1::BudgetDenied);
         assert_eq!(
             serde_json::to_value(error).unwrap(),

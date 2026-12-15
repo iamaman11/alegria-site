@@ -60,7 +60,9 @@ pub struct GenerateEditorialDraftInputV1 {
     pub assembly: EditorialAssemblyOutputV1,
     pub provider: EditorialProviderV1,
     pub model: String,
+    #[schemars(range(min = 1, max = MAX_OUTPUT_TOKENS))]
     pub max_output_tokens: u32,
+    #[schemars(range(min = 1, max = MAX_DRAFT_COST_USD_MICROS))]
     pub max_cost_usd_micros: u64,
 }
 
@@ -234,6 +236,9 @@ fn hex_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+const MAX_OUTPUT_TOKENS: u32 = 16_384;
+const MAX_DRAFT_COST_USD_MICROS: u64 = 10_000_000;
+
 /// This validates internal consistency only. The expected scope must be
 /// obtained independently by the eventual owner, not inferred from input.
 pub fn validate_generation_parameters(
@@ -250,8 +255,8 @@ pub fn validate_generation_parameters(
         return Err(EditorialEffectFailureV1::InvalidRequest);
     }
     // Static input bounds, not a quotation or actual budget admission.
-    if !(1..=16_384).contains(&input.max_output_tokens)
-        || !(1..=10_000_000).contains(&input.max_cost_usd_micros)
+    if !(1..=MAX_OUTPUT_TOKENS).contains(&input.max_output_tokens)
+        || !(1..=MAX_DRAFT_COST_USD_MICROS).contains(&input.max_cost_usd_micros)
     {
         return Err(EditorialEffectFailureV1::InvalidBudget);
     }

@@ -199,12 +199,14 @@ const matchesDescriptor = (port: Ports[string], dto: z.infer<typeof descriptor>)
 // field alone cannot establish that the returned port descriptors agree.
 export const operationDetail = z.object({
   operation: declarationSchema, owner_schema: ownerSchema.nullable(), operation_readiness: readiness,
+  native_command_scope_path: z.array(z.string().regex(/^[A-Za-z0-9_]{1,64}$/)).min(1).max(4).optional(),
   native_single_input: nativeInput.nullish(), structural_port_compatibility: compatibility.nullish(),
   readiness: z.literal("declaration_only; runtime_not_attested"),
 }).refine(({operation, operation_readiness, owner_schema, native_single_input: single,
-  structural_port_compatibility: links}) => {
+  native_command_scope_path: path, structural_port_compatibility: links}) => {
   const {inputs, outputs} = operation.contract;
   return matchesDeclaration(operation, operation_readiness)
+    && (!path || (operation.contract.effects.length > 0 && Object.keys(inputs).length === 1))
     && (owner_schema?.fingerprint ?? null) === operation.owner_schema_hash
     && (!owner_schema || (samePorts(inputs, owner_schema.inputs, matchesDescriptor)
       && samePorts(outputs, owner_schema.outputs, matchesDescriptor)))

@@ -676,11 +676,15 @@ pub struct DataForSeoProjectionRequestV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DataForSeoProjectionSelectionV1 {
     OrganicRank {
+        #[schemars(regex(pattern = "^https://"))]
         url: String,
     },
     MonthlyDemand {
+        #[schemars(length(min = 1))]
         keyword: String,
+        #[schemars(range(min = 2000))]
         year: u16,
+        #[schemars(range(min = 1, max = 12))]
         month: u8,
     },
 }
