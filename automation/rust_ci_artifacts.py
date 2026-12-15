@@ -88,12 +88,17 @@ def digest(path: Path) -> tuple[str, int]:
     return hash_.hexdigest(), length
 
 
-def source_binaries(kind: str, *, harness: Path | None = None) -> dict[str, Path]:
+def source_binaries(kind: str, *, harness: Path | None = None, build_profile: str = "dev") -> dict[str, Path]:
+    if build_profile not in {"dev", "release"}:
+        raise ValueError("invalid Rust build profile")
+    target = TARGET if build_profile == "dev" else TARGET.with_name("release")
     if kind not in KINDS:
         raise ValueError(f"unknown Rust CI artifact kind {kind}")
     if kind in ("harness", "pg_harness", "outbox_harness", "graph_harness", "qdrant_harness",
                 "qdrant_temporal_harness", "temporal_harness", "pg_app_harness",
                 "browser_adapter_test"):
+        if build_profile != "dev":
+            raise ValueError("test harnesses are not release executables")
         if harness is None:
             raise ValueError("the harness bundle needs the compiler-reported test executable")
         return {KINDS[kind][0]: harness.resolve()}
@@ -104,17 +109,18 @@ def source_binaries(kind: str, *, harness: Path | None = None) -> dict[str, Path
         # `cargo build --features legacy-qdrant-v1` command. Cargo always
         # calls the produced executable `temporal_orchestrator`; the bundle
         # gives it a distinct immutable, content-verified installed name.
-        return {KINDS[kind][0]: TARGET / "temporal_orchestrator"}
-    return {name: TARGET / name for name in KINDS[kind]}
+        return {KINDS[kind][0]: target / "temporal_orchestrator"}
+    return {name: target / name for name in KINDS[kind]}
 
 
-def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = None) -> dict:
+def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = None,
+            build_profile: str = "dev") -> dict:
     began = time.monotonic()
     assert_source_sha(source_sha)
     if output.exists() and any(output.iterdir()):
         raise ValueError("refuse to overwrite an existing CI artifact bundle")
     output.mkdir(parents=True, exist_ok=True)
-    binaries = source_binaries(kind, harness=harness)
+    binaries = source_binaries(kind, harness=harness, build_profile=build_profile)
     metadata: dict[str, dict[str, str | int]] = {}
     for name, source in binaries.items():
         if not source.is_file() or source.is_symlink() or not os.access(source, os.X_OK):
@@ -132,7 +138,7 @@ def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = 
         metadata[name] = {"sha256": sha256, "size": size}
     total_bytes = sum(entry["size"] for entry in metadata.values())
     manifest = {"format": FORMAT, "source_sha": source_sha, "kind": kind,
-                "total_bytes": total_bytes, "files": metadata}
+                "build_profile": build_profile, "total_bytes": total_bytes, "files": metadata}
     (output / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
     print(f"RUST_CI_ARTIFACT_PACK=PASS kind={kind} source_sha={source_sha} "
           f"binaries={len(metadata)} bytes={total_bytes} "
@@ -151,6 +157,7 @@ def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) 
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     if (not isinstance(manifest, dict) or manifest.get("format") != FORMAT
             or manifest.get("source_sha") != source_sha or manifest.get("kind") != kind
+            or manifest.get("build_profile") not in {"dev", "release"}
             or set(manifest.get("files", {})) != set(KINDS[kind])
             or set(path.name for path in bundle.iterdir()) != {"manifest.json", *KINDS[kind]}):
         raise ValueError("artifact manifest does not match selected exact-source owner")
@@ -202,12 +209,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--harness", type=Path)
+    parser.add_argument("--build-profile", choices=("dev", "release"))
     args = parser.parse_args(argv)
     if args.operation == "pack":
-        package(args.kind, args.source_sha, args.directory, harness=args.harness)
+        package(args.kind, args.source_sha, args.directory, harness=args.harness,
+                build_profile=args.build_profile or "dev")
     else:
-        if args.harness:
-            raise ValueError("install cannot override the compiler-owned executable path")
+        if args.harness or args.build_profile:
+            raise ValueError("install cannot override the compiler-owned executable path or profile")
         install(args.kind, args.source_sha, args.directory)
     return 0
 

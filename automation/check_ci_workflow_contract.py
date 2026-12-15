@@ -692,9 +692,9 @@ def check() -> None:
     assert "- dag-parent-ab" in workflow
     assert "python3 automation/measure_generic_temporal_rebuild.py" in optional_pg_ab
     assert "automation/reports/generic_parent_rebuild_ab.json" in optional_pg_ab
-    assert "cargo build --locked -p temporal_worker -p outbox_worker -p temporal_orchestrator" in legacy_job
+    assert "cargo build --locked --release -p temporal_worker -p outbox_worker -p temporal_orchestrator" in legacy_job
     assert "--features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows" in legacy_job
-    assert "cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects" in v3_job
+    assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects" in v3_job
     # Reuse existing concurrent compiler owners: ONE Cargo invocation builds
     # canonical Worker/Outbox and historical Temporal with shared features;
     # generic DAG+PG runs separately without waiting for a second Cargo pass.
@@ -851,9 +851,17 @@ def check() -> None:
     # Each physical runtime producer has a disjoint Cargo package set.
     pure_owner_job = scoped_job("rust-e2e-pure-owners")
     effect_owner_job = scoped_job("rust-e2e-effect-owners")
-    pure_build = 'cargo build --locked -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
-    effect_build = 'cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
+    pure_build = 'cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
+    effect_build = 'cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
     assert pure_build in pure_owner_job and effect_build in effect_owner_job
+    for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job):
+        assert "image: rust:1.100.0-slim-bookworm" in producer
+        assert 'test "$VERSION_CODENAME" = bookworm' in producer
+        for key, value in (("OPT_LEVEL", "0"), ("CODEGEN_UNITS", "256"), ("STRIP", "symbols")):
+            assert f"CARGO_PROFILE_RELEASE_{key}: " in producer
+            assert f"ENV CARGO_PROFILE_RELEASE_{key}={value}" in dockerfile
+        assert "--build-profile release" in producer
+        assert "target/debug/" not in producer
     assert pure_owner_job.count("cargo build --locked") == 1
     assert effect_owner_job.count("cargo build --locked") == 1
     assert "cargo build --locked" not in architecture

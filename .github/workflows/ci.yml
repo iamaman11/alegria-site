@@ -422,9 +422,19 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pure-owners') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.0-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
@@ -435,6 +445,17 @@ jobs:
       SQLX_OFFLINE: "true"
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -445,11 +466,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
-      - name: Install native Rust compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -472,12 +488,12 @@ jobs:
             cargo-registry-${{ runner.os }}-
       - name: Compile independent pure Temporal owners
         working-directory: app/rust
-        run: cargo build --locked -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins
+        run: cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins
 
       - name: Export exact native pure catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
-            --preflight-export pure --destination "$RUNNER_TEMP/native-catalog-pure"
+            --preflight-export pure --build-profile release --destination "$RUNNER_TEMP/native-catalog-pure"
       - uses: actions/upload-artifact@v7
         with:
           name: native-catalog-pure-${{ github.sha }}
@@ -486,7 +502,7 @@ jobs:
 
       - name: Pack independent Acquisition owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind acquisition_pure --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind acquisition_pure --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/acquisition_pure
 
       - name: Publish independently compiled Acquisition E2E artifact
@@ -498,7 +514,7 @@ jobs:
 
       - name: Pack independent pure SEO Steps owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind seo_steps_pure --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind seo_steps_pure --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/seo_steps_pure
 
       - name: Publish independently compiled pure SEO Steps E2E artifact
@@ -510,7 +526,7 @@ jobs:
 
       - name: Pack independent pure Truth owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind truth_pure --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind truth_pure --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/truth_pure
 
       - name: Publish independently compiled pure Truth E2E artifact
@@ -522,7 +538,7 @@ jobs:
 
       - name: Pack independent semantic owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind semantic_pure --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind semantic_pure --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/semantic_pure
 
       - name: Publish independently compiled semantic E2E artifact
@@ -543,9 +559,19 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-effect-owners') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.0-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
@@ -556,6 +582,17 @@ jobs:
       SQLX_OFFLINE: "true"
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -566,11 +603,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
-      - name: Install native Rust compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -594,7 +626,7 @@ jobs:
       - name: Compile independent effect owners and SQL issuers
         id: compile_effect_owners
         working-directory: app/rust
-        run: cargo build --locked -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
+        run: cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
 
       - name: Diagnose exact Cargo lock drift after failed effect-owner build
         if: failure() && steps.compile_effect_owners.outcome == 'failure'
@@ -618,7 +650,7 @@ jobs:
       - name: Export exact native effect catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
-            --preflight-export effect --destination "$RUNNER_TEMP/native-catalog-effect"
+            --preflight-export effect --build-profile release --destination "$RUNNER_TEMP/native-catalog-effect"
       - uses: actions/upload-artifact@v7
         with:
           name: native-catalog-effect-${{ github.sha }}
@@ -628,7 +660,7 @@ jobs:
       - name: Bind independent Access approver and prove its fail-closed entrypoint
         run: |
           set -euo pipefail
-          python3 automation/rust_ci_artifacts.py pack --kind release_access_approver --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind release_access_approver --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/release_access_approver
           status=0
           timeout 10s automation/reports/rust-ci-artifacts/release_access_approver/one_step_access_approver > "$RUNNER_TEMP/access-approver-entrypoint.log" 2>&1 || status=$?
@@ -642,7 +674,7 @@ jobs:
 
       - name: Pack isolated DataForSEO owner from its existing compile
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind dataforseo_effects --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind dataforseo_effects --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/dataforseo_effects
 
       - name: Publish independently compiled DataForSEO E2E artifact
@@ -654,7 +686,7 @@ jobs:
 
       - name: Pack independent editorial provider owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind editorial_provider --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind editorial_provider --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/editorial_provider
 
       - name: Publish independently compiled editorial provider E2E artifact
@@ -666,7 +698,7 @@ jobs:
 
       - name: Pack independent Google owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind google_owner --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind google_owner --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/google_owner
 
       - name: Publish independently compiled Google E2E artifact
@@ -678,7 +710,7 @@ jobs:
 
       - name: Pack independent knowledge vector owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind knowledge_vector --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind knowledge_vector --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/knowledge_vector
 
       - name: Publish independently compiled knowledge vector E2E artifact
@@ -690,7 +722,7 @@ jobs:
 
       - name: Pack independent graph owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind graph_owner --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind graph_owner --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/graph_owner
 
       - name: Publish independently compiled graph E2E artifact
@@ -702,7 +734,7 @@ jobs:
 
       - name: Pack independent Web owner for native E2E
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind web_owner --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind web_owner --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/web_owner
 
       - name: Publish independently compiled Web E2E artifact
@@ -714,7 +746,7 @@ jobs:
 
       - name: Pack independently authenticated request-grant issuer
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind one_step_request_issuer --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind one_step_request_issuer --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/one_step_request_issuer
 
       - name: Publish exact-source grant issuer for physical E2E
@@ -726,7 +758,7 @@ jobs:
 
       - name: Pack independent Acquisition source SQL issuer
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind acquisition_source_issuer --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind acquisition_source_issuer --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/acquisition_source_issuer
 
       - name: Publish exact-source Acquisition SQL issuer
@@ -1759,9 +1791,19 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-legacy-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.0-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
@@ -1769,13 +1811,20 @@ jobs:
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1800,13 +1849,13 @@ jobs:
       - name: Compile canonical Worker, Outbox and historical Temporal in one Cargo pass
         working-directory: app/rust
         run: |
-          cargo build --locked -p temporal_worker -p outbox_worker -p temporal_orchestrator -p cli_tools \
+          cargo build --locked --release -p temporal_worker -p outbox_worker -p temporal_orchestrator -p cli_tools \
             --bin temporal_worker --bin outbox_worker --bin temporal_orchestrator --bin cli_tools --bin temporal_starter \
             --features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows
       - name: Export exact native publishing catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
-            --preflight-export publishing --destination "$RUNNER_TEMP/native-catalog-publishing"
+            --preflight-export publishing --build-profile release --destination "$RUNNER_TEMP/native-catalog-publishing"
       - uses: actions/upload-artifact@v7
         with:
           name: native-catalog-publishing-${{ github.sha }}
@@ -1815,7 +1864,7 @@ jobs:
 
       - name: Bind native catalog assembler CLI to exact source
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind catalog_cli --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind catalog_cli --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/catalog_cli
       - uses: actions/upload-artifact@v7
         with:
@@ -1826,7 +1875,7 @@ jobs:
       - name: Bind release Starter and prove its executable entrypoint
         run: |
           set -euo pipefail
-          python3 automation/rust_ci_artifacts.py pack --kind release_starter --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind release_starter --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/release_starter
           timeout 10s automation/reports/rust-ci-artifacts/release_starter/temporal_starter --help
       - uses: actions/upload-artifact@v7
@@ -1837,7 +1886,7 @@ jobs:
 
       - name: Bind legacy executable artifacts to exact source
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind legacy --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind legacy --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/legacy
       - uses: actions/upload-artifact@v7
         with:
@@ -1846,7 +1895,7 @@ jobs:
           if-no-files-found: error
       - name: Bind historical replay executable to exact source
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind legacy_qdrant_parent --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind legacy_qdrant_parent --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/legacy_qdrant_parent
       - name: Prove historical Temporal replay modes reach actual History reading
         run: |
@@ -1871,9 +1920,19 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-v3-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.0-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
@@ -1881,13 +1940,20 @@ jobs:
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1909,19 +1975,19 @@ jobs:
             cargo-registry-${{ runner.os }}-
       - name: Compile default provider-free Temporal DAG and independent PostgreSQL Worker
         working-directory: app/rust
-        run: cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bin temporal_orchestrator --bin temporal_pg_effects
+        run: cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bin temporal_orchestrator --bin temporal_pg_effects
       - name: Compile native command client with installed policy
         working-directory: app/rust
         run: |
           set -euo pipefail
-          cp target/debug/temporal_orchestrator target/debug/temporal_orchestrator_default
-          cargo build --locked --no-default-features -p temporal_orchestrator --bin temporal_orchestrator --features native-policy
-          cp target/debug/temporal_orchestrator target/debug/temporal_orchestrator_native_policy
-          mv target/debug/temporal_orchestrator_default target/debug/temporal_orchestrator
+          cp target/release/temporal_orchestrator target/release/temporal_orchestrator_default
+          cargo build --locked --release --no-default-features -p temporal_orchestrator --bin temporal_orchestrator --features native-policy
+          cp target/release/temporal_orchestrator target/release/temporal_orchestrator_native_policy
+          mv target/release/temporal_orchestrator_default target/release/temporal_orchestrator
       - name: Export exact native pg catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
-            --preflight-export pg --destination "$RUNNER_TEMP/native-catalog-pg"
+            --preflight-export pg --build-profile release --destination "$RUNNER_TEMP/native-catalog-pg"
       - uses: actions/upload-artifact@v7
         with:
           name: native-catalog-pg-${{ github.sha }}
