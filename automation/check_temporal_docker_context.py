@@ -8,6 +8,7 @@ omit known test-only sources that cannot affect the release Worker binaries.
 
 from pathlib import Path
 import hashlib
+import json
 import tempfile
 import sys
 import unittest
@@ -205,6 +206,16 @@ class TemporalDockerContextTests(unittest.TestCase):
             + STATIC_DEPENDENCY_INSTALL,
         )
         self.assertTrue(boundary_errors(self.base, self.worker, wrong))
+
+    def test_private_browser_driver_and_headless_shell_ship_with_worker(self) -> None:
+        version = json.loads((ROOT / STATIC_MANIFEST).read_text())["devDependencies"]["playwright-core"]
+        self.assertIn(f"playwright@{version}", (ROOT / "automation/provision_ci_browser.sh").read_text())
+        runtime = self.dockerfile.split("FROM node:", 1)[1]
+        self.assertIn("PLAYWRIGHT_NODE_EXE=/usr/local/bin/node", runtime)
+        self.assertIn("PLAYWRIGHT_CLI_JS=/app/infra/cloudflare/seo-static/node_modules/playwright-core/cli.js", runtime)
+        self.assertIn("PLAYWRIGHT_BROWSERS_PATH=/opt/alegria-browsers", runtime)
+        self.assertIn('node "$PLAYWRIGHT_CLI_JS" install --with-deps --only-shell chromium', runtime)
+        self.assertNotIn("--no-sandbox", runtime)
 
     def test_asset_changes_cannot_trigger_npm_install(self) -> None:
         copy_assets = STATIC_ASSET_COPY

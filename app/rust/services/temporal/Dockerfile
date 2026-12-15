@@ -10,6 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ENV SQLX_OFFLINE=true
+# The final stage supplies its own pinned driver on the existing Node runtime.
+ENV PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1
 # Experimental deployment: ship native binaries with a fast Rust codegen
 # profile. Optimized release codegen was the cold Docker CI bottleneck.
 ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=0
@@ -56,6 +58,16 @@ WORKDIR /app
 # rebuild nor an assets-only release should reinstall identical dependencies.
 COPY infra/cloudflare/seo-static/package.json /app/infra/cloudflare/seo-static/package.json
 RUN npm install --prefix /app/infra/cloudflare/seo-static --no-audit --no-fund
+
+# The Rust browser adapter starts this driver as UID 65532 at runtime.
+# Install only the headless Chromium shell. Runtime has a read-only root.
+ENV PLAYWRIGHT_NODE_EXE=/usr/local/bin/node \
+    PLAYWRIGHT_CLI_JS=/app/infra/cloudflare/seo-static/node_modules/playwright-core/cli.js \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/alegria-browsers
+RUN node "$PLAYWRIGHT_CLI_JS" install --with-deps --only-shell chromium \
+    && node "$PLAYWRIGHT_CLI_JS" --version \
+    && find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -executable -print | grep -q . \
+    && rm -rf /var/lib/apt/lists/*
 
 # Install exactly the committed Astro dependency graph once, at image build.
 COPY infra/cloudflare/seo-static/astro/package.json infra/cloudflare/seo-static/astro/package-lock.json /app/infra/cloudflare/seo-static/astro/
