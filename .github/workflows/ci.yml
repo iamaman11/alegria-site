@@ -113,6 +113,22 @@ jobs:
           python3 automation/ci_impact.py --base "$PR_BASE_SHA" --head "$CI_HEAD_SHA" \
             --report automation/reports/ci_impact.json
 
+      # Fail before any compiler jobs start. Keep the full verify gate for
+      # unchanged sources and configuration-only changes as well.
+      - name: Lint Python changes before parallel Rust jobs
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$PR_BASE_SHA" HEAD -- 'automation/*.py' 'infra/analytics_lab/src/*.py'; then
+            exit 0
+          else
+            status=$?
+            if [[ "$status" != 1 ]]; then exit "$status"; fi
+          fi
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: --no-deps \
+            --target "$RUNNER_TEMP/early-ruff" ruff==0.17.6
+          "$RUNNER_TEMP/early-ruff/bin/ruff" check --select E4,E7,E9,F automation infra/analytics_lab/src
+
       - name: Publish only validated job selections
         id: decide
         env:

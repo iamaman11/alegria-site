@@ -7,7 +7,6 @@ Check actual gates and that expensive integration suites remain executable.
 from pathlib import Path
 import ast
 import re
-import sys
 import textwrap
 import tomllib
 from ci_impact import (
@@ -103,6 +102,15 @@ def check() -> None:
     assert "python3 automation/ci_impact.py --base" in workflow
     assert "CI_IMPACT=PASS selected=" in workflow
     impact = workflow.split("  impact:\n", 1)[1].split("  architecture-and-rust:\n", 1)[0]
+    lint = impact.split("      - name: Lint Python changes before parallel Rust jobs\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    assert impact.index('git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"') < impact.index(lint)
+    assert "git diff --quiet" in lint and "'automation/*.py' 'infra/analytics_lab/src/*.py'" in lint
+    assert 'if [[ "$status" != 1 ]]; then exit "$status"; fi' in lint
+    assert 'ruff==0.17.6' in lint
+    rules = "check --select E4,E7,E9,F automation infra/analytics_lab/src"
+    assert f'"$RUNNER_TEMP/early-ruff/bin/ruff" {rules}' in lint and f"ruff {rules}" in fast
     assert impact.index("id: decide") < impact.index(
         "Reject Rust format and SDK boundary violations before compilation"
     ) < impact.index("Preserve selected and not-applicable evidence")
