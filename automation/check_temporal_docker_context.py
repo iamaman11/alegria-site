@@ -209,7 +209,11 @@ class TemporalDockerContextTests(unittest.TestCase):
 
     def test_private_browser_driver_and_headless_shell_ship_with_worker(self) -> None:
         version = json.loads((ROOT / STATIC_MANIFEST).read_text())["devDependencies"]["playwright-core"]
-        self.assertIn(f"playwright@{version}", (ROOT / "automation/provision_ci_browser.sh").read_text())
+        self.assertRegex(version, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        provision = (ROOT / "automation/provision_ci_browser.sh").read_text()
+        self.assertIn('devDependencies["playwright-core"]', provision)
+        self.assertIn('"playwright@$version"', provision)
+        self.assertIn('test "$(node "$cli" --version)" = "Version $version"', provision)
         runtime = self.dockerfile.split("FROM node:", 1)[1]
         self.assertIn("PLAYWRIGHT_NODE_EXE=/usr/local/bin/node", runtime)
         self.assertIn("PLAYWRIGHT_CLI_JS=/app/infra/cloudflare/seo-static/node_modules/playwright-core/cli.js", runtime)

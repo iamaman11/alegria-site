@@ -219,7 +219,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
       # Release-like CI compiles use a shared compiler-object cache;
       # local developer builds retain incremental compilation.
       CARGO_INCREMENTAL: "0"
@@ -951,7 +950,6 @@ jobs:
       matrix:
         suite: ${{ fromJSON(needs.impact.outputs.scoped_native_e2e_suites) }}
     env:
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
       CI_EXPECTED_SCOPED_SUITES: ${{ needs.impact.outputs.scoped_native_e2e_suites }}
@@ -1042,19 +1040,11 @@ jobs:
           path: |
             ${{ runner.temp }}/qa-chromium
             ${{ runner.temp }}/qa-playwright-npm/_cacache
-          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
+          key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for scoped PG acceptance
         if: matrix.suite == 'pg_effect_v3'
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
-      - name: Save verified Playwright downloads (single writer)
-        if: ${{ matrix.suite == 'pg_effect_v3' && steps.qa_browser_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ runner.temp }}/qa-chromium
-            ${{ runner.temp }}/qa-playwright-npm/_cacache
-          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
       - name: Execute exact scoped Rust CDP redirected stylesheet test
         if: matrix.suite == 'pg_effect_v3'
         run: bash automation/check_ci_browser_adapter.sh
@@ -2390,8 +2380,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.impact.outputs.pg_e2e_shards) }}
-    env:
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -2535,20 +2523,12 @@ jobs:
           path: |
             ${{ runner.temp }}/qa-chromium
             ${{ runner.temp }}/qa-playwright-npm/_cacache
-          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
+          key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for native QA observation
         if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
         shell: bash
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
-      - name: Save verified Playwright downloads (single writer)
-        if: ${{ matrix.shard == 'pg_effect_site_plan' && steps.qa_browser_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ runner.temp }}/qa-chromium
-            ${{ runner.temp }}/qa-playwright-npm/_cacache
-          key: qa-playwright-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('automation/provision_ci_browser.sh') }}
       - uses: actions/download-artifact@v7
         if: matrix.shard == 'pg_effect_site_plan'
         with:
@@ -2586,8 +2566,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.impact.outputs.pg_local_e2e_shards) }}
-    env:
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -2632,8 +2610,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.impact.outputs.outbox_e2e_shards) }}
-    env:
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -2681,8 +2657,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.impact.outputs.truth_e2e_shards) }}
-    env:
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -3510,7 +3484,6 @@ jobs:
       RUSTC_WRAPPER: sccache
       # Same Cargo target for workspace units and real PostgreSQL regressions.
       TRUTH_CERT_SUITE_TARGET_DIR: ${{ github.workspace }}/app/rust/target
-      PLAYWRIGHT_DRIVER_VERSION: "1.65.0"
       DATABASE_URL: postgres://alegria_ci:alegria_ci_only@127.0.0.1:5432/alegria_ci
       ALEGRIA_SCOPED_TRUTH_TEST: "true"
     services:
@@ -3734,6 +3707,34 @@ jobs:
           print('MAIN_CACHE_PRIME=' + ('SELECTED cached Rust compilation input changed'
                                        if needed else 'SKIPPED no cached Rust compilation input changed'))
           PY
+
+      # Share browser download objects across PRs from accepted main.
+      # A hit is lookup-only: do not download 100+ MB just to prime a warm cache.
+      - name: Check shared Playwright download cache
+        id: main_qa_browser_cache
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: |
+            ${{ runner.temp }}/qa-chromium
+            ${{ runner.temp }}/qa-playwright-npm/_cacache
+          key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
+      - uses: actions/setup-node@v7
+        if: steps.main_qa_browser_cache.outputs.cache-hit != 'true'
+        with:
+          node-version: "26"
+      - name: Download exact Playwright cache objects
+        if: steps.main_qa_browser_cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        run: bash automation/provision_ci_browser.sh --downloads-only
+      - name: Save shared Playwright download cache
+        if: steps.main_qa_browser_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/qa-chromium
+            ${{ runner.temp }}/qa-playwright-npm/_cacache
+          key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
 
       - name: Install native Rust build dependencies
         if: steps.cache_scope.outputs.needed == 'true'

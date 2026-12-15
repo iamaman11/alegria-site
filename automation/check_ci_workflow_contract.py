@@ -912,31 +912,53 @@ def check() -> None:
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in browser_provision
     assert "run: bash automation/provision_ci_browser.sh" in browser_provision
     browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
-    assert "playwright@1.64.0" in browser_provision
+    assert 'devDependencies["playwright-core"]' in browser_provision
+    assert '"playwright@$version"' in browser_provision
+    assert "PLAYWRIGHT_DRIVER_VERSION:" not in workflow
     assert 'node "$cli" install-deps --dry-run chromium' in browser_provision
     assert 'node "$cli" install-deps chromium' in browser_provision
     assert 'node "$cli" install chromium' in browser_provision
     assert 'install --with-deps' not in browser_provision
     assert 'CI_BROWSER_PHASE_BEGIN=' in browser_provision
     assert 'CI_BROWSER_PHASE_END=' in browser_provision
-    assert 'test "$(node "$cli" --version)" = "Version 1.64.0"' in browser_provision
+    assert 'test "$(node "$cli" --version)" = "Version $version"' in browser_provision
     assert 'timeout --kill-after=5s' in browser_provision
+    browser_cache_key = "qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}"
     for job in (pg_runner, scoped_e2e):
         restore = job.index("name: Restore exact Playwright downloads")
         provision = job.index("name: Provision exact Playwright browser")
-        save = job.index("name: Save verified Playwright downloads (single writer)")
-        assert restore < provision < save
-        assert "uses: actions/cache/restore@v4" in job[restore:provision]
-        assert "timeout-minutes: 5" in job[provision:save]
-        save_step = job[save:].split("\n      - ", 1)[0]
-        assert "uses: actions/cache/save@v4" in save_step
-        assert "steps.qa_browser_cache.outputs.cache-hit != 'true'" in save_step
-        for step in (job[restore:provision], save_step):
-            assert "qa-chromium" in step and "qa-playwright-npm/_cacache" in step
-            assert "hashFiles('automation/provision_ci_browser.sh')" in step
-            assert "restore-keys:" not in step
-        assert "runner.os" in save_step and "runner.arch" in save_step
-    assert "matrix.shard == 'pg_effect_site_plan' && steps.qa_browser_cache" in pg_runner
+        assert restore < provision
+        restore_step = job[restore:provision]
+        assert "uses: actions/cache/restore@v4" in restore_step
+        assert "qa-chromium" in restore_step and "qa-playwright-npm/_cacache" in restore_step
+        assert browser_cache_key in restore_step
+        assert "restore-keys:" not in restore_step
+        provision_step = job[provision:].split("\n      - ", 1)[0]
+        assert "timeout-minutes: 5" in provision_step
+        assert "--downloads-only" not in provision_step
+        assert "Save verified Playwright downloads" not in job
+    lookup = prime.index("name: Check shared Playwright download cache")
+    download = prime.index("name: Download exact Playwright cache objects")
+    save = prime.index("name: Save shared Playwright download cache")
+    assert lookup < download < save
+    lookup_step = prime[lookup:].split("\n      - ", 1)[0]
+    download_step = prime[download:].split("\n      - ", 1)[0]
+    save_step = prime[save:].split("\n      - ", 1)[0]
+    assert "lookup-only: true" in lookup_step
+    assert "uses: actions/cache/restore@v4" in lookup_step
+    assert "uses: actions/cache/save@v4" in save_step
+    for step in (lookup_step, save_step):
+        assert browser_cache_key in step
+        assert "qa-chromium" in step and "qa-playwright-npm/_cacache" in step
+        assert "restore-keys:" not in step
+    for step in (download_step, save_step):
+        assert "steps.main_qa_browser_cache.outputs.cache-hit != 'true'" in step
+    assert "run: bash automation/provision_ci_browser.sh --downloads-only" in download_step
+    assert workflow.count("provision_ci_browser.sh --downloads-only") == 1
+    assert workflow.count(browser_cache_key) == 4
+    downloads_end = browser_provision.index("CI_BROWSER_DOWNLOADS_ONLY=PASS")
+    assert downloads_end < browser_provision.index("sudo install -d")
+    assert "exit 0" in browser_provision[downloads_end:browser_provision.index("sudo install -d")]
     assert "PLAYWRIGHT_NODE_EXE=" in browser_provision and "PLAYWRIGHT_CLI_JS=" in browser_provision
     assert "PLAYWRIGHT_BROWSERS_PATH=/usr/lib/alegria-ci-chromium" in browser_provision
     assert "sudo chown -R root:root /usr/lib/alegria-ci-chromium" in browser_provision
@@ -1153,7 +1175,8 @@ def check() -> None:
     assert 'CARGO_BUILD_JOBS: "3"' in prime
     assert "SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log" in prime
     assert "SCCACHE_LOG: sccache::server=debug" in prime
-    assert "runner.temp" not in prime
+    compiler_prime = prime.split("name: Install native Rust build dependencies", 1)[1]
+    assert "runner.temp" not in compiler_prime
     assert "SCCACHE_GHA_ENABLED: \"on\"" in prime
     assert "version: \"v0.16.0\"" in prime
     assert "python3 automation/ci_impact.py \\" in prime
