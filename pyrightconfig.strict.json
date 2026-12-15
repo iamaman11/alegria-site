@@ -1,6 +1,6 @@
 {
   "pythonVersion": "3.11",
   "typeCheckingMode": "strict",
-  "include": ["automation/gen_proto_contracts.py"],
+  "include": ["automation/gen_proto_contracts.py", "automation/site_architect_images.py"],
   "exclude": [".venv", "docs"]
 }

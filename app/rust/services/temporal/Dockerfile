@@ -1,6 +1,6 @@
-FROM rust:1.100.0-slim-bookworm AS builder
+FROM rust:1.100.0-slim-bookworm AS release-deps
 
-WORKDIR /app
+WORKDIR /deps
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     protobuf-compiler \
@@ -22,11 +22,18 @@ ENV CARGO_PROFILE_RELEASE_STRIP=symbols
 # metadata. This native Cargo step caches third-party .rlib dependencies in an
 # ordinary Docker layer, so `cache-to: type=gha,mode=max` exports the objects
 # to future GitHub runners. BuildKit cache mounts alone would NOT survive.
+# Only third-party artifacts cross this boundary. Skeleton sources live
+# outside /app. Remove every local package's outputs before either real build.
+ENV CARGO_TARGET_DIR=/app/app/rust/target
 COPY dependency-skeleton/app ./app
 RUN cargo build --release --locked \
-    --manifest-path /app/app/rust/Cargo.toml \
+    --manifest-path /deps/app/rust/Cargo.toml \
     -p temporal_worker -p cli_tools \
-    --bin temporal_worker --bin temporal_starter --bin cli_tools
+    --bin temporal_worker --bin temporal_starter --bin cli_tools \
+    && xargs cargo clean --locked --offline --release --manifest-path /deps/app/rust/Cargo.toml < ./app/workspace-packages
+WORKDIR /app
+
+FROM release-deps AS builder
 
 # A production Rust edit invalidates only this second COPY and actual codegen,
 # not the preceding locked dependency compilation layer. Real build.rs files,
@@ -34,11 +41,7 @@ RUN cargo build --release --locked \
 COPY app ./app
 
 # Build the real Worker, Starter and native CMS CLI in the SAME Cargo graph.
-# Touch real Rust sources/build scripts to make Cargo's timestamp-sensitive freshness
-# checks independent of Docker COPY preserving older checkout mtimes.
-RUN find /app/app/rust -type f -name '*.rs' \
-    \( -path '*/src/*' -o -name 'build.rs' \) -exec touch {} + \
-    && cargo build --release --locked \
+RUN cargo build --release --locked \
     --manifest-path /app/app/rust/Cargo.toml \
     -p temporal_worker -p cli_tools \
     --bin temporal_worker --bin temporal_starter --bin cli_tools

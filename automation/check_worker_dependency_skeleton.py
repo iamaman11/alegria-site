@@ -54,6 +54,9 @@ def main() -> None:
     args = parser.parse_args()
     actual = graph_signature(cargo_metadata(args.actual_manifest))
     skeleton = graph_signature(cargo_metadata(args.skeleton_manifest))
+    selectors = args.skeleton_manifest.parents[1] / "workspace-packages"
+    if selectors.read_text(encoding="utf-8").splitlines() != [f"--package {name}" for name in sorted(actual)]:
+        raise SystemExit("WORKER_DEPENDENCY_GRAPH=FAIL incomplete workspace cleanup inventory")
     if actual != skeleton:
         missing = sorted(set(actual) ^ set(skeleton))
         changed = sorted(name for name in set(actual) & set(skeleton) if actual[name] != skeleton[name])

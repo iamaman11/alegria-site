@@ -1,18 +1,10 @@
 # CI-only build: Windows imports attested images and must never compile sources.
 # One builder packages all standalone native owners and issuers.
 # Publishing remains in the existing worker-image release with its official cf CLI.
-FROM rust:1.100.0-slim-bookworm AS builder
-
-WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    protobuf-compiler libprotobuf-dev libssl-dev pkg-config \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV SQLX_OFFLINE=true \
-    CARGO_PROFILE_RELEASE_OPT_LEVEL=0 \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 \
-    CARGO_PROFILE_RELEASE_STRIP=symbols
-
+# Bake binds this input to the Worker Dockerfile's release-deps target.
+# Only locked dependencies are shared. Each Cargo invocation below resolves
+# its own features and compiles the real sources from the accepted checkout.
+FROM release-deps AS builder
 COPY app ./app
 RUN cargo build --release --locked --no-default-features \
     --manifest-path /app/app/rust/Cargo.toml \

@@ -22,18 +22,29 @@ release images, not an alias for the existing Temporal Worker:
 | Google | `alegria-site-architect-google:<full-source-SHA>` |
 | One-shot access approver | `alegria-site-architect-access-approver:<full-source-SHA>` |
 
-The single `.github/workflows/ci.yml` provides the explicit
-`site-architect-images` operation. It is **main-only**, runs after the existing
-accepted-PR provenance gate, compiles with pinned Rust inside GitHub Buildx,
-and uploads one multi-image Docker archive with exact source SHA, independent
-image IDs, archive SHA256 and GitHub Artifact Attestation. An ordinary PR or
-documentation-only change does **not** build these images.
+## From source to signed images
 
-After the source changes have passed PR CI and merged into `main`:
+The `ci` workflow starts packaging automatically after a qualifying merge
+into `main`. A full PR run must first assemble and audit the native catalog.
+Documentation-only PRs skip release packaging.
 
-1. Dispatch **ci → Run workflow → operation: site-architect-images** on `main`.
-2. Select the successful run ID and its full 40-character source SHA.
-3. On Windows, using an exact clean checkout of that accepted SHA, execute:
+1. `package` builds the Worker, Starter and CLI. Its `release-deps` stage
+   primes Cargo on the generated skeleton, then removes all workspace
+   artifacts. Only external dependencies can be reused by real builds.
+2. `package-site-architect` uses Buildx Bake to reference that stage from
+   the same checkout. A cache miss rebuilds the stage from the locked inputs.
+   Four separate Cargo commands preserve their feature sets, including the
+   policy-enabled client. The default orchestrator remains a separate binary.
+3. `automation/site_architect_images.py` supplies the target, tag and binary
+   for each image. The job checks both revision labels, the image ID and
+   the entrypoint. Look for `NATIVE_IMAGE=PASS` by owner. The archive uses
+   the tags from the verified manifest.
+4. The job verifies the signed Worker archive before using its CLI to
+   assemble the catalog. It signs the native image archive, the manifest
+   with its archive digest, and the catalog independently.
+
+On Windows, select the successful packaging run and check out that exact
+40-character source SHA in a clean checkout before running the installer.
 
    ```powershell
    pwsh -NoProfile -File infra/local/windows_site_architect_images.ps1 `
@@ -63,8 +74,8 @@ Current Compose pilot services require native `--healthcheck` support on the
 PostgreSQL ingress, Orchestrator, Acquisition and Semantic images. Newly built images
 advertise `by.alegria.site-architect-healthcheck-v1=true`; historical images
 (including the previously imported pilot release) do not. **Do not promote
-legacy images under these Compose files.** Trigger a fresh attested GitHub
-build after the supporting code is accepted in `main`.
+legacy images under these Compose files.** Use the attested GitHub release
+from the accepted `main` commit.
 
 Cutover of existing pilot containers is a separate guarded operation: inspect
 and preserve their current volumes, networks, identity binding, and secrets;
@@ -72,28 +83,16 @@ then replace only exact pilot containers with these attested images. Do not
 remove live images or declare the MCP E2E/SQL grant accepted merely because
 an image import succeeded.
 
-## Contract revision fence at release
+## Catalog checks at release
 
-Release packaging compares the complete native V3 catalog against the most
-recent prior successful `package-site-architect` run on main. Its catalog
-bytes must pass the exact GitHub workflow/source attestation and native
-catalog audit again. A new small artifact carries the same signed catalog
-bytes for subsequent comparisons; it is evidence, not a second registry.
-Older releases already include those signed bytes in their image artifact.
-Missing/expired prior evidence refuses packaging; it never chooses an older
-release or bypasses the fence. Ordinary PR CI tests the comparison rules;
-the actual all-owner comparison happens in the existing main-only release job.
+The owner binaries export their typed contracts. The native CLI assembles and
+audits the complete current catalog. The release step checks the source SHA,
+routes, schema and contract fingerprints, operation identities and internal
+route count. The signed catalog and audit are retained with the run.
 
-For an identical `operation@revision`, owner, V2 contract fingerprint,
-V3 structural fingerprint and typed ports/failure must be identical.
-Build changes alone are allowed. A replaced revision requires a higher
-revision of the same operation. The report explicitly marks old recipes
-incompatible; no automatic migration or legacy runtime is installed.
-Removing an operation entirely requires a reviewed retirement cutover
-before packaging. Meaning/units/guarantee changes that do not alter
-wire descriptors still require owner review and a revision bump;
-hashes cannot prove semantic equivalence. Comparison does not establish
-live readiness or successful deployment.
+This check covers the current source only. It does not compare historical
+releases, migrate saved recipes or establish live runtime readiness. Review
+changes to meaning, units and wire formats before reusing a revision.
 
 ## Knowledge and Sources owner in the release profile
 

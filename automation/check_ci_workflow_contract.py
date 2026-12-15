@@ -15,6 +15,7 @@ from ci_impact import (
     SCHEMA_VERSION, main_cache_prime_required, worker_release_decision,
 )
 from report_sccache_failures import summarize
+from site_architect_images import IMAGES, bake_plan, receipt, InspectedImage
 from check_sqlx_offline_contract import cargo_step_failures
 from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
@@ -216,7 +217,11 @@ def check() -> None:
     assert "complete_release=os.environ['COMPLETE_CATALOG_RELEASE'] == 'true'" in release
     assert "github.ref == 'refs/heads/main'" in site_architect
     assert "      id-token: write\n      attestations: write\n      artifact-metadata: write\n" in site_architect
-    assert "docker buildx build --load --platform linux/amd64" in site_architect
+    assert "uses: docker/bake-action@" in site_architect
+    assert "source: ." in site_architect and "files: .native-release/bake.json" in site_architect
+    assert '--plan .native-release' in site_architect and '--verify "$RUNNER_TEMP/native-images.json"' in site_architect
+    assert 'cp "$RUNNER_TEMP/native-images.json" "$ARTIFACT_DIR/manifest.json"' in site_architect
+    assert "'.images[].tag'" in site_architect and 'docker save "${tags[@]}"' in site_architect
     assert "uses: actions/attest@v4" in site_architect
     assert "site-architect-images-${{ env.SOURCE_SHA }}" in site_architect
     assert """MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' }}""" in release
@@ -254,14 +259,13 @@ def check() -> None:
     assert site_architect.index("Assemble and audit actual native owner catalog before release") < site_architect.index("Create exact-SHA multi-image receipt and archive") < site_architect.index("Upload attested siteArchitect runtime images")
     # EX-02 requires a separate signed native owner, not only a CI harness
     # binary. All release lists and the Windows importer must agree exactly.
-    assert "owners=(pg acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver orchestrator)" in site_architect
-    assert "owners = ('pg', 'orchestrator', 'acquisition', 'semantic', 'request-issuer', 'source-issuer', 'seo-steps', 'truth', 'dataforseo', 'web', 'knowledge-vector', 'graph', 'editorial-provider', 'google', 'access-approver')" in site_architect
-    assert "for owner in pg orchestrator acquisition semantic request-issuer source-issuer seo-steps truth dataforseo web knowledge-vector graph editorial-provider google access-approver; do" in site_architect
-    assert "semantic:temporal_semantic_pure" in site_architect
     native_dockerfile = (ROOT / "infra/site_architect/Dockerfile.images").read_text(encoding="utf-8")
-    # The sole cache export must include the policy-enabled build stage.
-    assert 'if [[ "$owner" == "${owners[-1]}" ]]; then' in site_architect
-    assert site_architect.count("--cache-to") == 1
+    assert "FROM release-deps AS builder" in native_dockerfile
+    assert "FROM rust:" not in native_dockerfile
+    assert "FROM rust:1.100.0-slim-bookworm AS release-deps" in dockerfile
+    assert "FROM release-deps AS builder" in dockerfile
+    assert dockerfile.index("WORKDIR /deps") < dockerfile.index("xargs cargo clean --locked --offline --release") < dockerfile.index("WORKDIR /app")
+    assert "< ./app/workspace-packages" in dockerfile
     assert "FROM builder AS native-command-builder" in native_dockerfile
     orchestrator_stage = native_dockerfile.split("FROM runtime AS orchestrator", 1)[1].split("\nFROM ", 1)[0]
     assert "COPY --from=native-command-builder " in orchestrator_stage
@@ -319,8 +323,38 @@ def check() -> None:
         ("google", "gsc_sync"),
         ("access-approver", "one_step_access_approver"),
     )
-    for owner, binary in image_owners:
-        assert f"{owner}:{binary}" in site_architect
+    assert tuple((image.owner, image.binary) for image in IMAGES) == image_owners
+    source = "e" * 40
+    plan = bake_plan(source, ".native-release")
+    assert plan["group"]["default"]["targets"] == [owner for owner, _ in image_owners]
+    targets = plan["target"]
+    assert len(targets) == 16 and targets["dependencies"]["target"] == "release-deps"
+    assert "type=gha,scope=alegria-temporal-worker" in targets["dependencies"]["cache-from"]
+    assert "output" not in targets["dependencies"]
+    assert [name for name, row in targets.items() if "cache-to" in row] == ["orchestrator"]
+    for image in IMAGES:
+        owner, binary = image.owner, image.binary
+        row = targets[owner]
+        assert row["contexts"] == {"release-deps": "target:dependencies"}
+        assert row["target"] == owner and row["platforms"] == ["linux/amd64"]
+        assert row["tags"] == [f"alegria-site-architect-{owner}:{source}"] and row["output"] == ["type=docker"]
+        assert row["cache-from"] == ["type=gha,scope=site-architect-native"]
+        inspected: InspectedImage = {
+            "Config": {"Labels": row["labels"], "Entrypoint": [f"/usr/local/bin/{binary}"]},
+            "Id": "sha256:" + "1" * 64,
+        }
+        assert receipt(image, source, inspected)["tag"] == row["tags"][0]
+        for invalid in (
+            {**inspected, "Id": "sha256:" + "z" * 64},
+            {**inspected, "Config": {**inspected["Config"], "Entrypoint": ["/usr/local/bin/other"]}},
+            {**inspected, "Config": {**inspected["Config"], "Labels": {}}},
+        ):
+            try:
+                receipt(image, source, invalid)
+            except ValueError as exc:
+                assert owner in str(exc)
+            else:
+                raise AssertionError(f"{owner}: accepted inconsistent image metadata")
         package = "one_step_request_issuer" if owner == "access-approver" else binary
         assert f"-p {package}" in native_dockerfile
         stage = native_dockerfile.split(f"FROM runtime AS {owner}\n", 1)[1].split("\nFROM ", 1)[0]
