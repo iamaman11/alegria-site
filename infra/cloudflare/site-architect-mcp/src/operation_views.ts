@@ -34,6 +34,12 @@ const key = (ref: Ref) => ref.id + "@" + ref.revision;
 // Guidance only. The installed owner validates provenance and admits requests.
 // A single-input receipt projection does not require the two-port workflow.
 function compositionHint({reference, inputs}: z.infer<typeof declarationSchema>["contract"]) {
+  // Materialization verifies the exact snapshot bytes recorded by PostgreSQL.
+  // Pasting parsed output as a literal can reorder the JSON object keys.
+  if (key(reference) === "graph.projection.materialize@1" && inputs.input?.id === "graph.snapshot"
+      && inputs.input.revision === 1 && Object.keys(inputs).length === 1) {
+    return {composition_hint: "Use execute_dag with a saved output from graph preparation or a produced input from the preparation step in this run. Preserve the original snapshot bytes."};
+  }
   if (Object.keys(inputs).length !== 2) return {};
   if (reference.id.startsWith("monitoring.projection.") && inputs.selection && inputs.observation) {
     // Three owners share the same selection union. Preflight accepts just
@@ -229,6 +235,14 @@ function routePrerequisite(operation: Ref) {
     : {};
 }
 
+function failurePrerequisite({operation, diagnostic}: Failure) {
+  if (diagnostic?.code === "knowledge.schema.admission_denied") return routePrerequisite(operation);
+  if (diagnostic?.code === "graph.admission_denied" && key(operation) === "graph.projection.materialize@1") {
+    return {prerequisite: "Check graph permissions and scope. Use execute_dag with a saved or produced graph preparation output to preserve the original snapshot bytes."};
+  }
+  return {};
+}
+
 function editPath({operation, diagnostic}: Failure): string | null {
   if (operation.id !== "planning.site_plan.author" || operation.revision !== 1
       || !diagnostic || diagnostic.item_index === null) return null;
@@ -279,8 +293,7 @@ function failureContext({trace, failure_observations}: DiagnosticRun) {
       instance,
       events: failures.map(f => ({
         event_id: f.event_id, edit_path: editPath(f),
-        ...(f.diagnostic?.code === "knowledge.schema.admission_denied"
-          ? routePrerequisite(f.operation) : {}),
+        ...failurePrerequisite(f),
       })),
       inputs: Object.entries(inputs).map(([port, artifact]) => ({
         port, artifact, producer: producers.get(artifact) ?? null,
