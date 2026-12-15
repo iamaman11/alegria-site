@@ -19,6 +19,7 @@ pub const MAX_MULTIMODAL_MEDIA_BYTES: u64 = 20_000_000;
 pub const MAX_MULTIMODAL_PARTS: usize = 128;
 // Decoded bytes plus text; leave room for base64 expansion and JSON wire.
 pub const MAX_MULTIMODAL_BATCH_MEDIA_BYTES: u64 = 20_000_000;
+const MAX_MULTIMODAL_HITS: u32 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum MultimodalModelV1 {
@@ -420,6 +421,7 @@ pub struct MultimodalSearchV1 {
     pub query: MultimodalReferenceV1,
     pub documents: Vec<MultimodalReferenceV1>,
     pub selection: MultimodalSelectionV1,
+    #[schemars(range(min = 1, max = MAX_MULTIMODAL_HITS))]
     pub limit: u32,
 }
 
@@ -429,7 +431,7 @@ impl MultimodalSearchV1 {
         if self.query.profile.mode != EmbeddingModeV1::Query || self.query.items.len() != 1 {
             return Err(Failure::InvalidProfile);
         }
-        if self.documents.len() > 16 || !(1..=32).contains(&self.limit) {
+        if self.documents.len() > 16 || !(1..=MAX_MULTIMODAL_HITS).contains(&self.limit) {
             return Err(Failure::BudgetExceeded);
         }
         let mut origins = BTreeSet::from([&self.query.origin]);
@@ -504,12 +506,13 @@ impl MultimodalSetV1 {
 #[serde(deny_unknown_fields)]
 pub struct MultimodalSearchPolicyV1 {
     pub selection: MultimodalSelectionV1,
+    #[schemars(range(min = 1, max = MAX_MULTIMODAL_HITS))]
     pub limit: u32,
 }
 
 impl MultimodalSearchPolicyV1 {
     pub fn validate(&self) -> Result<(), Failure> {
-        if !(1..=32).contains(&self.limit) {
+        if !(1..=MAX_MULTIMODAL_HITS).contains(&self.limit) {
             return Err(Failure::InvalidCorpus);
         }
         Ok(())

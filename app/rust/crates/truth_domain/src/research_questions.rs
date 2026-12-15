@@ -14,6 +14,8 @@ fn bounded(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+const MAX_QUESTION_ROWS: u16 = 16;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResearchQuestionStateV1 {
@@ -149,6 +151,7 @@ pub struct ResearchQuestionQueryV1 {
     pub question_key: Option<String>,
     pub view: ResearchQuestionViewV1,
     pub after: Option<ResearchQuestionCursorV1>,
+    #[schemars(range(min = 1, max = MAX_QUESTION_ROWS))]
     pub limit: u16,
 }
 
@@ -157,7 +160,7 @@ impl ResearchQuestionQueryV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !(1..=16).contains(&self.limit)
+        if !(1..=MAX_QUESTION_ROWS).contains(&self.limit)
             || self
                 .question_key
                 .as_ref()

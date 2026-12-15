@@ -7,6 +7,8 @@ use media_asset_contracts::{MediaFormatV1, MediaManifestV1};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+const MAX_LIBRARY_ROWS: u16 = 50;
+
 fn key(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value.as_bytes()[0].is_ascii_alphanumeric()
@@ -325,6 +327,7 @@ pub enum MediaLibrarySelectionV1 {
 pub struct MediaLibraryListV1 {
     pub site: MediaSiteV1,
     pub selection: MediaLibrarySelectionV1,
+    #[schemars(range(min = 1, max = MAX_LIBRARY_ROWS))]
     pub limit: u16,
 }
 
@@ -343,7 +346,7 @@ impl MediaLibraryListV1 {
                 before_revision,
             } => key(asset_key) && before_revision.is_none_or(revision_valid),
         };
-        if !valid || !(1..=50).contains(&self.limit) {
+        if !valid || !(1..=MAX_LIBRARY_ROWS).contains(&self.limit) {
             return Err(Failure::InvalidMetadata);
         }
         Ok(())
@@ -466,6 +469,7 @@ pub struct MediaUsageRequestV1 {
     pub asset_key: String,
     pub asset_revision: Option<u64>,
     pub after: Option<MediaUsageCursorV1>,
+    #[schemars(range(min = 1, max = MAX_LIBRARY_ROWS))]
     pub limit: u16,
 }
 
@@ -479,7 +483,7 @@ impl MediaUsageRequestV1 {
                 .asset_revision
                 .is_some_and(|value| !revision_valid(value))
             || self.after.as_ref().is_some_and(|cursor| !cursor.valid())
-            || !(1..=50).contains(&self.limit)
+            || !(1..=MAX_LIBRARY_ROWS).contains(&self.limit)
         {
             return Err(Failure::InvalidMetadata);
         }

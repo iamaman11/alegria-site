@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{cms_content::ContentBlockBodyV1, design_spec::RgbV1};
 
+const MAX_HISTORY_ROWS: u16 = 50;
 const MAX_TOKENS: usize = 64;
 const MAX_TEMPLATES: usize = 32;
 const MAX_BREAKPOINTS: usize = 8;
@@ -417,6 +418,7 @@ pub struct SiteDesignReadV1 {
 pub struct SiteDesignHistoryV1 {
     pub scope: SiteDesignScopeV1,
     pub before_revision: Option<u64>,
+    #[schemars(range(min = 1, max = MAX_HISTORY_ROWS))]
     pub limit: u16,
 }
 
@@ -578,7 +580,7 @@ impl SiteDesignHistoryV1 {
         if !self.scope.valid_for(tenant) {
             return Err(Failure::AdmissionDenied);
         }
-        if !(1..=50).contains(&self.limit)
+        if !(1..=MAX_HISTORY_ROWS).contains(&self.limit)
             || self
                 .before_revision
                 .is_some_and(|revision| !design_revision_valid(revision))

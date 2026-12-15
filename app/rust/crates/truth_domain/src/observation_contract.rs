@@ -38,6 +38,7 @@ impl ObservationScopeV1 {
 #[serde(deny_unknown_fields)]
 pub struct ObservationPageV1 {
     pub after: Option<String>,
+    #[schemars(range(min = 1, max = MAX_OBSERVATION_ROWS))]
     pub limit: u16,
 }
 

@@ -31,7 +31,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   const resultOutput = z.strictObject({ schema_revision: z.literal(1), result: nativeResponseSchema });
 
   server.registerTool("site_architect_list_operations", {
-    description: "Discover installed operations. Search by words or exact ID@revision, e.g. planning.site_plan.author@1. Filter by owner, idempotency, accepts, produces or start_mode. pure needs no external effects, installed_policy requires a configured policy, unavailable has no native start. These modes describe the contract and do not verify runtime access. Use next_after as after with unchanged filters. Inspect a match with get_operation. Empty {} returns the full legacy view. Structural declarations grant no execution.",
+    description: "Discover installed operations. Search by words, common tasks in English or Russian (create site, изменить заголовок), or exact ID@revision such as planning.site_plan.author@1. Filter by owner, idempotency, accepts, produces or start_mode. pure needs no external effects, installed_policy requires a configured policy, unavailable has no native start. These modes describe the contract and do not verify runtime access. Use next_after as after with unchanged filters. Inspect a match with get_operation. Empty {} returns the full legacy view. Structural declarations grant no execution.",
     inputSchema: discovery, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
   }, async options => output(browse(await readOrDispatch("list_operations", newReadId(), {}), options)));
