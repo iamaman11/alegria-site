@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Verify the Docker dependency skeleton resolves the exact Cargo graph.
 
-This is a metadata-only PR gate; the actual Worker binaries still compile on
-the accepted main SHA in the one signed-image release job.
+This is a metadata-only PR gate for explicit publishing-only builds.
+Complete accepted PR releases package the already tested release binaries.
 """
 
 from __future__ import annotations

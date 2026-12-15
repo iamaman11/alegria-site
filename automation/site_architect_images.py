@@ -42,6 +42,7 @@ IMAGES = (
 )
 BY_OWNER = {image.owner: image for image in IMAGES}
 WORKER_CACHE = "type=gha,scope=alegria-temporal-worker"
+RUNTIME_CACHE = "type=gha,scope=alegria-temporal-worker-runtime"
 NATIVE_CACHE = "type=gha,scope=site-architect-native"
 WORKER_FILE = "app/rust/services/temporal/Dockerfile"
 
@@ -82,14 +83,17 @@ def bake_plan(source: str, context: str, *, complete: bool = True,
     publishing: BakeTarget = {
         "context": context, "dockerfile": "Dockerfile.dependencies",
         "target": "publishing-prebuilt" if complete else "publishing", "platforms": ["linux/amd64"],
-        "tags": ["alegria-seo-temporal:ci"], "cache-from": [WORKER_CACHE, NATIVE_CACHE],
+        "tags": ["alegria-seo-temporal:ci"],
+        "cache-from": [RUNTIME_CACHE, WORKER_CACHE, NATIVE_CACHE] if complete
+        else [WORKER_CACHE, RUNTIME_CACHE, NATIVE_CACHE],
         "labels": {"org.opencontainers.image.revision": source, "by.alegria.source-head-sha": source},
         "output": ["type=docker"],
     }
     if release_binaries is not None:
         publishing["contexts"] = {"release-binaries": release_binaries}
     if cache_export:
-        publishing["cache-to"] = [WORKER_CACHE + ",mode=max,compression=zstd,compression-level=1"]
+        scope = RUNTIME_CACHE if complete else WORKER_CACHE
+        publishing["cache-to"] = [scope + ",mode=max,compression=zstd,compression-level=1"]
     targets["publishing"] = publishing
     for image in IMAGES if complete else ():
         target: BakeTarget = {
@@ -295,8 +299,11 @@ def main() -> None:
         verify_shipped_bytes(source, args.release_binaries)
     elif args.plan:
         context = args.plan
-        if json.loads((context / "worker-context.json").read_text())["source_sha"] != source:
-            raise ValueError("Worker dependency context differs from native image source")
+        envelope = json.loads((context / "worker-context.json").read_text())
+        if envelope["source_sha"] != source:
+            raise ValueError("Worker context differs from native image source")
+        if envelope.get("context_kind", "compiler") != ("compiler" if args.publishing_only else "prebuilt"):
+            raise ValueError("Worker context kind does not match release packaging mode")
         (context / "Dockerfile.dependencies").write_bytes(Path(WORKER_FILE).read_bytes())
         plan = bake_plan(source, str(context), complete=not args.publishing_only,
                          cache_export=not args.skip_publishing_cache_export,

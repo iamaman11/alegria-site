@@ -155,6 +155,15 @@ def release_closure(
     return result
 
 
+def runtime_context_files(tracked: set[str]) -> set[str]:
+    """The delivered Publishing assets and Python tools, without Rust inputs."""
+    return {
+        path for path in tracked
+        if path not in WORKER_NONDELIVERY_FILES
+        and (path.startswith("infra/cloudflare/seo-static/") or path in WORKER_PACKAGING_FILES)
+    }
+
+
 def context_files(
     tracked: set[str], owners: dict[str, str], release: set[str], *,
     image_owner: str = "temporal-worker",
@@ -167,6 +176,8 @@ def context_files(
     if not mandatory <= tracked:
         raise ValueError("missing tracked workspace manifest or Cargo.lock")
     paths = set(mandatory)
+    if image_owner == "temporal-worker":
+        paths.update(runtime_context_files(tracked))
     for path in tracked:
         # The static release directory has one tracked explanation-only file.
         # It is never delivered by the Worker and must not change the image
@@ -174,10 +185,6 @@ def context_files(
         if path in WORKER_NONDELIVERY_FILES:
             continue
         if path.startswith(("app/rust/.sqlx/", "app/contracts/proto/", "app/analytics_lab/proto/")):
-            paths.add(path)
-        if image_owner == "temporal-worker" and (
-            path.startswith("infra/cloudflare/seo-static/") or path in WORKER_PACKAGING_FILES
-        ):
             paths.add(path)
         for directory, package in owners.items():
             if package in release and path.startswith(directory + "/"):
@@ -213,22 +220,7 @@ def tracked_files(*, root: Path = ROOT) -> set[str]:
     return {path for path in raw.decode("utf-8").split("\0") if path}
 
 
-def build_context(
-    destination: Path, source_sha: str, *, root: Path = ROOT,
-    image_owner: str = "temporal-worker",
-) -> dict:
-    if image_owner not in IMAGE_CONTEXT_ROOTS:
-        raise ValueError(f"unknown Cargo image context owner: {image_owner}")
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    if len(source_sha) != 40 or head != source_sha:
-        raise ValueError("release context must use the exact accepted source SHA")
-    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root):
-        raise ValueError("release source has uncommitted tracked changes")
-
-    metadata = load_cargo_metadata(workspace=root / "app/rust")
-    owners, reverse = workspace_graph(metadata, root=root)
-    release = release_closure(owners, reverse, image_owner=image_owner)
-    paths = context_files(tracked_files(root=root), owners, release, image_owner=image_owner)
+def copy_context_inputs(destination: Path, paths: set[str], root: Path) -> None:
     if destination.exists():
         raise ValueError("release context destination must not already exist")
     destination.mkdir(parents=True)
@@ -239,6 +231,44 @@ def build_context(
         target = destination / relpath
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+
+
+def build_context(
+    destination: Path, source_sha: str, *, root: Path = ROOT,
+    image_owner: str = "temporal-worker", runtime_only: bool = False,
+) -> dict:
+    if image_owner not in IMAGE_CONTEXT_ROOTS:
+        raise ValueError(f"unknown Cargo image context owner: {image_owner}")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if len(source_sha) != 40 or head != source_sha:
+        raise ValueError("release context must use the exact accepted source SHA")
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root):
+        raise ValueError("release source has uncommitted tracked changes")
+
+    tracked = tracked_files(root=root)
+    if runtime_only:
+        if image_owner != "temporal-worker":
+            raise ValueError("runtime-only context is reserved for prebuilt Publishing")
+        paths = runtime_context_files(tracked)
+        required = WORKER_PACKAGING_FILES | {
+            "infra/cloudflare/seo-static/package.json",
+            "infra/cloudflare/seo-static/astro/package.json",
+            "infra/cloudflare/seo-static/astro/package-lock.json",
+        }
+        if not required <= paths:
+            raise ValueError("runtime-only Publishing context is missing delivered inputs")
+        copy_context_inputs(destination, paths, root)
+        result = {"source_sha": source_sha, "context_kind": "prebuilt", "tracked_input_count": len(paths)}
+        (destination / "worker-context.json").write_text(
+            json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+        )
+        return result
+
+    metadata = load_cargo_metadata(workspace=root / "app/rust")
+    owners, reverse = workspace_graph(metadata, root=root)
+    release = release_closure(owners, reverse, image_owner=image_owner)
+    paths = context_files(tracked, owners, release, image_owner=image_owner)
+    copy_context_inputs(destination, paths, root)
 
     for directory, package in sorted(owners.items()):
         if package not in release:
@@ -255,6 +285,7 @@ def build_context(
 
     result = {
         "source_sha": source_sha,
+        "context_kind": "compiler",
         "release_crates": sorted(release),
         "other_workspace_members": sorted(set(owners.values()) - release),
         "tracked_input_count": len(paths),
@@ -272,8 +303,10 @@ def main() -> None:
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--image-owner", choices=tuple(IMAGE_CONTEXT_ROOTS), default="temporal-worker")
+    parser.add_argument("--runtime-only", action="store_true")
     args = parser.parse_args()
-    result = build_context(args.destination, args.source_sha, image_owner=args.image_owner)
+    result = build_context(args.destination, args.source_sha, image_owner=args.image_owner,
+                           runtime_only=args.runtime_only)
     print("WORKER_RELEASE_CONTEXT=PASS " + json.dumps(result, sort_keys=True))
 
 

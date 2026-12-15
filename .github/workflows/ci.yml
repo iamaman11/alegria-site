@@ -4079,6 +4079,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
       - name: Pin Rust for exact Cargo dependency metadata
+        if: env.COMPLETE_CATALOG_RELEASE != 'true'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: "1.100.1"
@@ -4097,13 +4098,15 @@ jobs:
       - name: Prepare one exact-source release graph
         run: |
           set -euo pipefail
-          python3 automation/prepare_worker_build_context.py --source-sha "$SOURCE_SHA" --destination .native-release
           flags=()
+          context_flags=()
           if [[ "$COMPLETE_CATALOG_RELEASE" == true ]]; then
             flags+=(--release-binaries .native-release-binaries)
+            context_flags+=(--runtime-only)
           else
             flags+=(--publishing-only)
           fi
+          python3 automation/prepare_worker_build_context.py --source-sha "$SOURCE_SHA" --destination .native-release "${context_flags[@]}"
           if [[ "$EXPORT_WORKER_CACHE" != true ]]; then flags+=(--skip-publishing-cache-export); fi
           python3 automation/site_architect_images.py --source-sha "$SOURCE_SHA" --plan .native-release "${flags[@]}"
 

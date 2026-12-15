@@ -365,12 +365,17 @@ def check() -> None:
     assert publishing["tags"] == ["alegria-seo-temporal:ci"] and publishing["output"] == ["type=docker"]
     assert publishing["labels"]["by.alegria.source-head-sha"] == source
     assert "type=gha,scope=alegria-temporal-worker" in publishing["cache-from"]
-    assert "scope=alegria-temporal-worker" in publishing["cache-to"][0]
+    assert "scope=alegria-temporal-worker-runtime," in publishing["cache-to"][0]
+    assert "type=gha,scope=alegria-temporal-worker-runtime" in publishing["cache-from"]
+    assert 'context_flags+=(--runtime-only)' in site_architect
+    assert "Pin Rust for exact Cargo dependency metadata\n        if: env.COMPLETE_CATALOG_RELEASE != 'true'" in site_architect
     for cache_export in (True, False):
         scoped = bake_plan(source, ".native-release", complete=False, cache_export=cache_export)
         assert scoped["group"]["default"]["targets"] == ["publishing"]
         assert set(scoped["target"]) == {"dependencies", "publishing"}
         assert ("cache-to" in scoped["target"]["publishing"]) == cache_export
+        if cache_export:
+            assert "scope=alegria-temporal-worker," in scoped["target"]["publishing"]["cache-to"][0]
         assert scoped["target"]["publishing"]["target"] == "publishing"
         assert "contexts" not in scoped["target"]["publishing"]
         assert scoped["target"]["dependencies"]["target"] == "release-deps"
