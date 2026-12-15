@@ -327,6 +327,15 @@ Multimodal uses the same run budget and paid-dispatch ledger, with separate inst
 - `pipeline.authorize_multimodal_read_v1(uuid,text,bytea,text,bytea)`
 - `pipeline.authorize_multimodal_search_v1(uuid,text,bytea,text,bytea,bytea)`
 
+Release Compose mounts only the `media-assets-v1` subdirectory of
+`alegria_site_architect_publication_data` read-only for PostgreSQL document
+imports and the vector worker. Provision that subdirectory before enabling
+either profile. Docker requires an existing volume subpath. The publication
+worker runs as UID/GID 65532 and needs a writable private volume root and
+a `media-assets-v1` directory owned by 65532 with mode 0700. Use a Docker
+Engine and Compose version supporting volume subpaths. The two readers
+receive no mount of the incoming files, private builds or delivery state.
+
 Multimodal read/search use the same vector worker and task queue. Search
 accepts a confirmed query reference plus a modality and result count;
 the owner reads the confirmed document snapshot in bounded batches.
@@ -1800,3 +1809,22 @@ by default. Schedule update/resume and real server acceptance are still open.
 The launcher uses the existing bounded parent-result observer; an ambiguous
 or failed result does not trigger a new Start. A Schedule's overlap behavior
 is not proof that all underlying business effects are terminal.
+
+### Проверка приватной страницы Astro на Linux
+
+Для отдельного теста обработчика нужны Playwright, Chromium с включённой
+песочницей и каталог `SEO_STATIC_RELEASE_ROOT` на машине сборки. В JSON-файл
+поместите два поля. В `candidate` сохраните выход `publishing.preview.build`,
+в `page` — поле `request` из результата `publishing.preview.read` того же
+предпросмотра с `byte_offset: 0`. Укажите путь к файлу через переменную
+`ALEGRIA_TEST_PRIVATE_PREVIEW`. Из каталога `app/rust` выполните
+
+```sh
+cargo test --locked -p infrastructure --lib private_preview_renders_at_mobile_and_desktop_widths -- --ignored
+```
+
+Тест сверяет файлы со снимком и проверяет ширину документа и ошибки загрузки
+при 375 и 1280 пикселях. Он не публикует сайт. Для сквозного теста установленного
+образа выполните через MCP `quality.browser.observe_private@1` и проверьте
+результат через `get_run`. Для динамических сценариев с JavaScript у CI есть
+отдельный тест с системным профилем изоляции.

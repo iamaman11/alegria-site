@@ -426,6 +426,10 @@ foreach ($service in @('outbox-worker', 'temporal-worker')) {
         $nativeTag = if ($service -eq 'outbox-worker') { 'alegria-outbox:ci' } else { 'alegria-seo-temporal:ci' }
         $loadedId = Invoke-StackDocker @('image','inspect',$nativeTag,'--format','{{.Id}}')
         $label = Invoke-StackDocker @('image','inspect',$nativeTag,'--format','{{index .Config.Labels "by.alegria.source-head-sha"}}')
+        if ($loadedId -cne $image.ImageId) {
+            $ids = Read-AlegriaImageConfigIds -Archive $image.Archive -ManifestIds $image.ImageId
+            if ($loadedId -and $loadedId -ceq $ids[$image.ImageId]) { $image.ImageId = $loadedId }
+        }
         if ($loadedId -cne $image.ImageId -or $label -cne $Commit) {
             throw "$service image ID or canonical source label mismatch"
         }

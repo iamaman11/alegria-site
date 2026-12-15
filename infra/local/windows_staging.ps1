@@ -260,6 +260,10 @@ $latestTag = $project + '-' + $Service + ':latest'
         $loadedId = Invoke-StagingDocker -Arguments @('image','inspect',$imageTag,'--format','{{.Id}}') `
             -Stage 'inspect loaded CI Worker image'
         if ($loadedId -cne $artifact.ImageId) {
+            $ids = Read-AlegriaImageConfigIds -Archive $artifact.Archive -ManifestIds $artifact.ImageId
+            if ($loadedId -and $loadedId -ceq $ids[$artifact.ImageId]) { $artifact.ImageId = $loadedId }
+        }
+        if ($loadedId -cne $artifact.ImageId) {
             throw 'CI Worker image ID differs after Docker load'
         }
         $labelsJson = Invoke-StagingDocker -Arguments @('image','inspect',$imageTag,'--format','{{json .Config.Labels}}') `

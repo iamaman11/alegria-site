@@ -17,23 +17,18 @@ function example() {
     ...state("/new/"), source:{current:state("/old/"), other:"private-source"},
     retired_page_keys:[], orphan_page_keys:[], conflict_keys:["overlap"],
   };
+  const json_text = JSON.stringify(plan);
   const output = {
-    scope:{run_id:request_id, tenant_id:"private-tenant"},
+    source:{kind:"saved",request_id,step:"author",port:"changes"},
+    operation:{id:"planning.site_plan.author",revision:1},
     schema:{id:"planning.site_changes", revision:1},
-    payload:[...new TextEncoder().encode(JSON.stringify(plan))],
-  };
-  const receipt = {
-    order:["read","author"], artifacts:{change:structuredClone(output)},
-    owner_results:{read:{private:"never-return"},author:{dispatch_execution_key:"key",outputs:{changes:output}}},
-    produced_evidence:{change:{producer:"author",port:"changes",artifact_id:"change",dispatch_execution_key:"key"}},
+    json_text, byte_length:new TextEncoder().encode(json_text).length,
   };
   return {
     action:"get_run", schema_revision:1, status:"observed", request_id, result:{
-      request_id, parent_workflow_id:"parent", parent_workflow_run_id:"run", history_event_count:8,
-      validation_children_started:2, execution_children_started:2, execution_children_initiated:2,
-      status:"completed_history_observed_owner_unverified", run_kind:"execution",
-      owner_validation_report:null, failure_observations:[], history_receipt_plan_consistency_verified:true,
-      owner_receipt_independently_verified:false, receipt,
+      view:"outputs", request_id, parent_workflow_run_id:"run",
+      status:"completed_history_observed_owner_unverified", history_receipt_plan_consistency_verified:true,
+      owner_receipt_independently_verified:false, outputs:[output],
     },
   };
 }
@@ -53,21 +48,19 @@ test("site plan view compares stable page and link identities without forwarding
 });
 
 test("inconsistent plan output, step, provenance and scope all fail closed", () => {
-  const mutations: ((receipt: ReturnType<typeof example>["result"]["receipt"]) => void)[] = [
-    r => { r.order = ["other"]; },
-    r => { r.produced_evidence.change.producer = "read"; },
-    r => { r.produced_evidence.change.dispatch_execution_key = "wrong"; },
-    r => { r.produced_evidence.change.artifact_id = "wrong"; },
-    r => { r.artifacts.change.payload.pop(); },
-    r => { r.artifacts.change.scope.tenant_id = "somebody-else"; },
-    r => { r.owner_results.author.outputs.changes.scope.run_id = "unrelated"; },
-    r => { r.owner_results.author.outputs.changes.schema.revision = 2; },
-    r => { r.artifacts.change.payload = r.owner_results.author.outputs.changes.payload = [255]; },
-    r => { r.artifacts.change.payload = r.owner_results.author.outputs.changes.payload = [123,125]; },
+  const mutations: ((result: ReturnType<typeof example>["result"]) => void)[] = [
+    r => { r.outputs[0]!.source.request_id = crypto.randomUUID(); },
+    r => { r.outputs[0]!.source.step = "read"; },
+    r => { r.outputs[0]!.source.port = "wrong"; },
+    r => { r.outputs[0]!.schema.revision = 2; },
+    r => { r.outputs[0]!.byte_length++; },
+    r => { r.outputs.push(r.outputs[0]!); },
+    r => { r.history_receipt_plan_consistency_verified = false; },
+    r => { r.outputs[0]!.json_text = "{}"; r.outputs[0]!.byte_length = 2; },
   ];
   for (const mutate of mutations) {
     const reply = example();
-    mutate(reply.result.receipt);
+    mutate(reply.result);
     const response = previewRun(nativeResponseSchema.parse(reply), "author");
     assert.equal(response.status,"unavailable");
     assert.equal(response.result,undefined);

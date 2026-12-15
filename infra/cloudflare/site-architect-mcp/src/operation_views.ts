@@ -7,6 +7,7 @@ import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnost
 export const discovery = z.strictObject({
   query: z.string().trim().min(1).max(128).optional(),
   owner: z.string().min(1).max(128).optional(),
+  start_mode: z.enum(["pure", "installed_policy", "unavailable"]).optional(),
   accepts: artifact.strict().optional(),
   produces: artifact.strict().optional(),
   idempotency: z.enum(["pure", "idempotent", "at_most_once"]).optional(),
@@ -29,15 +30,19 @@ function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof 
     start_mode: state.native_start_mode ?? "not_assessed", runtime: row.runtime_proof };
 }
 
-function matches(item: ReturnType<typeof overview>, options: Options) {
+function matches(item: ReturnType<typeof overview>, options: Options, words: string[]) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
     !ref || Object.values(ports).some(p => compare(p, ref) === 0);
-  const fields = [item.operation.id, item.owner, ...item.effects,
-    ...Object.values(item.inputs).map(key), ...Object.values(item.outputs).map(key)].join(" ").toLowerCase();
-  return (!options.owner || item.owner === options.owner)
-    && (!options.idempotency || item.idempotency === options.idempotency)
-    && has(item.inputs, options.accepts) && has(item.outputs, options.produces)
-    && (!options.query || options.query.toLowerCase().split(/\s+/).every(word => fields.includes(word)));
+  if ((options.owner && item.owner !== options.owner)
+    || (options.start_mode && item.start_mode !== options.start_mode)
+    || (options.idempotency && item.idempotency !== options.idempotency)
+    || !has(item.inputs, options.accepts) || !has(item.outputs, options.produces)) return false;
+  if (!words.length) return true;
+  const refs = [key(item.operation), ...Object.values(item.inputs).map(key),
+    ...Object.values(item.outputs).map(key)].map(ref => ref.toLowerCase());
+  const fields = [...refs, item.owner, ...item.effects].join(" ").toLowerCase();
+  // A pasted ID@revision is exact. In particular, @1 must never select @10.
+  return words.every(word => word.includes("@") ? refs.includes(word) : fields.includes(word));
 }
 
 // Projection is deliberately downstream of nativeResultMatchesAction, which
@@ -47,8 +52,9 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
   const rows = z.array(declarationSchema).parse(reply.result.operations);
   const states = z.array(readiness).parse(reply.result.operation_readiness);
   const index = new Map(states.map(s => [key(s.operation), s]));
+  const words = options.query?.toLowerCase().split(/\s+/) ?? [];
   const filtered = rows.map(row => overview(row, index.get(key(row.contract.reference))!))
-    .filter(item => matches(item, options)).sort((a,b) => compare(a.operation, b.operation));
+    .filter(item => matches(item, options, words)).sort((a,b) => compare(a.operation, b.operation));
   const tail = filtered.filter(row => !options.after || compare(row.operation, options.after) > 0);
   const page = tail.slice(0, options.limit ?? 15);
   return {...reply, result: { view: "discovery", readiness: reply.result.readiness!,
@@ -59,6 +65,15 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
 
 type DiagnosticRun = z.infer<typeof diagnosticRun>;
 type Failure = DiagnosticRun["failure_observations"][number];
+
+// The shared PostgreSQL owner uses the same denial for missing public state
+// and missing authority. Keep the code and avoid inferring page existence.
+function routePrerequisite(operation: Ref) {
+  return operation.revision === 1 && (operation.id === "planning.page_route.read"
+    || operation.id === "planning.page_route.commit")
+    ? { prerequisite: "Check the workspace, site and page key, route permissions and published page revision. A planned page or approved draft alone has no public route." }
+    : {};
+}
 
 function editPath({operation, diagnostic}: Failure): string | null {
   if (operation.id !== "planning.site_plan.author" || operation.revision !== 1
@@ -108,7 +123,11 @@ function failureContext({trace, failure_observations}: DiagnosticRun) {
     reachable.delete(instance);
     return [{
       instance,
-      events: failures.map(f => ({event_id: f.event_id, edit_path: editPath(f)})),
+      events: failures.map(f => ({
+        event_id: f.event_id, edit_path: editPath(f),
+        ...(f.diagnostic?.code === "knowledge.schema.admission_denied"
+          ? routePrerequisite(f.operation) : {}),
+      })),
       inputs: Object.entries(inputs).map(([port, artifact]) => ({
         port, artifact, producer: producers.get(artifact) ?? null,
       })),
@@ -140,13 +159,18 @@ export function diagnose(reply: NativeResponse, elapsed: number): NativeResponse
       ...(item.route !== "pinned_in_trusted_catalog" ? ["route_pin"] : []),
       ...(["unavailable", "not_assessed"].includes(item.start_mode) ? ["native_start_mode"] : []),
     ];
-    return {...reply, result: {...base, ...item, contract_hash: row.contract_hash,
+    return {...reply, result: {...base, ...item, ...routePrerequisite(item.operation), contract_hash: row.contract_hash,
       owner_schema_hash: row.owner_schema_hash, missing_or_unassessed: missing,
       next_action: missing.length ? "inspect_owner_export_and_installed_catalog" : "inspect_schema_and_validate_inputs" }};
   }
   if (reply.action !== "diagnostics") return reply;
   const checks = ["catalog", "temporal_configuration", "temporal_namespace_read"];
   const unresolved = checks.filter(check => reply.result[check] !== "verified");
-  return {...reply, result: {...reply.result, ...base, unresolved,
-    next_action: unresolved.length ? "inspect_" + unresolved[0] : "inspect_operation_or_run" }};
+  const configured = reply.result.effect_policy_configured;
+  if (configured === false) unresolved.push("effect_policy");
+  const next_action = unresolved[0] === "effect_policy" ? "configure_effect_policy_or_choose_pure"
+    : unresolved.length ? "inspect_" + unresolved[0] : "inspect_operation_or_run";
+  return {...reply, result: {...reply.result, ...base, unresolved, next_action,
+    effect_policy: configured === true ? "configured_admission_not_assessed"
+      : configured === false ? "not_configured" : "not_assessed" }};
 }

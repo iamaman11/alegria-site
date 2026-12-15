@@ -194,7 +194,139 @@ struct DiagnosticView<'a> {
     trace: &'a HistoryTrace,
 }
 
+// A compact read and a saved DAG input must refer to the same History bytes.
+// Keep the original JSON text across JS boundaries (including 64-bit IDs).
+#[derive(Serialize)]
+struct OutputView<'a> {
+    operation: &'a OperationRef,
+    schema: &'a ArtifactSchema,
+    source: SavedSource<'a>,
+    byte_length: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    json_text: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SavedSource<'a> {
+    Saved {
+        request_id: &'a str,
+        step: &'a OperationInstanceId,
+        port: &'a PortId,
+    },
+}
+
+#[derive(Serialize)]
+struct RunOutputs<'a> {
+    view: &'static str,
+    request_id: &'a str,
+    parent_workflow_run_id: &'a str,
+    status: PureRunStatus,
+    history_receipt_plan_consistency_verified: bool,
+    owner_receipt_independently_verified: bool,
+    outputs: Vec<OutputView<'a>>,
+}
+
 impl PureRunObservation {
+    pub(crate) fn has_completed_execution(&self) -> bool {
+        self.status == PureRunStatus::CompletedHistoryObservedOwnerUnverified
+            && self.history_receipt_plan_consistency_verified
+    }
+
+    pub(crate) fn saved_output(
+        &self,
+        step: &OperationInstanceId,
+        port: &PortId,
+        schema: &ArtifactSchema,
+        tenant: &str,
+    ) -> Option<&[u8]> {
+        let node = self
+            .trace
+            .steps
+            .iter()
+            .find(|node| &node.instance == step)?;
+        let artifact = self.checked_output(node, port, tenant)?;
+        (&artifact.schema == schema).then_some(artifact.payload.as_slice())
+    }
+
+    fn checked_output(
+        &self,
+        node: &DiagnosticStep,
+        port: &PortId,
+        tenant: &str,
+    ) -> Option<&operation_protocol::AdmittedArtifactV1> {
+        if !self.has_completed_execution() {
+            return None;
+        }
+        let receipt = self.receipt.as_ref()?;
+        let owner = receipt.owner_results.get(&node.instance)?;
+        let artifact = owner.outputs.get(port)?;
+        let mut matches = receipt
+            .produced_evidence
+            .iter()
+            .filter(|(_, proof)| proof.producer == node.instance && &proof.port == port);
+        let (key, proof) = matches.next()?;
+        if matches.next().is_some()
+            || key != node.outputs.get(port)?
+            || key != &proof.artifact_id
+            || receipt.artifacts.get(key)? != artifact
+            || artifact.scope.run_id != self.request_id
+            || artifact.scope.tenant_id != tenant
+            || proof.dispatch_execution_key != owner.dispatch_execution_key
+            || proof.payload_hash != owner_content_hash(&artifact.payload)
+            || !operation_protocol::decode_unique_schema_json(&artifact.payload)
+                .ok()?
+                .is_object()
+        {
+            return None;
+        }
+        Some(artifact)
+    }
+
+    pub(crate) fn outputs_view(
+        &self,
+        tenant: &str,
+        selected: Option<(&OperationInstanceId, &PortId)>,
+    ) -> Option<impl Serialize + '_> {
+        let mut outputs = Vec::new();
+        for node in &self.trace.steps {
+            for port in node.outputs.keys() {
+                if selected.is_some_and(|pair| pair != (&node.instance, port)) {
+                    continue;
+                }
+                let artifact = self.checked_output(node, port, tenant)?;
+                outputs.push(OutputView {
+                    operation: &node.operation,
+                    schema: &artifact.schema,
+                    source: SavedSource::Saved {
+                        request_id: &self.request_id,
+                        step: &node.instance,
+                        port,
+                    },
+                    byte_length: artifact.payload.len(),
+                    json_text: if selected.is_some() {
+                        Some(std::str::from_utf8(&artifact.payload).ok()?)
+                    } else {
+                        None
+                    },
+                });
+            }
+        }
+        if outputs.is_empty() || (selected.is_some() && outputs.len() != 1) {
+            return None;
+        }
+        Some(RunOutputs {
+            view: "outputs",
+            request_id: &self.request_id,
+            parent_workflow_run_id: &self.parent_workflow_run_id,
+            status: self.status,
+            history_receipt_plan_consistency_verified: self
+                .history_receipt_plan_consistency_verified,
+            owner_receipt_independently_verified: self.owner_receipt_independently_verified,
+            outputs,
+        })
+    }
+
     pub(crate) fn diagnostic_view(&self) -> impl Serialize + '_ {
         DiagnosticView {
             view: "diagnostics",

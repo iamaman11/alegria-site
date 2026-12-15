@@ -15,7 +15,7 @@ Rust API — `site_architect` / `SiteArchitect*`, переменные окру�
 
 | Задача | Команда и результат |
 | --- | --- |
-| Проверить подключение | `diagnostics({})` возвращает состояние каталога, конфигурации и чтения Temporal. Проверьте `unresolved` и `next_action`. |
+| Проверить подключение | `diagnostics({})` возвращает состояние каталога, конфигурации и чтения Temporal. Проверьте `effect_policy`, `unresolved` и `next_action`. |
 | Найти проект | `list_operations({"query":"site project","limit":10})`. Поиск работает по словам из ID, названия исполнителя, эффектов и типов данных. Введите `cms content`, `design` или `preview` для других задач. |
 | Перейти к следующей странице | Повторите фильтры с `after`, равным полученному `next_after`. Значение null означает конец. При смене версии установки начните сначала. Пустой запрос сохраняет полный ответ. |
 | Проверить конкретное действие | `diagnostics({"operation":{"id":"site.project.list","revision":1}})` покажет привязки и недостающие данные. Версию берите из поиска. Само наличие маршрута не доказывает работу исполнителя. |
@@ -32,6 +32,86 @@ Rust API — `site_architect` / `SiteArchitect*`, переменные окру�
 ожидаемую редакцию. При конфликте перечитайте состояние и покажите различия.
 Для каждой операции запрашивайте установленные схемы. Идентификаторы проектов,
 разрешения и ссылки на материалы берите из подтверждённых данных.
+
+## Как выбрать режим запуска
+
+В облачном MCP запрос `list_operations({"query":"planning.site_plan.author@1"})`
+ищет точную ревизию. Фильтр `start_mode` помогает выбрать доступный путь.
+
+| Значение | Что проверить |
+| --- | --- |
+| `pure` | Вычисление выполняется без записи во внешнюю систему. Для некоторых входов нужен результат предыдущего шага. |
+| `installed_policy` | Проверьте `diagnostics({})`. При `effect_policy: not_configured` настройте политику рабочей области. Значение `configured_admission_not_assessed` означает, что разрешение конкретного запроса ещё предстоит проверить. |
+| `unavailable` | У этой ревизии нет прямого запуска через данный вход MCP. Сверьте контракт и предусмотренный для операции процесс допуска. |
+
+Если поле политики отсутствует или равно `not_assessed`, проверить настройку
+по этому ответу нельзя. Для операций `planning.page_route.read` и
+`planning.page_route.commit` проверьте права и опубликованную версию страницы.
+После согласования черновика в CMS публичного адреса может ещё не быть.
+
+### Как использовать выход предыдущего запуска
+
+После завершения запросите `get_run` с идентификатором запуска и
+`"view":"outputs"`. В ответе для каждого выхода есть операция, тип и
+ревизия данных, размер в байтах и готовая ссылка `source`.
+Передайте её в следующий план без копирования содержимого. Чтобы прочитать
+только один результат, укажите шаг и порт вместо `view`.
+
+```json
+{"request_id":"f115441b-9ba9-4be4-a6dc-7e6a5586ccbf","output":{"step":"prepare","port":"output"}}
+```
+
+Поле `outputs[0].json_text` сохраняет исходный JSON, включая длинные числовые
+идентификаторы. Для проверки хода выполнения используйте `view: diagnostics`.
+Обычный `get_run` без фильтра возвращает прежний полный ответ.
+
+Внутри одного плана связывайте шаги через `kind: produced`. Чтобы в другом
+запуске применить сохранённый снимок графа без пересборки JSON, передайте
+в `validate` или `execute_dag` ссылку на выход. Замените UUID, имя шага и
+порт на данные завершённого запуска. Для одиночного `execute` имя шага
+равно `one_step`.
+
+```json
+{"steps":[{"id":"load","operation":{"id":"graph.projection.materialize","revision":1},
+ "inputs":{"input":{"kind":"saved","request_id":"f115441b-9ba9-4be4-a6dc-7e6a5586ccbf",
+ "step":"prepare","port":"output"}}}]}
+```
+
+Оркестратор читает историю каждого указанного запуска один раз, проверяет
+область доступа, схему порта и сохранённые байты. Новый запуск получает
+внешний вход. Он проходит собственную проверку допуска. Если операция
+требует производителя в том же плане, используйте `produced`.
+
+## Что запускать из комплекта образов
+
+[Release Compose](../infra/site_architect/compose.release.yml) по умолчанию
+запускает пять сервисов из пяти образов. Это `orchestrator`, `acquisition`,
+`semantic`, `seo-steps` и `truth`. В режиме `--serve-all` один процесс `semantic`
+обслуживает три отдельные очереди Temporal с общим подключением и каталогом.
+У каждой очереди остаются свой набор операций и явное разрешение запуска.
+При остановке процесса останавливаются все три очереди. Для независимого
+масштабирования можно запускать по одному процессу на очередь через
+`ALEGRIA_SEMANTIC_PURE_WORKER_KIND` без флага `--serve-all`. Ещё семь образов обслуживают PostgreSQL, граф, векторный
+поиск, веб, Google, DataForSEO и редакционного провайдера. У каждого свой
+профиль и доступ к требуемым ресурсам. Три вспомогательных образа
+`request-issuer`, `source-issuer` и `access-approver` служат для оформления
+запросов, источников и доступа. В базовом наборе сервисов они не запускаются.
+
+* Для [локального предпросмотра](../examples/green-card-ru/README.md)
+  достаточно собранного CLI и Python. Этот тест не сохраняет правки.
+* Для создания проекта и тем через MCP и Temporal нужны настроенные MCP,
+  Temporal, каталог и политика рабочей области. К базовым сервисам добавьте
+  профиль `postgres` с подготовленной базой и ролями. Прочитайте сохранённый
+  план через `planning.site_plan.read` и сверяйте весь сайт через
+  `planning.site_inventory.read`. В примере после трёх правок ожидается
+  сначала 5 страниц, затем 7 и в конце 8.
+* Профиль `publishing` использует отдельный образ публикации. Для проверки
+  плана и редакций страниц он не требуется.
+
+GitHub Actions используется при сборке подписанного комплекта и в некоторых
+интеграционных тестах, которые устанавливают доверенный каталог в
+`/etc/alegria` на временной машине. Создание сайта через установленный MCP
+и Temporal выполняется без запуска этих заданий.
 
 ## DataForSEO через общий MCP
 
@@ -767,52 +847,34 @@ or staging mutation was performed in this source cut.
 
 ### Gate A — complete immutable native image inventory
 
-The accepted-main-only `site-architect-images` package now covers fifteen
-separate exact-source executable images: PG, Orchestrator, Acquisition,
-Semantic, request issuer, source issuer, SEO Steps, Truth, DataForSEO,
-Web, Knowledge Vector, Editorial provider, Google (`gsc_sync`) and the existing
-independent one-shot access approver (`one_step_access_approver`). Manifest revision 3 requires
-the entire ordered inventory, exact source SHA, fifteen distinct immutable
-image IDs, archive digest and both GitHub attestations. The old six-image
-manifest is not a complete release and the new importer rejects it. Existing
-installed images/containers are not removed or modified by this source cut.
-The expanded inventory does not advertise unimplemented healthcheck capabilities.
-Publishing continues to use the existing accepted-main `worker-image`
-package (`temporal_worker --publishing-owner`) with its real Cloudflare CLI,
-not a second Publishing implementation. Outbox remains separately packaged.
-This inventory is packaging only: catalog export/installation, owner routes,
-per-owner credentials/roles, activation and live independent Starts still
-require physical acceptance. No image release or deployment is claimed.
+Актуальный путь выпуска описан в [ci.yml](../.github/workflows/ci.yml).
+Полная проверка PR собирает и проверяет каталог. После слияния в `main`
+задача `package-site-architect` запускается при `site_architect_release=true`
+и успешных `gate` и `package`. Она использует подписанный образ Worker
+из того же запуска. Ручной режим `worker-image` обслуживает Worker и Outbox.
+Отдельного режима запуска `site-architect-images` нет.
+
+Архив `site-architect-images-<sha>` содержит 15 образов. Манифест версии 3
+фиксирует их порядок, идентификаторы, SHA исходного кода и хеш архива.
+Проверьте подписи архива, манифеста и каталога. Для публикации требуется
+отдельный образ `temporal-worker-image-<sha>` того же выпуска с CLI и
+`temporal_worker --publishing-owner`. Проверьте и его подпись.
 
 ### Complete native catalog candidate (offline, before installation)
 
-Use the existing native CLI `cli_tools site-architect catalog-assemble
---source-sha <accepted-sha> --export-file <native-export.json> ...` with
-all native owner exports from the same accepted release. It derives the
-76 product operation references from the bundled matrix and requires the
-three existing internal owner routes separately (79 total). Duplicate,
-missing, foreign, schema-only, legacy and mismatched-build entries are
-rejected. The same V3 typed loader verifies contract/schema fingerprints,
-descriptors, routes and the existing catalog size limit. Output is sorted
-by exact operation reference and written as candidate JSON on stdout.
-No trust root is installed and no Workflow is started. Export provenance
-must be verified by the operator against the attested image identities;
-structural validation of a JSON file cannot authenticate the exporter.
-The existing `catalog-audit` remains available for independent readback.
-Full native export collection and real complete-catalog size/coverage,
-immutable installation, owner activation and live acceptance are separate
-remaining checks. The old pure pilot catalog is not promoted to full.
+Список команд экспорта определяет [export_specs](../automation/assemble_site_architect_release_catalog.py).
+Для исходной версии `a1845d20` это 26 команд, включая 13 режимов PG,
+три режима Semantic, Graph и Publishing. Команды читают контракты
+из образов без сети. Сборка выполняется через
+`cli_tools site-architect catalog-assemble --source-sha <accepted-sha> --export-file <native-export.json> ...`.
+Для независимой сверки предусмотрен `catalog-audit`.
 
-The existing accepted-main `site-architect-images` dispatch now also invokes
-its existing canonical Worker package job, then verifies and loads that
-same-run attested archive for Publishing and CLI catalog export. No second
-Publishing runtime or compiler build is introduced. The release runs the
-24 native export commands in network-disabled read-only containers, including
-all three Semantic modes, twelve PG subcommands and the Google owner. The native CLI assembles and
-audits the real 79-route candidate before the release can be uploaded. It
-attests `trusted-owner-catalog.json` separately and preserves the audit report
-and exact byte count/hash. These are structural release evidence, not an
-installed or authorized runtime. The physical installation remains separate.
+В этом выпуске 171 операция для продукта и три внутренних маршрута.
+Для новой версии сверяйте [матрицу действий](../automation/check_site_architect_action_matrix.py)
+с `trusted-owner-catalog-audit.json` из артефакта `site-architect-catalog-<sha>`.
+Аудит проверяет состав, версии, типы, хеши и маршруты. Запуск обработчиков,
+подключение сервисов, проверка прав и выполнение сценариев через MCP и
+Temporal требуют отдельной проверки на установленной версии.
 
 ### Current technical inventory — 2026-12-07
 

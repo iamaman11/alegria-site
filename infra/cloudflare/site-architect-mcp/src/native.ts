@@ -18,9 +18,16 @@ export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
   revision: z.number().int().min(1).max(4_294_967_295),
 });
+const stepPort = {
+  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  port: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+};
+const savedSource = z.strictObject({ kind: z.literal("saved"), request_id: nativeRequestIdSchema, ...stepPort });
+const selectedOutput = z.strictObject(stepPort);
 export const recipeSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("literal"), value: z.record(z.string(), z.json()) }),
-  z.strictObject({ kind: z.literal("produced"), step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), port: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/) }),
+  z.strictObject({ kind: z.literal("produced"), ...stepPort }),
+  savedSource,
 ]);
 export const pureRecipeSchema = z.strictObject({
   steps: z.array(z.strictObject({
@@ -82,9 +89,9 @@ export const nativePayloadSchemas = {
     : args.steps !== undefined, "provide a recipe or exclusive schedule control"),
   get_run: z.strictObject({
     target: z.literal("schedule").optional(), archive_page: archivePageSelectionSchema.optional(),
-    view: z.literal("diagnostics").optional(),
-  }).refine(args => [args.target, args.archive_page, args.view].filter(x => x !== undefined).length <= 1,
-    "schedule observation, diagnostics and paid archive read are exclusive"),
+    view: z.enum(["diagnostics", "outputs"]).optional(), output: selectedOutput.optional(),
+  }).refine(args => [args.target, args.archive_page, args.view, args.output].filter(x => x !== undefined).length <= 1,
+    "choose one run view"),
   cancel_run: z.strictObject({ target: z.literal("schedule").optional() }),
   diagnostics: emptyPayload,
   compare_runs: z.strictObject({ first_request_id: nativeRequestIdSchema, second_request_id: nativeRequestIdSchema })
@@ -199,6 +206,44 @@ const ownerValidationReport = z.strictObject({
     deferred_input_ports: z.array(z.string().min(1)),
   })),
 });
+export const outputView = z.strictObject({
+  parent_workflow_run_id: z.string().min(1),
+  view: z.literal("outputs"), request_id: nativeRequestIdSchema,
+  status: z.literal("completed_history_observed_owner_unverified"),
+  history_receipt_plan_consistency_verified: z.literal(true),
+  owner_receipt_independently_verified: z.literal(false),
+  outputs: z.array(z.strictObject({
+    operation: operationRefSchema, schema: artifact, source: savedSource,
+    byte_length: z.number().int().positive(), json_text: z.string().optional(),
+  })).min(1),
+});
+
+// Check exact locators on both reads. Index responses never contain owner data.
+// Keep JSON as text to avoid rounding large integers at the JS boundary.
+function matchesOutputs(result: unknown, requestId: string, selection: unknown) {
+  const view = outputView.safeParse(result);
+  if (!view.success || view.data.request_id !== requestId) return false;
+  const { outputs } = view.data;
+  if (selection === undefined) {
+    const seen = new Set<string>();
+    for (const {source, json_text} of outputs) {
+      const key = source.step + ":" + source.port;
+      if (source.request_id !== requestId || json_text !== undefined || seen.has(key)) return false;
+      seen.add(key);
+    }
+    return true;
+  }
+  const pick = selectedOutput.safeParse(selection);
+  if (!pick.success || outputs.length !== 1) return false;
+  const {source, json_text, byte_length} = outputs[0]!;
+  if (source.request_id !== requestId || source.step !== pick.data.step || source.port !== pick.data.port
+      || json_text === undefined || new TextEncoder().encode(json_text).length !== byte_length) return false;
+  try {
+    const value: unknown = JSON.parse(json_text);
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  } catch { return false; }
+}
+
 export const observedRunResultSchema = z.object({
   request_id: nativeRequestIdSchema, parent_workflow_id: z.string().min(1),
   parent_workflow_run_id: z.string().min(1),
@@ -403,10 +448,12 @@ function nativeResultMatchesAction(
           : Array.isArray(payload.steps) ? payload.steps.length : -1);
     }
     case "get_run": {
-      if (payload.view === "diagnostics") {
+      const outputs = payload.view === "outputs" || payload.output !== undefined;
+      if (payload.view === "diagnostics" || (outputs && result.view === "diagnostics")) {
         const trace = diagnosticRun.safeParse(result);
-        return trace.success && trace.data.request_id === requestId;
+        return trace.success && trace.data.request_id === requestId && (!outputs || !trace.data.receipt_present);
       }
+      if (outputs) return matchesOutputs(result, requestId, payload.output);
       if (payload.target === "schedule") return matchesScheduleObservation(result, requestId) !== null;
       if (payload.archive_page !== undefined) return matchesArchivePage(result, requestId, payload.archive_page);
       const parsed = observedRunResultSchema.safeParse(result);
@@ -433,6 +480,7 @@ function nativeResultMatchesAction(
     case "diagnostics": {
       const check = z.enum(["verified", "unavailable", "timed_out", "not_assessed"]);
       return z.object({ catalog: check, temporal_configuration: check, temporal_namespace_read: check,
+        effect_policy_configured: z.boolean().optional(),
         owner_runtime: z.literal("not_assessed"), owner_history: z.literal("not_assessed"),
         user_acceptance: z.literal("not_assessed") }).safeParse(result).success;
     }

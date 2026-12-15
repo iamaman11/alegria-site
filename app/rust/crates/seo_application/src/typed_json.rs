@@ -26,6 +26,14 @@ pub(crate) fn preserves_authored_fields(authored: &Value, normalized: &Value) ->
                     .zip(typed)
                     .all(|(given, typed)| preserves_authored_fields(given, typed))
         }
+        // JSON.stringify sends integral scores as 0 and 1. A floating
+        // point DTO writes 0.0 and 1.0 back. Only accept this direction
+        // when converting the supplied integer cannot lose precision.
+        (Value::Number(given), Value::Number(typed)) if given.is_i64() && typed.is_f64() => {
+            given.as_i64().is_some_and(|integer| {
+                integer.unsigned_abs() < (1 << 53) && typed.as_f64() == Some(integer as f64)
+            })
+        }
         _ => authored == normalized,
     }
 }
@@ -139,5 +147,39 @@ impl<'de> Deserialize<'de> for UniqueJsonValue {
         }
 
         deserializer.deserialize_any(UniqueJsonVisitor).map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize, Serialize)]
+    struct Scores {
+        confidence: Vec<f32>,
+    }
+
+    #[test]
+    fn javascript_integral_scores_survive_typed_wire_roundtrip() {
+        let scores: Scores = decode_lossless(br#"{"confidence":[0,1,-1,0.94]}"#).unwrap();
+        assert_eq!(scores.confidence, [0.0, 1.0, -1.0, 0.94]);
+    }
+
+    #[test]
+    fn numeric_equivalence_cannot_hide_rounding_or_discarded_fields() {
+        for input in [
+            r#"{"confidence":[16777217]}"#,
+            r#"{"confidence":[0.940000001]}"#,
+            r#"{"confidence":[1],"extra":true}"#,
+            r#"{"confidence":[0],"confidence":[1]}"#,
+        ] {
+            assert!(decode_lossless::<Scores>(input.as_bytes()).is_err());
+        }
+        assert!(decode_lossless::<f64>(b"9007199254740993").is_err());
+        assert!(decode_lossless::<f64>(b"18446744073709551615").is_err());
+        assert!(!preserves_authored_fields(
+            &Value::from(1.0),
+            &Value::from(1)
+        ));
     }
 }

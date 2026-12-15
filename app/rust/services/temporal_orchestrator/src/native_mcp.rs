@@ -23,7 +23,7 @@ use operation_protocol::{
         verify_signed_native_mcp_command_v1, NativeMcpAction, SignedNativeMcpCommandV1,
         NATIVE_MCP_MAX_REPLY_BYTES, NATIVE_MCP_MAX_WIRE_BYTES,
     },
-    OperationRef,
+    OperationInstanceId, OperationRef, PortId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +37,41 @@ use crate::{
 
 const MAX_REPLY_BYTES: usize = NATIVE_MCP_MAX_REPLY_BYTES;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum RunRead {
+    View(RunView),
+    Output {
+        step: OperationInstanceId,
+        port: PortId,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RunView {
+    Diagnostics,
+    Outputs,
+}
+
+impl RunRead {
+    fn valid(&self) -> bool {
+        let Self::Output { step, port } = self else {
+            return true;
+        };
+        let valid = |text: &str| {
+            (1..=64).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        };
+        valid(step.as_str())
+            && valid(port.as_str())
+            && port.as_str().as_bytes()[0].is_ascii_lowercase()
+            && !port.as_str().bytes().any(|b| b.is_ascii_uppercase())
+    }
+}
+
 #[derive(Clone)]
 struct Config {
     key: [u8; 32],
@@ -44,6 +79,15 @@ struct Config {
     resource: String,
     subject: String,
     policy: Option<NativePolicy>,
+}
+
+// A configured policy still has to admit each plan. Diagnostics never
+// request admission or infer grants from the presence of configuration.
+#[derive(Serialize)]
+struct NativeDiagnostics {
+    #[serde(flatten)]
+    runtime: pure_application::PureRuntimeDiagnostic,
+    effect_policy_configured: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -116,8 +160,10 @@ impl Reply {
             | MissingServerRunId
             | PolicyAlreadyRecorded
             | PolicyOutcomeUnknown => Status::StartOutcomeUnknown,
-            InvalidRequestId | SingleCompile(_) | RecipeCompile(_) | InvalidRunComparison
-            | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => Status::Invalid,
+            InvalidSavedInput | InvalidRequestId | SingleCompile(_) | RecipeCompile(_)
+            | InvalidRunComparison | RunNotCancellable | RunsNotBothCompleted | PolicyDenied => {
+                Status::Invalid
+            }
             InvalidTenant
             | CatalogUnavailable(_)
             | InvalidTemporalConfig(_)
@@ -317,15 +363,14 @@ async fn dispatch(
             }
         };
     }
-    let diagnostic_view = command.action == GetRun && payload == json!({"view":"diagnostics"});
-    if matches!(
-        command.action,
-        ListOperations | GetRun | CancelRun | Diagnostics
-    ) && payload != json!({})
-        && !diagnostic_view
-    {
-        return invalid();
-    }
+    let read = match command.action {
+        GetRun if payload != json!({}) => match serde_json::from_value::<RunRead>(payload.take()) {
+            Ok(view) if view.valid() => Some(view),
+            _ => return invalid(),
+        },
+        ListOperations | CancelRun | Diagnostics if payload != json!({}) => return invalid(),
+        _ => None,
+    };
     match command.action {
         Diagnostics => {
             let application = direct_pure::installed_application().ok();
@@ -333,7 +378,11 @@ async fn dispatch(
             Reply::result(
                 command,
                 Status::Available,
-                pure_application::diagnostics(application.as_ref(), config.as_ref()).await,
+                NativeDiagnostics {
+                    runtime: pure_application::diagnostics(application.as_ref(), config.as_ref())
+                        .await,
+                    effect_policy_configured: policy.is_some(),
+                },
             )
         }
         ListOperations | GetOperation | Validate | Execute | ExecuteDag => {
@@ -375,8 +424,23 @@ async fn dispatch(
                         Ok(bytes) => bytes,
                         Err(_) => return invalid(),
                     };
-                    let Ok(request) = direct_pure::decode_request(&recipe_bytes, recipe) else {
-                        return invalid();
+                    let request = if recipe {
+                        match direct_pure::native_recipe(
+                            &recipe_bytes,
+                            &application,
+                            &request_id,
+                            policy,
+                        )
+                        .await
+                        {
+                            Ok(request) => request,
+                            Err(error) => return Reply::application(command, error),
+                        }
+                    } else {
+                        let Ok(request) = direct_pure::decode_request(&recipe_bytes, false) else {
+                            return invalid();
+                        };
+                        request
                     };
                     if command.action == Validate && mode == ValidationMode::Structure {
                         let validated = if timing.is_some() {
@@ -536,10 +600,30 @@ async fn dispatch(
                     match pure_application::observe(client, &config, &request_id, &tenant, policy)
                         .await
                     {
-                        Ok(result) if diagnostic_view => {
-                            Reply::result(command, Status::Observed, result.diagnostic_view())
-                        }
-                        Ok(result) => Reply::result(command, Status::Observed, result),
+                        Ok(result) => match read {
+                            None => Reply::result(command, Status::Observed, result),
+                            Some(RunRead::View(RunView::Diagnostics)) => {
+                                Reply::result(command, Status::Observed, result.diagnostic_view())
+                            }
+                            Some(_) if !result.has_completed_execution() => {
+                                Reply::result(command, Status::Observed, result.diagnostic_view())
+                            }
+                            Some(selection) => {
+                                let selected = match &selection {
+                                    RunRead::Output { step, port } => Some((step, port)),
+                                    RunRead::View(_) => None,
+                                };
+                                match result.outputs_view(tenant.as_str(), selected) {
+                                    Some(outputs) => {
+                                        Reply::result(command, Status::Observed, outputs)
+                                    }
+                                    None => Reply::application(
+                                        command,
+                                        PureApplicationError::InvalidSavedInput,
+                                    ),
+                                }
+                            }
+                        },
                         Err(error) => Reply::application(command, error),
                     }
                 }
@@ -734,6 +818,34 @@ mod tests {
         ] {
             assert!(!serde_json::from_slice::<ArchiveReadRequest>(invalid).is_ok_and(|r| r.valid()));
         }
+    }
+
+    #[test]
+    fn run_output_reads_are_exclusive_and_only_accept_typed_locators() {
+        let valid = |input| serde_json::from_value::<RunRead>(input).is_ok_and(|v| v.valid());
+        let target = json!({"step":"one_step","port":"output"});
+        assert!(valid(json!({"view":"outputs"})));
+        assert!(valid(json!({"output":target})));
+        for input in [
+            json!({"view":"outputs","output":target}),
+            json!({"output":target,"target":"schedule"}),
+            json!({"output":{"step":"a","port":"output","tenant":"other"}}),
+            json!({"output":{"step":"a/b","port":"output"}}),
+            json!({"output":{"step":"a","port":""}}),
+            json!({"output":{"step":"a","port":"Output"}}),
+        ] {
+            assert!(!valid(input));
+        }
+    }
+
+    #[tokio::test]
+    async fn diagnostics_disclose_missing_policy_without_claiming_execution_readiness() {
+        let reply = dispatch(&command(NativeMcpAction::Diagnostics, "{}"), None, None).await;
+        assert_eq!(reply.status, Status::Available);
+        let wire = serde_json::to_value(reply).unwrap();
+        assert_eq!(wire["result"]["effect_policy_configured"], false);
+        assert_eq!(wire["result"]["owner_runtime"], "not_assessed");
+        assert_eq!(wire["result"]["user_acceptance"], "not_assessed");
     }
 
     #[tokio::test]

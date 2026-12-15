@@ -131,22 +131,22 @@ export default {
                 status: "temporal_failed", receipt: null,
                 history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
               if (mode === "site_plan") {
-                if (Object.keys(payload).length) throw new Error("expected one ordinary get_run read");
+                if (payload.output?.port !== "changes") throw new Error("expected one selected changes read");
                 const current = {tree:{page_nodes:[]},links:{links:[]}};
                 const changes = {...current, source:{current}, retired_page_keys:[], orphan_page_keys:[],
                   conflict_keys:[], tree:{page_nodes:[{page_node_key:"guide",canonical_url_path:"/guide/",
                     parent_page_node_key:"",menu_group:"nav",hierarchy_depth:1,lifecycle_state:"planned"}]}};
-                const output = {schema:{id:"planning.site_changes",revision:1},
-                  scope:{run_id:request_id, tenant_id:"private-tenant"},
-                  payload:[...new TextEncoder().encode(JSON.stringify(changes))]};
-                Object.assign(result, {status:"completed_history_observed_owner_unverified",
-                  execution_children_initiated:1,execution_children_started:1,
-                  history_receipt_plan_consistency_verified:true, failure_observations:[],
-                  receipt:{order:["author"],owner_results:{author:{dispatch_execution_key:fingerprint,
-                    outputs:{changes:output}}},artifacts:{change:output},produced_evidence:{change:{
-                      producer:"author",port:"changes",artifact_id:"change",dispatch_execution_key:fingerprint}}}});
+                const json_text = JSON.stringify(changes);
+                result = {view:"outputs",request_id,parent_workflow_run_id:"server-run",
+                  status:"completed_history_observed_owner_unverified",
+                  history_receipt_plan_consistency_verified:true,owner_receipt_independently_verified:false,
+                  outputs:[{source:{kind:"saved",step:"author",port:"changes",request_id},
+                    operation:{id:"planning.site_plan.author",revision:1},
+                    schema:{id:"planning.site_changes",revision:1}, json_text,
+                    byte_length:new TextEncoder().encode(json_text).length}]};
+                break;
               }
-              if (payload.view === "diagnostics") {
+              if (payload.view === "diagnostics" || payload.output || payload.view === "outputs") {
                 delete result.receipt;
                 delete result.owner_validation_report;
                 delete result.parent_workflow_id;

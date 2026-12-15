@@ -37,6 +37,21 @@ test("discovery preserves exact revisions across pages and joins reordered readi
   assert.equal(diagnosis.safeParse({request_id,operation:reference(1)}).success,false);
 });
 
+test("exact discovery distinguishes revisions and filters declared start modes", () => {
+  for (const revision of revisions) {
+    const page = result(browse(catalog,{query:"demo.create@" + revision}));
+    assert.equal(page.matched,1);
+    assert.ok(Array.isArray(page.operations));
+    assert.deepEqual((page.operations[0] as {operation:unknown}).operation,reference(revision));
+  }
+  assert.equal(result(browse(catalog,{query:"page@1"})).matched,1);
+  assert.equal(result(browse(catalog,{query:"demo.create@3"})).matched,0);
+  assert.equal(result(browse(catalog,{query:"CREATE demo",start_mode:"pure"})).matched,3);
+  assert.equal(result(browse(catalog,{start_mode:"unavailable"})).matched,1);
+  assert.equal(result(browse(catalog,{start_mode:"installed_policy"})).matched,0);
+  assert.equal(discovery.safeParse({start_mode:"ready"}).success,false);
+});
+
 test("installation and operation checks cannot turn missing evidence into permission", () => {
   const installation = result(diagnose({...catalog,action:"diagnostics",result:{
     catalog:"verified",temporal_configuration:"verified",temporal_namespace_read:"timed_out",
@@ -44,6 +59,15 @@ test("installation and operation checks cannot turn missing evidence into permis
   }}, 12));
   assert.deepEqual(installation.unresolved,["temporal_namespace_read"]);
   assert.equal(installation.next_action,"inspect_temporal_namespace_read");
+  assert.equal(installation.effect_policy,"not_assessed");
+  const policy = (configured:boolean) => result(diagnose({...catalog,action:"diagnostics",result:{
+    catalog:"verified",temporal_configuration:"verified",temporal_namespace_read:"verified",
+    effect_policy_configured:configured,
+  }}, 1));
+  assert.deepEqual(policy(false).unresolved,["effect_policy"]);
+  assert.equal(policy(false).next_action,"configure_effect_policy_or_choose_pure");
+  assert.equal(policy(true).effect_policy,"configured_admission_not_assessed");
+  assert.deepEqual(policy(true).unresolved,[]);
   const check = result(diagnose({...catalog,action:"get_operation",result:{
     operation:declarations[0]!,operation_readiness:{operation:reference(20)},
   }}, 4));
@@ -92,4 +116,31 @@ test("failed steps resolve plan dependencies once and only locate unambiguous ed
   operation.revision = 2;
   const revised = result(diagnose(reply, 5));
   assert.doesNotMatch(JSON.stringify(revised.failure_context),/edits\./);
+});
+
+test("route denial preserves the shared owner code and explains public state without assuming it exists", () => {
+  const inspect = (id:string, revision=1, code="knowledge.schema.admission_denied") => {
+    const operation = {id, revision};
+    const contract_hash = "c".repeat(64);
+    const reply: NativeResponse = {...catalog,action:"get_run",status:"observed",result:{
+      request_id, parent_workflow_run_id:"run", history_event_count:19, run_kind:"execution",
+      status:"temporal_failed", view:"diagnostics", receipt_present:false,
+      validation_children_started:1, execution_children_started:1, execution_children_initiated:1,
+      history_receipt_plan_consistency_verified:false, owner_receipt_independently_verified:false,
+      failure_observations:[{event_id:19, instance:"route", operation, phase:"execution",
+        diagnostic:{code,item_index:null}}],
+      trace:{plan_hash:contract_hash,history_span_ms:4,steps:[
+        {instance:"route",operation,owner:"postgres_store",contract_hash,inputs:{},outputs:{}},
+      ]},
+    }};
+    const report = result(diagnose(reply, 1));
+    assert.deepEqual(report.failure_observations, reply.result.failure_observations);
+    return JSON.stringify(report.failure_context);
+  };
+  for (const id of ["planning.page_route.read","planning.page_route.commit"]) {
+    assert.match(inspect(id), /published page revision/);
+    assert.doesNotMatch(inspect(id,2), /prerequisite/);
+    assert.doesNotMatch(inspect(id,1,"other.failure"), /prerequisite/);
+  }
+  assert.doesNotMatch(inspect("knowledge.schema.read"), /prerequisite/);
 });

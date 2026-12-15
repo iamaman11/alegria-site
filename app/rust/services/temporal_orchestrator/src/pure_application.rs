@@ -229,6 +229,23 @@ impl PureApplication {
         Ok(Self { tenant, catalog })
     }
 
+    pub(super) fn tenant(&self) -> &TenantId {
+        &self.tenant
+    }
+
+    pub(super) fn input_schema(
+        &self,
+        operation: &OperationRef,
+        port: &PortId,
+    ) -> Option<&operation_protocol::ArtifactSchema> {
+        self.catalog
+            .routes
+            .catalog()
+            .contract(operation)?
+            .inputs
+            .get(port)
+    }
+
     pub(super) fn list_operations(&self) -> Result<PureCatalogSnapshot, PureApplicationError> {
         Ok(PureCatalogSnapshot {
             operations: self
@@ -702,6 +719,8 @@ impl TemporalConfig {
 pub(super) enum PureApplicationError {
     #[error("local Temporal correlation id must be canonical UUIDv4 or UUIDv7")]
     InvalidRequestId,
+    #[error("saved output unavailable or incompatible with the installed port")]
+    InvalidSavedInput,
     #[error("invalid independently installed tenant")]
     InvalidTenant,
     #[error("installed owner catalog unavailable")]
@@ -782,6 +801,11 @@ impl PureApplicationError {
                     ("compile", "contract_mismatch", "inspect_installed_contract")
                 }
             },
+            Self::InvalidSavedInput => (
+                "input",
+                "invalid_saved_input",
+                "check_completed_run_step_port_and_schema",
+            ),
             Self::RecipeCompile(error) => match error {
                 InlinePureRecipeError::InvalidStepCount => {
                     ("input", "invalid_step_count", "inspect_recipe_node_budget")

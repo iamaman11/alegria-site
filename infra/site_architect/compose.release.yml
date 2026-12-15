@@ -22,6 +22,17 @@ x-context: &context
   TEMPORAL_NAMESPACE: site-architect-release
   TEMPORAL_OPERATION_DAG_CATALOG_PATH: /etc/alegria/trusted-owner-catalog.json
 
+# Only confirmed physical materials. Keep private Astro builds, incoming
+# files and delivery state outside the reader mounts.
+x-media-reader: &media-reader
+  type: volume
+  source: publication-data
+  target: /var/lib/alegria/releases/media-assets-v1
+  read_only: true
+  volume:
+    nocopy: true
+    subpath: media-assets-v1
+
 x-publication: &publication
   <<: *owner
   image: ${SITE_ARCHITECT_WORKER_IMAGE_ID:?Verified same-source Worker image ID required}
@@ -63,23 +74,11 @@ services:
   semantic:
     <<: *owner
     image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
+    command: ["--serve-all"]
     environment:
       <<: *context
-      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: semantic
       ALEGRIA_ENABLE_SEMANTIC_PURE_OWNER_V1: "true"
-  seo-signals:
-    <<: *owner
-    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
-    environment:
-      <<: *context
-      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: seo_signals
       ALEGRIA_ENABLE_SEO_SIGNAL_PURE_OWNER_V1: "true"
-  commercial-signals:
-    <<: *owner
-    image: alegria-site-architect-semantic:${SITE_ARCHITECT_OWNER_IMAGE_SHA}
-    environment:
-      <<: *context
-      ALEGRIA_SEMANTIC_PURE_WORKER_KIND: commercial_signals
       ALEGRIA_ENABLE_COMMERCIAL_SIGNAL_PURE_OWNER_V1: "true"
   seo-steps:
     <<: *owner
@@ -105,8 +104,10 @@ services:
       - trusted-catalog:/etc/alegria:ro
       - pg-secrets:/run/alegria/pg:ro
       - web-archive:/var/lib/alegria/web:ro
+      - *media-reader
     environment:
       <<: *context
+      SEO_STATIC_RELEASE_ROOT: /var/lib/alegria/releases
       ALEGRIA_ENABLE_PG_EFFECT_V3: "true"
       ALEGRIA_ENABLE_PG_OWNER_V1: "true"
       PG_EFFECT_WORKER_DATABASE_URL_FILE: /run/alegria/pg/effect.dsn
@@ -169,8 +170,12 @@ services:
       - path: ${SITE_ARCHITECT_RELEASE_CONFIG_DIR}/knowledge-vector.env
         format: raw
     networks: [temporal-pg, vector-data, vector-egress]
+    volumes:
+      - trusted-catalog:/etc/alegria:ro
+      - *media-reader
     environment:
       <<: *context
+      SEO_STATIC_RELEASE_ROOT: /var/lib/alegria/releases
       ALEGRIA_ENABLE_KNOWLEDGE_VECTOR_OWNER_V1: "true"
   graph:
     <<: *owner
