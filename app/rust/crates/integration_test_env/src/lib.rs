@@ -38,3 +38,46 @@ impl Drop for EnvOverrideGuard {
 pub fn btree_env(vars: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {
     vars.into_iter().collect()
 }
+
+
+/// Resolve the checked-out Rust workspace at test execution time.
+/// Cargo starts tests in the package directory; CI runs exact precompiled
+/// artifacts in the workspace directory. Neither depends on the compiler's
+/// absolute checkout path.
+pub fn rust_workspace_root() -> std::path::PathBuf {
+    let current = std::env::current_dir().expect("integration test working directory");
+    find_rust_workspace_root(&current).unwrap_or_else(|| {
+        panic!(
+            "integration test is not running inside a Rust workspace: {}",
+            current.display()
+        )
+    })
+}
+
+fn find_rust_workspace_root(start: &std::path::Path) -> Option<std::path::PathBuf> {
+    start
+        .ancestors()
+        .find(|path| {
+            path.join("Cargo.toml").is_file()
+                && path.join("Cargo.lock").is_file()
+                && path.join("crates").is_dir()
+                && path.join("services").is_dir()
+        })
+        .map(std::path::Path::to_path_buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_runtime_workspace_and_package_working_directories() {
+        let root = rust_workspace_root();
+        assert_eq!(find_rust_workspace_root(&root), Some(root.clone()));
+        assert_eq!(
+            find_rust_workspace_root(&root.join("crates/integration_test_env")),
+            Some(root.clone())
+        );
+        assert_eq!(find_rust_workspace_root(root.parent().unwrap()), None);
+    }
+}

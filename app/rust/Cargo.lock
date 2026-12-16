@@ -2433,6 +2433,7 @@ dependencies = [
  "dataforseo_contracts",
  "editorial_core",
  "google_contracts",
+ "integration_test_env",
  "operation_protocol",
  "planning_contracts",
  "postgres_store",

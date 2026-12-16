@@ -1246,6 +1246,8 @@ def check() -> None:
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in services
     assert "cargo-timings-workspace-services" in services
     assert "id: services_sccache" in services
+    assert "install -d -o root -g root -m 0700 /var/lib/alegria-ci-private" in services
+    assert "ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private" in services
     assert services.count("if: always() && steps.services_sccache.outcome == 'success'") == 2
     assert "cargo-timings-workspace-crates" in verify
     assert cargo_step_failures(workflow) == []

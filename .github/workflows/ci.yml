@@ -3201,9 +3201,14 @@ jobs:
           key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
           restore-keys: |
             cargo-registry-${{ runner.os }}-
+      - name: Provision isolated private operator test root
+        run: |
+          install -d -o root -g root -m 0700 /var/lib/alegria-ci-private
+          test "$(stat -c '%u:%g:%a' /var/lib/alegria-ci-private)" = '0:0:700'
       - name: Run exact selected workspace service tests
         env:
           SQLX_OFFLINE: "true"
+          ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private
         run: python3 automation/run_workspace_tests.py --group services
       - name: Report Rust cache hits and misses
         if: always() && steps.services_sccache.outcome == 'success'

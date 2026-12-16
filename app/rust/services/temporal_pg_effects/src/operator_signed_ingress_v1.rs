@@ -486,11 +486,8 @@ mod tests {
     fn private_ingress_requires_private_intent_directory_without_symlinks() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let directory = env::current_dir()
-            .unwrap()
-            .join(format!(".ci-site-architect-ingress-{}", Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let directory =
+            operator_dag_governance::private_operator_test_dir(".ci-site-architect-ingress");
         assert_eq!(
             checked_intent_dir(directory.to_str().unwrap()).unwrap(),
             directory

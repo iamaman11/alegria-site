@@ -16,6 +16,7 @@ e2e = [
   "dep:dataforseo_contracts",
   "dep:editorial_core",
   "dep:google_contracts",
+  "dep:integration_test_env",
   "dep:operation_protocol",
   "dep:planning_contracts",
   "dep:postgres_store",
@@ -42,6 +43,7 @@ contracts = { path = "../contracts", optional = true }
 dataforseo_contracts = { path = "../dataforseo_contracts", optional = true }
 editorial_core = { path = "../editorial_core", optional = true }
 google_contracts = { path = "../google_contracts", optional = true }
+integration_test_env = { path = "../integration_test_env", optional = true }
 operation_protocol = { path = "../operation_protocol", optional = true }
 planning_contracts = { path = "../planning_contracts", optional = true }
 postgres_store = { path = "../postgres_store", optional = true }

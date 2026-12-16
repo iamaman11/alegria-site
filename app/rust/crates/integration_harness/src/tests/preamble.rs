@@ -248,11 +248,7 @@
     }
 
     fn workspace_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("workspace root")
-            .to_path_buf()
+        env_overrides::rust_workspace_root()
     }
 
     fn truth_certification_fixtures_dir() -> PathBuf {
