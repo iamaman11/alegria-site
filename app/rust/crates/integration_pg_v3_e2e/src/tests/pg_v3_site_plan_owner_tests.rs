@@ -8700,6 +8700,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("edition_closed",SaveQuestion::contract(),serde_json::to_vec(&closed).unwrap()),
             ("edition_second",BrowseQuestions::contract(),Vec::new()),
             ("edition_fresh",BrowseQuestions::contract(),serde_json::to_vec(&query).unwrap()),
+            ("edition_other_market",BrowseQuestions::contract(),serde_json::to_vec(&ReviewTaskQuery{
+                window:Window{edition:Some(Edition{market:"us".into(),language:"en".into()}),..window.clone()},
+                question_key:None,open_only:true,include_history:false}).unwrap()),
+            ("edition_expired",BrowseQuestions::contract(),Vec::new()),
             ("edition_history",BrowseKnowledge::contract(),serde_json::to_vec(&history).unwrap()),
             ("edition_evidence",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
                 window:window.clone(),source_key:Some(candidate.claim.evidence.source.source_key.clone()),
@@ -8707,6 +8711,17 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ] {
             let bytes=if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
+                serde_json::to_vec(&next).unwrap()
+            } else if case=="edition_expired" {
+                let snapshot=saved.as_mut().unwrap();
+                // Simulate elapsed retention on the disposable database, never sleep.
+                let now:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM statement_timestamp()))::bigint")
+                    .fetch_one(&pg.pool).await.unwrap();
+                snapshot.expires_at=(now-1) as u64;
+                sqlx::query("UPDATE pipeline.knowledge_windows_v2 SET assessed_at=$2-86400,
+                    reference=jsonb_set(reference,'{expires_at}',to_jsonb($2::bigint)) WHERE id=$1")
+                    .bind(snapshot.snapshot_id).bind(now-1).execute(&pg.pool).await.unwrap();
+                let mut next=query.clone();next.window.snapshot=Some(snapshot.clone());
                 serde_json::to_vec(&next).unwrap()
             } else if case=="knowledge_owner_invalid_wire" {bytes}
             else if contract.reference==CompareGraphRevisions::contract().reference {
@@ -8768,6 +8783,18 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     }
                     _=>{
                         let page:ReviewStatePage=serde_json::from_slice(payload).unwrap();
+                        if case=="edition_expired" {
+                            assert!(page.expired);assert!(page.rows.is_empty());assert!(page.next_offset.is_none());
+                            assert_eq!(Some(&page.snapshot),saved.as_ref());
+                            let retained:(i64,i64)=sqlx::query_as("SELECT
+                                (SELECT count(*) FROM pipeline.knowledge_windows_v2 WHERE id=$1),
+                                (SELECT count(*) FROM pipeline.knowledge_window_items_v2 WHERE id=$1)")
+                                .bind(page.snapshot.snapshot_id).fetch_one(&pg.pool).await.unwrap();
+                            assert_eq!(retained,(1,0));
+                        }else if case=="edition_other_market"{
+                            assert!(!page.expired);assert_eq!(page.snapshot.count,0);
+                            assert!(page.rows.is_empty());assert!(page.next_offset.is_none());
+                        }else{
                         assert!(!page.expired);assert_eq!(page.rows.len(),1);
                         if case=="edition_first"{
                             assert_eq!(page.snapshot.count,2);assert_eq!(page.next_offset,Some(1));
@@ -8777,6 +8804,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         }else if case=="edition_second"{
                             assert_eq!(Some(page.snapshot),saved);assert!(page.next_offset.is_none());
                         }else{assert_eq!(page.snapshot.count,1);}
+                        }
                     }
                 }
                 eprintln!("KNOWLEDGE_WINDOW_PASS={case}");
