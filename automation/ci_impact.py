@@ -1640,6 +1640,8 @@ def ci_jobs_for_change(
     if any((path.startswith("infra/cloudflare/seo-static/") and path not in WORKER_NONDELIVERY_FILES)
            or path in WORKER_PACKAGING_FILES for path in changed):
         require("cloudflare-static-build", "Cloudflare static or delivered Python asset")
+    if "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json" in changed:
+        require("cloudflare-static-build", "canonical product guide is bundled in the MCP Worker")
     if changed & MCP_TEST_ONLY_FILES:
         require("cloudflare-static-build", "exact MCP test module: Node checks and bundled Worker regression")
     if changed & WORKER_PACKAGING_FILES:

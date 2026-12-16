@@ -25,6 +25,18 @@ against the existing signed native listener. Discovery and diagnostic projection
 are read-only. Filtered catalog views reduce the MCP response to the client.
 The private listener still returns its full, bounded declaration set to the Worker.
 
+Use `site_architect_list_operations({guide: "tasks"})` to find the canonical
+U01–U22 tasks, then `{guide: "U02"}` and `{guide: "S04"}` to see an action.
+The guide is bundled directly from the same subject matrix used by Rust; it
+is design guidance, not an installed operation list. It joins each exact
+`id@revision` to the authenticated catalog returned by the listener. Missing
+target revisions remain `not_in_catalog` even if an older contract is present.
+Inspect a declared revision with `site_architect_get_operation` and check
+`site_architect_diagnostics` before execution. Catalog presence and declared
+start mode never attest live owner readiness or grant access. Guide reads use
+the existing catalog request and do not start a workflow. Guide and catalog
+filters are mutually exclusive.
+
 The native binding is `NATIVE_COMMAND`, signed with
 `NATIVE_MCP_SIGNING_KEY_HEX`. Access authentication remains mandatory.
 Run the Worker and listener from matching sources. Older listeners can reject

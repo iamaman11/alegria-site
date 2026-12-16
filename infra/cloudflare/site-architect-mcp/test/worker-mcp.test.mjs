@@ -59,6 +59,7 @@ export default {
           let result;
           switch (action) {
             case "list_operations":
+              if (Object.keys(payload).length !== 0) throw Error("guide crossed the native boundary");
               result = { operations: [declaration], operation_readiness: [readiness],
                 readiness: "declarations_only; live_temporal_owner_and_history_not_assessed" };
               break;
@@ -299,6 +300,19 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(found.structuredContent.result.result.matched, 1);
       const none = await call("list_operations", {accepts: {...artifact, revision: 2}}, "native");
       assert.equal(none.structuredContent.result.result.matched, 0);
+      const taskIndex = (await call("list_operations", {guide:"tasks"}, "native")).structuredContent.result.result;
+      assert.equal(taskIndex.status, "product_review_only");
+      assert.ok(taskIndex.tasks.U02);
+      const task = (await call("list_operations", {guide:"U02"}, "native")).structuredContent.result.result;
+      assert.ok(task.targets.S04);
+      const target = (await call("list_operations", {guide:"S04"}, "native")).structuredContent.result.result;
+      assert.equal(target.final_operations["site.state.read@2"].catalog_presence, "not_in_catalog");
+      assert.equal(target.execution, "not_started");
+      const unavailableGuide = await call("list_operations", {guide:"tasks"});
+      assert.equal(unavailableGuide.isError, true);
+      const unknownGuide = await call("list_operations", {guide:"U99"}, "native");
+      assert.equal(unknownGuide.isError, true);
+      assert.equal(unknownGuide.structuredContent.result.diagnostic.code, "unknown_selection");
       const opCheck = (await call("diagnostics", {operation}, "native")).structuredContent.result;
       assert.equal(opCheck.action, "get_operation");
       assert.equal(opCheck.result.runtime, "not_assessed");
