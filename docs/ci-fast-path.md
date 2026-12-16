@@ -104,6 +104,17 @@ failed correctly; the package passed in 230s with cold Trixie Buildx layers.
 This is evidence to eliminate ordinary source-triggered priming, reduce
 writer pressure, and stop at the first degraded graph, not to retry an
 expensive full warm-up after every merge.
+[CI #2443](https://github.com/iamaman11/alegria-site/actions/runs/49708623206)
+passed 50 jobs, 14 conditional skips, no failures, in 602s measured job span.
+Real independent Rust cache reuse: Temporal harness 49.6%, Qdrant Temporal
+48.8%, V3 31.4%, Effect Owners 27.5%, Workspace Services 21.5%, Verify 16.1%.
+Verify (324s) and PG Site Plan (219s) remained the critical path. Site Plan
+spent 20s provisioning Chromium but executes only invalid-input publication
+refusals (including browser observation), not successful browser activity.
+Keep the actual Publishing owner and Astro prerequisites; provision the
+protected Chromium browser only for CMS Planning and Site Workspace in full
+and scoped physical acceptance. Keep the existing browser/CDP, sandbox,
+egress and physical Astro proofs in their executing shards.
 The 180s target is not yet demonstrated. Do not equate faster packaging,
 offline contract tests, or reduced job count with an end-to-end timing proof.
 Observe actual selected PR compiler/E2E critical paths and accepted-main

@@ -78,7 +78,7 @@ def validate_cache_policy(workflow: str, workspace_manifest: str | None = None) 
     cache_key = "          key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}"
     expected_cache_steps = [
         "name: Restore exact Playwright downloads\n"
-        "        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'\n"
+        "        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_workspace'\n"
         "        id: qa_browser_cache\n"
         "        uses: actions/cache/restore@v4\n"
         "        with:\n" + cache_paths + cache_key,
