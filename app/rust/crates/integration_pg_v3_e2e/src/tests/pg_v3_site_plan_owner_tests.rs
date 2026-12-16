@@ -8567,15 +8567,15 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let mut foreign_graph=graph_query.clone();
         foreign_graph.scope.topic_key="unowned-topic".into();
         let window=Window{scope:schema_scope.clone(),edition:None,snapshot:None,offset:0,limit:1};
-        let edition=Edition{market:"ch".into(),language:"de".into()};
-        let other_edition=Edition{market:"us".into(),language:"en".into()};
+        let edition=Edition{market:Some("ch".into()),language:Some("de".into())};
+        let other_edition=Edition{market:Some("us".into()),language:Some("en".into())};
         let mut saved:Option<SnapshotRef>=None;
         let mut linked=question.clone();
         linked.question_key="check-width".into();linked.question="Is the cited width still valid?".into();
-        let task=SaveQuestionRequest{edition:edition.clone(),request:linked,subject:ReviewSubject::Candidate{
+        let task=SaveQuestionRequest{edition:Some(edition.clone()),request:linked,subject:ReviewSubject::Candidate{
             claim_key:candidate.claim.claim_key.clone(),revision:1}};
         let mut cross_edition=task.clone();
-        cross_edition.edition=Edition{market:"us".into(),language:"en".into()};
+        cross_edition.edition=Some(other_edition.clone());
         cross_edition.request.revision=2;cross_edition.request.expected_revision=1;
         let mut closed=task.clone();closed.request.revision=2;closed.request.expected_revision=1;
         closed.request.state=ResearchQuestionStateV1::Resolved;closed.request.reason="No public claim needed".into();
@@ -8706,17 +8706,19 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("edition_second",BrowseQuestions::contract(),Vec::new()),
             ("edition_fresh",BrowseQuestions::contract(),serde_json::to_vec(&query).unwrap()),
             ("edition_other_market",BrowseQuestions::contract(),serde_json::to_vec(&ReviewTaskQuery{
-                window:Window{edition:Some(Edition{market:"us".into(),language:"en".into()}),..window.clone()},
+                window:Window{edition:Some(Edition{market:Some("us".into()),language:Some("en".into())}),..window.clone()},
                 question_key:None,open_only:true,include_history:false}).unwrap()),
             ("edition_expired",BrowseQuestions::contract(),Vec::new()),
             ("edition_history",BrowseKnowledge::contract(),serde_json::to_vec(&history).unwrap()),
             ("edition_evidence",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
                 window:window.clone(),source_key:Some(candidate.claim.evidence.source.source_key.clone()),
                 snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
+            ("edition_import_shared",ImportMaterial::contract(),serde_json::to_vec(&ImportMaterialRequest{
+                edition:None,request:Material::Text(material.clone())}).unwrap()),
             ("edition_import_ch",ImportMaterial::contract(),serde_json::to_vec(&ImportMaterialRequest{
-                edition:edition.clone(),request:Material::Text(material.clone())}).unwrap()),
+                edition:Some(edition.clone()),request:Material::Text(material.clone())}).unwrap()),
             ("edition_import_us",ImportMaterial::contract(),serde_json::to_vec(&ImportMaterialRequest{
-                edition:other_edition.clone(),request:Material::Text(material.clone())}).unwrap()),
+                edition:Some(other_edition.clone()),request:Material::Text(material.clone())}).unwrap()),
             ("edition_read_ch",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
                 window:Window{edition:Some(edition.clone()),..window.clone()},
                 source_key:Some(candidate.claim.evidence.source.source_key.clone()),
@@ -8798,7 +8800,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         assert_eq!(page.rows[0].candidate.as_ref().unwrap().claim.evidence,candidate.claim.evidence);
                         assert!(page.rows[0].decision.is_some());assert!(page.rows[2].candidate.is_none());
                     }
-                    "edition_import_ch"|"edition_import_us"=>{
+                    "edition_import_shared"|"edition_import_ch"|"edition_import_us"=>{
                         let row:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(payload).unwrap();
                         assert_eq!(row.source,material.summary());
                     }

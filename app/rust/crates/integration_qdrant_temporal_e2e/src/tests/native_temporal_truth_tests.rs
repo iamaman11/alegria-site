@@ -430,7 +430,7 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
                 report.pairs[0].comparison,
                 truth_domain::knowledge_model::ClaimComparisonV1::SingleValueConflict
             );
-        } else {
+        } else if index == 9 {
             let report: truth_domain::knowledge_operations::KnowledgeCoverageReportV1 =
                 serde_json::from_slice(payload).unwrap();
             assert!(report.evaluation_complete);
@@ -440,6 +440,41 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
                 truth_domain::knowledge_operations::CoverageStatusV1::Conflicting
             );
             assert_eq!(report.findings[0].matching_claim_keys, vec!["a", "b"]);
+        } else {
+            use truth_domain::knowledge_review::{
+                AdmissionReport, ConflictReport, CoverageReport, PreparedClaims,
+            };
+            let reference = &run.pinned_routes[0].operation;
+            assert_eq!(reference.revision, 2);
+            match reference.id.as_str() {
+                "truth.triples.build" => {
+                    let report: PreparedClaims = serde_json::from_slice(payload).unwrap();
+                    assert!(report.issues.is_empty());
+                    assert_eq!(report.normalized.len(), 2);
+                }
+                "knowledge.conflicts.classify" => {
+                    let report: ConflictReport = serde_json::from_slice(payload).unwrap();
+                    assert!(report.comparison_complete);
+                    assert_eq!((report.compared, report.conflicts), (1, 1));
+                }
+                "knowledge.coverage.assess" => {
+                    let report: CoverageReport = serde_json::from_slice(payload).unwrap();
+                    assert!(report.issues.is_empty());
+                    let assessment = report.assessment.unwrap();
+                    assert!(assessment.evaluation_complete);
+                    assert_eq!(assessment.findings.len(), 1);
+                    assert_eq!(
+                        assessment.findings[0].status,
+                        truth_domain::knowledge_operations::CoverageStatusV1::Conflicting
+                    );
+                }
+                "truth.adjudicate" => {
+                    let report: AdmissionReport = serde_json::from_slice(payload).unwrap();
+                    assert_eq!(report.conflicts.conflicts, 1);
+                    assert!(!report.ready_for_admissibility_check);
+                }
+                other => panic!("missing typed assertion for {other}"),
+            }
         }
         let history = parent
             .fetch_history(WorkflowFetchHistoryOptions::builder().build())

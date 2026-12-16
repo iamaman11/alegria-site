@@ -20,14 +20,14 @@ CREATE INDEX knowledge_window_retention ON pipeline.knowledge_windows_v2(tenant_
 -- Expiration discards only the temporary payload. Keep the small reference
 -- as a tombstone so retry of the original run cannot create a new snapshot.
 CREATE FUNCTION pipeline.prune_knowledge_window_items_v2(p_tenant TEXT,p_stamp BIGINT)
-RETURNS VOID LANGUAGE sql SET search_path=pg_catalog AS $
+RETURNS VOID LANGUAGE sql SET search_path=pg_catalog AS $$
     DELETE FROM pipeline.knowledge_window_items_v2 i USING (
         SELECT w.id FROM pipeline.knowledge_windows_v2 w
         WHERE w.tenant_id=p_tenant AND w.assessed_at<=p_stamp-86400
           AND EXISTS(SELECT FROM pipeline.knowledge_window_items_v2 x WHERE x.id=w.id)
         ORDER BY w.assessed_at,w.id LIMIT 32
     ) expired WHERE i.id=expired.id
-$;
+$$;
 REVOKE ALL ON FUNCTION pipeline.prune_knowledge_window_items_v2(TEXT,BIGINT) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.read_knowledge_window_v2(

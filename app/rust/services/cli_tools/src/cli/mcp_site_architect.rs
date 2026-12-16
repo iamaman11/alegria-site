@@ -1591,7 +1591,8 @@ mod site_architect_mcp_tests {
         let operations = available["result"]["structuredContent"]["operations"]
             .as_array()
             .unwrap();
-        assert_eq!(operations.len(), 5);
+        let local = seo_application::operation_adapter::semantic_extraction_registry().unwrap();
+        assert_eq!(operations.len(), local.catalog().contracts().count());
         for operation in operations {
             let schema = &operation["owner_schema"];
             assert_eq!(schema["schema_revision"], 3);
@@ -1875,7 +1876,11 @@ mod site_architect_mcp_tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            seo_application::operation_adapter::semantic_extraction_registry()
+                .unwrap()
+                .catalog()
+                .contracts()
+                .count()
         );
         let readiness = &replies[2]["result"]["structuredContent"]["launch_readiness"];
         let report = &replies[2]["result"]["structuredContent"];
@@ -2099,10 +2104,12 @@ mod site_architect_mcp_tests {
             assert_eq!(result["group_execution_verified"], false);
             assert_eq!(result["execution"], "not_started");
         }
-        // Source coverage changes as owners are implemented; the five local
-        // inspection routes and all negative readiness assertions stay pinned.
+        // Derive local inspection coverage from the real compiled owner catalog.
+        // All negative readiness assertions above remain mandatory.
         let declared = manifest["declared_rust_contracts"].as_object().unwrap().len();
-        assert_eq!(counts, [actions.len() - declared, declared - 5, 5]);
+        let local = seo_application::operation_adapter::semantic_extraction_registry().unwrap();
+        let installed = local.catalog().contracts().count();
+        assert_eq!(counts, [actions.len() - declared, declared - installed, installed]);
 
         for id in [
             "web.public_page.fetch",

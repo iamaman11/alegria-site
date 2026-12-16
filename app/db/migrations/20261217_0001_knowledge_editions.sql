@@ -6,7 +6,7 @@ SET LOCAL lock_timeout='5s';
 CREATE TABLE pipeline.knowledge_editions_v2 (
     run_id UUID NOT NULL REFERENCES pipeline.operation_dag_business_runs_v1(run_id),
     instance TEXT NOT NULL, context_key TEXT NOT NULL REFERENCES pipeline.tenant_context_ownership(context_key),
-    edition JSONB NOT NULL, subject JSONB, PRIMARY KEY(run_id,instance)
+    edition JSONB, subject JSONB, PRIMARY KEY(run_id,instance)
 );
 ALTER TABLE pipeline.knowledge_editions_v2 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON pipeline.knowledge_editions_v2 FROM PUBLIC;
@@ -15,21 +15,29 @@ CREATE TRIGGER immutable_edition BEFORE UPDATE OR DELETE ON pipeline.knowledge_e
 
 CREATE FUNCTION pipeline.knowledge_request_body_v2(b BYTEA)
 RETURNS JSONB LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $$
-    SELECT CASE WHEN d ? 'edition' THEN
+    SELECT CASE WHEN d ? 'request' THEN
         CASE WHEN d->'request' ? 'material' THEN d#>'{request,material}' ELSE d->'request' END
         ELSE d END FROM (SELECT convert_from(b,'UTF8')::jsonb AS d) i
 $$;
 REVOKE ALL ON FUNCTION pipeline.knowledge_request_body_v2(BYTEA) FROM PUBLIC;
+
+-- Missing and explicit null metadata have the same meaning. The revisioned
+-- request envelope, not the presence of market/language, selects V2 admission.
+CREATE FUNCTION pipeline.knowledge_edition_v2(b BYTEA)
+RETURNS JSONB LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $$
+    SELECT jsonb_strip_nulls(nullif(convert_from(b,'UTF8')::jsonb->'edition','null'::jsonb))
+$$;
+REVOKE ALL ON FUNCTION pipeline.knowledge_edition_v2(BYTEA) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.require_knowledge_edition_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT,
     p_context TEXT,p_operation TEXT,p_owner TEXT,p_effect TEXT,p_schema TEXT)
 RETURNS VOID LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE d JSONB:=convert_from(p_input,'UTF8')::jsonb;
-    e JSONB:=d->'edition';s JSONB:=d->'subject'; op TEXT:=p_operation;
+    e JSONB:=pipeline.knowledge_edition_v2(p_input);s JSONB:=d->'subject'; op TEXT:=p_operation;
     v_material JSONB;v_origin TEXT; v_tenant TEXT:=pipeline.current_session_tenant_v1();
 BEGIN
-    IF NOT (d ? 'edition') THEN
+    IF NOT (d ? 'request') THEN
         PERFORM pipeline.require_site_architect_single_external_v1(
             p_run,p_parent_run,p_parent,p_input,p_instance,p_context,p_operation,p_owner,p_effect,p_schema);
         RETURN;
@@ -45,8 +53,13 @@ BEGIN
     IF op NOT IN ('evidence.authored_source.import','evidence.source_policy.commit','knowledge.schema.commit',
         'knowledge.entities.commit','knowledge.candidate.commit','knowledge.research_question.commit','knowledge.verified.commit')
        OR p_effect IS DISTINCT FROM 'postgres.'||op OR p_owner IS DISTINCT FROM 'postgres_store'
-       OR coalesce(e->>'market','') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
-       OR coalesce(e->>'language','') COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'
+       OR (e IS NOT NULL AND (
+           jsonb_typeof(e) IS DISTINCT FROM 'object' OR e='{}'::jsonb
+           OR e-'market'-'language'<>'{}'::jsonb
+           OR (e ? 'market' AND (jsonb_typeof(e->'market') IS DISTINCT FROM 'string'
+               OR e->>'market' COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'))
+           OR (e ? 'language' AND (jsonb_typeof(e->'language') IS DISTINCT FROM 'string'
+               OR e->>'language' COLLATE "C" !~ '^[a-z0-9][a-z0-9_-]{0,63}$'))))
     THEN RAISE EXCEPTION 'Knowledge edition denied' USING ERRCODE='AV001'; END IF;
     PERFORM pipeline.require_site_architect_single_external_v2(
         p_run,p_parent_run,p_parent,p_input,p_instance,p_context,op,p_owner,p_effect,op||'.request',2,2);
@@ -74,7 +87,7 @@ BEGIN
     END IF;
     INSERT INTO pipeline.knowledge_editions_v2 VALUES(p_run,p_instance,p_context,e,s) ON CONFLICT DO NOTHING;
     IF NOT EXISTS(SELECT FROM pipeline.knowledge_editions_v2 m WHERE m.run_id=p_run AND m.instance=p_instance
-        AND m.context_key=p_context AND m.edition=e AND m.subject IS NOT DISTINCT FROM s)
+        AND m.context_key=p_context AND m.edition IS NOT DISTINCT FROM e AND m.subject IS NOT DISTINCT FROM s)
     THEN RAISE EXCEPTION 'Edition replay conflict' USING ERRCODE='AV005'; END IF;
 END;
 $$;
@@ -489,7 +502,7 @@ BEGIN
             JOIN pipeline.knowledge_editions_v2 m USING(run_id,instance)
             WHERE r.context_key=v_context AND r.claim_key=v_claim_key
               AND r.revision=v_expected
-              AND m.edition IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition')
+              AND m.edition IS DISTINCT FROM pipeline.knowledge_edition_v2(p_input))
         THEN RAISE EXCEPTION 'Candidate edition changed; use a distinct claim identity' USING ERRCODE='AV005'; END IF;
     END IF;
     v_basis:=pipeline.resolve_knowledge_candidate_basis_v1(v_context,v_tenant,v_req);
@@ -579,7 +592,7 @@ BEGIN
         THEN RAISE EXCEPTION 'Verified knowledge revision conflict' USING ERRCODE='AV005'; END IF;
         IF EXISTS(SELECT FROM pipeline.knowledge_editions_v2 m
             WHERE m.run_id=v_previous.run_id AND m.instance=v_previous.instance
-              AND m.edition IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition')
+              AND m.edition IS DISTINCT FROM pipeline.knowledge_edition_v2(p_input))
         THEN RAISE EXCEPTION 'Verified edition changed; use a distinct claim identity' USING ERRCODE='AV005'; END IF;
         IF v_kind='revoke' THEN
             IF v_previous.candidate_revision IS NULL
@@ -594,12 +607,12 @@ BEGIN
             PERFORM pg_advisory_xact_lock(hashtextextended('knowledge-candidate|'||v_context||'|'||v_claim,0));
             SELECT candidate_doc INTO v_current_candidate FROM kb.knowledge_candidate_revisions_v1
                 WHERE context_key=v_context AND claim_key=v_claim ORDER BY revision DESC LIMIT 1;
-            IF convert_from(p_input,'UTF8')::jsonb ? 'edition' AND (
+            IF convert_from(p_input,'UTF8')::jsonb ? 'request' AND (
                 pipeline.knowledge_source_changed_v2(v_context,v_tenant,v_current_candidate#>'{claim,evidence,source}')
                 OR EXISTS(SELECT FROM pipeline.knowledge_candidate_receipts_v1 r
                     JOIN pipeline.knowledge_editions_v2 e USING(run_id,instance)
                     WHERE r.context_key=v_context AND r.claim_key=v_claim AND r.revision=v_candidate
-                      AND e.edition IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition'))
+                      AND e.edition IS DISTINCT FROM pipeline.knowledge_edition_v2(p_input)))
             THEN RAISE EXCEPTION 'Source or edition changed' USING ERRCODE='AV005'; END IF;
             IF v_current_candidate#>>'{claim,schema_key}' IS DISTINCT FROM v_schema
             THEN RAISE EXCEPTION 'Candidate schema changed' USING ERRCODE='AV005'; END IF;
@@ -735,7 +748,7 @@ BEGIN
             SELECT FROM pipeline.knowledge_editions_v2 e
             WHERE e.run_id=v_previous.run_id AND e.instance=v_previous.instance
             AND (e.subject IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'subject'
-                 OR e.edition IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition'))
+                 OR e.edition IS DISTINCT FROM pipeline.knowledge_edition_v2(p_input)))
         THEN RAISE EXCEPTION 'Review subject changed' USING ERRCODE='AV005'; END IF;
         IF v_state='open' THEN
             SELECT q.* INTO v_row FROM kb.research_question_revisions_v1 q
@@ -745,7 +758,7 @@ BEGIN
                       IS NOT DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'subject'
                   AND (SELECT e.edition FROM pipeline.knowledge_editions_v2 e
                        WHERE e.run_id=q.run_id AND e.instance=q.instance)
-                      IS NOT DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition'
+                      IS NOT DISTINCT FROM pipeline.knowledge_edition_v2(p_input)
                   AND q.commit_doc->>'state'='open' AND q.commit_doc->>'question'=v_req->>'question'
                   AND NOT EXISTS(SELECT 1 FROM kb.research_question_revisions_v1 newer
                       WHERE newer.context_key=q.context_key AND newer.question_key=q.question_key

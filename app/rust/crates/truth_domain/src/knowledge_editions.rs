@@ -1,5 +1,5 @@
-//! Versioned knowledge inputs. A market and a language are independent
-//! attributes of a revision. Neither supplies tenant or topic authority.
+//! Versioned knowledge inputs. Market and language are optional revision
+//! metadata, not fact applicability or tenant/topic authority.
 use crate::authored_source::*;
 use crate::knowledge_candidate_store::*;
 use crate::knowledge_entities::*;
@@ -18,12 +18,19 @@ type Failure = KnowledgeSchemaFailureV1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Edition {
-    pub market: String,
-    pub language: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 impl Edition {
     fn validate(&self) -> Result<(), Failure> {
-        if !key_valid(&self.market) || !key_valid(&self.language) {
+        if (self.market.is_none() && self.language.is_none())
+            || [&self.market, &self.language]
+                .into_iter()
+                .flatten()
+                .any(|value| !key_valid(value))
+        {
             return Err(Failure::InvalidInput);
         }
         Ok(())
@@ -251,12 +258,15 @@ fn read(mut contract: OperationContract, reference: OperationRef) -> OperationCo
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportMaterialRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: Material,
 }
 impl ImportMaterialRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.request.validate(t)
     }
 }
@@ -279,12 +289,15 @@ impl Operation for ImportMaterial {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveSchemaRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: KnowledgeSchemaCommitRequestV1,
 }
 impl SaveSchemaRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.request.validate(t)
     }
 }
@@ -307,12 +320,15 @@ impl Operation for SaveSchema {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveDictionaryRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: EntityDictionaryCommitRequestV1,
 }
 impl SaveDictionaryRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.request.validate(t)
     }
 }
@@ -335,12 +351,15 @@ impl Operation for SaveDictionary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SavePolicyRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: SourcePolicyCommitV1,
 }
 impl SavePolicyRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.request.validate(t)
     }
 }
@@ -363,12 +382,15 @@ impl Operation for SavePolicy {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveCandidateRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: KnowledgeCandidateCommitV1,
 }
 impl SaveCandidateRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.request.validate(t)
     }
 }
@@ -391,13 +413,16 @@ impl Operation for SaveCandidate {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveQuestionRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: ResearchQuestionCommitV1,
     pub subject: ReviewSubject,
 }
 impl SaveQuestionRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.subject.validate()?;
         self.request.validate(t)
     }
@@ -421,12 +446,15 @@ impl Operation for SaveQuestion {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveVerifiedRequest {
-    pub edition: Edition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<Edition>,
     pub request: VerifiedKnowledgeCommitV1,
 }
 impl SaveVerifiedRequest {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
-        self.edition.validate()?;
+        if let Some(edition) = &self.edition {
+            edition.validate()?;
+        }
         self.request.validate(t)
     }
 }
@@ -515,5 +543,25 @@ impl Operation for BrowseQuestions {
                 revision: 2,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edition_metadata_can_describe_market_or_language_independently() {
+        for json in [
+            serde_json::json!({"market": "pl"}),
+            serde_json::json!({"language": "de"}),
+            serde_json::json!({"market": "ch", "language": "fr"}),
+        ] {
+            let edition: Edition = serde_json::from_value(json.clone()).unwrap();
+            assert!(edition.validate().is_ok());
+            assert_eq!(serde_json::to_value(edition).unwrap(), json);
+        }
+        let empty: Edition = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(empty.validate().is_err());
     }
 }

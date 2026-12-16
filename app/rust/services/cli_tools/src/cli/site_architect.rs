@@ -1014,7 +1014,7 @@ mod site_architect_cli_tests {
         // same pure registration path is used when no V3 file is installed.
         site_architect_install_trusted_bundle(&mut catalog, None).unwrap();
         let contracts = catalog.catalog().contracts().collect::<Vec<_>>();
-        assert_eq!(contracts.len(), 5);
+        assert_eq!(contracts.len(), semantic_extraction_owner_schemas().unwrap().len());
         for contract in contracts {
             let structural = catalog.owner_schema_summary(&contract.reference).unwrap();
             assert_eq!(structural.verification, "structurally_valid_only");
