@@ -210,6 +210,18 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertEqual(["C07"], contracts["editorial.draft.generate@1"]["actions"])
         self.assertEqual("INTERNAL", contracts["editorial.draft.generate@1"]["decision"])
 
+    def test_edition_decision_keeps_expert_authority_and_original_evidence(self) -> None:
+        review = self.original["product_review"]
+        source = "knowledge.expert_decision.record@1"
+        self.assertEqual("KEEP", review["contracts"][source]["decision"])
+        [(key, spec)] = review["actions"]["K09"]["operations"].items()
+        self.assertEqual("knowledge.expert_decision.record@2", key)
+        self.assertEqual("revise", spec["mode"])
+        self.assertIn(source, spec["sources"])
+        self.assertEqual("knowledge.expert_decide", spec["authority"])
+        self.assertEqual("SaveExpertDecisionRequest", spec["ports"]["input"])
+        self.assertIn("K13", spec["readback"])
+
     def test_independent_inputs_and_compatible_sources_are_explicit(self) -> None:
         review = self.original["product_review"]
         actions = review["actions"]
@@ -229,7 +241,7 @@ class ActionMatrixTests(unittest.TestCase):
         review = self.original["product_review"]
         specs = {k: v for row in review["actions"].values() for k, v in row["operations"].items()}
         self.assertEqual(len(specs), review["final_count"])
-        self.assertEqual(Counter(retain=58, revise=63, split=6, expose=4, add=9),
+        self.assertEqual(Counter(retain=57, revise=64, split=6, expose=4, add=9),
                          Counter(row["mode"] for row in specs.values()))
         self.assertEqual({source for v in specs.values() for source in v["sources"]},
                          review["contracts"].keys())
