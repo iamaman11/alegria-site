@@ -598,12 +598,12 @@ impl GraphSnapshotV1 {
         .seal(tenant)
     }
 
-    pub fn resolve_receipt(&self, bytes: &[u8], tenant: &str) -> Result<Self, GraphFailureV1> {
+    /// Validate a typed receipt decoded at the existing owner wire boundary.
+    pub fn resolve_receipt(&self, full: Self, tenant: &str) -> Result<Self, GraphFailureV1> {
         self.validate(tenant)?;
-        if self.coverage != GraphCoverageV1::StoredRevision || bytes.len() > GRAPH_RECEIPT_BYTES {
+        if self.coverage != GraphCoverageV1::StoredRevision {
             return Err(GraphFailureV1::InvalidSnapshot);
         }
-        let full: Self = serde_json::from_slice(bytes).map_err(|_| GraphFailureV1::WireInvalid)?;
         if full.coverage != GraphCoverageV1::WholeRevision || full.projection != self.projection {
             return Err(GraphFailureV1::ProjectionIncomplete);
         }
@@ -1278,18 +1278,13 @@ mod tests {
     #[test]
     fn stored_graph_requires_exact_complete_receipt_and_tenant() {
         let (full, _) = fixture();
-        let bytes = serde_json::to_vec(&full).unwrap();
         let mut handle = full.stored_reference("tenant").unwrap();
-        assert_eq!(handle.resolve_receipt(&bytes, "tenant").unwrap(), full);
-        assert!(handle.resolve_receipt(&bytes, "other").is_err());
-        assert!(handle
-            .resolve_receipt(&serde_json::to_vec(&handle).unwrap(), "tenant")
-            .is_err());
+        assert_eq!(handle.resolve_receipt(full.clone(), "tenant").unwrap(), full);
+        assert!(handle.resolve_receipt(full.clone(), "other").is_err());
+        assert!(handle.resolve_receipt(handle.clone(), "tenant").is_err());
         let mut changed = full.clone();
         changed.edges.pop();
-        assert!(handle
-            .resolve_receipt(&serde_json::to_vec(&changed).unwrap(), "tenant")
-            .is_err());
+        assert!(handle.resolve_receipt(changed, "tenant").is_err());
         handle.nodes.push(full.nodes[0].clone());
         assert!(handle.seal("tenant").is_err());
     }
