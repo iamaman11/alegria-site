@@ -614,6 +614,52 @@ mod tests {
         )
     }
 
+    pub(super) fn assert_fixture_dispatch<S: Serialize>(
+        contract: OperationContract,
+        producer: OperationContract,
+        selection: &S,
+        source: &MonitoringProjectionSourceIdentityV1,
+        observation: &[u8],
+        expected: &MonitoringPersistRequestV1,
+    ) {
+        assert_eq!(
+            projection_producer(&contract.reference),
+            Some(producer.reference)
+        );
+        assert_eq!(
+            contract.inputs[&PortId::from("observation")],
+            producer.outputs[&PortId::from("output")]
+        );
+        assert_eq!(
+            contract.outputs[&PortId::from("output")],
+            PersistMonitoringObservationsV1::contract().inputs[&PortId::from("input")]
+        );
+        let selected = serde_json::to_vec(selection).unwrap();
+        let actual = execute_projection(
+            &contract.reference,
+            &selected,
+            "tenant-a",
+            source,
+            observation,
+        )
+        .unwrap();
+        assert_eq!(&actual, expected);
+        assert_eq!(
+            execute_projection(
+                &contract.reference,
+                &selected,
+                "foreign",
+                source,
+                observation,
+            ),
+            Err(Failure::AdmissionDenied)
+        );
+        assert_eq!(
+            execute_projection(&contract.reference, &selected, "tenant-a", source, b"{}"),
+            Err(Failure::WireInvalid)
+        );
+    }
+
     fn google_evidence() -> ProviderEvidenceV1 {
         ProviderEvidenceV1 {
             input_hash: "a".repeat(64),
@@ -675,6 +721,14 @@ mod tests {
                 ..selection.clone()
             };
             let output = project_page_speed(&selected, &source, &bytes).unwrap();
+            assert_fixture_dispatch(
+                ProjectPageSpeed::contract(),
+                PageSpeedAuditV1::contract(),
+                &selected,
+                &source,
+                &bytes,
+                &output,
+            );
             assert_eq!(
                 output.identity.segment,
                 "lighthouse:mobile:13.0.0:locale=en-US"
@@ -757,6 +811,14 @@ mod tests {
                 ..selection.clone()
             };
             let output = project_crux(&selected, &source, &bytes).unwrap();
+            assert_fixture_dispatch(
+                ProjectCrux::contract(),
+                CruxMetricsV1::contract(),
+                &selected,
+                &source,
+                &bytes,
+                &output,
+            );
             assert_eq!(output.identity.segment, "crux:p75:origin:phone");
             assert_eq!(output.measurements[0].sample.value, expected);
             assert_eq!(
@@ -790,6 +852,14 @@ mod tests {
         let (mut selection, source, mut observation) = fixture();
         let bytes = serde_json::to_vec_pretty(&observation).unwrap();
         let request = project_http_probe(&selection, &source, &bytes).unwrap();
+        assert_fixture_dispatch(
+            ProjectHttpProbe::contract(),
+            ObserveAvailabilityV1::contract(),
+            &selection,
+            &source,
+            &bytes,
+            &request,
+        );
         assert_eq!(request.identity.subject, "https://example.org/");
         assert_eq!(request.identity.segment, "https_probe");
         assert_eq!(request.measurements[0].sample.observed_at_utc_seconds, 123);

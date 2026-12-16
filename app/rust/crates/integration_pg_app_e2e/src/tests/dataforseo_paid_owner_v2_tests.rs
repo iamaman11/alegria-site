@@ -31,6 +31,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         ("installed DataForSEO archive", include_str!("../../../../../db/migrations/20261213_0016_dataforseo_installed_archive_read.sql")),
         ("produced input History", include_str!("../../../../../db/migrations/20261208_0013_produced_input_history.sql")),
         ("monitoring projection owner", include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
+        ("fresh paid projection", include_str!("../../../../../db/migrations/20261213_0013_monitoring_dataforseo_fresh.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("{label} migration failed: {error}"));
@@ -49,11 +50,12 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let snapshot_writer = format!("serp_writer_{suffix}");
     let reader = format!("paid_projection_reader_{suffix}");
     let foreign = format!("paid_foreign_{suffix}");
+    let history = format!("paid_history_{suffix}");
     const PASSWORD: &str = "disposable_paid_owner_test_password";
 
     let roles = [
         &approver, &grant_issuer, &starter, &business,
-        &governance, &paid_issuer, &worker, &snapshot_writer, &reader, &foreign,
+        &governance, &paid_issuer, &worker, &snapshot_writer, &reader, &history, &foreign,
     ];
     let create_roles = roles.iter().map(|r| format!(
         "CREATE ROLE {r} LOGIN NOINHERIT PASSWORD '{PASSWORD}';"
@@ -64,7 +66,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         roles.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(","),
     )))
     .execute(&pg.pool).await.expect("independent paid-effect actors");
-    for role in &roles[..9] {
+    for role in &roles[..10] {
         sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
             .bind(role.as_str()).bind(&tenant).execute(&pg.pool).await.unwrap();
     }
@@ -86,6 +88,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     let snapshot_pg=pool_for(&snapshot_writer);
     let foreign_pg=pool_for(&foreign);
     let reader_pg=pool_for(&reader);
+    let history_pg=pool_for(&history);
 
     let run_id=Uuid::new_v4();
     let request_id=Uuid::new_v4();
@@ -565,7 +568,9 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
     // Actual restricted installed-policy SQL route, using synthetic History
     // bytes and provider bytes. The native Temporal proof is tested separately.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker},{foreign};
+        "GRANT EXECUTE ON FUNCTION pipeline.record_site_architect_produced_input_v1(uuid,text,bytea,text,text,text,integer,bytea,jsonb) TO {history};
+         GRANT EXECUTE ON FUNCTION pipeline.project_monitoring_dataforseo_fresh_v1(uuid,text,bytea,bytea,bytea,text) TO {reader},{history},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text) TO {worker},{foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_dataforseo_installed_archive_v1(uuid,text,text,bytea,text,text,bytea,text,uuid,bytea,text) TO {starter},{foreign};"
     ))).execute(&pg.pool).await.unwrap();
     let prior_reserved:i64=sqlx::query_scalar("SELECT coalesce(sum(a.max_cost_usd_micros),0)::bigint
@@ -579,11 +584,15 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         SET revision=revision+1,allowed_effects=ARRAY[
             'dataforseo.competitor_domains.paid_task_post',
             'dataforseo.backlinks_summary.paid_task_post',
-            'dataforseo.google_organic.paid_task_post'],
+            'dataforseo.google_organic.paid_task_post',
+            'dataforseo.keyword_ideas.paid_task_post',
+            'dataforseo.keyword_metrics.paid_task_post',
+            'postgres.monitoring.project_dataforseo'],
+            max_effect_dispatches=2,
             dataforseo_max_run_cost_usd_micros=20000,
             dataforseo_max_day_cost_usd_micros=$3
         WHERE start_role=$1::name AND context_key=$2")
-        .bind(&starter).bind(&context).bind(prior_reserved+60000).execute(&pg.pool).await.unwrap();
+        .bind(&starter).bind(&context).bind(prior_reserved+100000).execute(&pg.pool).await.unwrap();
 
     for (op_id,revision,schema,effect,port,cap,denied) in [
         ("dataforseo.competitor_domains.discover",1,"dataforseo.competitor_domains.request",
@@ -594,6 +603,10 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             "dataforseo.backlinks_summary.paid_task_post","input",20000_i64,false),
         ("dataforseo.google_organic.search",2,"dataforseo.google_organic.query",
             "dataforseo.google_organic.paid_task_post","query",20000_i64,false),
+        ("dataforseo.keyword_ideas.discover",1,"dataforseo.keyword_ideas.request",
+            "dataforseo.keyword_ideas.paid_task_post","input",20000_i64,false),
+        ("dataforseo.keyword_metrics.query",1,"dataforseo.keyword_metrics.request",
+            "dataforseo.keyword_metrics.paid_task_post","input",20000_i64,false),
         ("dataforseo.backlinks_summary.read",1,"dataforseo.backlinks_summary.request",
             "dataforseo.backlinks_summary.paid_task_post","input",20000_i64,true),
     ] {
@@ -623,6 +636,13 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
                 dto["status"]=serde_json::json!("live");
                 dto["rank_scale"]=serde_json::json!("one_hundred");
             }
+            "dataforseo.keyword_ideas.discover" | "dataforseo.keyword_metrics.query" => {
+                let field=if op_id=="dataforseo.keyword_ideas.discover" {"seed_keywords"} else {"keywords"};
+                dto=serde_json::json!({"schema_revision":1,"target":{
+                    "scope":scope,"location_code":2840,"language_code":"en","search_partners":false,
+                    "period":{"from":{"year":2025,"month":1},"through":{"year":2025,"month":3}},
+                    "max_cost_usd_micros":cap},(field):["sql fixture"]});
+            }
             _ => {
                 dto["keyword"]=serde_json::json!("visa requirements");
                 dto["location_code"]=serde_json::json!(2840);
@@ -638,14 +658,46 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
         let binding=serde_json::json!({"source":"external","artifact":"request"});
         let artifact=serde_json::json!({"schema":{"id":schema,"revision":revision},
             "scope":scope,"payload":command});
-        let parent=serde_json::to_vec(&serde_json::json!({
+        let projection=match op_id {
+            "dataforseo.google_organic.search"=>Some(("monitoring.projection.dataforseo_rank",2,
+                "organic_serp","dataforseo.google_organic.discovery",2,
+                serde_json::json!({"kind":"organic_rank","url":"https://example.org/"}))),
+            "dataforseo.keyword_ideas.discover"=>Some(("monitoring.projection.dataforseo_ideas",1,
+                "output","dataforseo.keyword_ideas.evidence",1,
+                serde_json::json!({"kind":"monthly_demand","keyword":"sql fixture","year":2025,"month":2}))),
+            "dataforseo.keyword_metrics.query"=>Some(("monitoring.projection.dataforseo_metrics",1,
+                "output","dataforseo.keyword_metrics.evidence",1,
+                serde_json::json!({"kind":"monthly_demand","keyword":"sql fixture","year":2025,"month":2}))),
+            _=>None,
+        };
+        let mut parent_dto=serde_json::json!({
             "schema_revision":6,"plan":{"scope":scope,"hash":plan_hash,
                 "allowed_effects":[effect],"nodes":[{"instance":"research","operation":operation,
                     "inputs":{(port):binding},"permitted_effects":[effect]}]},
             "admitted":{"request":artifact},
             "owner_commands":{"research":{"owner":"dataforseo","operation":operation,
                 "command_bytes":command}}
-        })).unwrap();
+        });
+        let mut selection_bytes=Vec::new();
+        if let Some((id,rev,output_port,_,_,selection))=&projection {
+            let projection_op=serde_json::json!({"id":id,"revision":rev});
+            let projection_effect="postgres.monitoring.project_dataforseo";
+            selection_bytes=serde_json::to_vec(&serde_json::json!({
+                "scope":{"tenant_id":tenant,"context_key":context},"selection":selection})).unwrap();
+            parent_dto["plan"]["allowed_effects"]=serde_json::json!([effect,projection_effect]);
+            parent_dto["plan"]["nodes"][0]["outputs"]=serde_json::json!({(*output_port):"evidence"});
+            parent_dto["plan"]["nodes"].as_array_mut().unwrap().push(serde_json::json!({
+                "instance":"project","operation":projection_op,
+                "inputs":{"selection":{"source":"external","artifact":"selection"},
+                    "observation":{"source":"produced","producer":"research","port":output_port,"artifact":"evidence"}},
+                "permitted_effects":[projection_effect]}));
+            parent_dto["admitted"]["selection"]=serde_json::json!({
+                "schema":{"id":"monitoring.projection.dataforseo_selection","revision":1},
+                "scope":scope,"payload":selection_bytes});
+            parent_dto["owner_commands"]["project"]=serde_json::json!({
+                "owner":"postgres_store","operation":projection_op,"command_bytes":[123,125]});
+        }
+        let parent=serde_json::to_vec(&parent_dto).unwrap();
         let child=serde_json::to_vec(&serde_json::json!({
             "schema_revision":1,"checked_dispatch":{"operation":operation,"instance":"research",
                 "execution_key":dispatch,"input_hash":hash,"scope":scope,"plan_hash":plan_hash,
@@ -693,10 +745,52 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             .bind(id).bind(&command).bind(&dispatch).bind(&task).bind(&raw).bind(10000_i64);
         assert!(record().fetch_one(&worker_pg).await.unwrap());
         assert_eq!(begin(cap).fetch_one(&worker_pg).await.unwrap(),"posted");
+        // SQL fixture only: use a real installed-policy receipt and the exact
+        // Produced-input fence, without billing or fabricated live acceptance.
+        let (result_raw,output,receipt)=if let Some((_,_,output_port,output_schema,output_rev,_))=&projection {
+            let (response,normalized)=if op_id=="dataforseo.google_organic.search" {
+                let response=serde_json::to_vec(&serde_json::json!({"status_code":20000,"tasks":[{
+                    "status_code":20000,"id":task,"cost":0.0,
+                    "data":{"keyword":"visa requirements","language_code":"en","location_code":2840,
+                        "depth":10,"device":"desktop","os":"windows"},
+                    "result":[{"items":[{"type":"organic","rank_group":1,"rank_absolute":3,
+                        "title":"Source fixture","url":"https://example.org/","description":"Discovery only"}]}]}]})).unwrap();
+                let normalized=serde_json::to_vec(&serde_json::json!({
+                    "schema_revision":2,"target":dto["target"],"source_status":"serp_discovery_only",
+                    "provider_task_id":task,"provider_response_hash":operation_protocol::owner_content_hash(&response),
+                    "input_hash":hash,"provider_reported_cost_usd_micros":10000,
+                    "organic_results":[{"rank":1,"title":"Source fixture","source_url":"https://example.org/",
+                        "domain_norm":"example.org","snippet":"Discovery only"}]})).unwrap();
+                (response,normalized)
+            } else {
+                let response=serde_json::to_vec(&serde_json::json!({"status_code":20000,"tasks":[{
+                    "id":task,"status_code":20000,"cost":0.0,"result_count":1,
+                    "data":{"location_code":2840,"language_code":"en","search_partners":false,"tag":hash},
+                    "result":[{"keyword":"sql fixture","location_code":2840,"language_code":"en",
+                        "search_partners":false,"search_volume":999,"monthly_searches":[
+                            {"year":2025,"month":2,"search_volume":120}]}]}]})).unwrap();
+                let normalized=serde_json::to_vec(&serde_json::json!({
+                    "evidence":{"schema_revision":1,"target":dto["target"],"provider_task_id":task,
+                        "input_hash":hash,"provider_response_hash":operation_protocol::owner_content_hash(&response),
+                        "provider_reported_cost_usd_micros":10000,"provider_result_count":1},
+                    "archive":{"admission_id":id,"dispatch_execution_key":dispatch,
+                        "raw_bytes":response.len(),"normalized_bytes":100,
+                        "normalized_hash":operation_protocol::owner_content_hash(b"sql fixture normalized evidence")}})).unwrap();
+                (response,normalized)
+            };
+            let receipt=serde_json::to_vec(&serde_json::json!({
+                "dispatch_execution_key":dispatch,
+                "outputs":{(*output_port):{"schema":{"id":output_schema,"revision":output_rev},
+                    "scope":scope,"provenance":"ci:sql-only","payload":normalized}},
+                "receipt_bytes":normalized})).unwrap();
+            (response,normalized,receipt)
+        } else {
+            (raw.clone(),b"synthetic output".to_vec(),b"synthetic receipt".to_vec())
+        };
         let confirm=||sqlx::query_scalar::<_,bool>(
             "SELECT pipeline.confirm_dataforseo_paid_owner_v2($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(id).bind(&command).bind(&dispatch).bind(&task).bind(&raw)
-            .bind(b"synthetic output".as_slice()).bind(b"synthetic receipt".as_slice()).bind(10000_i64);
+            .bind(id).bind(&command).bind(&dispatch).bind(&task).bind(&result_raw)
+            .bind(&output).bind(&receipt).bind(10000_i64);
         assert!(confirm().fetch_one(&worker_pg).await.unwrap());
         assert!(confirm().fetch_one(&worker_pg).await.unwrap());
         assert_eq!(begin(cap).fetch_one(&worker_pg).await.unwrap(),"confirmed");
@@ -704,9 +798,40 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             "SELECT * FROM pipeline.read_dataforseo_paid_evidence_v2($1,$2,$3)")
             .bind(id).bind(&command).bind(&dispatch);
         assert!(read().fetch_one(&foreign_pg).await.is_err());
-        let expected=(task,raw.clone(),10000,Some(raw),Some(b"synthetic output".to_vec()),
-                Some(b"synthetic receipt".to_vec()),Some(10000));
+        let expected=(task,raw.clone(),10000,Some(result_raw),Some(output.clone()),
+                Some(receipt.clone()),Some(10000));
         assert_eq!(read().fetch_one(&worker_pg).await.unwrap(),expected);
+        if let Some((projection_id,_,output_port,output_schema,output_rev,_))=&projection {
+            let proof=serde_json::json!({"producer":"research","port":output_port,"artifact_id":"evidence",
+                "dispatch_execution_key":dispatch,"child_workflow_id":format!("alegria-owner-operation-v2-{dispatch}"),
+                "result_hash":operation_protocol::owner_content_hash(&receipt),
+                "receipt_hash":operation_protocol::owner_content_hash(&output),
+                "payload_hash":operation_protocol::owner_content_hash(&output)});
+            let record_proof=||sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.record_site_architect_produced_input_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(run).bind(&parent_run).bind(&parent).bind("project").bind("observation")
+                .bind(*output_schema).bind(*output_rev).bind(&output).bind(proof.clone());
+            let project=|bytes:Vec<u8>|sqlx::query_scalar::<_,serde_json::Value>(
+                "SELECT pipeline.project_monitoring_dataforseo_fresh_v1($1,$2,$3,$4,$5,$6)")
+                .bind(run).bind(&parent_run).bind(&parent).bind(&selection_bytes).bind(bytes).bind("project");
+            let missing=project(output.clone()).fetch_one(&reader_pg).await.unwrap_err();
+            assert_eq!(missing.as_database_error().and_then(|db|db.code()).as_deref(),Some("AV001"));
+            assert!(record_proof().fetch_one(&reader_pg).await.is_err());
+            assert!(record_proof().fetch_one(&history_pg).await.unwrap());
+            assert!(record_proof().fetch_one(&history_pg).await.unwrap());
+            let projected=project(output.clone()).fetch_one(&reader_pg).await.unwrap();
+            let expected_value=if op_id=="dataforseo.google_organic.search" {1} else {120};
+            assert_eq!(projected["measurements"][0]["sample"]["value"],expected_value);
+            assert_eq!(projected["measurements"][0]["provider_source"]["run_id"],run.to_string());
+            assert_eq!(projected["measurements"][0]["provider_source"]["dispatch_key"],dispatch);
+            assert_eq!(project(output.clone()).fetch_one(&reader_pg).await.unwrap(),projected);
+            assert!(project(output.clone()).fetch_one(&history_pg).await.is_err());
+            assert!(project(output.clone()).fetch_one(&foreign_pg).await.is_err());
+            let mut altered=output.clone();
+            altered.push(b' ');
+            assert!(project(altered).fetch_one(&reader_pg).await.is_err());
+            eprintln!("CI_PG_MONITORING_FRESH_PROJECTION=PASS {projection_id} sql_fixture exact_produced_receipt no_new_paid_attempt");
+        }
         if op_id=="dataforseo.competitor_domains.discover" {
             let archive=|principal:&str,child_id:&str,child_bytes:Vec<u8>|sqlx::query_as::<_,PaidEvidence>(
                 "SELECT * FROM pipeline.read_dataforseo_installed_archive_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
