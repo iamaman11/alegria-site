@@ -1170,6 +1170,7 @@ jobs:
       - name: Execute exact selected scoped native E2E suite
         env:
           CI_SCOPED_SUITE: ${{ matrix.suite }}
+          ALEGRIA_CI_PUBLIC_BROWSER_ACCEPTANCE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && contains(github.event.pull_request.labels.*.name, 'public-browser-acceptance') && matrix.suite == 'pg_effect_cms_planning' }}
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json \
@@ -3929,8 +3930,8 @@ jobs:
         working-directory: app/rust
         run: |
           cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins
-          cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch
-      - name: Execute exact public HTTPS and independent raw registration
+          cargo build --locked --release -p temporal_web_fetch -p temporal_seo_steps_pure --bin temporal_web_fetch --bin temporal_seo_steps_pure
+      - name: Execute exact public HTTPS, independent raw registration and monitoring projections
         shell: bash
         run: |
           set -euo pipefail
@@ -3949,6 +3950,10 @@ jobs:
               raise SystemExit("public Web acceptance requires exactly one successful native test")
           markers = [line for line in lines if line.startswith("CI_GATE_A_OPERATION=")]
           report = public_web_acceptance_observations(markers)
+          projection_proof = "LIVE_TEMPORAL_WEB_MONITORING_PROJECTION=PASS one_probe two_metrics exact_sql_receipt independent_child_readback both_replays"
+          if lines.count(projection_proof) != 1:
+              raise SystemExit("missing public HTTP monitoring composition proof")
+          report["http_monitoring_projection"] = {"operation": "monitoring.projection.http_probe@2", "metrics": ["availability", "latency_ms"], "proof": projection_proof, "independent_gate_a": False}
           report.update(source_sha=os.environ["GITHUB_SHA"], run_id=os.environ["GITHUB_RUN_ID"],
                         source_tree=subprocess.check_output(
                             ["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),

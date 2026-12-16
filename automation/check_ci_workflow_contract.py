@@ -745,7 +745,11 @@ def check() -> None:
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
     assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
-    assert "cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch" in public_web
+    assert "cargo build --locked --release -p temporal_web_fetch -p temporal_seo_steps_pure --bin temporal_web_fetch --bin temporal_seo_steps_pure" in public_web
+    assert "LIVE_TEMPORAL_WEB_MONITORING_PROJECTION=PASS one_probe two_metrics exact_sql_receipt independent_child_readback both_replays" in public_web
+    assert "if lines.count(projection_proof) != 1:" in public_web
+    assert 'report["http_monitoring_projection"]' in public_web
+    assert '"independent_gate_a": False' in public_web
     assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
     assert "deployed_user_acceptance=False" in public_web
     assert 'status="passed_public_https_ci"' in public_web
@@ -1085,6 +1089,15 @@ def check() -> None:
         )
         assert "if: " + condition in step
         assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
+    # A same-repository opt-in must execute in either physical CI partition.
+    # No public access in unrelated suites, ordinary PRs or fork PRs.
+    for job, axis in ((pg_runner, "shard"), (scoped_e2e, "suite")):
+        browser_opt_in = next(line.strip() for line in job.splitlines()
+                              if line.strip().startswith("ALEGRIA_CI_PUBLIC_BROWSER_ACCEPTANCE:"))
+        assert "github.event.pull_request.head.repo.full_name == github.repository" in browser_opt_in
+        assert "github.event.pull_request.base.ref == 'main'" in browser_opt_in
+        assert "contains(github.event.pull_request.labels.*.name, 'public-browser-acceptance')" in browser_opt_in
+        assert f"matrix.{axis} == 'pg_effect_cms_planning'" in browser_opt_in
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_workspace'" in browser_provision

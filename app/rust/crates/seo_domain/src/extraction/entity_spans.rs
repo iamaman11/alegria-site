@@ -466,6 +466,27 @@ mod tests {
     }
 
     #[test]
+    fn grouped_integer_prices_preserve_all_groups() {
+        let output = execute(&EntitySpanInput {
+            section_id: "catalog".into(),
+            raw_text: "Price USD 1,234,567. Cost 2.345.678 EUR. Price $3,456,789.".into(),
+        });
+        let values: Vec<_> = output
+            .mentions
+            .iter()
+            .map(|m| (m.raw_text.as_str(), m.entity_type.as_str()))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("USD 1,234,567", "price"),
+                ("2.345.678 EUR", "price"),
+                ("$3,456,789", "price"),
+            ]
+        );
+    }
+
+    #[test]
     fn amount_does_not_consume_adjacent_counts_or_cross_sentence_boundaries() {
         let output = execute(&EntitySpanInput {
             section_id: "catalog".into(),

@@ -40,8 +40,8 @@ fn normalize_numeric_tokens(tokens: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-// Without a locale, "1,249" could be a decimal. Only collapse groups
-// when a distinct decimal mark and a fractional part disambiguate them.
+// Without a locale, "1,249" could be a decimal. Collapse groups only
+// with a distinct decimal mark or at least two identical thousands marks.
 // Do not merge unrelated counts, dates or numbers across lines.
 fn number_pattern() -> &'static Regex {
     static NUMBERS: OnceLock<Regex> = OnceLock::new();
@@ -50,6 +50,8 @@ fn number_pattern() -> &'static Regex {
             r"[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+|",
             r"[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+|",
             r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+[.,][0-9]+|",
+            r"[0-9]{1,3}(?:,[0-9]{3}){2,}|",
+            r"[0-9]{1,3}(?:\.[0-9]{3}){2,}|",
             r"[0-9]+(?:[.,][0-9]+)?"
         ))
         .expect("static numeric pattern")
@@ -57,6 +59,19 @@ fn number_pattern() -> &'static Regex {
 }
 
 fn canonical_number(value: &str) -> String {
+    for separator in [',', '.'] {
+        let mut groups = value.split(separator);
+        let first = groups.next().unwrap_or_default();
+        let rest = groups.collect::<Vec<_>>();
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        if (1..=3).contains(&first.len())
+            && digits(first)
+            && rest.len() >= 2
+            && rest.iter().all(|part| part.len() == 3 && digits(part))
+        {
+            return value.replace(separator, "");
+        }
+    }
     if let Some((whole, fraction)) = value.rsplit_once(['.', ',']) {
         if number_pattern()
             .find(value)
@@ -259,6 +274,35 @@ mod tests {
                 "1.249".into(),
                 "12".into(),
                 "990.50".into(),
+                "12.02".into(),
+                "2026".into()
+            ])
+        );
+    }
+
+    #[test]
+    fn grouped_integer_prices_match_without_losing_millions() {
+        let mut input = CompletenessJudgeInput {
+            section_id: "catalog".into(),
+            raw_text: "Alder USD 1,234,567. Birch 2.345.678 EUR.".into(),
+            source_numeric_tokens: vec!["1,234,567".into(), "2.345.678".into()],
+            extracted_numeric_tokens: vec!["1234567".into(), "2345678".into()],
+            extracted_rule_keys: vec![],
+        };
+        assert!(!execute(&input).needs_hitl);
+        input.extracted_numeric_tokens[0] = "234567".into();
+        let gaps = execute(&input).missing_elements;
+        assert!(gaps
+            .iter()
+            .any(|m| m.loss_type == "number" && m.raw_fragment == "1234567"));
+        assert!(gaps.iter().any(|m| m.loss_type == "source_inventory_mismatch"
+            && m.raw_fragment == "234567"));
+        assert_eq!(canonical_number("1,249"), "1.249");
+        assert_eq!(
+            numeric_fragments("1,234,567.89 2.345.678,90 12.02.2026"),
+            BTreeSet::from([
+                "1234567.89".into(),
+                "2345678.90".into(),
                 "12.02".into(),
                 "2026".into()
             ])
