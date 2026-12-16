@@ -4,17 +4,20 @@
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use operation_protocol::owner_content_hash;
 use scraper::{Html, Selector};
+use temporal_owner_history::ObservedCompletedOwnerV1;
 use url::Url;
 use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
 #[cfg(test)]
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
-    ArchivedCrawlPageV1, CrawlCanonicalDeclarationV2, CrawlDispositionV2, CrawlFrontierV1,
-    CrawlPageEvidenceV2, CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
-    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlInventoryResultV2,
-    SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
-    MAX_CRAWL_RESULT_BYTES_V1,
+    ArchivedCrawlPageV1, CrawlCanonicalDeclarationV2, CrawlContinuationErrorV2,
+    CrawlContinuationRefV2, CrawlDispositionV2, CrawlFrontierV1, CrawlPageEvidenceV2,
+    CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1, OperatorSiteCrawlPolicyV1,
+    SiteCrawlFailureV1, SiteCrawlFailureV2, SiteCrawlInventoryResultV2, SiteCrawlPolicyErrorV1,
+    SiteCrawlRequestV1, SiteCrawlRequestV2, SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
+    MAX_CRAWL_RESULT_BYTES_V2,
 };
 use web_fetch_contracts::{WebFetchPolicyError, MAX_URL_LENGTH_V1};
 
@@ -170,13 +173,22 @@ fn capture_admitted_site(
     inventory: bool,
 ) -> Result<NativeCrawlBatch, NativeSiteCrawlErrorV1> {
     operator.authorize(&request)?;
-    let started = Instant::now();
     let tenant_id = request.seed.tenant_id.clone();
-    let mut frontier = if inventory {
+    let frontier = if inventory {
         CrawlFrontierV1::new_inventory(request)?
     } else {
         CrawlFrontierV1::new(request)?
     };
+    capture_with_frontier(frontier, tenant_id, operator, inventory)
+}
+
+fn capture_with_frontier(
+    mut frontier: CrawlFrontierV1,
+    tenant_id: String,
+    operator: &OperatorSiteCrawlPolicyV1,
+    inventory: bool,
+) -> Result<NativeCrawlBatch, NativeSiteCrawlErrorV1> {
+    let started = Instant::now();
     let mut pages = Vec::new();
     let mut non_pages = Vec::new();
     while let Some((target, page_request)) = frontier
@@ -271,30 +283,134 @@ pub fn capture_admitted_site_inventory_and_persist_v2(
     request: SiteCrawlRequestV1,
     operator: &OperatorSiteCrawlPolicyV1,
     trusted_archive_root: &Path,
+) -> Result<SiteCrawlInventoryResultV2, SiteCrawlFailureV2> {
+    let round = SiteCrawlRequestV2 {
+        crawl: request.clone(),
+        resume_from: None,
+    };
+    let batch = capture_admitted_site(request, operator, true)?;
+    let result = persist_inventory_batch(trusted_archive_root, batch, None)?;
+    result.validate_round(&round)?;
+    Ok(result)
+}
+
+/// The prior execution was observed in exact server Histories and its
+/// output matched the independently read committed Web receipt. Private
+/// fields prevent substituting a caller-supplied frontier at the send path.
+pub struct VerifiedPreviousCrawlV2 {
+    reference: CrawlContinuationRefV2,
+    request: SiteCrawlRequestV2,
+    result: SiteCrawlInventoryResultV2,
+}
+
+/// The native owner must load committed_result from its restricted receipt
+/// read for the same tenant AND context, and attest those exact Histories.
+/// No caller-supplied DTO is a substitute for ObservedCompletedOwnerV1.
+pub fn verify_previous_crawl_v2(
+    root: &Path,
+    reference: &CrawlContinuationRefV2,
+    observed: &ObservedCompletedOwnerV1,
+    committed_result: &[u8],
+    tenant_id: &str,
+) -> Result<VerifiedPreviousCrawlV2, SiteCrawlFailureV2> {
+    let invalid = || CrawlContinuationErrorV2::InvalidPreviousResult;
+    let invocation = observed.invocation();
+    let dispatch = &invocation.checked_dispatch;
+    let result = observed.result();
+    if !reference.is_well_formed()
+        || dispatch.operation.id.as_str() != "web.site.crawl"
+        || dispatch.operation.revision != 2
+        || dispatch.scope.tenant_id != tenant_id
+        || dispatch.execution_key != reference.dispatch_key
+        || invocation.bound_inputs.len() != 1
+        || result.outputs.len() != 1
+        || committed_result.len() > MAX_CRAWL_RESULT_BYTES_V2
+        || owner_content_hash(committed_result) != reference.result_content_hash
+    {
+        return Err(invalid().into());
+    }
+    let input = invocation.bound_inputs.values().next().ok_or_else(invalid)?;
+    let output = result.outputs.values().next().ok_or_else(invalid)?;
+    if output.payload.as_slice() != committed_result
+        || input.artifact.schema.id.as_str() != "web.crawl_seed"
+        || input.artifact.schema.revision != 2
+        || output.schema.id.as_str() != "web.crawl_result"
+        || output.schema.revision != 2
+    {
+        return Err(invalid().into());
+    }
+    let request: SiteCrawlRequestV2 =
+        serde_json::from_slice(&input.artifact.payload).map_err(|_| invalid())?;
+    let result: SiteCrawlInventoryResultV2 =
+        serde_json::from_slice(committed_result).map_err(|_| invalid())?;
+    if request.crawl.seed.tenant_id != tenant_id
+        || serde_json::to_vec(&request).ok().as_deref()
+            != Some(input.artifact.payload.as_slice())
+        || serde_json::to_vec(&result).ok().as_deref() != Some(committed_result)
+    {
+        return Err(invalid().into());
+    }
+    result.validate_round(&request)?;
+    verify_crawl_page_evidence_v2(root, &result)?;
+    Ok(VerifiedPreviousCrawlV2 {
+        reference: reference.clone(),
+        request,
+        result,
+    })
+}
+
+/// Continue only with a newly authorized round and the verified previous
+/// committed result. All captures use the same guarded frontier loop.
+pub fn continue_admitted_site_inventory_v2(
+    request: SiteCrawlRequestV2,
+    previous: VerifiedPreviousCrawlV2,
+    operator: &OperatorSiteCrawlPolicyV1,
+    root: &Path,
+) -> Result<SiteCrawlInventoryResultV2, SiteCrawlFailureV2> {
+    if request.resume_from.as_ref() != Some(&previous.reference) {
+        return Err(CrawlContinuationErrorV2::InvalidPreviousResult.into());
+    }
+    operator
+        .authorize(&request.crawl)
+        .map_err(SiteCrawlFailureV1::from)?;
+    let tenant = request.crawl.seed.tenant_id.clone();
+    let frontier = CrawlFrontierV1::continue_inventory(
+        request.crawl.clone(),
+        &previous.request.crawl,
+        &previous.result.inventory,
+    )?;
+    let batch = capture_with_frontier(frontier, tenant, operator, true)?;
+    let result = persist_inventory_batch(root, batch, request.resume_from.clone())?;
+    result.validate_round(&request)?;
+    Ok(result)
+}
+
+fn persist_inventory_batch(
+    root: &Path,
+    batch: NativeCrawlBatch,
+    resume_from: Option<CrawlContinuationRefV2>,
 ) -> Result<SiteCrawlInventoryResultV2, SiteCrawlFailureV1> {
     let NativeCrawlBatch {
         capture,
         frontier,
         non_pages,
-    } = capture_admitted_site(request, operator, true)?;
+    } = batch;
     let inventory = frontier
         .finish_inventory()
         .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?;
     let tenant_id = capture.tenant_id;
-    let pages =
-        crate::archive::persist_captured_pages(trusted_archive_root, &tenant_id, capture.pages)?;
+    let pages = crate::archive::persist_captured_pages(root, &tenant_id, capture.pages)?;
     let non_pages = non_pages
         .into_iter()
-        .map(|item| {
-            crate::archive::persist_crawl_non_page_v2(trusted_archive_root, &tenant_id, item)
-        })
+        .map(|item| crate::archive::persist_crawl_non_page_v2(root, &tenant_id, item))
         .collect::<Result<Vec<_>, _>>()?;
     let page_evidence = pages
         .iter()
-        .map(|page| read_crawl_page_evidence_v2(trusted_archive_root, &tenant_id, page))
+        .map(|page| read_crawl_page_evidence_v2(root, &tenant_id, page))
         .collect::<Result<Vec<_>, _>>()?;
     let result = SiteCrawlInventoryResultV2 {
         tenant_id,
+        resume_from,
         pages,
         non_pages,
         progress: capture.progress,
@@ -302,9 +418,9 @@ pub fn capture_admitted_site_inventory_and_persist_v2(
         inventory,
         page_evidence,
     };
-    verify_crawl_non_pages(trusted_archive_root, &result)?;
+    verify_crawl_non_pages(root, &result)?;
     let bytes = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
-    if bytes.len() > MAX_CRAWL_RESULT_BYTES_V1 {
+    if bytes.len() > MAX_CRAWL_RESULT_BYTES_V2 {
         return Err(SiteCrawlFailureV1::ResultTooLarge);
     }
     Ok(result)
@@ -533,9 +649,9 @@ mod tests {
                 &operator,
                 Path::new("unused-archive")
             ),
-            Err(NativeSiteCrawlErrorV1::Policy(
+            Err(SiteCrawlFailureV2::Capture(NativeSiteCrawlErrorV1::Policy(
                 SiteCrawlPolicyErrorV1::FetchPolicy(RuntimeWebFetchError::TenantNotAdmitted)
-            ))
+            )))
         ));
     }
 }

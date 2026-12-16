@@ -34,6 +34,8 @@ mod tests {
                     body: Vec::new(),
                 },
             )]),
+            redirect_hops: None,
+            document_body_observed: None,
         };
         let evidence_bytes = serde_json::to_vec(&evidence).unwrap();
         let directory = format!("{ARCHIVE_DIRECTORY}/{}", blake3_hex(tenant.as_bytes()));

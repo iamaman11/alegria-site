@@ -76,9 +76,10 @@ function paidSelectionKind(operation: Ref) {
 }
 function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof readiness>) {
   const {reference, owner, inputs, outputs, effects, idempotency} = row.contract;
+  const startMode: CatalogObservation["start_mode"] = state.native_start_mode ?? "not_assessed";
   return { operation: reference, owner, inputs, outputs, effects, idempotency, ...compositionHint(row.contract),
     schema_pinned: row.owner_schema_hash !== null, route: state.evidence?.route_pin ?? "not_assessed",
-    start_mode: state.native_start_mode ?? "not_assessed", runtime: row.runtime_proof };
+    start_mode: startMode, runtime: row.runtime_proof };
 }
 
 // Optional search vocabulary for common tasks. Only installed declarations

@@ -626,6 +626,7 @@ mod tests {
             Some("https://www.example.com/docs/fee")
         );
         let mut result = SiteCrawlInventoryResultV2 {
+            resume_from: None,
             tenant_id: crawl.tenant_id,
             pages: crawl.pages,
             non_pages: Vec::new(),
@@ -638,6 +639,7 @@ mod tests {
                     disposition: CrawlDispositionV2::Attempted,
                 }],
                 attempt_order: vec![target],
+                pending_order: Vec::new(),
                 skipped_links: CrawlSkippedLinksV2::default(),
             },
             page_evidence: vec![evidence],
@@ -708,7 +710,7 @@ mod tests {
             &root,
             "tenant-a",
             NativeCrawledNonPageV2 {
-                target: CrawlTargetV1 { url, depth: 1 },
+                target: CrawlTargetV1 { url, depth: 0 },
                 capture,
                 captured_at_unix_millis: 1000,
             },
@@ -732,6 +734,7 @@ mod tests {
         assert!(verify_crawl_non_page_v2(&root, "tenant-a", &forged).is_err());
         let target = observed.target.clone();
         let mut result = SiteCrawlInventoryResultV2 {
+            resume_from: None,
             tenant_id: "tenant-a".into(),
             pages: Vec::new(),
             non_pages: vec![observed],
@@ -749,6 +752,7 @@ mod tests {
                     disposition: CrawlDispositionV2::Attempted,
                 }],
                 attempt_order: vec![target],
+                pending_order: Vec::new(),
                 skipped_links: CrawlSkippedLinksV2::default(),
             },
             page_evidence: Vec::new(),
