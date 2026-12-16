@@ -731,8 +731,7 @@ impl HistoryGraph {
         } else if !revoked {
             return Err(Failure::ReceiptInvalid);
         }
-        self.last
-            .insert(claim_id, (commit.revision, current));
+        self.last.insert(claim_id, (commit.revision, current));
         Ok(())
     }
 
