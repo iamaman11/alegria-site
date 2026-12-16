@@ -68,3 +68,49 @@ test("inconsistent plan output, step, provenance and scope all fail closed", () 
   }
   assert.equal(previewRun(nativeResponseSchema.parse(example()), "other").status, "unavailable");
 });
+
+function sitePreview(site = "workshop", producer = "planning.site_inventory.read") {
+  const author = example();
+  const setText = (response:ReturnType<typeof example>, data:unknown) => {
+    const item = response.result.outputs[0]!;
+    item.json_text = JSON.stringify(data);
+    item.byte_length = new TextEncoder().encode(item.json_text).length;
+  };
+  const plan = JSON.parse(author.result.outputs[0]!.json_text);
+  plan.source.current.scope = {site_key:"workshop", topic_key:"desks"};
+  setText(author,plan);
+  const read = example();
+  const output = read.result.outputs[0]!;
+  output.operation.id = producer;
+  output.schema.id = "planning.site_inventory.page";
+  output.source = {...output.source, port:"output", step:"inventory"};
+  const scope = {site_key:site,topic_key:"ergonomics"};
+  setText(read,{site_key:site, observed_at:"2026-12-01", next_after:"private-cursor", pages:[
+    {scope, page_key:"c", url_path:"/new", lifecycle:"published", body:"private-content"},
+    {scope, page_key:"d", url_path:"/height/", lifecycle:"published"},
+    {scope, page_key:"e", url_path:"/obsolete/", lifecycle:"blocked"},
+  ]});
+  return previewRun(nativeResponseSchema.parse(author),"author",{
+    selection:{request_id,step:"inventory",links:["c","d","e","absent"].map(to_page_key => ({
+      from_page_key:"a",to_page_key,
+    }))}, reply:nativeResponseSchema.parse(read),
+  });
+}
+
+test("site preview flags equivalent paths in another topic and checks links on one inventory page", () => {
+  const response = sitePreview();
+  assert.equal(response.status,"observed");
+  assert.equal(response.result.next_action,"resolve_site_path_conflicts");
+  const check = response.result.site_inventory as ReturnType<typeof import("./site_inventory_view.ts").compareInventory>;
+  assert.equal(check.coverage,"observed_page_only");
+  assert.equal(check.has_more,true);
+  assert.deepEqual(check.conflicts,[{planned_page_key:"b",occupied_by:"c",url_path:"/new",topic_key:"ergonomics"}]);
+  assert.deepEqual(check.links.map((link:{status:string})=>link.status),["blocked","candidate","blocked","unresolved"]);
+  assert.equal(check.links[1]!.to_path,"/height/");
+  assert.doesNotMatch(JSON.stringify(response), /private-|json_text/);
+});
+
+test("site preview rejects inventory from another site or producer", () => {
+  assert.equal(sitePreview("elsewhere").status,"unavailable");
+  assert.equal(sitePreview("workshop","planning.site_plan.read").status,"unavailable");
+});

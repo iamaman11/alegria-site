@@ -1094,3 +1094,33 @@ topology with synthetic empty configuration files, including all 15 services,
 profiles, network separation, file mounts and no-build/no-pull invariants.
 It does not activate the release. Physical preflight, credentials provisioning,
 signed full release and actual activation remain separate checks.
+
+### Проверка адресов разных тем до сохранения
+
+В MCP Worker выполните планирование без шага записи, затем запросите
+`planning.site_inventory.read@1` для того же сайта без фильтра темы.
+В `site_architect_get_run` укажите идентификатор запуска планирования,
+`site_plan_step` и дополнительное поле `site_inventory`.
+
+```json
+{
+  "request_id": "21b29275-01ea-49ec-98ad-19b0b17a9df0",
+  "site_plan_step": "author",
+  "site_inventory": {
+    "request_id": "b341cf86-d20a-4f66-8873-bbf380be9c21",
+    "step": "one_step",
+    "links": [{"from_page_key": "source-key", "to_page_key": "target-key"}]
+  }
+}
+```
+
+Подставьте UUID двух запусков и ключи страниц. Список ссылок необязателен.
+Worker читает оба результата от имени одного пользователя. Поле
+`site_inventory.conflicts` перечисляет совпадения с адресами других тем,
+включая варианты с завершающим слешем. Для ссылок `candidate` означает,
+что обе страницы найдены, `blocked` отмечает конфликт адресов или недоступную
+цель, `unresolved` требует уточнения ключей или другой страницы выдачи.
+Проверка ничего не записывает и не подтверждает публикацию.
+Она охватывает только полученную страницу инвентаризации, с учётом её фильтров
+и времени чтения. При `has_more` проверьте остальные страницы выдачи.
+Перед сохранением обновите устаревшие данные.
