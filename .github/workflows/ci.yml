@@ -49,7 +49,7 @@ concurrency:
 jobs:
   impact:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       selected_ci_jobs: ${{ steps.decide.outputs.selected_ci_jobs }}
@@ -245,7 +245,7 @@ jobs:
   architecture-and-rust:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'architecture-and-rust')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       # Compiler profiles are declared once in the workspace Cargo.toml.
@@ -255,7 +255,6 @@ jobs:
       # for GitHub's per-repository cache-write rate limit. sccache 0.16 counts
       # read-only skips as write "errors"; the diagnostic distinguishes them.
       SCCACHE_GHA_RW_MODE: READ_ONLY
-      SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
       SCCACHE_LOG: sccache::server=debug
       RUSTC_WRAPPER: sccache
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
@@ -413,15 +412,15 @@ jobs:
         if: needs.impact.outputs.cargo_scope == 'scoped'
         env:
           SQLX_OFFLINE: "true"
-        run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only
-
-      - name: Publish Rust compiler cache hit/miss statistics
-        if: always()
-        run: sccache --show-stats
+        run: |
+          bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/architecture-rust" \
+            python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only
 
       - name: Classify cache write errors without publishing daemon logs
-        if: always()
-        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+        if: always() && needs.impact.outputs.cargo_scope == 'scoped'
+        run: |
+          directory="$RUNNER_TEMP/architecture-rust"
+          python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json"
 
       - name: Measure Cargo dependency and compilation footprints
         if: always()
@@ -445,9 +444,9 @@ jobs:
   rust-e2e-pure-owners:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pure-owners') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.100.1-slim-bookworm
+      image: rust:1.100.1-slim-trixie
     defaults:
       run:
         shell: bash
@@ -473,7 +472,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
-          test "$VERSION_CODENAME" = bookworm
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -577,9 +576,9 @@ jobs:
   rust-e2e-effect-owners:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-effect-owners') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.100.1-slim-bookworm
+      image: rust:1.100.1-slim-trixie
     defaults:
       run:
         shell: bash
@@ -605,7 +604,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
-          test "$VERSION_CODENAME" = bookworm
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -795,30 +794,43 @@ jobs:
   rust-scoped-cargo-tests:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-cargo-tests') && needs.impact.outputs.cargo_scope == 'scoped'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
       CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Verify exact scoped Cargo source
         run: |
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
           test "${CI_PLAN_SHA}" = "${GITHUB_SHA}"
-
-      - name: Install scoped Cargo test dependencies
-        run: bash automation/install_ci_native_tools.sh ripgrep protoc
-
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
 
       - name: Restore Cargo registry without concurrent cache writers
         uses: actions/cache/restore@v4
@@ -866,7 +878,13 @@ jobs:
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
           npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
 
+      - name: Provision isolated private operator test root
+        run: |
+          install -d -o root -g root -m 0700 /var/lib/alegria-ci-private
+          test "$(stat -c '%u:%g:%a' /var/lib/alegria-ci-private)" = '0:0:700'
       - name: Test exact selected scoped Rust crates
+        env:
+          ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json \
@@ -888,9 +906,9 @@ jobs:
   rust-scoped-runtime-compiler:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-runtime-compiler') && needs.impact.outputs.cargo_scope != 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.100.1-slim-bookworm
+      image: rust:1.100.1-slim-trixie
     defaults:
       run:
         shell: bash
@@ -914,7 +932,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
-          test "$VERSION_CODENAME" = bookworm
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -962,27 +980,42 @@ jobs:
   rust-scoped-harness-compiler:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-harness-compiler') && needs.impact.outputs.cargo_scope != 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
       CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify exact scoped harness compiler source
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
-      - name: Install native Rust harness compiler prerequisites
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: actions/cache/restore@v4
         with:
           path: |
@@ -1027,7 +1060,7 @@ jobs:
     name: rust-scoped-native-e2e (${{ matrix.suite }})
     needs: [impact, rust-scoped-runtime-compiler, rust-scoped-harness-compiler]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && needs.rust-scoped-runtime-compiler.result == 'success' && needs.rust-scoped-harness-compiler.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-native-e2e') && needs.impact.outputs.cargo_scope != 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -1154,22 +1187,37 @@ jobs:
   rust-e2e-graph-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-graph-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - name: Install Rust test compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1212,22 +1260,37 @@ jobs:
   rust-e2e-qdrant-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-qdrant-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - name: Install Rust test compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1270,22 +1333,37 @@ jobs:
   rust-e2e-qdrant-temporal-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-qdrant-temporal-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - name: Install Rust test compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1326,22 +1404,37 @@ jobs:
   rust-e2e-pg-app-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pg-app-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - name: Install Rust test compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1387,22 +1480,37 @@ jobs:
   rust-e2e-temporal-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-temporal-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - name: Install Rust test compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1446,22 +1554,37 @@ jobs:
   rust-e2e-truth-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-truth-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - name: Install Rust test compiler dependencies
-        run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1504,21 +1627,37 @@ jobs:
   rust-e2e-pg-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pg-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1561,21 +1700,37 @@ jobs:
   rust-e2e-outbox-harness:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-outbox-harness') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1617,19 +1772,42 @@ jobs:
   # no diagnostic Cargo work executes inside a mandatory job.
   rust-pg-physical-ab:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'physical-study'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 90
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       CI_SOURCE_SHA: ${{ inputs.expected_source_sha }}
       RUSTC_WRAPPER: ""
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler and measurement dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep time
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
+          /usr/bin/time --version
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.expected_source_sha }}
           fetch-depth: 0
+      - name: Trust only the exact mounted repository
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
       - name: Fail closed unless exact selected source already passed full PR CI
         env:
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
@@ -1695,18 +1873,18 @@ jobs:
             // Exact current checkout provenance is checked independently by
             // compare_physical_build_options.verify_pr_source_provenance().
             core.info(`PHYSICAL_STUDY_GREEN_PR_RUN=FOUND sha=${expected} run=${green.id} historical_checkout_tree=UNVERIFIED`);
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
-      - name: Install and identify GNU time for physical CPU and RSS evidence
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y time
-          /usr/bin/time --version
+      - name: Authorize read-only physical study cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error('Rust cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
       - uses: actions/cache/restore@v4
         with:
           path: |
@@ -1782,9 +1960,9 @@ jobs:
   rust-e2e-legacy-binaries:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-legacy-binaries') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.100.1-slim-bookworm
+      image: rust:1.100.1-slim-trixie
     defaults:
       run:
         shell: bash
@@ -1807,7 +1985,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
-          test "$VERSION_CODENAME" = bookworm
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -1909,9 +2087,9 @@ jobs:
   rust-e2e-v3-binaries:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-v3-binaries') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.100.1-slim-bookworm
+      image: rust:1.100.1-slim-trixie
     defaults:
       run:
         shell: bash
@@ -1934,7 +2112,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
-          test "$VERSION_CODENAME" = bookworm
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -2007,9 +2185,9 @@ jobs:
   rust-e2e-qdrant-effects-binaries:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-qdrant-effects-binaries') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
-      image: rust:1.100.1-slim-bookworm
+      image: rust:1.100.1-slim-trixie
     defaults:
       run:
         shell: bash
@@ -2032,7 +2210,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
-          test "$VERSION_CODENAME" = bookworm
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -2080,7 +2258,7 @@ jobs:
     name: rust-graph-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-graph-harness]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-graph-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-graph-harness.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2122,7 +2300,7 @@ jobs:
     name: rust-qdrant-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-qdrant-harness]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-qdrant-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-qdrant-harness.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2165,7 +2343,7 @@ jobs:
     name: rust-qdrant-temporal-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-qdrant-temporal-harness, rust-e2e-qdrant-effects-binaries, rust-e2e-v3-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-qdrant-temporal-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-qdrant-temporal-harness.result == 'success' && needs.rust-e2e-qdrant-effects-binaries.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2281,7 +2459,7 @@ jobs:
     name: rust-qdrant-temporal-legacy-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-qdrant-temporal-harness, rust-e2e-qdrant-effects-binaries, rust-e2e-legacy-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-qdrant-temporal-legacy-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-qdrant-temporal-harness.result == 'success' && needs.rust-e2e-qdrant-effects-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2334,7 +2512,7 @@ jobs:
     name: rust-pg-app-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-pg-app-harness, rust-e2e-effect-owners]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-app-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-app-harness.result == 'success' && needs.rust-e2e-effect-owners.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2387,7 +2565,7 @@ jobs:
     name: rust-temporal-legacy-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-temporal-harness, rust-e2e-legacy-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-temporal-legacy-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-temporal-harness.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2436,7 +2614,7 @@ jobs:
     name: rust-temporal-v3-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-temporal-harness, rust-e2e-legacy-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-temporal-v3-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-temporal-harness.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2488,7 +2666,7 @@ jobs:
     name: rust-pg-e2e (${{ matrix.shard }})
     needs: [impact, verify, rust-e2e-pure-owners, rust-e2e-effect-owners, rust-e2e-pg-harness, rust-e2e-v3-binaries, rust-e2e-legacy-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.verify.result == 'success' && needs.rust-e2e-pure-owners.result == 'success' && needs.rust-e2e-effect-owners.result == 'success' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2674,7 +2852,7 @@ jobs:
     name: rust-pg-local-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-pg-harness, rust-e2e-v3-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-pg-local-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-pg-harness.result == 'success' && needs.rust-e2e-v3-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2718,7 +2896,7 @@ jobs:
     name: rust-outbox-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-outbox-harness, rust-e2e-legacy-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-outbox-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-outbox-harness.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2765,7 +2943,7 @@ jobs:
     name: rust-truth-e2e (${{ matrix.shard }})
     needs: [impact, rust-e2e-truth-harness, rust-e2e-legacy-binaries]
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-truth-e2e') && needs.impact.outputs.cargo_scope == 'full' && needs.rust-e2e-truth-harness.result == 'success' && needs.rust-e2e-legacy-binaries.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2812,7 +2990,7 @@ jobs:
   product-truth:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'product-truth')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
@@ -2841,7 +3019,7 @@ jobs:
   rust-security:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-security')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout exact commit without third-party actions
@@ -2888,7 +3066,7 @@ jobs:
   cloudflare-static-build:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'cloudflare-static-build')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -2908,7 +3086,7 @@ jobs:
             --tmpfs /tmp:uid=65532,gid=65532,mode=0700 \
             --mount "type=bind,source=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro,target=/app,readonly" \
             --workdir /app --env HOME=/tmp --env ASTRO_TELEMETRY_DISABLED=1 \
-            node:26.13.1-bookworm-slim node test/build.mjs
+            node:26.13.1-trixie-slim node test/build.mjs
           echo CI_ASTRO_IMMUTABLE_RUNTIME=PASS
       - name: Type-check native Astro templates
         run: npm run check --prefix infra/cloudflare/seo-static/astro
@@ -2931,7 +3109,7 @@ jobs:
   stack-temporal-postgres18:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'stack-temporal-postgres18')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
@@ -2960,7 +3138,7 @@ jobs:
   stack-storage-graph:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'stack-storage-graph')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
@@ -2989,9 +3167,16 @@ jobs:
   rust-workspace-services:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-workspace-services') && needs.impact.outputs.cargo_scope == 'full'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
@@ -2999,9 +3184,22 @@ jobs:
       SCCACHE_LOG: sccache::server=debug
       RUSTC_WRAPPER: sccache
     steps:
+      - name: Install canonical Trixie compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep sudo
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify exact source and impact plan
         env:
           CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
@@ -3009,12 +3207,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
-      - name: Install native Rust test tools
-        run: bash automation/install_ci_native_tools.sh ripgrep protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
+        id: services_sccache
         with:
           version: "v0.16.0"
       - name: Authorize read-only Rust object cache
@@ -3036,15 +3230,20 @@ jobs:
           key: cargo-registry-${{ runner.os }}-${{ hashFiles('app/rust/Cargo.lock') }}
           restore-keys: |
             cargo-registry-${{ runner.os }}-
+      - name: Provision isolated private operator test root
+        run: |
+          install -d -o root -g root -m 0700 /var/lib/alegria-ci-private
+          test "$(stat -c '%u:%g:%a' /var/lib/alegria-ci-private)" = '0:0:700'
       - name: Run exact selected workspace service tests
         env:
           SQLX_OFFLINE: "true"
+          ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private
         run: python3 automation/run_workspace_tests.py --group services
       - name: Report Rust cache hits and misses
-        if: always()
+        if: always() && steps.services_sccache.outcome == 'success'
         run: sccache --show-stats
       - name: Classify Rust cache failures
-        if: always()
+        if: always() && steps.services_sccache.outcome == 'success'
         run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
       - name: Preserve Cargo compiler timings
         if: always()
@@ -3057,14 +3256,13 @@ jobs:
   verify:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'verify')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # A cold compiler cache may exceed the warmed five-minute CI target.
     timeout-minutes: 30
     env:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
-      SCCACHE_ERROR_LOG: /tmp/sccache-verify-errors.log
       SCCACHE_LOG: sccache::server=debug
     steps:
       - name: Checkout
@@ -3157,7 +3355,8 @@ jobs:
           policy_pid=$!
           (
             set -euo pipefail
-            python3 automation/run_workspace_tests.py --group crates \
+            bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/verify-rust" \
+              python3 automation/run_workspace_tests.py --group crates \
               --browser-artifact-dir automation/reports/rust-ci-artifacts/browser_adapter_test
           ) &
           rust_pid=$!
@@ -3182,13 +3381,11 @@ jobs:
       # integration harness instead of recompiling it after workspace tests.
       # The original `verify` owner keeps all unit and source-policy gates.
 
-      - name: Full-scope compiler cache statistics
-        if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'
-        run: sccache --show-stats
-
       - name: Classify full-scope Rust cache failures
         if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'
-        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+        run: |
+          directory="$RUNNER_TEMP/verify-rust"
+          python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json"
 
       - name: Preserve Cargo crate compiler timings
         if: always() && needs.impact.outputs.cargo_scope == 'full'
@@ -3316,7 +3513,7 @@ jobs:
       - verify
       - rust-workspace-services
       - windows-operator-smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -3597,7 +3794,7 @@ jobs:
   # Scoped PR tests and the aggregate CI gate above do not depend on this job.
   comprehensive:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'comprehensive'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       SQLX_OFFLINE: "true"
@@ -3689,7 +3886,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.base.ref == 'main' &&
        contains(github.event.pull_request.labels.*.name, 'public-web-acceptance'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       SQLX_OFFLINE: "true"
@@ -3772,11 +3969,12 @@ jobs:
   # Compiler objects can be written only from an accepted main merge.
   # This remains INSIDE the single CI workflow; PRs consume cache read-only.
   rust-cache-prime:
+    cache-mode: write
     needs: [gate, select-image]
     # The accepted-main plan is also the cache plan. No second Cargo metadata
     # computation and no recompilation merely to decide what to cache.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' && needs.select-image.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     env:
       # Controlled warm-cache experiment: #405 completed 69/69 writes without
@@ -3786,7 +3984,6 @@ jobs:
       SQLX_OFFLINE: "true"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_WRITE
-      SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log
       SCCACHE_LOG: sccache::server=debug
       RUSTC_WRAPPER: sccache
     steps:
@@ -3841,10 +4038,6 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
 
-      - name: Install native Rust build dependencies
-        if: needs.select-image.outputs.cache_prime_required == 'true'
-        run: bash automation/install_ci_native_tools.sh protoc
-
       - name: Pin stable Rust toolchain
         if: needs.select-image.outputs.cache_prime_required == 'true'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
@@ -3864,11 +4057,13 @@ jobs:
           script: |
             const url = process.env.ACTIONS_RESULTS_URL;
             const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            if (!url || !token) {
-              throw new Error('GitHub Actions cache service credentials are unavailable');
+            const mode = process.env.ACTIONS_CACHE_MODE;
+            if (!url || !token || mode !== 'write') {
+              throw new Error('Trusted main cache write authorization is unavailable');
             }
             core.exportVariable('ACTIONS_RESULTS_URL', url);
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
+            core.exportVariable('ACTIONS_CACHE_MODE', mode);
 
       - name: Populate shared Cargo dependency sources
         if: needs.select-image.outputs.cache_prime_required == 'true'
@@ -3881,76 +4076,57 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      # Compile only reusable library objects selected by the accepted-main
-      # impact report. Test/bin linking remains owned by the earlier PR.
-      - name: Prime affected reusable Rust library objects
+      # Prepare the source-free dependency skeleton before either compiler
+      # container touches the shared Cargo dependency sources.
+      - name: Prepare exact native dependency graph
         if: needs.select-image.outputs.cache_prime_required == 'true'
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
-          python3 automation/run_main_cache_prime.py \
-            --base-sha "$(git rev-parse HEAD^1)" \
-            --source-sha "$SOURCE_SHA" \
-            --report automation/reports/worker_image_impact.json
-
-      # Same trusted writer, exact release compiler container, dependency
-      # inputs only. The scratch skeleton is never an installable artifact.
-      - name: Prime native release dependencies only when compiler inputs change
-        if: needs.select-image.outputs.cache_prime_required == 'true'
-        env:
-          SOURCE_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
           scratch="$RUNNER_TEMP/native-release-prime"
           python3 automation/run_main_cache_prime.py \
             --base-sha "$(git rev-parse HEAD^1)" --source-sha "$SOURCE_SHA" \
             --report automation/reports/worker_image_impact.json \
             --prepare-release-dependencies "$scratch"
+
+      # Both phases use the same Trixie compiler as PR producers. Only reusable
+      # objects are warmed; accepted PR owns all test/product executable linking.
+      - name: Prime affected reusable Rust library objects
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/main-rust-prime" \
+            python3 automation/run_main_cache_prime.py \
+              --base-sha "$(git rev-parse HEAD^1)" \
+              --source-sha "$SOURCE_SHA" \
+              --report automation/reports/worker_image_impact.json
+
+      - name: Prime native release dependencies only when compiler inputs change
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/native-release-prime"
           if [[ ! -f "$scratch/dependency-skeleton/prime-release-deps.sh" ]]; then
             exit 0
           fi
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
-          native_workspace="/__w/${GITHUB_REPOSITORY##*/}/${GITHUB_REPOSITORY##*/}"
-          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "$scratch/diagnostics"
-          docker run --rm \
-            --env ACTIONS_RESULTS_URL --env ACTIONS_RUNTIME_TOKEN \
-            --env SCCACHE_GHA_ENABLED --env SCCACHE_GHA_RW_MODE --env SCCACHE_LOG \
-            --env SCCACHE_ERROR_LOG=/diagnostics/sccache.log \
-            --env CARGO_BUILD_JOBS --env RUSTC_WRAPPER --env SQLX_OFFLINE \
-            --env PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 \
-            --env CARGO_HOME=/github/home/.cargo --env HOME=/github/home \
-            --volume "$scratch/dependency-skeleton:$native_workspace" \
-            --volume "$scratch/diagnostics:/diagnostics" \
-            --volume "$HOME/.cargo/registry:/github/home/.cargo/registry" \
-            --volume "$HOME/.cargo/git:/github/home/.cargo/git" \
-            --volume "$(readlink -f "$(command -v sccache)"):/usr/local/bin/sccache:ro" \
-            --workdir "$native_workspace/app/rust" "rust:$version-slim-bookworm" \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
-              rm -rf /var/lib/apt/lists/*
-              rustc --version
-              sccache --version
-              trap "sccache --show-stats || true" EXIT
-              bash ../../prime-release-deps.sh
-            '
+          bash automation/run_ci_rust_container.sh "$scratch/dependency-skeleton" "$scratch/diagnostics" \
+            bash -euo pipefail -c 'cd app/rust && bash ../../prime-release-deps.sh'
           echo MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT
 
       - name: Classify native release dependency cache diagnostics
         if: always() && needs.select-image.outputs.cache_prime_required == 'true'
         run: |
-          log="$RUNNER_TEMP/native-release-prime/diagnostics/sccache.log"
-          if [[ -f "$log" ]]; then
-            python3 automation/report_sccache_failures.py --log "$log"
+          directory="$RUNNER_TEMP/native-release-prime/diagnostics"
+          if [[ -f "$directory/stats.json" ]]; then
+            python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json" --require-writer
           fi
-
-      - name: Report main cache hits, misses and write errors
-        if: always() && needs.select-image.outputs.cache_prime_required == 'true'
-        run: sccache --show-stats
 
       - name: Classify cache failures without exposing tokens or service URLs
         if: always() && needs.select-image.outputs.cache_prime_required == 'true'
-        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+        run: |
+          directory="$RUNNER_TEMP/main-rust-prime"
+          python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json" --require-writer
 
   # Source-specific release packaging is part of this SAME workflow. It starts
   # only after the accepted-main CI provenance gate; PRs never build an image.
@@ -3961,7 +4137,7 @@ jobs:
       ${{ !cancelled() && needs.gate.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' && github.ref == 'refs/heads/main')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       worker_required: ${{ steps.select.outputs.worker_required }}
@@ -4049,7 +4225,7 @@ jobs:
       ${{ !cancelled() && needs.gate.result == 'success' && needs.select-image.result == 'success' &&
       needs.select-image.outputs.worker_required == 'true' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 65
     permissions:
       contents: read
@@ -4300,7 +4476,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       inputs.operation == 'worker-image' &&
       github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 65
     permissions:
       contents: read
@@ -4379,7 +4555,7 @@ jobs:
   # update only a reviewed non-main branch; its candidate still needs PR CI.
   dependency-refresh:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'dependency-refresh' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write

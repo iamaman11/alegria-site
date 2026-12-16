@@ -1,8 +1,8 @@
 # CI-only packaging of the exact accepted PR executables.
 # The named release-binaries context is verified before Bake; no compiler here.
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3 \
+    ca-certificates libssl3t64 \
     && rm -rf /var/lib/apt/lists/*
 USER 65532:65532
 

@@ -40,7 +40,9 @@ def check() -> None:
     rust_action = "dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc"
     action_lines = workflow.splitlines()
     action_indices = [i for i, line in enumerate(action_lines) if "dtolnay/rust-toolchain@" in line]
-    assert len(action_indices) >= 10
+    # Hosts pin Rust only for metadata, mixed policy jobs and explicit studies.
+    assert action_indices
+    assert len(action_indices) == 8
     for index in action_indices:
         line = action_lines[index]
         assert rust_action in line
@@ -51,9 +53,24 @@ def check() -> None:
     assert "dtolnay/rust-toolchain@stable" not in workflow
     # Cargo, container producers and every Docker builder must agree with the
     # canonical rust-toolchain.toml; no compiler-specific profile overrides.
-    image = f"rust:{version}-slim-bookworm"
+    image = f"rust:{version}-slim-trixie"
     images = re.findall(r"(?m)^\s+image: (rust:[^\s]+)", workflow)
     assert images and all(value == image for value in images)
+    # Independent compiler jobs use the same OS, toolchain and native libraries
+    # as release binaries; the host runner is not their compiler environment.
+    for owner in ("rust-scoped-harness-compiler", "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness", "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness", "rust-e2e-pg-harness", "rust-e2e-outbox-harness", "rust-workspace-services", "rust-scoped-cargo-tests"):
+        body = workflow.split(f"  {owner}:\n", 1)[1]
+        body = re.split(r"\n  [\w-]+:\n", body, maxsplit=1)[0]
+        assert f"image: {image}" in body, owner
+        assert 'test "$VERSION_CODENAME" = trixie' in body, owner
+        assert "dtolnay/rust-toolchain@" not in body, owner
+        assert "CARGO_HOME: /github/home/.cargo" in body, owner
+        checkout = body.index("uses: actions/checkout@v7")
+        trust = body.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"')
+        exact = body.index('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', trust)
+        assert checkout < trust < exact, owner
+        assert "safe.directory '*'" not in body, owner
+        assert body.count("safe.directory") == 1, owner
     dockerfiles = [
         *(ROOT / "app" / "rust").rglob("Dockerfile*"),
         *(ROOT / "infra").rglob("Dockerfile*"),
@@ -297,7 +314,7 @@ def check() -> None:
     assert "FROM rust:" not in native_dockerfile
     assert "FROM publishing-base AS publishing-prebuilt" in dockerfile
     assert "COPY --link --from=release-binaries /temporal_worker" in dockerfile
-    assert f"FROM rust:{version}-slim-bookworm AS release-deps" in dockerfile
+    assert f"FROM rust:{version}-slim-trixie AS release-deps" in dockerfile
     assert "FROM release-deps AS builder" in dockerfile
     assert dockerfile.index("WORKDIR /deps") < dockerfile.index("xargs cargo clean --locked --offline --release") < dockerfile.index("WORKDIR /app")
     assert "< ./app/workspace-packages" in dockerfile
@@ -498,11 +515,10 @@ def check() -> None:
     # A new PR restores cache objects from the trusted default branch. It does
     # not flood the service with cache writes in its PR-local merge ref.
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in architecture
-    assert "SCCACHE_ERROR_LOG:" in architecture
-    assert "SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log" in architecture
+    assert "run_ci_rust_container.sh" in architecture
     assert "SCCACHE_LOG: sccache::server=debug" in architecture
     assert "runner.temp" not in architecture
-    assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in architecture
+    assert 'python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json"' in architecture
     assert "cargo_scope: ${{ steps.decide.outputs.cargo_scope }}" in workflow
     for name in ("graph", "qdrant", "pg_app", "temporal_legacy", "temporal_v3", "truth"):
         assert f"{name}_e2e_shards: ${{{{ steps.decide.outputs.{name}_e2e_shards }}}}" in workflow
@@ -513,7 +529,7 @@ def check() -> None:
     assert "f.write('cargo_scope=' + report['scope'] + '\\n')" in workflow
     assert "if: needs.impact.outputs.cargo_scope == 'scoped'" in architecture
     assert "--delegate-workspace-unit-tests-to-verify" not in architecture
-    assert "run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only" in architecture
+    assert "python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only" in architecture
     assert 'git fetch --depth=1 origin "refs/pull/${CI_PR_NUMBER}/head"' in architecture
     assert 'test "$(git rev-parse FETCH_HEAD)" = "${CI_SOURCE_SHA}"' in architecture
 
@@ -529,6 +545,8 @@ def check() -> None:
     scoped_tests = scoped_job("rust-scoped-cargo-tests")
     scoped_e2e = scoped_job("rust-scoped-native-e2e")
     assert "--scoped-test-only" in scoped_tests and "--scoped-check-only" not in scoped_tests
+    assert "install -d -o root -g root -m 0700 /var/lib/alegria-ci-private" in scoped_tests
+    assert "ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private" in scoped_tests
     assert '--scoped-precompiled-suite "$CI_SCOPED_SUITE"' in scoped_e2e
     assert '--scoped-suite "$CI_SCOPED_SUITE"' not in scoped_e2e
     assert "Publish scoped Cargo unit-test feedback" in scoped_tests
@@ -595,8 +613,7 @@ def check() -> None:
         assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
         assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
         assert "uses: actions/github-script@v8" in job
-        if role == "runtime":
-            assert f"image: rust:{version}-slim-bookworm" in job
+        assert f"image: rust:{version}-slim-trixie" in job
         assert f"--role {role}" in job
         assert "python3 automation/scoped_ci_artifacts.py" in job
         assert f"name: rust-scoped-{role}-${{{{ github.sha }}}}" in job
@@ -667,6 +684,11 @@ def check() -> None:
     qdrant_effects_job = job_block("rust-e2e-qdrant-effects-binaries", "rust-graph-e2e")
     assert "github.event_name == 'workflow_dispatch' && inputs.operation == 'physical-study'" in optional_pg_ab
     assert "continue-on-error: true" not in optional_pg_ab
+    assert f"image: rust:{version}-slim-trixie" in optional_pg_ab
+    assert 'test "$VERSION_CODENAME" = trixie' in optional_pg_ab
+    assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in optional_pg_ab
+    assert "dtolnay/rust-toolchain@" not in optional_pg_ab
+    assert "/usr/bin/time --version" in optional_pg_ab
     assert "CI_SOURCE_SHA: ${{ inputs.expected_source_sha }}" in optional_pg_ab
     assert "ref: ${{ inputs.expected_source_sha }}" in optional_pg_ab
     assert "fetch-depth: 0" in optional_pg_ab
@@ -905,8 +927,8 @@ def check() -> None:
         "cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins".split()
     )
     for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job, qdrant_effects_job):
-        assert f"image: rust:{version}-slim-bookworm" in producer
-        assert 'test "$VERSION_CODENAME" = bookworm' in producer
+        assert f"image: rust:{version}-slim-trixie" in producer
+        assert 'test "$VERSION_CODENAME" = trixie' in producer
         assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in producer
         assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in producer
         assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in producer
@@ -1208,8 +1230,11 @@ def check() -> None:
     # Architecture's real Temporal and graph container suites must not compete
     # on the same runner: CI #492 proved no speed gain and a 40s startup delay.
     assert "--parallel-architecture-e2e" not in architecture
-    assert 'run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
-    assert "cache-mode: write" not in workflow
+    assert 'python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
+    # Only the existing trusted push/main cache writer may explicitly grant writes.
+    assert workflow.count("cache-mode: write") == 1
+    assert prime.startswith("    cache-mode: write\n")
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in prime
     assert "cargo test -p integration_harness --features e2e" not in architecture
     assert "  rust-contract-smokes:\n" not in workflow
     assert "cargo metadata --format-version 1 --no-deps --locked" not in verify
@@ -1227,6 +1252,10 @@ def check() -> None:
     assert "test \"$CI_PLAN_SHA\" = \"$GITHUB_SHA\"" in services
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in services
     assert "cargo-timings-workspace-services" in services
+    assert "id: services_sccache" in services
+    assert "install -d -o root -g root -m 0700 /var/lib/alegria-ci-private" in services
+    assert "ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private" in services
+    assert services.count("if: always() && steps.services_sccache.outcome == 'success'") == 2
     assert "cargo-timings-workspace-crates" in verify
     assert cargo_step_failures(workflow) == []
     # Negative fixtures must isolate the real Cargo step, never accept an
@@ -1275,9 +1304,10 @@ def check() -> None:
             assert 'wait "$policy_pid" || policy_result=$?' in step
             assert 'wait "$rust_pid" || rust_result=$?' in step
             assert 'if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]' in step
-    for step_name in ("Full-scope compiler cache statistics", "Classify full-scope Rust cache failures"):
-        step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
-        assert "        if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'" in step, step_name
+    step = verify.split("      - name: Classify full-scope Rust cache failures\n", 1)[1].split("\n      - name:", 1)[0]
+    assert "        if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'" in step
+    assert '--stats "$directory/stats.json"' in step
+    assert 'bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/verify-rust"' in verify
     assert "python3 automation/check_crawler_invariants.py" in fast
     assert "python3 automation/check_module_boundaries.py" not in architecture
     for phase, owner in (("contracts", verify), ("product", product), ("integration", verify)):
@@ -1338,9 +1368,8 @@ def check() -> None:
     assert "if: always() && needs.select-image.outputs.cache_prime_required == 'true'" in prime
     assert "SCCACHE_GHA_RW_MODE: READ_WRITE" in prime
     assert 'CARGO_BUILD_JOBS: "3"' in prime
-    assert "SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log" in prime
     assert "SCCACHE_LOG: sccache::server=debug" in prime
-    compiler_prime = prime.split("name: Install native Rust build dependencies", 1)[1]
+    compiler_prime = prime.split("name: Pin stable Rust toolchain", 1)[1]
     assert "runner.temp" not in compiler_prime
     assert "SCCACHE_GHA_ENABLED: \"on\"" in prime
     assert "version: \"v0.16.0\"" in prime
@@ -1354,14 +1383,26 @@ def check() -> None:
     assert "cargo test -p integration_harness --features e2e --lib --no-run --locked" not in prime
     assert "cargo build --locked -p temporal_worker -p outbox_worker" not in prime
     assert "core.exportVariable('ACTIONS_RUNTIME_TOKEN', token)" in prime
-    assert "cache-mode: write" not in prime
     assert "--prepare-release-dependencies" in prime
-    assert '"rust:$version-slim-bookworm"' in prime
-    assert '"$scratch/dependency-skeleton:$native_workspace"' in prime
+    assert 'bash automation/run_ci_rust_container.sh "$scratch/dependency-skeleton" "$scratch/diagnostics"' in prime
     assert "MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT" in prime
     assert "uses: actions/upload-artifact" not in prime
     assert workflow.count("SCCACHE_GHA_RW_MODE: READ_WRITE") == 1
-    assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in prime
+    assert "cache-mode: write" in prime
+    assert "const mode = process.env.ACTIONS_CACHE_MODE;" in prime
+    assert "mode !== 'write'" in prime
+    assert "core.exportVariable('ACTIONS_CACHE_MODE', mode);" in prime
+    assert prime.count('--stats "$directory/stats.json" --require-writer') == 2
+    assert prime.count("bash automation/run_ci_rust_container.sh") == 2
+    launcher = (ROOT / "automation/run_ci_rust_container.sh").read_text(encoding="utf-8")
+    assert '"rust:$version-slim-trixie"' in launcher
+    assert '--volume "$source_dir:$native_workspace"' in launcher
+    assert "--env ACTIONS_CACHE_SERVICE_V2 --env ACTIONS_CACHE_MODE" in launcher
+    assert 'test "$VERSION_CODENAME" = trixie' in launcher
+    assert 'sccache --show-stats --stats-format=json > /diagnostics/stats.json' in launcher
+    assert '--log /diagnostics/sccache.log --probe' in launcher
+    assert '$GITHUB_REF" != refs/heads/main' in launcher
+    assert "READ_WRITE" in launcher and "READ_ONLY" in launcher
 
     # Only safe aggregates may leave the disposable sccache daemon log.
     classified = summarize([

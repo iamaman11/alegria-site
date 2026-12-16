@@ -45,11 +45,7 @@ mod tests {
     }
 
     fn workspace_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("workspace root")
-            .to_path_buf()
+        integration_test_env::rust_workspace_root()
     }
 
     // Use the exact native client transport of the production gateway. A

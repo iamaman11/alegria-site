@@ -2,7 +2,7 @@
 # This image cannot accidentally choose the PG, vector, graph or legacy Rust
 # service binary. The build context MUST be prepared from a clean exact Git
 # source SHA for image owner temporal-orchestrator-v3, never a broad checkout.
-FROM rust:1.100.1-slim-bookworm AS pure-builder
+FROM rust:1.100.1-slim-trixie AS pure-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     protobuf-compiler libprotobuf-dev libssl-dev pkg-config \
@@ -19,7 +19,7 @@ RUN find /app/app/rust -type f -name '*.rs' \
     && cargo build --release --locked --manifest-path /app/app/rust/Cargo.toml \
        -p temporal_orchestrator --bin temporal_orchestrator --features legacy-workflows
 
-FROM debian:bookworm-slim AS pure-runtime
+FROM debian:trixie-slim AS pure-runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 USER 65532:65532

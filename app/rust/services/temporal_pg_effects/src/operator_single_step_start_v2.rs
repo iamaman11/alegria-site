@@ -3103,11 +3103,7 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let root = env::current_dir()
-            .unwrap()
-            .join(format!(".ci-single-v2-intent-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = operator_dag_governance::private_operator_test_dir(".ci-single-v2-intent");
         let private_file = root.join("intent.json");
         fs::write(&private_file, b"test-only-private-bytes").unwrap();
         fs::set_permissions(&private_file, fs::Permissions::from_mode(0o600)).unwrap();
@@ -3145,12 +3141,8 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
-        let root = env::current_dir().unwrap().join(format!(
-            ".ci-single-v2-signed-snapshot-{}",
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root =
+            operator_dag_governance::private_operator_test_dir(".ci-single-v2-signed-snapshot");
         let private_file = root.join("granted-intent.json");
         let approved_bytes = b"approved immutable request A";
         fs::write(&private_file, approved_bytes).unwrap();

@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim-bookworm AS builder
+FROM rust:1.100.1-slim-trixie AS builder
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
@@ -10,7 +10,7 @@ RUN cargo build --release --locked \
     --manifest-path /app/app/rust/Cargo.toml \
     -p analytics_svc
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 

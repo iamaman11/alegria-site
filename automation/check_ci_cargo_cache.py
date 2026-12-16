@@ -228,6 +228,28 @@ def validate_cache_policy(workflow: str, workspace_manifest: str | None = None) 
 
 
 class CargoCachePolicy(unittest.TestCase):
+    def test_writer_requires_actual_write_and_readback(self) -> None:
+        def stats(writes, errors, hits):
+            return {"stats": {"cache_writes": writes, "cache_write_errors": errors,
+                              "cache_hits": {"counts": {"Rust": hits}}}}
+        before, written, read = stats(0, 0, 0), stats(1, 0, 0), stats(1, 0, 1)
+        sccache_reporter.require_writer_probe(before, written, read)
+        for bad in (before, stats(1, 1, 0)):
+            with self.assertRaisesRegex(ValueError, "cache write"):
+                sccache_reporter.require_writer_probe(before, bad, read)
+        with self.assertRaisesRegex(ValueError, "cache readback"):
+            sccache_reporter.require_writer_probe(before, written, written)
+
+    def test_writer_report_rejects_empty_or_degraded_daemon(self) -> None:
+        report = {"cache_mode": "READ_WRITE", "health": "OK", "log_available": True,
+                  "cache_writes": 1, "rust_cache_hits": 1}
+        sccache_reporter.require_writer_report(report)
+        for key, value in (("health", "DEGRADED"), ("cache_writes", 0),
+                           ("rust_cache_hits", 0), ("log_available", False),
+                           ("cache_mode", "READ_ONLY")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "not proven"):
+                sccache_reporter.require_writer_report(dict(report, **{key: value}))
+
     def test_actual_ci_has_one_registry_writer_and_no_target_archive(self) -> None:
         validate_cache_policy((ROOT / ".github/workflows/ci.yml").read_text())
 
@@ -661,7 +683,9 @@ class LiveSccacheDiagnosticContract(unittest.TestCase):
                       "CI_SOURCE_SHA": SOURCE, "SCCACHE_GHA_RW_MODE": "READ_WRITE",
                   }),
                   patch.object(sccache_reporter.argparse.ArgumentParser, "parse_args",
-                               return_value=sccache_reporter.argparse.Namespace(log=log)),
+                               return_value=sccache_reporter.argparse.Namespace(
+                                   log=log, stats=None, probe=False, require_writer=False,
+                               )),
                   redirect_stdout(stdout)):
                 sccache_reporter.main()
             run.assert_called_once_with(
@@ -688,7 +712,7 @@ class LiveSccacheDiagnosticContract(unittest.TestCase):
         self.assertNotIn("SCCACHE_LOG:", product)
         for block in (product, architecture, verify):
             self.assertNotIn("report_ci_sccache_write_errors.py", block)
-        self.assertIn("SCCACHE_ERROR_LOG:", architecture)
+        self.assertIn("run_ci_rust_container.sh", architecture)
 
 
 if __name__ == "__main__":

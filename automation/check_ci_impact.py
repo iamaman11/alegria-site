@@ -1278,6 +1278,8 @@ class ImpactFixtures(unittest.TestCase):
         self.assertTrue(main_cache_prime_required(["rust-toolchain.toml"]))
         self.assertFalse(main_cache_prime_required([".github/workflows/ci.yml"]))
         self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
+        self.assertTrue(main_cache_prime_required(["automation/report_sccache_failures.py"]))
+        self.assertTrue(main_cache_prime_required(["automation/run_ci_rust_container.sh"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
         self.assertFalse(main_cache_prime_required(["app/rust/crates/integration_harness/src/tests/foo.rs"]))
         pg_test = "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs"
@@ -1295,7 +1297,8 @@ class ImpactFixtures(unittest.TestCase):
 
     def test_native_release_prime_is_dependency_only_and_uses_exact_affected_graphs(self) -> None:
         for path in ("app/rust/Cargo.toml", "app/rust/Cargo.lock", "rust-toolchain.toml",
-                     "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py"):
+                     "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
+                     "automation/report_sccache_failures.py", "automation/run_ci_rust_container.sh"):
             with self.subTest(path=path):
                 self.assertTrue(native_release_dependency_prime_required([path]))
                 self.assertTrue(main_cache_prime_required([path]))
