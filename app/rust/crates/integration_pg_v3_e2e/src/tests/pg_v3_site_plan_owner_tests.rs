@@ -894,6 +894,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261213_0017_supplied_office_import.sql",include_str!("../../../../../db/migrations/20261213_0017_supplied_office_import.sql")),
         ("20261215_0001_astro_media_binding_shape.sql",include_str!("../../../../../db/migrations/20261215_0001_astro_media_binding_shape.sql")),
         ("20261215_0002_astro_approval_identity.sql",include_str!("../../../../../db/migrations/20261215_0002_astro_approval_identity.sql")),
+        ("20261216_0001_authored_graph_evidence.sql",include_str!("../../../../../db/migrations/20261216_0001_authored_graph_evidence.sql")),
+        ("20261216_0002_stored_graph_transport.sql",include_str!("../../../../../db/migrations/20261216_0002_stored_graph_transport.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
@@ -9458,6 +9460,11 @@ async fn verify_native_graph_composition(
         step("project",MaterializeGraphProjection::contract().reference,
             BTreeMap::from([("input".into(),literal(serde_json::to_vec(saved).unwrap()))])),
     ]};
+    let stored=saved.stored_reference(tenant).unwrap();
+    let stored_projection=InlinePureRecipe {steps:vec![
+        step("project",MaterializeGraphProjection::contract().reference,
+            BTreeMap::from([("input".into(),literal(serde_json::to_vec(&stored).unwrap()))])),
+    ]};
     let independent_read=InlinePureRecipe {steps:vec![
         step("read",ReadGraphNeighborhood::contract().reference,BTreeMap::from([
             ("projection".into(),literal(serde_json::to_vec(&saved.projection).unwrap())),
@@ -9516,7 +9523,7 @@ async fn verify_native_graph_composition(
     };
     let rank=analytics_recipe(AnalyzeGraphPageRank::contract().reference,serde_json::to_vec(&rank_selection).unwrap());
     let similarity=analytics_recipe(AnalyzeGraphSimilarity::contract().reference,serde_json::to_vec(&similarity_selection).unwrap());
-    let mut cases=vec![("saved_projection",independent_projection),("saved_read",independent_read),
+    let mut cases=vec![("saved_projection",independent_projection),("stored_projection",stored_projection),("saved_read",independent_read),
         ("saved_impact",independent_impact),("composed",composed),("pagerank",rank),("similarity",similarity)];
     for (name,algorithm) in [
         ("wcc",GraphCommunityAlgorithmV1::Wcc),("louvain",GraphCommunityAlgorithmV1::Louvain),
@@ -9653,7 +9660,7 @@ async fn verify_native_graph_composition(
             assert!(!actual.link_absence_verified);
             eprintln!("CI_NATIVE_GRAPH_LINKS=PASS independent_saved_revision existing_link_excluded");
         }
-        if name=="saved_projection" || name=="composed" {
+        if name=="saved_projection" || name=="stored_projection" || name=="composed" {
             let actual:GraphRevisionV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
             assert_eq!(actual,saved.projection);
@@ -9704,7 +9711,7 @@ async fn verify_native_graph_composition(
         }
         let instances:&[&str]=match name {
             "composed"=>&["project","read","impact"],
-            "saved_projection"|"page_projection"=>&["project"],
+            "saved_projection"|"stored_projection"|"page_projection"=>&["project"],
             "saved_links"=>&["links"],
             "saved_read"=>&["read"],
             "saved_impact"=>&["impact"],

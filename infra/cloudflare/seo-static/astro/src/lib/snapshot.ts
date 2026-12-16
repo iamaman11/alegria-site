@@ -66,18 +66,25 @@ export type Snapshot = {
   published_route_plans: RoutePlan[];
 };
 
+// Each private build runs in a fresh process with one immutable input.
+// Avoid parsing every revision again on every rendered page.
+let loaded: { path: string; snapshot: Snapshot } | undefined;
+
 export function loadSnapshot(): Snapshot {
   const path = process.env.ALEGRIA_ASTRO_SNAPSHOT;
   if (!path || !isAbsolute(path)) throw new Error("Private Astro snapshot path required");
+  if (loaded?.path === path) return loaded.snapshot;
   // Node 26 provides original numeric lexemes. Do not lose authored i64 chart
   // values or revision numbers at the JavaScript boundary.
-  return JSON.parse(readFileSync(path, "utf8"), (_key, value: unknown, context?: { source: string }) => {
+  const snapshot = JSON.parse(readFileSync(path, "utf8"), (_key, value: unknown, context?: { source: string }) => {
     if (typeof value === "number" && !Number.isSafeInteger(value)) {
       if (!context || !/^-?\d+$/.test(context.source)) throw new Error("Invalid snapshot integer");
       return BigInt(context.source);
     }
     return value;
   }) as Snapshot;
+  loaded = {path, snapshot};
+  return snapshot;
 }
 
 const extensions: Record<string, string> = {
@@ -110,15 +117,37 @@ export function selectedAssets(snapshot: Snapshot): Map<string, AssetFile> {
   return selected;
 }
 
+const files = new WeakMap<Snapshot, Map<string, AssetFile>>();
 export function mediaFile(snapshot: Snapshot, media: Pick<Media, "storage_key" | "content_hash">): AssetFile {
-  const file = selectedAssets(snapshot).get(media.storage_key + "|" + media.content_hash);
+  let assets = files.get(snapshot);
+  if (!assets) {
+    assets = selectedAssets(snapshot);
+    files.set(snapshot, assets);
+  }
+  const file = assets.get(media.storage_key + "|" + media.content_hash);
   if (!file) throw new Error("Unbound media");
   return file;
 }
 
+type Routes = { paths: Map<string, Page>; keys: Map<string, Page> };
+const indexes = new WeakMap<Snapshot, Routes>();
+export function routes(snapshot: Snapshot): Routes {
+  let index = indexes.get(snapshot);
+  if (!index) {
+    index = {paths:new Map(), keys:new Map()};
+    for (const page of snapshot.pages) {
+      index.paths.set(page.url_path, page);
+      index.keys.set(page.revision.page.page_key, page);
+    }
+    if (index.keys.size !== snapshot.pages.length) throw new Error("Duplicate Astro page identity");
+    indexes.set(snapshot, index);
+  }
+  return index;
+}
+
 export function href(snapshot: Snapshot, link: Link): string {
   if (link.kind === "page") {
-    const page = snapshot.pages.find(page => page.revision.page.page_key === link.page_key);
+    const page = routes(snapshot).keys.get(link.page_key);
     if (!page) throw new Error("Internal link target absent from candidate: " + link.page_key);
     return pageHref(page);
   }
@@ -158,12 +187,61 @@ export function canonicalUrl(origin: string, page: Page): string {
   return origin + canonicalPath(page);
 }
 
+// The snapshot contains selected routes, not the live planning tree. Use
+// only real, navigable ancestors as directories, just as breadcrumbs use
+// actual paths. Explicit links in authored content are never filtered.
+const MAX_SHARED_LINKS = 16;
+type Menu = { shared: Page[]; children: Page[] };
+const menus = new WeakMap<Snapshot, Map<string, Menu>>();
+
+export function navigationFor(snapshot: Snapshot, page: Page): Menu {
+  if (snapshot.pages.length <= MAX_SHARED_LINKS) return {shared:snapshot.pages, children:[]};
+  let index = menus.get(snapshot);
+  if (!index) {
+    index = new Map<string, Menu>();
+    const design = snapshot.design.design;
+    const enabled = snapshot.pages.filter(p =>
+      design.templates[p.template ?? design.default_template].navigation);
+    // Partial previews may lack a home page. Keep a real directory reachable
+    // even then, without emitting a guessed link to a missing root.
+    const directory = enabled.reduce((best,p) =>
+      p.url_path.length < best.url_path.length ? p : best, enabled[0]);
+    if (!directory) return {shared:[],children:[]};
+    const byPath = new Map(enabled.map(p=>[p.url_path,p]));
+    const shared = [directory];
+    for (const p of enabled) index.set(p.url_path,{shared,children:[]});
+    for (const target of snapshot.pages) {
+      if (target === directory) continue;
+      let path = target.url_path;
+      let parent: Page | undefined;
+      while (!parent && path !== "/") {
+        path = path.slice(0,path.lastIndexOf("/",path.length-2)+1);
+        parent = byPath.get(path);
+      }
+      index.get((parent ?? directory).url_path)!.children.push(target);
+    }
+    const root = index.get(directory.url_path)!;
+    if (root.children.length < MAX_SHARED_LINKS) {
+      shared.push(...root.children);
+      root.children = [];
+    }
+    menus.set(snapshot,index);
+  }
+  return index.get(page.url_path) ?? {shared:[],children:[]};
+}
+
 // Breadcrumbs are a projection of actual pages in this immutable
 // snapshot, not inferred non-existent folders or mutable navigation rows.
 export function breadcrumbPages(snapshot: Snapshot, page: Page): Page[] {
-  return [...snapshot.pages.filter(candidate => candidate.url_path !== page.url_path &&
-      page.url_path.startsWith(candidate.url_path))
-      .sort((a, b) => a.url_path.length - b.url_path.length), page];
+  const paths = routes(snapshot).paths;
+  const result = [page];
+  let path = page.url_path;
+  while (path !== "/") {
+    path = path.slice(0, path.lastIndexOf("/", path.length - 2) + 1);
+    const parent = paths.get(path);
+    if (parent) result.push(parent);
+  }
+  return result.reverse();
 }
 
 // Derive only structured facts represented by the same rendered content.
@@ -208,12 +286,37 @@ function xmlEscape(value: string): string {
     ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[ch] ?? ch));
 }
 
-export function releaseSitemap(snapshot: Snapshot, origin: string): string {
-  return '<?xml version="1.0" encoding="UTF-8"?>\n' +
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-    snapshot.pages.map(page => "  <url><loc>" +
-      xmlEscape(canonicalUrl(origin, page)) + "</loc></url>\n").join("") +
-    "</urlset>\n";
+// Limits apply to uncompressed XML, including the envelope.
+export function releaseSitemaps(snapshot: Snapshot, origin: string): Map<string,string> {
+  const maxBytes = 50 * 1024 * 1024;
+  const header = '<?xml version="1.0" encoding="UTF-8"?>\n';
+  const ns = ' xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
+  const start = header + '<urlset' + ns + "\n";
+  const end = "</urlset>\n";
+  const files = new Map<string,string>();
+  let rows: string[] = [];
+  let size = Buffer.byteLength(start + end);
+  function flush() {
+    files.set("sitemap-" + (files.size + 1) + ".xml", start + rows.join("") + end);
+    rows = [];
+    size = Buffer.byteLength(start + end);
+  }
+  for (const page of snapshot.pages) {
+    const row = "  <url><loc>" + xmlEscape(canonicalUrl(origin, page)) + "</loc></url>\n";
+    const length = Buffer.byteLength(row);
+    if (rows.length === 50000 || size + length > maxBytes) flush();
+    if (size + length > maxBytes) throw new Error("Sitemap entry too large");
+    rows.push(row);
+    size += length;
+  }
+  if (!files.size) return new Map([["sitemap.xml", start + rows.join("") + end]]);
+  flush();
+  const index = header + "<sitemapindex" + ns + "\n" + [...files.keys()].map(name =>
+    "  <sitemap><loc>" + xmlEscape(origin + "/" + name) + "</loc></sitemap>\n").join("") +
+    "</sitemapindex>\n";
+  if (files.size > 50000 || Buffer.byteLength(index) > maxBytes) throw new Error("Sitemap index too large");
+  files.set("sitemap.xml", index);
+  return files;
 }
 
 export function validateRoutes(snapshot: Snapshot): void {
@@ -229,6 +332,7 @@ export function validateRoutes(snapshot: Snapshot): void {
         page.revision.page.site_key !== snapshot.design.scope.site_key) throw new Error("Foreign page");
     paths.add(path.toLowerCase());
   }
+  routes(snapshot);
   if (!paths.size) throw new Error("No pages in candidate");
 }
 

@@ -1,5 +1,6 @@
 // Presentation only. The SEO owner has already computed SiteChangesV1.
 // Do not accept changes from MCP arguments or infer a database commit.
+import { compareInventory, type InventoryRead } from "./site_inventory_view.ts";
 import { z } from "zod";
 import { diagnosticRun, outputView, type NativeResponse } from "./native.ts";
 
@@ -56,7 +57,7 @@ function extract(json: string) {
   };
 }
 
-export function previewRun(reply: NativeResponse, step: string): NativeResponse {
+export function previewRun(reply: NativeResponse, step: string, inventory?: InventoryRead): NativeResponse {
   if (reply.action !== "get_run" || reply.status !== "observed") return reply;
   const refused: NativeResponse = {
     schema_revision: 1, action: "get_run", request_id: reply.request_id, status: "unavailable",
@@ -82,9 +83,12 @@ export function previewRun(reply: NativeResponse, step: string): NativeResponse 
       || item.schema.revision !== 1 || item.json_text === undefined || item.byte_length > 512 * 1024
       || item.byte_length !== new TextEncoder().encode(item.json_text).length) return refused;
     const diff = extract(item.json_text);
-    if (!diff || new TextEncoder().encode(JSON.stringify(diff)).byteLength > 512 * 1024) return refused;
+    if (!diff) return refused;
+    const comparison = inventory ? compareInventory(item.json_text, inventory) : undefined;
+    if (new TextEncoder().encode(JSON.stringify({diff, comparison})).byteLength > 512 * 1024) return refused;
     return {...reply, result: {...base, changes: diff, history_receipt_plan_consistency_verified: true,
-      next_action: "review_changes_and_verify_site_state"}};
+      ...(comparison ? {site_inventory:comparison} : {}),
+      next_action: comparison?.conflicts.length ? "resolve_site_path_conflicts" : "review_changes_and_verify_site_state"}};
   } catch {
     // A malformed result must never fall back to forwarding the full receipt.
     return refused;

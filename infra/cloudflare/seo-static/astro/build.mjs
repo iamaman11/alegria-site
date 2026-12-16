@@ -6,9 +6,18 @@ import { isAbsolute, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import config from "./astro.config.mjs";
-import { loadSnapshot, releaseOrigin, releaseSitemap, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
+import { loadSnapshot, releaseOrigin, releaseSitemaps, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
 
-const output = process.env.ALEGRIA_ASTRO_OUTPUT;
+const state = process.env.ALEGRIA_ASTRO_INCREMENTAL_STATE;
+if (state) {
+  if (process.env.ALEGRIA_ASTRO_OUTPUT) throw new Error("Conflicting output modes");
+  const {publish} = await import("./incremental.mjs");
+  console.log(JSON.stringify(await publish(state, render)));
+} else {
+  await render(process.env.ALEGRIA_ASTRO_OUTPUT);
+}
+
+async function render(output, dirty) {
 const staged = process.env.ALEGRIA_ASTRO_STAGED_ASSETS;
 if (!output || !staged || !isAbsolute(output) || !isAbsolute(staged)) throw new Error("Private absolute paths required");
 try {
@@ -51,6 +60,12 @@ try {
   // Astro 7 getOutDirWithinCwd resolves its intermediate prerender
   // directory relative to process.cwd(), independently of config.root.
   // This process owns one build; both must refer to the private workspace.
+  delete process.env.ALEGRIA_RENDER_LIST;
+  if (dirty) {
+    const list = join(workspace, "render.json");
+    await writeFile(list, JSON.stringify(dirty), {flag:"wx"});
+    process.env.ALEGRIA_RENDER_LIST = list;
+  }
   process.chdir(workspace);
   await build({...config, configFile:false, root:workspace,
     outDir:output, cacheDir:join(workspace, "astro-cache"),
@@ -65,9 +80,12 @@ for (const asset of assets.values()) {
   await copyFile(join(staged, asset.relativePath), destination);
 }
 if (origin) {
-  await writeFile(join(output, "sitemap.xml"), releaseSitemap(snapshot, origin), {flag:"wx"});
+  for (const [name, xml] of releaseSitemaps(snapshot, origin)) {
+    await writeFile(join(output, name), xml, {flag:"wx"});
+  }
 }
 // Both modes are private staging. The owner must independently verify and
 // admit exact release bytes before copying them into the delivery contour.
 // Never write the immutable public marker or claim CMS publication here.
 await writeFile(join(output, "_alegria-private-preview"), "private candidate; not authorized for delivery\n", {flag:"wx"});
+}

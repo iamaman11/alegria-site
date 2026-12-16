@@ -1,3 +1,4 @@
+import { inventorySelection } from "./site_inventory_view.ts";
 import { previewRun } from "./site_plan_view.ts";
 import { browse, diagnose, diagnosis, discovery, inspect, inspection } from "./operation_views.ts";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -70,17 +71,30 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
       : { steps, ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Read a run by request_id. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
+    description: "Read a run by request_id. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. Add site_inventory={request_id,step,additional_pages?,links?} from planning.site_inventory.read to check URL conflicts and candidate cross-topic links ({from_page_key,to_page_key}) in observed inventory rows. Pass up to 15 additional_pages [{request_id,step}] in cursor order. Reads may be filtered or stale. No link writes. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
     inputSchema: nativePayloadSchemas.get_run.safeExtend({
       request_id: nativeRequestIdSchema,
+      site_inventory: inventorySelection.optional(),
       site_plan_step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
-    }).refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page || args.output),
+    }).refine(args => !args.site_inventory || !!args.site_plan_step, "Inventory requires a plan view")
+    .refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page || args.output),
       "Choose one run view"), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id, site_plan_step, ...selection }) => {
+  }, async ({ request_id, site_plan_step, site_inventory, ...selection }) => {
     const reply = await readOrDispatch("get_run", request_id,
       site_plan_step ? {output:{step:site_plan_step, port:"changes"}} : selection);
-    return output(site_plan_step ? previewRun(reply, site_plan_step) : reply);
+    if (!site_plan_step) return output(reply);
+    if (!site_inventory || reply.status !== "observed" || reply.result.view !== "outputs")
+      return output(previewRun(reply, site_plan_step));
+    const readPage = ({request_id,step}:{request_id:string,step:string}) =>
+      readOrDispatch("get_run", request_id, {output:{step,port:"output"}});
+    const first = await readPage(site_inventory);
+    const additional: NativeResponse[] = [];
+    const refs = site_inventory.additional_pages ?? [];
+    for (let i=0; i<refs.length; i+=4) {
+      additional.push(...await Promise.all(refs.slice(i,i+4).map(readPage)));
+    }
+    return output(previewRun(reply, site_plan_step, {selection:site_inventory,reply:first,additional}));
   });
 
   server.registerTool("site_architect_cancel_run", {

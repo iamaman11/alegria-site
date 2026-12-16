@@ -1,6 +1,5 @@
-//! Independent native Neo4j owner. PostgreSQL supplies admission only;
-//! the actual graph body crosses the typed Temporal port, never a direct
-//! PostgreSQL-to-Neo4j data transfer.
+//! Independent native Neo4j owner. Large bodies are resolved only through
+//! the PostgreSQL admission call, bound to the exact typed Temporal input.
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
@@ -21,7 +20,7 @@ use projection_contracts::graph::{
     GraphLinkCandidateSelectionV1, GraphNeighborhoodQueryV1, GraphNeighborhoodSelectionV1,
     GraphPageRankQueryV1, GraphPageRankSelectionV1, GraphRevisionImpactResultV1, GraphRevisionV1,
     GraphSimilarityQueryV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
-    MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES,
+    MaterializeGraphProjection, ReadGraphNeighborhood, GRAPH_ARTIFACT_BYTES, GRAPH_RECEIPT_BYTES,
 };
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
@@ -135,10 +134,27 @@ fn decode_snapshot(bytes: &[u8], tenant: &str) -> Result<GraphSnapshotV1, Failur
     let snapshot: GraphSnapshotV1 = decode(bytes, GRAPH_ARTIFACT_BYTES)?;
     snapshot.validate(tenant)?;
     validate_revision(&snapshot.projection, tenant)?;
-    if snapshot.coverage != GraphCoverageV1::WholeRevision {
+    if !matches!(
+        snapshot.coverage,
+        GraphCoverageV1::WholeRevision | GraphCoverageV1::StoredRevision
+    ) {
         return Err(Failure::ProjectionIncomplete);
     }
     Ok(snapshot)
+}
+
+// The admitted PostgreSQL receipt is already bounded and hash-checked by
+// SQL. Deserialize straight into the DTO, without a second full JSON tree.
+fn decode_stored_receipt(
+    reference: &GraphSnapshotV1,
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<GraphSnapshotV1, Failure> {
+    if bytes.len() > GRAPH_RECEIPT_BYTES {
+        return Err(Failure::InvalidSnapshot);
+    }
+    let full: GraphSnapshotV1 = serde_json::from_slice(bytes).map_err(|_| Failure::WireInvalid)?;
+    reference.resolve_receipt(full, tenant)
 }
 
 fn validate_request(
@@ -366,15 +382,24 @@ impl GraphActivities {
         }
         let bytes = if materialize {
             let snapshot = decode_snapshot(&bound.artifact.payload, tenant).map_err(terminal)?;
-            sqlx::query("SELECT pipeline.authorize_graph_materialize_v1($1,$2,$3,$4,$5)")
-                .bind(run)
-                .bind(&invocation.parent.run_id)
-                .bind(proof.parent_start_bytes())
-                .bind(&bound.artifact.payload)
-                .bind(checked.instance.as_str())
-                .execute(&self.pool)
-                .await
-                .map_err(sql_error)?;
+            let receipt: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT pipeline.authorize_graph_materialize_v1($1,$2,$3,$4,$5)",
+            )
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(&bound.artifact.payload)
+            .bind(checked.instance.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(sql_error)?;
+            let snapshot = match (receipt, &snapshot.coverage) {
+                (Some(bytes), GraphCoverageV1::StoredRevision) => {
+                    decode_stored_receipt(&snapshot, &bytes, tenant).map_err(terminal)?
+                }
+                (None, GraphCoverageV1::WholeRevision) => snapshot,
+                _ => return Err(terminal(Failure::ProjectionIncomplete)),
+            };
             site_graph::materialize(&self.graph, &snapshot, tenant)
                 .await
                 .map_err(provider_error)?;
@@ -888,6 +913,26 @@ mod tests {
         assert!(validate_request(&saved).unwrap().accepted);
         let produced = request(&contract, Vec::new());
         assert!(validate_request(&produced).unwrap().accepted);
+    }
+
+    #[test]
+    fn stored_receipt_wire_is_typed_and_exact() {
+        let full = snapshot();
+        let reference = full.stored_reference("tenant").unwrap();
+        let bytes = serde_json::to_vec(&full).unwrap();
+        assert_eq!(
+            decode_stored_receipt(&reference, &bytes, "tenant").unwrap(),
+            full
+        );
+        assert!(decode_stored_receipt(&reference, &bytes, "other").is_err());
+        assert!(decode_stored_receipt(&reference, b"{}", "tenant").is_err());
+        assert!(decode_stored_receipt(&reference, b"", "tenant").is_err());
+        let reference_bytes = serde_json::to_vec(&reference).unwrap();
+        assert!(decode_stored_receipt(&reference, &reference_bytes, "tenant").is_err());
+        let mut changed = full;
+        changed.nodes.clear();
+        let changed_bytes = serde_json::to_vec(&changed).unwrap();
+        assert!(decode_stored_receipt(&reference, &changed_bytes, "tenant").is_err());
     }
 
     #[test]

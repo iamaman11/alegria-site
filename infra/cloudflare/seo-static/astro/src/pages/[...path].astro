@@ -1,11 +1,15 @@
 ---
+import { readFileSync } from "node:fs";
 import ContentBlock from "../components/ContentBlock.astro";
 import { pageStyle } from "../lib/design";
-import { breadcrumbPages, canonicalUrl, loadSnapshot, pageHref, pageStructuredData, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
+import { routes, breadcrumbPages, canonicalUrl, navigationFor, loadSnapshot, pageHref, pageStructuredData, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
 export function getStaticPaths() {
   const snapshot = loadSnapshot();
   validateRoutes(snapshot);
-  return snapshot.pages.map(page => ({
+  const list = process.env.ALEGRIA_RENDER_LIST;
+  const paths = list ? new Set<string>(JSON.parse(readFileSync(list, "utf8"))) : undefined;
+  const selected = paths ? snapshot.pages.filter(p => paths.has(p.url_path)) : snapshot.pages;
+  return selected.map(page => ({
     params: { path: page.url_path === "/" ? undefined : page.url_path.slice(1, -1) },
     props: { page },
   }));
@@ -15,12 +19,13 @@ const { page } = Astro.props;
 const snapshot = loadSnapshot();
 const content = page.revision.content;
 const template = snapshot.design.design.templates[page.template ?? snapshot.design.design.default_template];
+const menu = template.navigation ? navigationFor(snapshot, page) : undefined;
 const css = pageStyle(snapshot, page.template);
 const origin = releaseOrigin();
 const breadcrumbs = breadcrumbPages(snapshot, page);
 // Only link to a home page included in this exact build. The internal
 // site key is not a public label, including in partial previews.
-const home = snapshot.pages.find(candidate => candidate.url_path === "/");
+const home = routes(snapshot).paths.get("/");
 ---
 <!doctype html>
 <html lang={page.locale}>
@@ -40,16 +45,19 @@ const home = snapshot.pages.find(candidate => candidate.url_path === "/");
     data-design-revision={origin ? undefined : String(snapshot.design.summary.revision)}>
     <div class="site-shell">
       {template.header && home && <header><a href={pageHref(home)}>{home.revision.content.title}</a></header>}
-      {template.navigation && <nav aria-label="Site">{snapshot.pages.map(target =>
+      {menu && <nav aria-label="Site">{menu.shared.map(target =>
         <a href={pageHref(target)} aria-current={target.url_path === page.url_path ? "page" : undefined}>{target.revision.content.title}</a>
       )}</nav>}
       {template.navigation && breadcrumbs.length > 1 && <nav aria-label="Breadcrumb"><ol class="breadcrumbs">
         {breadcrumbs.map(entry => <li><a href={pageHref(entry)} aria-current={entry === page ? "page" : undefined}>{entry.revision.content.title}</a></li>)}
       </ol></nav>}
       <main>
-        <h1>{content.title}</h1>
+        <h1 id="page-title">{content.title}</h1>
         <div class="content-grid">{content.blocks.map(block =>
           <ContentBlock block={block} snapshot={snapshot} template={page.template}/>)}</div>
+        {menu && menu.children.length > 0 && <nav aria-labelledby="page-title"><ul>
+          {menu.children.map(target => <li><a href={pageHref(target)}>{target.revision.content.title}</a></li>)}
+        </ul></nav>}
       </main>
       {template.footer && home && <footer><a href={pageHref(home)}>{home.revision.content.title}</a></footer>}
     </div>

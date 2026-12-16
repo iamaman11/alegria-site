@@ -1,3 +1,6 @@
+# Reuse Temporal's search attribute cache for visibility reads. Forcing a
+# persistence lookup for each ListWorkflowExecutions can starve diagnostics
+# under workflow load. Allow normal refresh after registering new attributes.
 system.forceSearchAttributesCacheRefreshOnRead:
-  - value: true
+  - value: false
     constraints: {}

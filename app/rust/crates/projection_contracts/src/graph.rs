@@ -419,6 +419,9 @@ impl GraphRevisionV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphCoverageV1 {
     WholeRevision,
+    /// The projection identifies an immutable PostgreSQL producer receipt.
+    /// No graph body travels in this artifact. Only materialize can resolve it.
+    StoredRevision,
     BoundedNeighborhood {
         selection: GraphNeighborhoodSelectionV1,
         /// Some eligible neighbors are beyond the requested hop limit.
@@ -441,6 +444,10 @@ pub struct GraphSnapshotV1 {
 
 /// Budget for one transported graph artifact, not for the stored site.
 pub const GRAPH_ARTIFACT_BYTES: usize = DAG_MAX_RESULT_BYTES / 4;
+/// Separate storage budget. Raw snapshots never use this budget on Temporal.
+pub const GRAPH_RECEIPT_BYTES: usize = 768 * 1024 * 1024;
+/// Parent receipts include two copies of each byte array as JSON integers.
+pub const GRAPH_INLINE_BYTES: usize = DAG_MAX_RESULT_BYTES / 16;
 
 fn wire_len<T: Serialize>(value: &T) -> Result<usize, GraphFailureV1> {
     let bytes = serde_json::to_vec(value).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
@@ -567,7 +574,41 @@ impl GraphSnapshotV1 {
     }
 
     fn digest(&self) -> Result<String, GraphFailureV1> {
-        hash(&(&self.projection, &self.coverage, &self.nodes, &self.edges))
+        let body = (&self.projection, &self.coverage, &self.nodes, &self.edges);
+        if self.coverage != GraphCoverageV1::WholeRevision {
+            return hash(&body);
+        }
+        let mut hasher = blake3::Hasher::new();
+        serde_json::to_writer(&mut hasher, &body).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+        Ok(hasher.finalize().to_hex().to_string())
+    }
+
+    /// Call only after persisting and validating the complete immutable receipt.
+    pub fn stored_reference(&self, tenant: &str) -> Result<Self, GraphFailureV1> {
+        if self.coverage != GraphCoverageV1::WholeRevision {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        Self {
+            projection: self.projection.clone(),
+            coverage: GraphCoverageV1::StoredRevision,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            snapshot_hash: String::new(),
+        }
+        .seal(tenant)
+    }
+
+    /// Validate a typed receipt decoded at the existing owner wire boundary.
+    pub fn resolve_receipt(&self, full: Self, tenant: &str) -> Result<Self, GraphFailureV1> {
+        self.validate(tenant)?;
+        if self.coverage != GraphCoverageV1::StoredRevision {
+            return Err(GraphFailureV1::InvalidSnapshot);
+        }
+        if full.coverage != GraphCoverageV1::WholeRevision || full.projection != self.projection {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        full.validate(tenant)?;
+        Ok(full)
     }
 
     pub fn seal(mut self, tenant: &str) -> Result<Self, GraphFailureV1> {
@@ -579,6 +620,11 @@ impl GraphSnapshotV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         use GraphFailureV1 as Failure;
         self.projection.validate(tenant)?;
+        if self.coverage == GraphCoverageV1::StoredRevision
+            && !(self.nodes.is_empty() && self.edges.is_empty())
+        {
+            return Err(Failure::InvalidSnapshot);
+        }
         if self.nodes.len() as u64 > self.projection.node_count
             || self.edges.len() as u64 > self.projection.edge_count
             || self.nodes.windows(2).any(|p| p[0].id >= p[1].id)
@@ -1229,6 +1275,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stored_graph_requires_exact_complete_receipt_and_tenant() {
+        let (full, _) = fixture();
+        let mut handle = full.stored_reference("tenant").unwrap();
+        assert_eq!(
+            handle.resolve_receipt(full.clone(), "tenant").unwrap(),
+            full
+        );
+        assert!(handle.resolve_receipt(full.clone(), "other").is_err());
+        assert!(handle.resolve_receipt(handle.clone(), "tenant").is_err());
+        let mut changed = full.clone();
+        changed.edges.pop();
+        assert!(handle.resolve_receipt(changed, "tenant").is_err());
+        handle.nodes.push(full.nodes[0].clone());
+        assert!(handle.seal("tenant").is_err());
+    }
+
+    #[test]
+    fn pagerank_allows_large_catalog_with_topic_but_remains_bounded() {
+        let mut query = GraphPageRankQueryV1 {
+            projection: fixture().0.projection,
+            selection: GraphPageRankSelectionV1 {
+                relations: BTreeSet::from([GraphRelationV1::About]),
+                include_candidates: false,
+                top_k: 20,
+                damping_millis: 850,
+                max_iterations: 20,
+            },
+        };
+        query.projection.node_count = 100_001;
+        query.projection.edge_count = 199_999;
+        query.validate("tenant").unwrap();
+        query.projection.edge_count = GRAPH_PAGERANK_MAX_EDGES + 1;
+        assert_eq!(
+            query.validate("tenant"),
+            Err(GraphFailureV1::ResultTooLarge)
+        );
+        query.projection.edge_count = 1;
+        query.projection.node_count = GRAPH_PAGERANK_MAX_NODES + 1;
+        assert_eq!(
+            query.validate("tenant"),
+            Err(GraphFailureV1::ResultTooLarge)
+        );
+    }
+
     fn fixture() -> (GraphSnapshotV1, GraphImpactQueryV1) {
         use GraphEvidenceV1::{Candidate, Confirmed};
         use GraphNodeKindV1::{Knowledge, PageRevision, SourceRevision};
@@ -1642,7 +1733,11 @@ pub struct GraphPageRankSelectionV1 {
     pub max_iterations: u16,
 }
 
-/// Per-execution safety ceilings, not limits on a site's stored graph.
+/// Per-execution safety ceilings. Directed PageRank uses a linear projection
+/// and retains only top_k scores. Pairwise/community operations have their
+/// own lower ceiling. All algorithms must also pass the GDS memory estimate.
+pub const GRAPH_PAGERANK_MAX_NODES: u64 = 256_000;
+pub const GRAPH_PAGERANK_MAX_EDGES: u64 = 1_000_000;
 pub const GRAPH_ANALYTICS_MAX_NODES: u64 = 10_000;
 pub const GRAPH_ANALYTICS_MAX_EDGES: u64 = 100_000;
 pub const GRAPH_ANALYTICS_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
@@ -1676,8 +1771,8 @@ impl GraphPageRankQueryV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         self.projection.validate(tenant)?;
         self.selection.validate()?;
-        if self.projection.node_count > GRAPH_ANALYTICS_MAX_NODES
-            || self.projection.edge_count > GRAPH_ANALYTICS_MAX_EDGES
+        if self.projection.node_count > GRAPH_PAGERANK_MAX_NODES
+            || self.projection.edge_count > GRAPH_PAGERANK_MAX_EDGES
         {
             return Err(GraphFailureV1::ResultTooLarge);
         }

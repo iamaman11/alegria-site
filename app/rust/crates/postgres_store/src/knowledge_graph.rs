@@ -7,7 +7,7 @@ use futures_util::TryStreamExt;
 use operation_protocol::{owner_content_hash, IdempotencyPolicy, Operation, OperationContract};
 use projection_contracts::graph::{
     GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1, GraphNodeV1,
-    GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_ARTIFACT_BYTES,
+    GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_INLINE_BYTES, GRAPH_RECEIPT_BYTES,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -200,7 +200,7 @@ pub async fn compare_saved_graph_revisions(
             .await
             .map_err(db_error)?;
     let decode = |bytes: Vec<u8>, manifest: &GraphRevisionV1| {
-        if bytes.len() > GRAPH_ARTIFACT_BYTES {
+        if bytes.len() > GRAPH_RECEIPT_BYTES {
             return Err(Failure::ResultTooLarge);
         }
         let snapshot: GraphSnapshotV1 =
@@ -253,6 +253,17 @@ impl GraphSourceScope<'_> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum AuthoredKnowledge {
+    Knowledge {
+        context_key: String,
+        claim_key: String,
+        revision: u64,
+        receipt_hash: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InventoryRevision {
     revision_id: String,
@@ -263,6 +274,8 @@ struct InventoryRevision {
     support_refs: Vec<String>,
     support_evidence: Vec<InventorySupportEvidence>,
     confirmed_knowledge: Vec<InventoryKnowledgeProof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    authored_knowledge: Vec<AuthoredKnowledge>,
     section_template_bindings: Vec<InventoryTemplateBinding>,
 }
 
@@ -374,7 +387,7 @@ impl HistoryGraph {
 
     fn reserve(&mut self, added: usize) -> Result<(), Failure> {
         self.bytes = self.bytes.saturating_add(added);
-        if self.bytes > GRAPH_ARTIFACT_BYTES {
+        if self.bytes > GRAPH_RECEIPT_BYTES {
             return Err(Failure::ResultTooLarge);
         }
         Ok(())
@@ -754,7 +767,7 @@ fn inventory_snapshot(
     pages: Vec<InventoryPage>,
 ) -> Result<GraphSnapshotV1, Failure> {
     let mut builder = HistoryGraph::new(context);
-    populate_inventory(&mut builder, scope, pages, false)?;
+    populate_inventory(&mut builder, scope, &pages, false)?;
     builder.finish(
         scope,
         GraphCorpusV1::TopicPageInventory {
@@ -766,7 +779,7 @@ fn inventory_snapshot(
 fn populate_inventory(
     builder: &mut HistoryGraph,
     scope: &KnowledgeScopeV1,
-    pages: Vec<InventoryPage>,
+    pages: &[InventoryPage],
     site_scope: bool,
 ) -> Result<GraphNodeIdV1, Failure> {
     let topic_digest = digest(scope)?;
@@ -780,7 +793,7 @@ fn populate_inventory(
     let mut identities = BTreeMap::new();
     let mut revisions = BTreeMap::new();
     let mut published_revisions = BTreeMap::new();
-    for page in &pages {
+    for page in pages {
         if !page.canonical_path.starts_with('/')
             || page.canonical_path.starts_with("//")
             || page.scope_signature.is_empty()
@@ -878,7 +891,7 @@ fn populate_inventory(
             )?;
         }
     }
-    for page in &pages {
+    for page in pages {
         let id = &identities[&page.key];
         if let Some(parent) = &page.parent_key {
             if let Some(parent) = identities.get(parent) {
@@ -1041,13 +1054,67 @@ fn resolve_editorial_knowledge_references(builder: &mut HistoryGraph) -> Result<
     Ok(())
 }
 
+/// A stored CMS citation proves use of a specific historical receipt, even
+/// after it has been superseded. Never bind to the latest claim by name.
+fn resolve_authored_knowledge(
+    graph: &mut HistoryGraph,
+    page: &InventoryPage,
+    site_scope: bool,
+) -> Result<(), Failure> {
+    for revision in page
+        .current_revision
+        .iter()
+        .chain(page.published.iter().map(|p| &p.revision))
+    {
+        for AuthoredKnowledge::Knowledge {
+            context_key,
+            claim_key,
+            revision: number,
+            receipt_hash,
+        } in &revision.authored_knowledge
+        {
+            if !site_scope && context_key != &graph.context {
+                continue;
+            }
+            let target = GraphNodeIdV1 {
+                kind: GraphNodeKindV1::Knowledge,
+                key: if site_scope {
+                    format!("{context_key}|{}", digest(claim_key)?)
+                } else {
+                    claim_key.clone()
+                },
+                revision: number.to_string(),
+            };
+            let node = graph.nodes.get(&target).ok_or(Failure::ReceiptInvalid)?;
+            if &node.origin.content_hash != receipt_hash
+                || node.origin.artifact_key
+                    != format!("{context_key}|verified_knowledge|{claim_key}")
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let source = GraphNodeIdV1 {
+                kind: GraphNodeKindV1::PageRevision,
+                key: page.key.clone(),
+                revision: revision.revision_id.clone(),
+            };
+            graph.relate(&source, &target, GraphRelationV1::DependsOn)?;
+        }
+    }
+    Ok(())
+}
+
 fn populate_topic_graph(
     builder: &mut HistoryGraph,
     scope: &KnowledgeScopeV1,
     pages: Vec<InventoryPage>,
     site_scope: bool,
 ) -> Result<(), Failure> {
-    let topic = populate_inventory(builder, scope, pages, site_scope)?;
+    let topic = populate_inventory(builder, scope, &pages, site_scope)?;
+    if !site_scope {
+        for page in &pages {
+            resolve_authored_knowledge(builder, page, false)?;
+        }
+    }
     resolve_editorial_knowledge_references(builder)?;
     let knowledge: Vec<_> = builder
         .nodes
@@ -1099,6 +1166,18 @@ fn merge_site_topic(site: &mut HistoryGraph, topic: HistoryGraph) -> Result<(), 
         let id = site.insert_node(node)?;
         ids.insert(old, id);
     }
+    // A dispatch identifies one historical revision. Preserve its mapping
+    // through namespacing so other topics can refer to the same receipt.
+    for (reference, local) in topic.editorial_references {
+        let target = ids.get(&local).ok_or(Failure::ReceiptInvalid)?;
+        if site
+            .editorial_references
+            .insert(reference, target.clone())
+            .is_some()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+    }
     for edge in topic.edges {
         let from = ids.get(&edge.from).ok_or(Failure::ReceiptInvalid)?;
         let to = ids.get(&edge.to).ok_or(Failure::ReceiptInvalid)?;
@@ -1122,6 +1201,9 @@ fn assemble_site_graph(
         populate_topic_graph(&mut topic.builder, &topic.scope, topic.pages, true)?;
         merge_site_topic(&mut site, topic.builder)?;
     }
+    // Resolve only within the assembled, tenant-owned site. A cross-topic
+    // locator is a candidate dependency, never proof of editorial admission.
+    resolve_editorial_knowledge_references(&mut site)?;
     let page_ids: BTreeMap<_, _> = site
         .nodes
         .keys()
@@ -1129,6 +1211,7 @@ fn assemble_site_graph(
         .map(|id| (id.key.clone(), id.clone()))
         .collect();
     for page in pages.values() {
+        resolve_authored_knowledge(&mut site, page, true)?;
         let id = page_ids.get(&page.key).ok_or(Failure::ReceiptInvalid)?;
         if let Some(parent) = page.parent_key.as_ref().and_then(|key| page_ids.get(key)) {
             site.relate(id, parent, GraphRelationV1::RelatedTo)?;
@@ -1286,7 +1369,7 @@ async fn prepare_graph_snapshot(
             serde_json::from_slice(&saved).map_err(|_| Failure::ReceiptInvalid)?;
         validate_snapshot(&snapshot, scope, &corpus, &saved, run.tenant_id)?;
         tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
-        return Ok(snapshot);
+        return transport(snapshot, saved.len(), run.tenant_id);
     }
     let snapshot = match &corpus {
         GraphCorpusV1::TopicKnowledgeHistory { .. } => {
@@ -1331,7 +1414,7 @@ async fn prepare_graph_snapshot(
                         .map_err(|_| Failure::WireInvalid)?
                         .len(),
                 );
-                if bytes > GRAPH_ARTIFACT_BYTES {
+                if bytes > GRAPH_RECEIPT_BYTES {
                     return Err(Failure::ResultTooLarge);
                 }
                 pages.push(page);
@@ -1366,7 +1449,7 @@ async fn prepare_graph_snapshot(
                                 .map_err(|_| Failure::WireInvalid)?
                                 .len(),
                         );
-                        if bytes > GRAPH_ARTIFACT_BYTES {
+                        if bytes > GRAPH_RECEIPT_BYTES {
                             return Err(Failure::ResultTooLarge);
                         }
                         pages.push(*page);
@@ -1426,7 +1509,7 @@ async fn prepare_graph_snapshot(
                     }
                     None => bytes = bytes.saturating_add(topic.scope.topic_key.len() + 64),
                 }
-                if bytes > GRAPH_ARTIFACT_BYTES {
+                if bytes > GRAPH_RECEIPT_BYTES {
                     return Err(Failure::ResultTooLarge);
                 }
             }
@@ -1452,7 +1535,19 @@ async fn prepare_graph_snapshot(
         return Err(Failure::ReceiptInvalid);
     }
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
-    Ok(snapshot)
+    transport(snapshot, bytes.len(), run.tenant_id)
+}
+
+fn transport(
+    snapshot: GraphSnapshotV1,
+    bytes: usize,
+    tenant: &str,
+) -> Result<GraphSnapshotV1, Failure> {
+    if bytes <= GRAPH_INLINE_BYTES {
+        Ok(snapshot)
+    } else {
+        snapshot.stored_reference(tenant).map_err(graph_error)
+    }
 }
 
 fn validate_snapshot(
@@ -1463,7 +1558,7 @@ fn validate_snapshot(
     tenant: &str,
 ) -> Result<(), Failure> {
     snapshot.validate(tenant).map_err(graph_error)?;
-    if bytes.len() > GRAPH_ARTIFACT_BYTES {
+    if bytes.len() > GRAPH_RECEIPT_BYTES {
         return Err(Failure::ResultTooLarge);
     }
     if snapshot.projection.scope != scope.site()
@@ -1504,6 +1599,7 @@ mod inventory_tests {
                 support_refs: Vec::new(),
                 support_evidence: Vec::new(),
                 confirmed_knowledge: Vec::new(),
+                authored_knowledge: Vec::new(),
                 section_template_bindings: Vec::new(),
             }),
             published: None,
@@ -1602,6 +1698,7 @@ mod inventory_tests {
                 support_refs: Vec::new(),
                 support_evidence: Vec::new(),
                 confirmed_knowledge: Vec::new(),
+                authored_knowledge: Vec::new(),
                 section_template_bindings: Vec::new(),
             });
             page.cms_status = Some("draft".into());
@@ -1953,6 +2050,170 @@ mod inventory_tests {
         }));
         source.published.as_mut().unwrap().media_files[0].content_hash = "invalid".into();
         assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err());
+    }
+
+    #[test]
+    fn authored_evidence_binds_only_the_saved_receipt_in_topic_and_site_impact() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "workshop".into(),
+            topic_key: "materials".into(),
+        };
+        let build = |site: bool, hash: &str| {
+            let context = "topic|workshop|materials";
+            let mut builder = HistoryGraph::new(context.into());
+            for (revision, receipt) in [("1", "a"), ("2", "b")] {
+                builder.add_node(
+                    GraphNodeKindV1::Knowledge,
+                    "wood".into(),
+                    revision.into(),
+                    "verified_knowledge",
+                    receipt.repeat(64),
+                )?;
+            }
+            let mut item = page("alder");
+            let revision = item.current_revision.as_mut().unwrap();
+            revision.authored_knowledge = serde_json::from_value(serde_json::json!([{
+                "kind":"knowledge","context_key":context,"claim_key":"wood",
+                "revision":1,"receipt_hash":hash.repeat(64)
+            }]))
+            .unwrap();
+            if !site {
+                return finish_topic_graph(builder, &scope, vec![item]);
+            }
+            let mut catalog = scope.clone();
+            catalog.topic_key = "catalog".into();
+            let topics = BTreeMap::from([
+                (
+                    "materials".into(),
+                    SiteTopic {
+                        scope: scope.clone(),
+                        builder,
+                        pages: vec![],
+                    },
+                ),
+                (
+                    "catalog".into(),
+                    SiteTopic {
+                        scope: catalog,
+                        builder: HistoryGraph::new("topic|workshop|catalog".into()),
+                        pages: vec![item],
+                    },
+                ),
+            ]);
+            assemble_site_graph(
+                &SiteGraphScopeV1 {
+                    tenant_id: scope.tenant_id.clone(),
+                    site_key: scope.site_key.clone(),
+                },
+                topics,
+            )
+        };
+        for site in [false, true] {
+            assert!(matches!(build(site, "b"), Err(Failure::ReceiptInvalid)));
+            let graph = build(site, "a").unwrap();
+            let facts: Vec<_> = graph
+                .nodes
+                .iter()
+                .filter(|n| n.id.kind == GraphNodeKindV1::Knowledge)
+                .collect();
+            assert_eq!(facts.len(), 2);
+            for fact in facts {
+                let impact = projection_contracts::graph::analyze_impact(
+                    &graph,
+                    &projection_contracts::graph::GraphImpactQueryV1 {
+                        changed: fact.id.clone(),
+                    },
+                    "tenant",
+                )
+                .unwrap();
+                assert_eq!(
+                    impact
+                        .confirmed_in_snapshot
+                        .iter()
+                        .any(|path| path.affected.kind == GraphNodeKindV1::PageRevision
+                            && path.affected.key == "alder"
+                            && path.affected.revision == "alder-r1"),
+                    fact.id.revision == "1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn site_impact_follows_exact_references_across_topics_without_certifying_manual_use() {
+        let scope = SiteGraphScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "workshop".into(),
+        };
+        let build = |duplicate: bool| {
+            let mut topics = BTreeMap::new();
+            for key in ["ergonomics", "materials"] {
+                let mut builder = HistoryGraph::new(format!("topic|workshop|{key}"));
+                let claim = builder
+                    .add_node(
+                        GraphNodeKindV1::Knowledge,
+                        "height".into(),
+                        "1".into(),
+                        "verified_knowledge",
+                        digest(&key).unwrap(),
+                    )
+                    .unwrap();
+                let reference =
+                    EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&"c".repeat(64));
+                let mut item = page(key);
+                if key == "materials" || duplicate {
+                    builder
+                        .editorial_references
+                        .insert(reference.clone(), claim);
+                }
+                if key == "ergonomics" {
+                    let revision = item.current_revision.as_mut().unwrap();
+                    revision.truth_snapshot_ref = Some("desk".into());
+                    revision.support_refs = vec![reference, "height".into()];
+                }
+                topics.insert(
+                    key.to_owned(),
+                    SiteTopic {
+                        scope: KnowledgeScopeV1 {
+                            tenant_id: scope.tenant_id.clone(),
+                            site_key: scope.site_key.clone(),
+                            topic_key: key.into(),
+                        },
+                        builder,
+                        pages: vec![item],
+                    },
+                );
+            }
+            assemble_site_graph(&scope, topics)
+        };
+        let graph = build(false).unwrap();
+        for node in graph
+            .nodes
+            .iter()
+            .filter(|n| n.id.kind == GraphNodeKindV1::Knowledge)
+        {
+            let impact = projection_contracts::graph::analyze_impact(
+                &graph,
+                &projection_contracts::graph::GraphImpactQueryV1 {
+                    changed: node.id.clone(),
+                },
+                "tenant",
+            )
+            .unwrap();
+            let affected = |path: &projection_contracts::graph::GraphImpactPathV1| {
+                path.affected.kind == GraphNodeKindV1::PageRevision
+                    && path.affected.key == "ergonomics"
+            };
+            assert!(!impact.confirmed_in_snapshot.iter().any(affected));
+            assert_eq!(
+                impact.possible_in_snapshot.iter().any(affected),
+                node.origin
+                    .artifact_key
+                    .starts_with("topic|workshop|materials|")
+            );
+        }
+        assert!(matches!(build(true), Err(Failure::ReceiptInvalid)));
     }
 
     #[test]

@@ -110,11 +110,7 @@ pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) ->
     super::schema::verify_projection_schema(graph).await?;
     let expected = &full.projection;
     if manifest_exists(graph, expected).await? {
-        ensure!(
-            read_revision(graph, expected, tenant).await? == *full,
-            GraphFailureV1::ProjectionIncomplete
-        );
-        return Ok(());
+        return scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await;
     }
 
     let key = expected.physical_key()?;
@@ -185,11 +181,9 @@ pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) ->
         .await?;
     }
     tx.commit().await.context("commit graph revision")?;
-    ensure!(
-        read_revision(graph, expected, tenant).await? == *full,
-        GraphFailureV1::ProjectionIncomplete
-    );
-    Ok(())
+    // scan_revision validates every ordered identity, count and the BLAKE3
+    // body digest without building a second copy under the wire budget.
+    scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await
 }
 
 fn ordinal(row: &Row, name: &str) -> Result<usize> {
@@ -374,7 +368,7 @@ async fn scan_revision_with_state<S>(
     let cypher = format!(
         "MATCH (a)-[e:SITE_GRAPH_EDGE]->(b) \
          WHERE e.revision_key=$key OR a.revision_key=$key OR b.revision_key=$key \
-         RETURN {EDGE_COLUMNS} ORDER BY ordinal"
+         WITH a,b,e ORDER BY e.ordinal RETURN {EDGE_COLUMNS}"
     );
     let mut rows = graph
         .execute(query(&cypher).param("key", key.clone()))
@@ -697,7 +691,7 @@ async fn with_analytics_projection<T>(
 ) -> Result<T> {
     use std::time::Duration;
 
-    let result = tokio::time::timeout(Duration::from_secs(60), operation)
+    let result = tokio::time::timeout(Duration::from_secs(240), operation)
         .await
         .map_err(|_| anyhow::Error::new(GraphFailureV1::ProjectionUnavailable))
         .and_then(|result| result);
@@ -949,15 +943,19 @@ async fn page_rank_inner(
             GraphFailureV1::ProjectionIncomplete
         );
         let node = analytics_node(&row, &key, &mut identities)?;
-        result.top.push(GraphPageRankNodeV1 { node, score });
+        let limit = usize::from(selection.top_k);
+        let index = result.top.partition_point(|entry| {
+            entry.score.total_cmp(&score).is_gt()
+                || (entry.score.total_cmp(&score).is_eq() && entry.node < node)
+        });
+        if index < limit {
+            result
+                .top
+                .insert(index, GraphPageRankNodeV1 { node, score });
+            result.top.truncate(limit);
+        }
     }
     ensure!(identities.is_empty(), GraphFailureV1::ProjectionIncomplete);
-    result.top.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.node.cmp(&b.node))
-    });
-    result.top.truncate(usize::from(selection.top_k));
     // Recheck the native revision after the read-only algorithm as well.
     scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await?;
     result.validate(tenant)?;
