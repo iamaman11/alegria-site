@@ -68,6 +68,10 @@ export function compareInventory(changes:string, {selection, reply, additional=[
   if (observed.some((row,i)=>row.scope.site_key !== current.site_key
       || (i > 0 && observed[i-1]!.page_key >= row.page_key)))
     throw new Error("Inconsistent inventory rows");
+  // Pagination is ordered by key, not path. Independently fetched pages
+  // can disagree about who owns a route after a move or reassignment.
+  if (new Set(observed.map(row => canonical(row.url_path))).size !== observed.length)
+    throw new Error("Ambiguous inventory path");
   const rows = new Map(observed.map(row => [row.page_key,row]));
   const retired = new Set(next.retired_page_keys);
   const targets = new Map<string,string>();

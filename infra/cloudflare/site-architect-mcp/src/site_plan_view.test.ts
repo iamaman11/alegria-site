@@ -156,6 +156,9 @@ test("site preview finds a collision and link on later inventory pages, includin
   assert.equal(result.links[0]?.to_lifecycle,"planned");
   const opaque = check([second,inventory("third","e","/"+"a".repeat(64)+"/","chairs",false)]);
   assert.equal((opaque.result!.site_inventory as typeof result).links[0]?.status,"blocked");
+  // An old and a new inventory page can both claim the same route even
+  // with strictly ascending keys. Never recommend the ambiguous target.
+  assert.equal(check([second,inventory("third","e","/old","chairs",false)]).status,"unavailable");
   assert.equal(check([second]).status,"unavailable");
   assert.equal(check([third,second]).status,"unavailable");
   assert.equal(check([inventory("second","c","/bad/","chairs",true),third]).status,"unavailable");
