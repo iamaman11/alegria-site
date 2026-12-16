@@ -232,7 +232,8 @@ pub fn decode_crawl_checkpoint_v2(
     {
         return Err(invalid());
     }
-    let request: SiteCrawlRequestV2 = serde_json::from_slice(request_bytes).map_err(|_| invalid())?;
+    let request: SiteCrawlRequestV2 =
+        serde_json::from_slice(request_bytes).map_err(|_| invalid())?;
     let result: SiteCrawlInventoryResultV2 =
         serde_json::from_slice(result_bytes).map_err(|_| invalid())?;
     if serde_json::to_vec(&request).ok().as_deref() != Some(request_bytes)
@@ -543,10 +544,7 @@ mod tests {
             (spaced_request.as_slice(), result_bytes.as_slice()),
             (request_bytes.as_slice(), spaced_result.as_slice()),
             (result_bytes.as_slice(), request_bytes.as_slice()),
-            (
-                duplicate_request.as_slice(),
-                result_bytes.as_slice(),
-            ),
+            (duplicate_request.as_slice(), result_bytes.as_slice()),
             (request_bytes.as_slice(), br#"{"unknown":true}"#.as_slice()),
         ] {
             assert_eq!(
