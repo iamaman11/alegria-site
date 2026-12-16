@@ -1279,6 +1279,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert_eq!(receipt.order[0].as_str(),"probe");
     let upstream=&receipt.artifacts[&"probe_result".into()].payload;
     let observation:AvailabilityObservationV1=serde_json::from_slice(upstream).unwrap();
+    let requested:AvailabilityRequestV1=serde_json::from_slice(&run.admitted[&"probe_request".into()].payload).unwrap();
+    observation.validate(&requested).unwrap();
     assert_eq!(observation.status,AvailabilityStatusV1::HttpSuccess);
     let dispatch=&receipt.owner_results[&"probe".into()].dispatch_execution_key;
     let (sql_bytes,sql_sha):(Vec<u8>,String)=sqlx::query_as(
@@ -1305,15 +1307,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert_eq!(projected.measurements.len(),1);
         assert_eq!(projected.measurements[0].sample.value,value);
         assert_eq!(projected.measurements[0].sample.observed_at_utc_seconds,
-            i64::try_from(observation.observed_at_utc_millis/1000).unwrap());
+            observation.observed_at_utc_millis/1000);
         assert_eq!(projected.measurements[0].provider_source,Some(MonitoringProviderSourceV1::HttpProbe{
             run_id:scope.run_id.clone(),dispatch_key:dispatch.clone(),receipt_sha256:sql_sha.clone(),
         }));
         let owner=&receipt.owner_results[&instance.into()];
         let child=client.get_workflow_handle::<UntypedWorkflow>(
             operation_protocol::owner_child_workflow_id_v2(&owner.dispatch_execution_key));
-        let actual:operation_protocol::OwnerResultV1=child.get_result(WorkflowGetResultOptions::default())
-            .await.unwrap().to_value(&PayloadConverter::serde_json());
+        let actual:operation_protocol::OwnerResultV1=timeout(Duration::from_secs(90),child.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap().to_value(&PayloadConverter::serde_json());
         assert_eq!(operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
             operation_protocol::canonical_owner_result_hash(owner).unwrap());
         let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
