@@ -1143,6 +1143,48 @@
       "operations": [
         "media.library.usage@1"
       ]
+    },
+    {
+      "id": "TR-K04-2",
+      "decision": "KEEP",
+      "operations": [
+        "truth.triples.build@2"
+      ]
+    },
+    {
+      "id": "TR-K06-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.coverage.assess@2"
+      ]
+    },
+    {
+      "id": "TR-K07-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.conflicts.classify@2"
+      ]
+    },
+    {
+      "id": "TR-K10-1",
+      "decision": "KEEP",
+      "operations": [
+        "truth.adjudicate@2"
+      ]
+    },
+    {
+      "id": "EX-E04-2",
+      "decision": "KEEP",
+      "operations": [
+        "semantic.entity_spans@2"
+      ]
+    },
+    {
+      "id": "EX-K03-3",
+      "decision": "KEEP",
+      "operations": [
+        "semantic.canonicalize_mentions@2"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1316,7 +1358,13 @@
     "quality.browser.observe_private@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "dataforseo.competitor_domains.discover@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
     "dataforseo.backlinks_summary.read@1": "app/rust/crates/dataforseo_contracts/src/research.rs",
-    "evidence.supplied_office.import@1": "app/rust/crates/truth_domain/src/authored_source.rs"
+    "evidence.supplied_office.import@1": "app/rust/crates/truth_domain/src/authored_source.rs",
+    "truth.triples.build@2": "app/rust/crates/truth_domain/src/knowledge_review.rs",
+    "knowledge.coverage.assess@2": "app/rust/crates/truth_domain/src/knowledge_review.rs",
+    "knowledge.conflicts.classify@2": "app/rust/crates/truth_domain/src/knowledge_review.rs",
+    "truth.adjudicate@2": "app/rust/crates/truth_domain/src/knowledge_review.rs",
+    "semantic.entity_spans@2": "app/rust/crates/seo_domain/src/extraction/contextual.rs",
+    "semantic.canonicalize_mentions@2": "app/rust/crates/seo_domain/src/extraction/contextual.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
@@ -1830,7 +1878,7 @@
             "ports": {
               "input": "SectionWithOffsets",
               "output": "ContextualSpans",
-              "failure": "SpanFailure"
+              "failure": "Infallible"
             }
           }
         },
@@ -2181,7 +2229,7 @@
             "ports": {
               "input": "MentionAndCandidates",
               "output": "EntityAlternatives",
-              "failure": "IdentityFailure"
+              "failure": "Infallible"
             }
           }
         },
@@ -2227,9 +2275,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "AuthoredFieldMapping",
-              "output": "ClaimSet",
-              "failure": "ClaimTransformFailure"
+              "input": "ReviewSet",
+              "output": "PreparedClaims",
+              "failure": "Infallible"
             }
           }
         },
@@ -2305,9 +2353,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "CoverageSnapshot",
+              "input": "CoverageInput",
               "output": "CoverageReport",
-              "failure": "CoverageFailure"
+              "failure": "Infallible"
             }
           }
         },
@@ -2345,9 +2393,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "ComparableClaimSnapshot",
-              "output": "ConflictSet",
-              "failure": "ConflictFailure"
+              "input": "ConflictInput",
+              "output": "ConflictReport",
+              "failure": "Infallible"
             }
           }
         },
@@ -2454,9 +2502,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "AdjudicationContext",
-              "output": "AdjudicationReport",
-              "failure": "AdjudicationFailure"
+              "input": "AdmissionInput",
+              "output": "AdmissionReport",
+              "failure": "Infallible"
             }
           },
           "knowledge.admissibility.assess@1": {

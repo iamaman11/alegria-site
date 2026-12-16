@@ -232,9 +232,10 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertEqual(Counter(retain=58, revise=63, split=6, expose=4, add=9),
                          Counter(row["mode"] for row in specs.values()))
         self.assertEqual({source for v in specs.values() for source in v["sources"]},
-                         self.original["declared_rust_contracts"].keys())
+                         review["contracts"].keys())
         self.assertEqual({k for k, v in specs.items() if v["mode"] == "retain"},
-                         specs.keys() & self.original["declared_rust_contracts"].keys())
+                         specs.keys() & review["contracts"].keys())
+        self.assertLessEqual(self.original["declared_rust_contracts"].keys() - review["contracts"].keys(), specs.keys())
         self.assertTrue(specs.keys().isdisjoint(self.original["proposed_ports"]))
         self.assertEqual(0, coverage(self.original, set())["summary"]["runtime_ready"])
 

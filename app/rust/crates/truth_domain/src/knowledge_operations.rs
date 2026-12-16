@@ -116,11 +116,19 @@ fn assess_claims(
     schema: &KnowledgeSchemaV1,
     claims: &[ClaimWithEvidenceV1],
 ) -> ClaimSetAssessmentV1 {
+    assess_bounded(schema, claims, MAX_COMPARABLE_CLAIMS)
+}
+
+pub(crate) fn assess_bounded(
+    schema: &KnowledgeSchemaV1,
+    claims: &[ClaimWithEvidenceV1],
+    limit: usize,
+) -> ClaimSetAssessmentV1 {
     let mut batch_issues = Vec::new();
     if claims.is_empty() {
         batch_issues.push(ClaimSetIssueV1::Empty);
     }
-    if claims.len() > MAX_COMPARABLE_CLAIMS {
+    if claims.len() > limit {
         batch_issues.push(ClaimSetIssueV1::TooManyClaims);
     }
     let tenant = schema.scope.tenant_id.as_str();
@@ -391,135 +399,141 @@ fn validity_match(validity: &ClaimValidityV1, as_of: CalendarDateV1) -> Coverage
 
 impl PureTruthOperation for AssessKnowledgeCoverage {
     fn evaluate(input: &Self::Input) -> Self::Output {
-        let mut assessment = assess_claims(&input.schema, &input.claims);
-        // An empty observation set is valid for finding missing knowledge.
-        assessment
-            .batch_issues
-            .retain(|issue| *issue != ClaimSetIssueV1::Empty);
-        let mut issues = Vec::new();
-        if !input.as_of.is_valid() {
-            issues.push(CoverageIssueV1::InvalidDate);
-        }
-        if input.requirements.is_empty() || input.requirements.len() > MAX_COMPARABLE_CLAIMS {
-            issues.push(CoverageIssueV1::InvalidRequirementCount);
-        }
-        if !assessment.batch_issues.is_empty()
-            || assessment
-                .assessments
-                .iter()
-                .any(|claim| claim.status == ClaimAssessmentStatusV1::Invalid)
-        {
-            issues.push(CoverageIssueV1::InvalidClaimSet);
-        }
-        let mut keys = BTreeSet::new();
-        for requirement in input.requirements.iter().take(MAX_COMPARABLE_CLAIMS) {
-            let valid = key_valid(&requirement.requirement_key)
-                && entity_valid(&requirement.subject)
-                && input.schema.predicates.iter().any(|predicate| {
-                    predicate.key == requirement.predicate_key
-                        && predicate.subject_type == requirement.subject.entity_type
-                        && applicability_issue(&requirement.applicability, predicate, &input.schema)
-                            .is_none()
-                })
-                && match &requirement.expectation {
-                    CoverageExpectationV1::Required => true,
-                    CoverageExpectationV1::NotApplicable { reason } => {
-                        !reason.trim().is_empty()
-                            && reason.len() <= 512
-                            && !reason.chars().any(char::is_control)
-                    }
-                };
-            if !valid && !issues.contains(&CoverageIssueV1::InvalidRequirement) {
-                issues.push(CoverageIssueV1::InvalidRequirement);
-            }
-            if !keys.insert(&requirement.requirement_key)
-                && !issues.contains(&CoverageIssueV1::DuplicateRequirementIdentity)
-            {
-                issues.push(CoverageIssueV1::DuplicateRequirementIdentity);
-            }
-        }
-        let mut report = KnowledgeCoverageReportV1 {
-            as_of: input.as_of,
-            claim_assessment: assessment,
-            evaluation_complete: issues.is_empty(),
-            issues,
-            findings: Vec::new(),
-        };
-        if !report.evaluation_complete {
-            return report;
-        }
-        for requirement in &input.requirements {
-            let mut matching = Vec::new();
-            let mut uncertain = Vec::new();
-            for item in &input.claims {
-                let claim = &item.claim;
-                if claim.subject != requirement.subject
-                    || claim.predicate_key != requirement.predicate_key
-                {
-                    continue;
-                }
-                let applicability =
-                    applicability_match(&claim.applicability, &requirement.applicability);
-                let validity = validity_match(&claim.validity, input.as_of);
-                if applicability == CoverageMatch::No || validity == CoverageMatch::No {
-                    continue;
-                }
-                if applicability == CoverageMatch::Yes && validity == CoverageMatch::Yes {
-                    matching.push(claim);
-                } else {
-                    uncertain.push(claim.claim_key.clone());
-                }
-            }
-            let single = input.schema.predicates.iter().any(|predicate| {
+        coverage(input, MAX_COMPARABLE_CLAIMS)
+    }
+}
+pub(crate) fn coverage(
+    input: &KnowledgeCoverageInputV1,
+    limit: usize,
+) -> KnowledgeCoverageReportV1 {
+    let mut assessment = assess_bounded(&input.schema, &input.claims, limit);
+    // An empty observation set is valid for finding missing knowledge.
+    assessment
+        .batch_issues
+        .retain(|issue| *issue != ClaimSetIssueV1::Empty);
+    let mut issues = Vec::new();
+    if !input.as_of.is_valid() {
+        issues.push(CoverageIssueV1::InvalidDate);
+    }
+    if input.requirements.is_empty() || input.requirements.len() > MAX_COMPARABLE_CLAIMS {
+        issues.push(CoverageIssueV1::InvalidRequirementCount);
+    }
+    if !assessment.batch_issues.is_empty()
+        || assessment
+            .assessments
+            .iter()
+            .any(|claim| claim.status == ClaimAssessmentStatusV1::Invalid)
+    {
+        issues.push(CoverageIssueV1::InvalidClaimSet);
+    }
+    let mut keys = BTreeSet::new();
+    for requirement in input.requirements.iter().take(MAX_COMPARABLE_CLAIMS) {
+        let valid = key_valid(&requirement.requirement_key)
+            && entity_valid(&requirement.subject)
+            && input.schema.predicates.iter().any(|predicate| {
                 predicate.key == requirement.predicate_key
-                    && predicate.cardinality == CardinalityV1::Single
-            });
-            let conflict = single
-                && matching
-                    .first()
-                    .is_some_and(|first| matching.iter().any(|claim| claim.value != first.value));
-            let status = if conflict {
-                CoverageStatusV1::Conflicting
-            } else if !uncertain.is_empty() {
-                CoverageStatusV1::NeedsReview
-            } else {
-                match (&requirement.expectation, matching.is_empty()) {
-                    (CoverageExpectationV1::Required, true) => CoverageStatusV1::Missing,
-                    (CoverageExpectationV1::Required, false) => {
-                        CoverageStatusV1::CoveredBySuppliedClaims
-                    }
-                    (CoverageExpectationV1::NotApplicable { .. }, true) => {
-                        CoverageStatusV1::DeclaredNotApplicable
-                    }
-                    (CoverageExpectationV1::NotApplicable { .. }, false) => {
-                        CoverageStatusV1::NeedsReview
-                    }
+                    && predicate.subject_type == requirement.subject.entity_type
+                    && applicability_issue(&requirement.applicability, predicate, &input.schema)
+                        .is_none()
+            })
+            && match &requirement.expectation {
+                CoverageExpectationV1::Required => true,
+                CoverageExpectationV1::NotApplicable { reason } => {
+                    !reason.trim().is_empty()
+                        && reason.len() <= 512
+                        && !reason.chars().any(char::is_control)
                 }
             };
-            let mut matching_claim_keys = matching
-                .iter()
-                .map(|claim| claim.claim_key.clone())
-                .collect::<Vec<_>>();
-            matching_claim_keys.sort();
-            uncertain.sort();
-            report.findings.push(CoverageFindingV1 {
-                requirement: requirement.clone(),
-                status,
-                matching_claim_keys,
-                uncertain_claim_keys: uncertain,
-            });
+        if !valid && !issues.contains(&CoverageIssueV1::InvalidRequirement) {
+            issues.push(CoverageIssueV1::InvalidRequirement);
         }
-        report.findings.sort_by(|a, b| {
-            a.requirement
-                .requirement_key
-                .cmp(&b.requirement.requirement_key)
-        });
-        report
+        if !keys.insert(&requirement.requirement_key)
+            && !issues.contains(&CoverageIssueV1::DuplicateRequirementIdentity)
+        {
+            issues.push(CoverageIssueV1::DuplicateRequirementIdentity);
+        }
     }
+    let mut report = KnowledgeCoverageReportV1 {
+        as_of: input.as_of,
+        claim_assessment: assessment,
+        evaluation_complete: issues.is_empty(),
+        issues,
+        findings: Vec::new(),
+    };
+    if !report.evaluation_complete {
+        return report;
+    }
+    for requirement in &input.requirements {
+        let mut matching = Vec::new();
+        let mut uncertain = Vec::new();
+        for item in &input.claims {
+            let claim = &item.claim;
+            if claim.subject != requirement.subject
+                || claim.predicate_key != requirement.predicate_key
+            {
+                continue;
+            }
+            let applicability =
+                applicability_match(&claim.applicability, &requirement.applicability);
+            let validity = validity_match(&claim.validity, input.as_of);
+            if applicability == CoverageMatch::No || validity == CoverageMatch::No {
+                continue;
+            }
+            if applicability == CoverageMatch::Yes && validity == CoverageMatch::Yes {
+                matching.push(claim);
+            } else {
+                uncertain.push(claim.claim_key.clone());
+            }
+        }
+        let single = input.schema.predicates.iter().any(|predicate| {
+            predicate.key == requirement.predicate_key
+                && predicate.cardinality == CardinalityV1::Single
+        });
+        let conflict = single
+            && matching
+                .first()
+                .is_some_and(|first| matching.iter().any(|claim| claim.value != first.value));
+        let status = if conflict {
+            CoverageStatusV1::Conflicting
+        } else if !uncertain.is_empty() {
+            CoverageStatusV1::NeedsReview
+        } else {
+            match (&requirement.expectation, matching.is_empty()) {
+                (CoverageExpectationV1::Required, true) => CoverageStatusV1::Missing,
+                (CoverageExpectationV1::Required, false) => {
+                    CoverageStatusV1::CoveredBySuppliedClaims
+                }
+                (CoverageExpectationV1::NotApplicable { .. }, true) => {
+                    CoverageStatusV1::DeclaredNotApplicable
+                }
+                (CoverageExpectationV1::NotApplicable { .. }, false) => {
+                    CoverageStatusV1::NeedsReview
+                }
+            }
+        };
+        let mut matching_claim_keys = matching
+            .iter()
+            .map(|claim| claim.claim_key.clone())
+            .collect::<Vec<_>>();
+        matching_claim_keys.sort();
+        uncertain.sort();
+        report.findings.push(CoverageFindingV1 {
+            requirement: requirement.clone(),
+            status,
+            matching_claim_keys,
+            uncertain_claim_keys: uncertain,
+        });
+    }
+    report.findings.sort_by(|a, b| {
+        a.requirement
+            .requirement_key
+            .cmp(&b.requirement.requirement_key)
+    });
+    report
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::knowledge_model::{
         CardinalityV1, ClaimEvidenceV1, ClaimValidityV1, DecimalV1, EntityRefV1, KnowledgeScopeV1,
@@ -527,7 +541,7 @@ mod tests {
     };
     use crate::operations::{FactApplicabilityV1, FactSourceV1};
 
-    fn sample() -> KnowledgeClaimSetV1 {
+    pub(crate) fn sample() -> KnowledgeClaimSetV1 {
         let scope = KnowledgeScopeV1 {
             tenant_id: "tenant-a".into(),
             site_key: "furniture".into(),
@@ -604,7 +618,7 @@ mod tests {
         KnowledgeClaimSetV1 { schema, claims }
     }
 
-    fn coverage_sample() -> KnowledgeCoverageInputV1 {
+    pub(crate) fn coverage_sample() -> KnowledgeCoverageInputV1 {
         let sample = sample();
         KnowledgeCoverageInputV1 {
             schema: sample.schema,

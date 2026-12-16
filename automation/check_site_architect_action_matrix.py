@@ -23,7 +23,7 @@ MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_archite
 ACTION_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z][a-z0-9_]*)+@[1-9][0-9]*$")
 # The historical ledger and exact matrix references are the authorities.
 # Group vocabulary is checked, not the number of actions in each group.
-LIFECYCLE_GROUPS = {"DEM", "DES", "MED", "QA", "GOO", "MON", "STATE", "KN", "KGEN"}
+LIFECYCLE_GROUPS = {"ACQ", "EX", "TR", "DEM", "DES", "MED", "QA", "GOO", "MON", "STATE", "KN", "KGEN"}
 MATRIX_FIELDS = {
     "revision", "authority", "source_matrix", "purpose", "candidate_readiness",
     "candidates", "declared_rust_contracts", "proposed_ports",
@@ -433,7 +433,9 @@ def coverage(
             {
                 "operation": operation,
                 "candidates": sorted(candidates[operation]),
-                "review": review["contracts"][operation],
+                "review": review["contracts"].get(operation),
+                "target_actions": [key for key, row in review["actions"].items()
+                                   if operation in row["operations"]],
                 "structural_owner_report": (
                     (owner_details or {}).get(operation) if operation in audited else None
                 ),

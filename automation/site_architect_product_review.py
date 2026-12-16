@@ -150,12 +150,16 @@ def validate_review(review: object, operations: set[str], root: Path) -> list[st
                     return [f"{key}: empty or invalid {field}"]
 
     tasks, actions, contracts = review["tasks"], review["actions"], review["contracts"]
-    if contracts.keys() != operations:
+    targets = {key for row in actions.values() if isinstance(row.get("operations"), dict)
+               for key in row["operations"]}
+    if not contracts.keys() <= operations or not operations <= contracts.keys() | targets:
         errors.append("product_review must cover the exact selected operation revisions")
     # Numbers are stable citations to the original experiment. Never infer them
     # from JSON order or silently attach an old experiment to a newer revision.
     with (root / "docs/SITE_ARCHITECT_PRODUCT_EVIDENCE.csv").open(encoding="utf-8") as source:
         evidence = {row["operation"]: int(row["number"]) for row in csv.DictReader(source)}
+    if contracts.keys() != evidence.keys():
+        errors.append("product_review must cover the exact selected operation revisions from #235")
     for group in ("baseline", "contracts", "proposals"):
         for key, row in review[group].items():
             if not set(row["actions"]) <= actions.keys():

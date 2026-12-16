@@ -12,6 +12,7 @@ pub mod knowledge_candidate_store;
 pub mod knowledge_entities;
 pub mod knowledge_model;
 pub mod knowledge_operations;
+pub mod knowledge_review;
 pub mod knowledge_schema_store;
 pub mod observation_contract;
 pub mod operation_owner_schema_json;

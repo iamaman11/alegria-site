@@ -124,7 +124,7 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 10);
+    assert_eq!(trusted.len(), 14);
     use crate::knowledge_operations::{
         AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, ValidateKnowledgeClaims,
         ValidateKnowledgeSchema,
@@ -567,6 +567,9 @@ fn produced_assertions_are_scoped_to_the_exact_registered_operation_and_port() {
         &BuildFactAssertionsV1::contract().reference,
         &assertions
     ));
+    reference.revision += 1;
+    assert!(truth_pure_contract(&reference).is_some());
+    assert!(!supports_produced(&reference, &assertions));
     reference.revision += 1;
     assert!(!supports_produced(&reference, &assertions));
     assert!(truth_pure_contract(&reference).is_none());

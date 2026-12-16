@@ -109,10 +109,17 @@ fn knowledge_operation_samples(
         claims: input.claims,
         as_of: truth_domain::knowledge_model::CalendarDateV1 { year: 2026, month: 12, day: 8 },
     };
+    use truth_domain::knowledge_review::*;
+    let set = ReviewSet { data: knowledge_operation_sample(tenant_id), expected_count: coverage.claims.len() as u32, read_complete: true, conversions: vec![], revision: 1 };
+    let policy = CoverageInput { set: set.clone(), policy_key:"width".into(), policy_revision:1, as_of: coverage.as_of, requirements: coverage.requirements.clone(), observed_gaps:Default::default() };
     vec![
         (ValidateKnowledgeSchema::contract(), schema),
         (ValidateKnowledgeClaims::contract(), claims.clone()),
         (ClassifyKnowledgeConflicts::contract(), claims),
         (AssessKnowledgeCoverage::contract(), serde_json::to_vec(&coverage).unwrap()),
+        (BuildAuthoredClaims::contract(), serde_json::to_vec(&set).unwrap()),
+        (CompareClaims::contract(), serde_json::to_vec(&ConflictInput{set,pair_offset:0}).unwrap()),
+        (AssessCoverage::contract(), serde_json::to_vec(&policy).unwrap()),
+        (AssessAdmission::contract(), serde_json::to_vec(&AdmissionInput{coverage:policy,claim_key:coverage.claims[0].claim.claim_key.clone()}).unwrap()),
     ]
 }

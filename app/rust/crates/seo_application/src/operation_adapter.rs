@@ -12,6 +12,7 @@ use operation_protocol::{
     ArtifactSchema, ContractCatalog, ExecutionPlan, IdempotencyPolicy, JsonBudgetError, Operation,
     OperationInstanceId, OperationRef, PlanError, PlanHash, PortId, RunScope,
 };
+use seo_domain::extraction::contextual::{LocateSpans, MatchMentions};
 use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
     PureExtractionOperation,
@@ -238,6 +239,8 @@ pub fn validate_semantic_operation_input(
     check!(
         LayerRoute,
         EntitySpans,
+        LocateSpans,
+        MatchMentions,
         CanonicalizeMentions,
         EditorialTopics,
         OperationalEntities
@@ -567,6 +570,8 @@ pub fn semantic_extraction_registry() -> Result<OperationRegistry, OperationRunE
     let mut registry = OperationRegistry::default();
     registry.register_pure::<LayerRoute>()?;
     registry.register_pure::<EntitySpans>()?;
+    registry.register_pure::<LocateSpans>()?;
+    registry.register_pure::<MatchMentions>()?;
     registry.register_pure::<CanonicalizeMentions>()?;
     registry.register_pure::<EditorialTopics>()?;
     registry.register_pure::<OperationalEntities>()?;
