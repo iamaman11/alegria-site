@@ -6,6 +6,7 @@ import io
 import json
 import re
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -41,7 +42,7 @@ SCOPED_OWNERS = ("rust-scoped-cargo-tests", "rust-scoped-runtime-compiler",
 SCOPED_PHYSICAL_E2E = "rust-scoped-native-e2e"
 
 
-def validate_cache_policy(workflow: str) -> None:
+def validate_cache_policy(workflow: str, workspace_manifest: str | None = None) -> None:
     # Split job blocks by YAML's two-space job indentation, not by nested steps.
     blocks: dict[str, str] = {}
     for owner in OWNERS:
@@ -103,17 +104,22 @@ def validate_cache_policy(workflow: str) -> None:
     )):
         raise ValueError("scoped physical E2E must execute only verified precompiled binaries")
     saver, verify = blocks["architecture-and-rust"], blocks["verify"]
-    # The trusted-main compiler cache is useful only when its rustc profile
-    # matches the PR reader. A one-sided DEBUG=0 change silently invalidates
-    # every sccache entry, turning a warm regression into a cold build.
-    prime = workflow.split("  rust-cache-prime:\n", 1)[1].split("  select-image:\n", 1)[0]
-    for name, block in (*blocks.items(), ("accepted-main", prime)):
-        for profile in ("DEV", "TEST"):
-            key = f'CARGO_PROFILE_{profile}_DEBUG: "0"'
-            if block.count(key) != 1:
-                raise ValueError(f"{name} must use the same symbol-free Rust {profile} profile")
-    if 'CARGO_PROFILE_DEV_DEBUG: "0"' in workflow.split("  architecture-and-rust:\n", 1)[0]:
-        raise ValueError("CI-only Rust profile must not change repository-global release settings")
+    # Cargo.toml is the sole profile authority, including the trusted main
+    # writer. No job can silently set a different compiler-object profile.
+    manifest = workspace_manifest if workspace_manifest is not None else (
+        ROOT / "app/rust/Cargo.toml"
+    ).read_text(encoding="utf-8")
+    profiles = tomllib.loads(manifest).get("profile", {})
+    if any(profiles.get(name) != {"debug": 0, "incremental": False}
+           for name in ("dev", "test")):
+        raise ValueError("workspace must define the same symbol-free Rust test/dev settings")
+    if profiles.get("release") != {
+        "opt-level": 0, "codegen-units": 256, "debug": 0,
+        "strip": "symbols", "incremental": False,
+    }:
+        raise ValueError("workspace must define the canonical native release profile")
+    if re.search(r"(?m)^\s+(?:CARGO_PROFILE_[A-Z_]+|CARGO_INCREMENTAL):", workflow):
+        raise ValueError("compiler profiles must be owned by workspace Cargo.toml")
     if ("SCCACHE_GHA_ENABLED: \"on\"" not in saver
             or "uses: actions/github-script@v8" not in saver
             or "core.exportVariable('ACTIONS_RESULTS_URL', url)" not in saver
@@ -317,21 +323,24 @@ class CargoCachePolicy(unittest.TestCase):
         self.assertNotIn("cargo-registry-", product)
         validate_cache_policy(original)
 
-    def test_ci_dev_and_test_profiles_must_match_trusted_main(self) -> None:
+    def test_ci_compiler_profiles_have_one_workspace_authority(self) -> None:
         original = (ROOT / ".github/workflows/ci.yml").read_text()
-        for name in ("DEV", "TEST"):
-            key = f'CARGO_PROFILE_{name}_DEBUG: "0"'
-            for owner in (*OWNERS, "rust-cache-prime"):
-                job_start = original.index(f"  {owner}:\n")
-                position = original.find(key, job_start)
-                next_job = re.search(r"(?m)^  [a-z][a-z0-9-]*:\n", original[job_start+len(f"  {owner}:\n"):])
-                end = (job_start + len(f"  {owner}:\n") + next_job.start()) if next_job else len(original)
-                self.assertGreaterEqual(position, job_start)
-                self.assertLess(position, end)
-                changed = original[:position] + f'CARGO_PROFILE_{name}_DEBUG: "2"' + original[position + len(key):]
-                with self.subTest(name=name, owner=owner):
-                    with self.assertRaisesRegex(ValueError, "same symbol-free Rust"):
-                        validate_cache_policy(changed)
+        manifest = (ROOT / "app/rust/Cargo.toml").read_text()
+        validate_cache_policy(original, manifest)
+        for owner in (*OWNERS, "rust-cache-prime"):
+            position = original.index("    env:\n", original.index(f"  {owner}:\n"))
+            for override in ('CARGO_PROFILE_DEV_DEBUG: "2"', 'CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"',
+                             'CARGO_INCREMENTAL: "1"'):
+                with self.subTest(owner=owner, override=override):
+                    changed = original[:position] + original[position:].replace(
+                        "    env:\n", "    env:\n      " + override + "\n", 1,
+                    )
+                    with self.assertRaisesRegex(ValueError, "owned by workspace"):
+                        validate_cache_policy(changed, manifest)
+        with self.assertRaisesRegex(ValueError, "canonical native release"):
+            validate_cache_policy(original, manifest.replace("opt-level = 0", "opt-level = 3"))
+        with self.assertRaisesRegex(ValueError, "symbol-free Rust"):
+            validate_cache_policy(original, manifest.replace("[profile.dev]\ndebug = 0", "[profile.dev]\ndebug = 2"))
 
     def test_missing_authenticated_sccache_backend_is_rejected(self) -> None:
         original = (ROOT / ".github/workflows/ci.yml").read_text()

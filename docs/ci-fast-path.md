@@ -49,11 +49,24 @@ or scoped Publishing-only path retains a dependency-scoped compilation when
 the complete PR artifacts do not exist. Explicit Outbox packaging remains
 separate. Windows installs signed exact-source images without local builds.
 
+Rust is pinned to 1.100.1 in the root `rust-toolchain.toml`, and the native
+runtime producers and Docker builders use the same official
+`rust:1.100.1-slim-bookworm` image. Scoped and full PR native runtime
+executables use the single application release profile in
+`app/rust/Cargo.toml`; the test/dev settings also live there rather than in
+job-local environment overrides. The Cargo test harness is not a second
+deployable application profile. Separate feature graphs remain deliberate
+runtime ownership boundaries, not alternate compiler versions.
+Debian Bookworm preserves the native runtime glibc ABI.
+
 The existing browser cache is keyed by the Playwright package and provisioning
 script; a hit in main is lookup-only. Cargo source caches and sccache objects
 are independent from Buildx runtime/compiler layers. The trusted main cache
 primer only warms selected reusable library objects after relevant changes,
-not the linked test and release binaries. Keep PR compiler cache access
+not the linked test and release binaries. A root toolchain update also
+requires priming. Native release compiler cache hits still need measured
+proof: equal Rust versions and centralized profiles alone do not equate
+Ubuntu test objects to Debian release objects. Keep PR compiler cache access
 read-only: past write-pressure experiments made the critical path slower.
 Do not use a whole target-directory cache.
 

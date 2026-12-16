@@ -243,13 +243,10 @@ jobs:
     env:
       # Release-like CI compiles use a shared compiler-object cache;
       # local developer builds retain incremental compilation.
-      CARGO_INCREMENTAL: "0"
       # Cargo's default debug symbols are several GB of temporary output for
       # this 22-crate workspace. CI runs assertions/tests but never debugs the
       # resulting executable, so omit DWARF while keeping dev/test semantics.
       # Match trusted-main cache priming exactly to preserve sccache hits.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       # PR caches are isolated by merge ref. Reuse compiler objects created by
       # trusted main without uploading hundreds of PR-only entries or competing
@@ -446,20 +443,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pure-owners') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
@@ -475,7 +466,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -585,20 +576,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-effect-owners') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
@@ -614,7 +599,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -811,9 +796,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -905,29 +887,40 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-runtime-compiler') && needs.impact.outputs.cargo_scope != 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.1-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
       CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
       - name: Verify exact scoped runtime compiler source
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
-      - name: Install native Rust owner compiler prerequisites
-        run: bash automation/install_ci_native_tools.sh ripgrep protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: actions/cache/restore@v4
         with:
           path: |
@@ -970,9 +963,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1165,9 +1155,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1226,9 +1213,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1287,9 +1271,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1346,9 +1327,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1410,9 +1388,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1472,9 +1447,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1533,9 +1505,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1593,9 +1562,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1653,9 +1619,6 @@ jobs:
     timeout-minutes: 90
     env:
       CI_SOURCE_SHA: ${{ inputs.expected_source_sha }}
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTC_WRAPPER: ""
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
@@ -1819,20 +1782,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-legacy-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1845,7 +1802,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -1956,20 +1913,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-v3-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1982,7 +1933,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -2066,23 +2017,41 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-qdrant-effects-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.1-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Verify exact release compiler source
+        env:
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -2104,10 +2073,10 @@ jobs:
             cargo-registry-${{ runner.os }}-
       - name: Compile real Qdrant/PG Activity worker without contaminating pure parent
         working-directory: app/rust
-        run: cargo build --locked -p temporal_qdrant_effects --bin temporal_qdrant_effects
+        run: cargo build --locked --release -p temporal_qdrant_effects --bin temporal_qdrant_effects
       - name: Attest independent Qdrant effect worker to exact source
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind qdrant_effects --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind qdrant_effects --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/qdrant_effects
       - uses: actions/upload-artifact@v7
         with:
@@ -3034,9 +3003,6 @@ jobs:
     timeout-minutes: 30
     env:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-services-errors.log
@@ -3106,9 +3072,6 @@ jobs:
     timeout-minutes: 30
     env:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-verify-errors.log
@@ -3648,7 +3611,6 @@ jobs:
     timeout-minutes: 60
     env:
       SQLX_OFFLINE: "true"
-      CARGO_INCREMENTAL: "0"
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       # Same Cargo target for workspace units and real PostgreSQL regressions.
@@ -3740,15 +3702,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SQLX_OFFLINE: "true"
       EXPECTED_SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      INTEGRATION_EFFECT_DAG_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_orchestrator
-      INTEGRATION_PG_EFFECT_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_pg_effects
-      INTEGRATION_WEB_OWNER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_web_fetch
+      INTEGRATION_EFFECT_DAG_WORKER_BIN: ${{ github.workspace }}/app/rust/target/release/temporal_orchestrator
+      INTEGRATION_PG_EFFECT_WORKER_BIN: ${{ github.workspace }}/app/rust/target/release/temporal_pg_effects
+      INTEGRATION_WEB_OWNER_BIN: ${{ github.workspace }}/app/rust/target/release/temporal_web_fetch
     steps:
       - uses: actions/checkout@v7
         with:
@@ -3782,8 +3741,8 @@ jobs:
       - name: Compile exact generic parent, PostgreSQL and public Web owners
         working-directory: app/rust
         run: |
-          cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins
-          cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch
+          cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins
+          cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch
       - name: Execute exact public HTTPS and independent raw registration
         shell: bash
         run: |
@@ -3830,10 +3789,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      CARGO_INCREMENTAL: "0"
-      # Identical compile profiles on accepted main and read-only PR workers.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       # Controlled warm-cache experiment: #405 completed 69/69 writes without
       # rate limiting. Use three compiler slots; preserve sccache diagnostics
       # and restore two if real main runs show HTTP 429 or slower wall time.

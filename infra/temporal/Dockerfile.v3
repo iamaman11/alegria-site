@@ -1,17 +1,14 @@
 # Five existing native Rust binaries, five independent final images. None
 # contains the legacy provider-linked temporal_worker executable.
 # This is an opt-in runtime topology experiment, not a production cutover.
-FROM rust:1.100.0-slim-bookworm AS build-base
+FROM rust:1.100.1-slim-bookworm AS build-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     protobuf-compiler libprotobuf-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-ENV SQLX_OFFLINE=true \
-    CARGO_PROFILE_RELEASE_OPT_LEVEL=0 \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 \
-    CARGO_PROFILE_RELEASE_STRIP=symbols
+ENV SQLX_OFFLINE=true
 
 # The build context is produced by the canonical Cargo metadata-based
 # prepare_worker_build_context.py for ONE owner and ONE exact committed SHA.

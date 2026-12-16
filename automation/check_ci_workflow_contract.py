@@ -48,6 +48,26 @@ def check() -> None:
         assert action_lines[index + 1] == with_indent + "with:"
         assert action_lines[index + 2] == with_indent + f'  toolchain: "{version}"'
     assert "dtolnay/rust-toolchain@stable" not in workflow
+    # Cargo, container producers and every Docker builder must agree with the
+    # canonical rust-toolchain.toml; no compiler-specific profile overrides.
+    image = f"rust:{version}-slim-bookworm"
+    images = re.findall(r"(?m)^\s+image: (rust:[^\s]+)", workflow)
+    assert images and all(value == image for value in images)
+    dockerfiles = [
+        *(ROOT / "app" / "rust").rglob("Dockerfile*"),
+        *(ROOT / "infra").rglob("Dockerfile*"),
+    ]
+    builders = []
+    for path in dockerfiles:
+        if not path.is_file() or path.name.endswith(".dockerignore"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        for value in re.findall(r"(?m)^FROM (rust:[^\s]+)", source):
+            assert value == image, path
+            builders.append(path)
+        assert not re.search(r"(?m)^ENV CARGO_PROFILE_", source), path
+    assert builders
+    assert not re.search(r"(?m)^\s+CARGO_PROFILE_[A-Z_]+:", workflow)
     fast = (ROOT / "automation/ci_fast_verify.sh").read_text(encoding="utf-8")
     v3_topology_guard = "python3 infra/temporal/check_v3_evaluation_topology.py"
     assert fast.count(v3_topology_guard) == 1
@@ -272,7 +292,7 @@ def check() -> None:
     assert "FROM rust:" not in native_dockerfile
     assert "FROM publishing-base AS publishing-prebuilt" in dockerfile
     assert "COPY --link --from=release-binaries /temporal_worker" in dockerfile
-    assert "FROM rust:1.100.0-slim-bookworm AS release-deps" in dockerfile
+    assert f"FROM rust:{version}-slim-bookworm AS release-deps" in dockerfile
     assert "FROM release-deps AS builder" in dockerfile
     assert dockerfile.index("WORKDIR /deps") < dockerfile.index("xargs cargo clean --locked --offline --release") < dockerfile.index("WORKDIR /app")
     assert "< ./app/workspace-packages" in dockerfile
@@ -563,6 +583,8 @@ def check() -> None:
         assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
         assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
         assert "uses: actions/github-script@v8" in job
+        if role == "runtime":
+            assert f"image: rust:{version}-slim-bookworm" in job
         assert f"--role {role}" in job
         assert "python3 automation/scoped_ci_artifacts.py" in job
         assert f"name: rust-scoped-{role}-${{{{ github.sha }}}}" in job
@@ -688,8 +710,8 @@ def check() -> None:
     assert "public-web-acceptance" not in OWNERS
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
-    assert "cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
-    assert "cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch" in public_web
+    assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
+    assert "cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch" in public_web
     assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
     assert "deployed_user_acceptance=False" in public_web
     assert 'status="passed_public_https_ci"' in public_web
@@ -723,7 +745,7 @@ def check() -> None:
         assert historical_replay in legacy_job
     assert 'grep -F \'requires legacy-\'' in v3_job
     assert "grep -F 'read actual Temporal history'" in legacy_job
-    assert "cargo build --locked -p temporal_qdrant_effects --bin temporal_qdrant_effects" in qdrant_effects_job
+    assert "cargo build --locked --release -p temporal_qdrant_effects --bin temporal_qdrant_effects" in qdrant_effects_job
     assert '--kind qdrant_effects --source-sha "$GITHUB_SHA"' in qdrant_effects_job
     for block in (truth_compiler, pg_compiler, outbox_compiler, legacy_job, v3_job, qdrant_effects_job):
         assert "uses: actions/cache/restore@v4" in block
@@ -862,18 +884,14 @@ def check() -> None:
     pure_build = 'cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
     effect_build = 'cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
     assert pure_build in pure_owner_job and effect_build in effect_owner_job
-    for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job):
-        assert "image: rust:1.100.0-slim-bookworm" in producer
+    for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job, qdrant_effects_job):
+        assert f"image: rust:{version}-slim-bookworm" in producer
         assert 'test "$VERSION_CODENAME" = bookworm' in producer
         assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in producer
         assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in producer
         assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in producer
         assert "safe.directory '*'" not in producer
         assert producer.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"') < producer.index("cargo build --locked --release")
-        for key, value in (("OPT_LEVEL", "0"), ("CODEGEN_UNITS", "256"), ("STRIP", "symbols")):
-            yaml_value = value if key == "STRIP" else f'"{value}"'
-            assert f"CARGO_PROFILE_RELEASE_{key}: {yaml_value}" in producer
-            assert f"ENV CARGO_PROFILE_RELEASE_{key}={value}" in dockerfile
         for line in producer.splitlines():
             if "rust_ci_artifacts.py pack " in line or "--preflight-export " in line:
                 assert "--build-profile release" in line, line
@@ -1291,6 +1309,7 @@ def check() -> None:
           "app/rust/crates/seo_domain/src/cms_revision.rs"], True),
         (["app/rust/crates/integration_harness/src/containers.rs"], True),
         (["app/rust/Cargo.lock"], True),
+        (["rust-toolchain.toml"], True),
     ):
         assert main_cache_prime_required(paths) == expected, paths
     assert "MAIN_CACHE_PRIME=" in prime

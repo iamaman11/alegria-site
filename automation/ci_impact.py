@@ -1517,7 +1517,7 @@ def main_cache_prime_required(changed: list[str]) -> bool:
     """
     if not changed or any(not isinstance(path, str) or not path for path in changed):
         raise ValueError("MAIN_CACHE_PRIME=FAIL invalid changed paths")
-    if "automation/run_main_cache_prime.py" in changed:
+    if {"automation/run_main_cache_prime.py", "rust-toolchain.toml"} & set(changed):
         return True
     return any(
         path.startswith("app/rust/")

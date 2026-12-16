@@ -232,7 +232,7 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_semantic_pure", "one_step_request_issuer",
         ]
         command = provider_free_combined_command(packages)
-        self.assertEqual(command[:4], ["cargo", "build", "--locked", "--no-default-features"])
+        self.assertEqual(command[:5], ["cargo", "build", "--locked", "--release", "--no-default-features"])
         self.assertEqual(command[-1], "--bins")
         self.assertNotIn("--features", command)
         self.assertEqual([command[i + 1] for i, token in enumerate(command) if token == "-p"], [
@@ -330,6 +330,9 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                 "legacy_qdrant_parent",
             ])
             self.assertEqual(len(command_log), 3)
+            self.assertTrue(all("--release" in command for command in command_log))
+            self.assertTrue(all(call.kwargs.get("build_profile") == "release"
+                                for call in pack.call_args_list))
             self.assertIn("--no-default-features", command_log[0])
             self.assertEqual(command_log[0][-1], "--bins")
             self.assertNotIn("--features", command_log[0])
@@ -347,7 +350,7 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                   )),
                   patch("scoped_ci_artifacts.build_native_policy_client",
                         side_effect=lambda: events.append(("build_policy", None))),
-                  patch("scoped_ci_artifacts.package_ci_artifact", side_effect=lambda kind, *_:
+                  patch("scoped_ci_artifacts.package_ci_artifact", side_effect=lambda kind, *_, **__:
                         events.append(("pack", kind)))):
                 manifest = produce("runtime", source, Path(directory) / "runtime")
         self.assertEqual(len(commands), 3)
@@ -431,6 +434,7 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                 install_selected(source, runtime, harness)
             install.assert_called_once()
             self.assertEqual(install.call_args.args[0], "pg_app_harness")
+            self.assertEqual(install.call_args.kwargs["expected_profile"], "dev")
             (runtime / "unselected").mkdir()
             with self.assertRaisesRegex(ValueError, "unselected kinds"):
                 verify_role_bundle("runtime", source, runtime)

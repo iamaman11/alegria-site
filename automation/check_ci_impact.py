@@ -1274,6 +1274,7 @@ class ImpactFixtures(unittest.TestCase):
             renamed = changed_paths("OLD", "NEW", root=self.root)
         self.assertTrue(main_cache_prime_required(renamed))
         self.assertTrue(main_cache_prime_required(["app/rust/Cargo.lock"]))
+        self.assertTrue(main_cache_prime_required(["rust-toolchain.toml"]))
         self.assertFalse(main_cache_prime_required([".github/workflows/ci.yml"]))
         self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
