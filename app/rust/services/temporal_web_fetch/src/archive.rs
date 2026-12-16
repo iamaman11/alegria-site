@@ -716,7 +716,12 @@ mod tests {
         .unwrap();
         let evidence_path = root.join(&observed.evidence_key);
         assert!(evidence_path.is_file());
-        assert_eq!(fs::read_dir(evidence_path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(evidence_path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
         verify_crawl_non_page_v2(&root, "tenant-a", &observed).unwrap();
         assert!(verify_crawl_non_page_v2(&root, "tenant-b", &observed).is_err());
         let mut forged = observed.clone();

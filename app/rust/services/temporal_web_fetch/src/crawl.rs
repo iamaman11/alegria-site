@@ -188,10 +188,11 @@ fn capture_admitted_site(
             capture_admitted_crawl_page_v1(&page_request, &operator.fetch)
                 .map(|(page, bytes)| (NativeCrawlResponseV2::Html(page), bytes))
         };
-        let (capture, observed_bytes) = acquired.map_err(|cause| NativeSiteCrawlErrorV1::Capture {
-            target: target.clone(),
-            cause,
-        })?;
+        let (capture, observed_bytes) =
+            acquired.map_err(|cause| NativeSiteCrawlErrorV1::Capture {
+                target: target.clone(),
+                cause,
+            })?;
         let captured_at_unix_millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()

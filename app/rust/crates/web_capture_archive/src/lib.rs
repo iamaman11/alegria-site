@@ -139,7 +139,9 @@ fn read_source_evidence(
     reference: EvidenceRef<'_>,
 ) -> io::Result<ReadSourceEvidenceV1> {
     check_archive_root(root)?;
-    let tenant = blake3::hash(reference.tenant.as_bytes()).to_hex().to_string();
+    let tenant = blake3::hash(reference.tenant.as_bytes())
+        .to_hex()
+        .to_string();
     let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
     let evidence_hash = reference
         .evidence_key

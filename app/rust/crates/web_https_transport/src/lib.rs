@@ -215,8 +215,10 @@ pub fn capture_admitted_crawl_response_v2(
     let (bytes, robots_by_url) = finish_capture(&mut native, &checked_transport)?;
     let observed_bytes = u32::try_from(native.total_body_bytes)
         .map_err(|_| RuntimeWebFetchError::RuntimeBudgetExceeded)?;
-    let reason =
-        crawl_non_page_reason_v2(checked_transport.status_code, &checked_transport.content_type);
+    let reason = crawl_non_page_reason_v2(
+        checked_transport.status_code,
+        &checked_transport.content_type,
+    );
     let response = match reason {
         Some(reason) => {
             if !bytes.is_empty() {

@@ -489,7 +489,8 @@ fn authorize_response(
         }
         WebResponseKindV1::CrawlDocument => {
             if !(200..=599).contains(&response.status_code)
-                || (crawl_non_page_reason_v2(response.status_code, &response.content_type).is_some()
+                || (crawl_non_page_reason_v2(response.status_code, &response.content_type)
+                    .is_some()
                     && (response.received_bytes != 0 || response.decoded_body_bytes != 0))
             {
                 return Err(RuntimeWebFetchError::TransportNotVerified);
@@ -549,8 +550,13 @@ pub fn drive_owner_crawl_v2<T: WebFetchOwnerTransportV1>(
     operator: &OperatorFetchPolicyV1,
     transport: &mut T,
 ) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
-    drive_owner_response(request, operator, transport, WebResponseKindV1::CrawlDocument)?
-        .into_http_response()
+    drive_owner_response(
+        request,
+        operator,
+        transport,
+        WebResponseKindV1::CrawlDocument,
+    )?
+    .into_http_response()
 }
 
 /// Browser resource GET uses the same policy and exact redirect loop. No
