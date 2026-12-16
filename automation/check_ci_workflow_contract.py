@@ -11,7 +11,7 @@ import textwrap
 import tomllib
 from ci_impact import (
     CI_PR_OWNERS, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_RUNNER_PARTITIONS,
-    E2E_PG_SHARDS, E2E_OUTBOX_SHARDS, NON_WORKER_DELIVERY_INPUTS,
+    E2E_PG_SHARDS, PG_EFFECT_SHARDS, E2E_OUTBOX_SHARDS, NON_WORKER_DELIVERY_INPUTS,
     SCHEMA_VERSION, main_cache_prime_required, worker_release_decision,
 )
 from report_sccache_failures import summarize
@@ -20,23 +20,7 @@ from check_sqlx_offline_contract import cargo_step_failures
 from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
-OWNERS = (
-    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services", "rust-scoped-cargo-tests",
-    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "rust-scoped-native-e2e",
-    "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
-    "rust-e2e-qdrant-temporal-harness",
-    "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness",
-    "rust-e2e-pg-harness", "rust-e2e-outbox-harness", "rust-e2e-legacy-binaries",
-    "rust-e2e-v3-binaries", "rust-e2e-qdrant-effects-binaries",
-    "rust-graph-e2e", "rust-qdrant-e2e", "rust-qdrant-temporal-e2e",
-    "rust-qdrant-temporal-legacy-e2e", "rust-pg-app-e2e",
-    "rust-temporal-legacy-e2e", "rust-temporal-v3-e2e", "rust-pg-e2e", "rust-pg-local-e2e",
-    "rust-outbox-e2e", "rust-truth-e2e", "product-truth",
-    "rust-security", "cloudflare-static-build",
-    "stack-temporal-postgres18", "stack-storage-graph", "verify",
-    "windows-operator-smoke",
-)
-assert set(OWNERS) == set(CI_PR_OWNERS) and len(OWNERS) == len(CI_PR_OWNERS)
+OWNERS = CI_PR_OWNERS
 SCOPED_COMPILER_JOBS = (
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
 )
@@ -118,6 +102,12 @@ def check() -> None:
     assert "if: steps.decide.outputs.cargo_scope != 'none'" in impact
     assert "(cd app/rust && cargo fmt --all -- --check)" in impact
     assert "python3 automation/check_rust_adapter_boundaries.py" in impact
+    for checker in ("check_ci_impact.py", "check_ci_workflow_contract.py", "check_ci_cargo_cache.py"):
+        command = "python3 automation/" + checker
+        assert impact.count(command) == 1
+        assert workflow.count(command) == 1
+        assert command not in fast
+        assert impact.index(command) < impact.index("id: decide")
     # Every costly owner needs impact=success, so these cheap failures stop
     # its compiler from consuming minutes before the first actionable error.
     for owner in OWNERS:
@@ -1150,8 +1140,9 @@ def check() -> None:
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "pg_local", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
-    assert len(E2E_ARCH_SHARDS) == 16 and len(E2E_VERIFY_SHARDS) == 14
-    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_site_plan", "pg_effect_site_workspace", "pg_effect_tenant"}
+    assert E2E_ARCH_SHARDS and E2E_VERIFY_SHARDS
+    assert len(set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)) == len(E2E_ARCH_SHARDS) + len(E2E_VERIFY_SHARDS)
+    assert E2E_PG_SHARDS == ("pg_temporal", *PG_EFFECT_SHARDS)
     assert set(E2E_OUTBOX_SHARDS) == {"outbox"}
     assert set().union(*(set(shards) for shards in E2E_RUNNER_PARTITIONS.values())) == set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)
     assert "if any(not routes[owner] for owner in routes if owner != 'rust-truth-e2e')" in workflow

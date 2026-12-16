@@ -23,7 +23,10 @@ or independently guess which operations need testing.
 The impact job checks the exact synthetic merge source and publishes
 `ci-owner-impact`. All PR owners consume that immutable plan; the architecture
 owner verifies source/base/scope rather than recomputing it. Formatting is
-checked once before expensive compiler jobs start. Scoped runtime and harness
+checked once before expensive compiler jobs start, as are the source-only
+impact, workflow and compiler-cache contracts. The physical E2E partition is
+validated by source inventory and exact selected routes rather than fixed
+numbers of shards. Scoped runtime and harness
 compilers operate in parallel; the independent physical E2E jobs install
 SHA-256-verified binaries, not a second Cargo build. A successful aggregate
 gate requires every selected owner and rejects a missing, failed or unexpected
