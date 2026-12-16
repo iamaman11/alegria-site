@@ -617,7 +617,9 @@ mod tests {
         pinned.validate(&candidate).unwrap();
         assert!(pinned.validate(&legacy).is_err());
         assert_eq!(pinned.schema.failure.revision, 2);
-        assert!(!web_owner_schemas().unwrap().contains_key(&candidate.reference));
+        assert!(!web_owner_schemas()
+            .unwrap()
+            .contains_key(&candidate.reference));
         assert_eq!(
             parse(&candidate.reference, &crawl()),
             Err(WebPreflightError::UnknownOperation)
