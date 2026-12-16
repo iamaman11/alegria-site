@@ -1294,6 +1294,34 @@ mod tests {
         assert!(handle.seal("tenant").is_err());
     }
 
+    #[test]
+    fn pagerank_allows_large_catalog_with_topic_but_remains_bounded() {
+        let mut query = GraphPageRankQueryV1 {
+            projection: fixture().0.projection,
+            selection: GraphPageRankSelectionV1 {
+                relations: BTreeSet::from([GraphRelationV1::About]),
+                include_candidates: false,
+                top_k: 20,
+                damping_millis: 850,
+                max_iterations: 20,
+            },
+        };
+        query.projection.node_count = 100_001;
+        query.projection.edge_count = 199_999;
+        query.validate("tenant").unwrap();
+        query.projection.edge_count = GRAPH_PAGERANK_MAX_EDGES + 1;
+        assert_eq!(
+            query.validate("tenant"),
+            Err(GraphFailureV1::ResultTooLarge)
+        );
+        query.projection.edge_count = 1;
+        query.projection.node_count = GRAPH_PAGERANK_MAX_NODES + 1;
+        assert_eq!(
+            query.validate("tenant"),
+            Err(GraphFailureV1::ResultTooLarge)
+        );
+    }
+
     fn fixture() -> (GraphSnapshotV1, GraphImpactQueryV1) {
         use GraphEvidenceV1::{Candidate, Confirmed};
         use GraphNodeKindV1::{Knowledge, PageRevision, SourceRevision};
@@ -1707,7 +1735,11 @@ pub struct GraphPageRankSelectionV1 {
     pub max_iterations: u16,
 }
 
-/// Per-execution safety ceilings, not limits on a site's stored graph.
+/// Per-execution safety ceilings. Directed PageRank uses a linear projection
+/// and retains only top_k scores. Pairwise/community operations have their
+/// own lower ceiling. All algorithms must also pass the GDS memory estimate.
+pub const GRAPH_PAGERANK_MAX_NODES: u64 = 256_000;
+pub const GRAPH_PAGERANK_MAX_EDGES: u64 = 1_000_000;
 pub const GRAPH_ANALYTICS_MAX_NODES: u64 = 10_000;
 pub const GRAPH_ANALYTICS_MAX_EDGES: u64 = 100_000;
 pub const GRAPH_ANALYTICS_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
@@ -1741,8 +1773,8 @@ impl GraphPageRankQueryV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         self.projection.validate(tenant)?;
         self.selection.validate()?;
-        if self.projection.node_count > GRAPH_ANALYTICS_MAX_NODES
-            || self.projection.edge_count > GRAPH_ANALYTICS_MAX_EDGES
+        if self.projection.node_count > GRAPH_PAGERANK_MAX_NODES
+            || self.projection.edge_count > GRAPH_PAGERANK_MAX_EDGES
         {
             return Err(GraphFailureV1::ResultTooLarge);
         }
