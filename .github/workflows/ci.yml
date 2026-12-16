@@ -134,6 +134,12 @@ jobs:
           python3 automation/check_ci_impact.py
           python3 automation/check_ci_workflow_contract.py
           python3 automation/check_ci_cargo_cache.py
+          python3 automation/check_rust_ci_artifacts.py
+          python3 automation/check_scoped_ci_artifacts.py
+          python3 automation/check_cargo_feedback.py
+          python3 automation/check_ci_merge_provenance.py
+          python3 automation/check_ci_phase_timing.py
+          python3 automation/check_dev_rust_feedback.py
 
       - name: Publish only validated job selections
         id: decide
@@ -241,12 +247,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # Release-like CI compiles use a shared compiler-object cache;
-      # local developer builds retain incremental compilation.
-      # Cargo's default debug symbols are several GB of temporary output for
-      # this 22-crate workspace. CI runs assertions/tests but never debugs the
-      # resulting executable, so omit DWARF while keeping dev/test semantics.
-      # Match trusted-main cache priming exactly to preserve sccache hits.
+      # Compiler profiles are declared once in the workspace Cargo.toml.
       SCCACHE_GHA_ENABLED: "on"
       # PR caches are isolated by merge ref. Reuse compiler objects created by
       # trusted main without uploading hundreds of PR-only entries or competing
@@ -303,9 +304,6 @@ jobs:
 
       - name: Regression-test fail-closed Rust impact and local developer feedback
         run: |
-          python3 automation/check_rust_ci_artifacts.py
-          python3 automation/check_scoped_ci_artifacts.py
-          python3 automation/check_dev_rust_feedback.py
           python3 automation/check_owner_rebuild.py
           python3 automation/test_native_dag_owner_isolation.py
           python3 automation/test_operation_tools.py
@@ -318,12 +316,6 @@ jobs:
           python3 automation/test_neo4j_schema_contract.py
           python3 automation/test_operation_freshness_contract.py
           python3 automation/test_v3_effect_owner_boundary.py
-
-      - name: Regression-test fast CI timing and failure propagation
-        run: |
-          python3 automation/check_ci_phase_timing.py
-          python3 automation/check_ci_merge_provenance.py
-          python3 automation/check_cargo_feedback.py
 
       - name: Integration image boundary
         run: |

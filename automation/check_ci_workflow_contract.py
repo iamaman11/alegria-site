@@ -122,7 +122,11 @@ def check() -> None:
     assert "if: steps.decide.outputs.cargo_scope != 'none'" in impact
     assert "(cd app/rust && cargo fmt --all -- --check)" in impact
     assert "python3 automation/check_rust_adapter_boundaries.py" in impact
-    for checker in ("check_ci_impact.py", "check_ci_workflow_contract.py", "check_ci_cargo_cache.py"):
+    for checker in (
+        "check_ci_impact.py", "check_ci_workflow_contract.py", "check_ci_cargo_cache.py",
+        "check_rust_ci_artifacts.py", "check_scoped_ci_artifacts.py", "check_cargo_feedback.py",
+        "check_ci_merge_provenance.py", "check_ci_phase_timing.py", "check_dev_rust_feedback.py",
+    ):
         command = "python3 automation/" + checker
         assert impact.count(command) == 1
         assert workflow.count(command) == 1

@@ -102,7 +102,7 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_graph_owner",
         )
         self.assertEqual(RUNTIME_COMMANDS["graph_owner"], (
-            "cargo", "build", "--locked", "-p", "temporal_graph_owner",
+            "cargo", "build", "--locked", "--release", "-p", "temporal_graph_owner",
             "--bin", "temporal_graph_owner",
         ))
         self.assertNotIn("graph_owner", planned_artifacts_for_report(
