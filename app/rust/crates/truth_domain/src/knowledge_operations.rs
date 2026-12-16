@@ -728,6 +728,46 @@ mod tests {
     }
 
     #[test]
+    fn separate_complete_reports_do_not_rule_out_a_cross_batch_conflict() {
+        let mut input = sample();
+        let other = input.claims.pop().unwrap();
+        for n in 1..64 {
+            let mut unrelated = input.claims[0].clone();
+            unrelated.claim.claim_key = format!("other-{n}");
+            unrelated.claim.subject.entity_key = format!("model-{n}");
+            input.claims.push(unrelated);
+        }
+        input.claims.push(other);
+        for _ in 0..2 {
+            for claims in input.claims.chunks(64) {
+                let local = ClassifyKnowledgeConflicts::evaluate(&KnowledgeClaimSetV1 {
+                    schema: input.schema.clone(),
+                    claims: claims.to_vec(),
+                });
+                assert!(local.comparison_complete);
+                assert!(local.pairs.is_empty());
+            }
+            // Only a comparison covering both ends can certify this set.
+            let expected = ClassifyKnowledgeConflicts::evaluate(&KnowledgeClaimSetV1 {
+                schema: input.schema.clone(),
+                claims: vec![input.claims[0].clone(), input.claims[64].clone()],
+            });
+            assert_eq!(expected.pairs.len(), 1);
+            assert_eq!(
+                expected.pairs[0].comparison,
+                ClaimComparisonV1::SingleValueConflict
+            );
+            let full = ClassifyKnowledgeConflicts::evaluate(&input);
+            assert!(!full.comparison_complete);
+            assert_eq!(
+                full.assessment.batch_issues,
+                [ClaimSetIssueV1::TooManyClaims]
+            );
+            input.claims.reverse();
+        }
+    }
+
+    #[test]
     fn set_conflicts_are_deterministic_and_do_not_choose_a_winner() {
         let mut input = sample();
         let report = ClassifyKnowledgeConflicts::evaluate(&input);
