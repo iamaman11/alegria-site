@@ -140,6 +140,7 @@ jobs:
           python3 automation/check_ci_merge_provenance.py
           python3 automation/check_ci_phase_timing.py
           python3 automation/check_dev_rust_feedback.py
+          python3 automation/check_owner_rebuild.py
 
       - name: Publish only validated job selections
         id: decide
@@ -304,7 +305,6 @@ jobs:
 
       - name: Regression-test fail-closed Rust impact and local developer feedback
         run: |
-          python3 automation/check_owner_rebuild.py
           python3 automation/test_native_dag_owner_isolation.py
           python3 automation/test_operation_tools.py
           python3 automation/check_physical_build_options.py
