@@ -7,10 +7,10 @@ use std::path::Path;
 
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash, Operation,
-    OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4,
 };
 use sqlx::{Postgres, Transaction};
-use temporalio_client::Client;
+use temporal_owner_history::OwnerHistoryReader;
 use uuid::Uuid;
 use web_fetch_contracts::operation_owner_schema_json::{
     decode_crawl_request_v2, encode_web_owner_receipt_v1,
@@ -144,9 +144,7 @@ impl PreparedCrawlContinuationV2 {
 /// The same native owner's server client, trusted route catalog and private
 /// archive; no alternate executor or caller-provided History.
 pub struct CrawlCheckpointReaderV2<'a> {
-    pub client: &'a Client,
-    pub namespace: &'a str,
-    pub routes: &'a TrustedRouteCatalog,
+    pub history: OwnerHistoryReader<'a>,
     pub archive_root: &'a Path,
 }
 
@@ -173,16 +171,11 @@ impl CrawlCheckpointReaderV2<'_> {
         if current_run.is_nil() || checked.scope.run_id != current_run.to_string() {
             return Err(owner_failure(Lifecycle::InvalidScope));
         }
-        let current = temporal_owner_history::attest_owner_invocation_with_producers(
-            self.client,
-            self.namespace,
-            invocation,
-            execution,
-            self.routes,
-            &[],
-        )
-        .await
-        .map_err(|_| owner_failure(Lifecycle::HistoryUnverified))?;
+        let current = self
+            .history
+            .attest_external_invocation(invocation, execution)
+            .await
+            .map_err(|_| owner_failure(Lifecycle::HistoryUnverified))?;
 
         let row: CheckpointRow = sqlx::query_as(
             "SELECT previous_run_id,previous_parent_run,previous_child_run,previous_instance,
@@ -208,15 +201,11 @@ impl CrawlCheckpointReaderV2<'_> {
             workflow_id: owner_child_workflow_id_v2(&reference.dispatch_key),
             run_id: row.previous_child_run.clone(),
         };
-        let observed = temporal_owner_history::attest_completed_owner_v1(
-            self.client,
-            self.namespace,
-            &parent,
-            &child,
-            self.routes,
-        )
-        .await
-        .map_err(|_| owner_failure(Lifecycle::HistoryUnverified))?;
+        let observed = self
+            .history
+            .attest_completed(&parent, &child)
+            .await
+            .map_err(|_| owner_failure(Lifecycle::HistoryUnverified))?;
         let prior_source = checkpoint_input_v2(
             reference,
             observed.invocation(),
