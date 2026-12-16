@@ -24,14 +24,15 @@ pub(crate) fn execute_scoped(
     let mut seen = std::collections::BTreeSet::new();
     let mut serp_patterns = Vec::new();
     for query in &input.queries {
-        let normalized_query = query.trim().to_lowercase();
+        let normalized_query = query
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
         if normalized_query.is_empty() || !seen.insert(normalized_query.clone()) {
             continue;
         }
-        let token_count = normalized_query
-            .split_whitespace()
-            .filter(|part| !part.is_empty())
-            .count();
+        let token_count = normalized_query.split_whitespace().count();
         let text = LexicalText::new(&normalized_query);
         let dominant_intent = if ["compare", "comparison", "versus", "vs", "porównanie"]
             .iter()
@@ -48,9 +49,23 @@ pub(crate) fn execute_scoped(
             || text.has_prefix("ошибк")
         {
             "troubleshooting"
-        } else if ["cost", "fee", "fees", "price", "prices", "cena", "koszt"]
-            .iter()
-            .any(|word| text.has(word))
+        } else if [
+            "cost",
+            "fee",
+            "fees",
+            "price",
+            "prices",
+            "cena",
+            "koszt",
+            "цена",
+            "цены",
+            "купить",
+            "заказать",
+            "buy",
+            "kupić",
+        ]
+        .iter()
+        .any(|word| text.has(word))
             || text.has_prefix("стоим")
         {
             "commercial"
@@ -161,6 +176,45 @@ mod tests {
                 "commercial",
                 "troubleshooting",
                 "informational"
+            ]
+        );
+    }
+
+    #[test]
+    fn purchase_queries_share_one_whitespace_normalized_identity() {
+        let result = execute(&SerpNormalizeInputPayload {
+            run_id: "furniture".into(),
+            queries: [
+                "Купить стол",
+                " купить  СТОЛ ",
+                "купить\tстол",
+                "КУПИТЬ СТОЛ",
+                "цена стола",
+                "buy desk",
+                "kupić stół",
+                "buying guide",
+                "сравнение цен: купить стол",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            ..Default::default()
+        })
+        .unwrap();
+        let actual: Vec<_> = result
+            .serp_patterns
+            .iter()
+            .map(|p| (p.query.as_str(), p.dominant_intent.as_str()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("купить стол", "commercial"),
+                ("цена стола", "commercial"),
+                ("buy desk", "commercial"),
+                ("kupić stół", "commercial"),
+                ("buying guide", "informational"),
+                ("сравнение цен: купить стол", "comparison")
             ]
         );
     }

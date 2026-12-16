@@ -68,6 +68,41 @@ class ReleaseAuditTests(unittest.TestCase):
         self.assertEqual(problems["duplicate_in_sitemap"], [ORIGIN + "/a"])
         self.assertEqual(problems["missing_from_sitemap"], [ORIGIN + "/b", ORIGIN + "/orphan"])
 
+    def test_numeric_catalog_compares_main_copy_without_navigation_or_titles(self):
+        routes = [f"/model-{n}" for n in range(503)]
+        other = [f"/category-{n}" for n in range(8)]
+        self.page("/", "".join(f'<a href="{r}">{r}</a>' for r in routes + other))
+        for n, route in enumerate(routes):
+            self.page(route, f'<main><h1>Model {n}</h1><nav>Link {chr(65+n%26)}</nav>'
+                      f'<p>Solid oak desk model {n} costs {200+n} EUR.</p>'
+                      f'<script>ignore {chr(65+n%26)}</script></main>')
+        for n, route in enumerate(other):
+            self.page(route, f'<main>Category {chr(65+n)}</main>')
+        self.sitemap("/", *routes, *other)
+        report = audit(self.root, ORIGIN)
+        self.assertEqual(report["reachable"], 512)
+        self.assertEqual(report["problems"], {})
+        self.assertEqual(len(report["warnings"]["missing_description"]), 512)
+        self.assertEqual(report["warnings"]["similar_main_text"], [sorted(routes)])
+
+    def test_descriptions_and_text_are_compared_separately(self):
+        self.page("/", '<meta name="description" content="   "><a href="/a">A</a><a href="/b">B</a>')
+        self.page("/a", '<meta name="Description" content="О столах"><main>Сосна 120</main>')
+        self.page("/b", '<meta name="description" content="О  СТОЛАХ"><main>Берёза 120</main>')
+        self.sitemap("/", "/a", "/b")
+        warnings = audit(self.root, ORIGIN)["warnings"]
+        self.assertEqual(warnings, {"missing_main": ["/"], "missing_description": ["/"], "duplicate_description": [["/a", "/b"]]})
+
+    def test_heading_and_menu_alone_do_not_count_as_substantive_text(self):
+        self.page("/", '<main><a href="/model">Desk</a></main>')
+        self.page("/model", '<meta name="description" content="Desk details">'
+                  '<main><h1>Desk</h1><nav>Models</nav><script>hidden</script></main>')
+        self.sitemap("/", "/model")
+        report = audit(self.root, ORIGIN)
+        self.assertEqual(report["reachable"], 2)
+        self.assertEqual(report["problems"], {})
+        self.assertEqual(report["warnings"]["empty_main_text"], ["/model"])
+
     def test_private_and_symlinked_candidates_are_rejected(self):
         self.page("/", "")
         with self.assertRaises(ValueError):

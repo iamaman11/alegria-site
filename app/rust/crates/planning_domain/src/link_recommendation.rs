@@ -177,16 +177,27 @@ pub fn recommend_required_links(
     pages: &[LinkPage],
     topics_by_cluster: &BTreeMap<String, Vec<String>>,
 ) -> Vec<RecommendedLink> {
-    let mut required = Vec::new();
-    for source in pages.iter().filter(|page| linkable_page(page)) {
-        for target in pages {
-            if source.scope != target.scope
-                || source.key == target.key
-                || !link_kind(source, target).2
-            {
-                continue;
+    // A structural pair exists only along a parent edge. Index by scope
+    // and key, retaining input positions for deterministic receipt ordering.
+    let mut by_key = BTreeMap::<_, Vec<usize>>::new();
+    for (i, page) in pages.iter().enumerate() {
+        by_key.entry((&page.scope, &page.key)).or_default().push(i);
+    }
+    let mut adjacent = vec![Vec::new(); pages.len()];
+    for (child, page) in pages.iter().enumerate() {
+        if let Some(parents) = by_key.get(&(&page.scope, &page.parent_key)) {
+            for &parent in parents {
+                adjacent[child].push(parent);
+                adjacent[parent].push(child);
             }
-            if let Some(link) = recommendation_for_pair(source, target, topics_by_cluster) {
+        }
+    }
+    let mut required = Vec::new();
+    for (source, mut targets) in pages.iter().zip(adjacent) {
+        targets.sort_unstable();
+        targets.dedup();
+        for index in targets {
+            if let Some(link) = recommendation_for_pair(source, &pages[index], topics_by_cluster) {
                 required.push(link);
             }
         }
@@ -211,21 +222,22 @@ pub fn recommend_links(
         if !linkable_page(source) {
             continue;
         }
-        let candidates = pages
+        let mut optional = Vec::new();
+        for link in pages
             .iter()
             .filter_map(|target| recommendation_for_pair(source, target, topics_by_cluster))
-            .collect::<Vec<_>>();
-        let mut optional = candidates
-            .iter()
-            .filter(|link| !link.required)
-            .cloned()
-            .collect::<Vec<_>>();
+        {
+            if link.required {
+                recommendations.push(link);
+            } else {
+                optional.push(link);
+            }
+        }
         optional.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
                 .then_with(|| a.target_key.cmp(&b.target_key))
         });
-        recommendations.extend(candidates.into_iter().filter(|link| link.required));
         recommendations.extend(optional.into_iter().take(max_optional));
     }
     recommendations
@@ -348,6 +360,36 @@ mod tests {
             .iter()
             .all(|link| { link.source_key != "repair" && link.target_key != "repair" }));
         assert!(mandatory.iter().all(|link| link.required));
+    }
+
+    #[test]
+    fn indexed_structure_matches_pairwise_order_with_interleaved_scopes_and_cycles() {
+        let mut pages = Vec::new();
+        for (key, parent, scope) in [
+            ("leaf", "hub", "a"),
+            ("hub", "leaf", "a"),
+            ("hub", "", "b"),
+            ("other", "hub", "a"),
+            ("leaf", "hub", "b"),
+            ("lost", "missing", "a"),
+            ("loop", "loop", "a"),
+            ("blocked", "hub", "a"),
+        ] {
+            let mut item = page(key, key);
+            item.scope = scope.into();
+            item.parent_key = parent.into();
+            if key == "blocked" {
+                item.lifecycle_state = "blocked".into();
+            }
+            pages.push(item);
+        }
+        let topics = BTreeMap::new();
+        let expected = recommend_links(&pages, &topics, 1)
+            .into_iter()
+            .filter(|link| link.required)
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 6);
+        assert_eq!(recommend_required_links(&pages, &topics), expected);
     }
 
     #[test]

@@ -35,19 +35,61 @@ pub struct CompletenessJudgeOutput {
 fn normalize_numeric_tokens(tokens: &[String]) -> BTreeSet<String> {
     tokens
         .iter()
-        .map(|s| s.trim().replace(',', "."))
+        .map(|s| canonical_number(s.trim()))
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+// Without a locale, "1,249" could be a decimal. Collapse groups only
+// with a distinct decimal mark or at least two identical thousands marks.
+// Do not merge unrelated counts, dates or numbers across lines.
+fn number_pattern() -> &'static Regex {
+    static NUMBERS: OnceLock<Regex> = OnceLock::new();
+    NUMBERS.get_or_init(|| {
+        Regex::new(concat!(
+            r"[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+|",
+            r"[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+|",
+            r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+[.,][0-9]+|",
+            r"[0-9]{1,3}(?:,[0-9]{3}){2,}|",
+            r"[0-9]{1,3}(?:\.[0-9]{3}){2,}|",
+            r"[0-9]+(?:[.,][0-9]+)?"
+        ))
+        .expect("static numeric pattern")
+    })
+}
+
+fn canonical_number(value: &str) -> String {
+    for separator in [',', '.'] {
+        let mut groups = value.split(separator);
+        let first = groups.next().unwrap_or_default();
+        let rest = groups.collect::<Vec<_>>();
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        if (1..=3).contains(&first.len())
+            && digits(first)
+            && rest.len() >= 2
+            && rest.iter().all(|part| part.len() == 3 && digits(part))
+        {
+            return value.replace(separator, "");
+        }
+    }
+    if let Some((whole, fraction)) = value.rsplit_once(['.', ',']) {
+        if number_pattern()
+            .find(value)
+            .is_some_and(|m| m.as_str() == value)
+        {
+            let digits = whole.replace([',', '.', ' ', '\u{a0}', '\u{202f}'], "");
+            return format!("{digits}.{fraction}");
+        }
+    }
+    value.replace(',', ".")
 }
 
 /// This is a conservative ASCII numeric inventory, not semantic quantity
 /// parsing. Dates, identifiers and unsupported units may require review.
 fn numeric_fragments(text: &str) -> BTreeSet<String> {
-    static NUMBERS: OnceLock<Regex> = OnceLock::new();
-    NUMBERS
-        .get_or_init(|| Regex::new(r"[0-9]+(?:[.,][0-9]+)?").expect("static numeric pattern"))
+    number_pattern()
         .find_iter(text)
-        .map(|item| item.as_str().replace(',', "."))
+        .map(|item| canonical_number(item.as_str()))
         .collect()
 }
 
@@ -207,6 +249,66 @@ pub fn execute_with_review_gaps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_prices_are_one_quantity_even_after_normalization() {
+        let mut input = CompletenessJudgeInput {
+            section_id: "catalog".into(),
+            raw_text: "Alder $1,249.99. Birch 12\u{202f}990,50 ₽. Oak 1.450,10 EUR.".into(),
+            source_numeric_tokens: vec!["1,249.99".into(), "12 990,50".into(), "1.450,10".into()],
+            extracted_numeric_tokens: vec!["1249.99".into(), "12990.50".into(), "1450.10".into()],
+            extracted_rule_keys: vec![],
+        };
+        assert!(!execute(&input).needs_hitl);
+        input.extracted_numeric_tokens[1] = "990.50".into();
+        let gaps = execute(&input).missing_elements;
+        assert!(gaps
+            .iter()
+            .any(|m| m.loss_type == "number" && m.raw_fragment == "12990.50"));
+        assert!(gaps
+            .iter()
+            .any(|m| m.loss_type == "source_inventory_mismatch" && m.raw_fragment == "990.50"));
+        assert_eq!(
+            numeric_fragments("1,249 12\n990,50 12.02.2026"),
+            BTreeSet::from([
+                "1.249".into(),
+                "12".into(),
+                "990.50".into(),
+                "12.02".into(),
+                "2026".into()
+            ])
+        );
+    }
+
+    #[test]
+    fn grouped_integer_prices_match_without_losing_millions() {
+        let mut input = CompletenessJudgeInput {
+            section_id: "catalog".into(),
+            raw_text: "Alder USD 1,234,567. Birch 2.345.678 EUR.".into(),
+            source_numeric_tokens: vec!["1,234,567".into(), "2.345.678".into()],
+            extracted_numeric_tokens: vec!["1234567".into(), "2345678".into()],
+            extracted_rule_keys: vec![],
+        };
+        assert!(!execute(&input).needs_hitl);
+        input.extracted_numeric_tokens[0] = "234567".into();
+        let gaps = execute(&input).missing_elements;
+        assert!(gaps
+            .iter()
+            .any(|m| m.loss_type == "number" && m.raw_fragment == "1234567"));
+        assert!(gaps
+            .iter()
+            .any(|m| m.loss_type == "source_inventory_mismatch" && m.raw_fragment == "234567"));
+        assert_eq!(canonical_number("1,249"), "1.249");
+        assert_eq!(
+            numeric_fragments("1,234,567.89 2.345.678,90 12.02.2026"),
+            BTreeSet::from([
+                "1234567.89".into(),
+                "2345678.90".into(),
+                "12.02".into(),
+                "2026".into()
+            ])
+        );
+    }
 
     #[test]
     fn extraction_review_cannot_disappear_in_a_complete_numeric_inventory() {

@@ -2141,6 +2141,102 @@ mod inventory_tests {
     }
 
     #[test]
+    fn stored_site_graph_keeps_both_dependents_among_513_pages() {
+        let scope = SiteGraphScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "workshop".into(),
+        };
+        let topic = |key: &str, pages| SiteTopic {
+            scope: KnowledgeScopeV1 {
+                tenant_id: scope.tenant_id.clone(),
+                site_key: scope.site_key.clone(),
+                topic_key: key.into(),
+            },
+            builder: HistoryGraph::new(format!("topic|workshop|{key}")),
+            pages,
+        };
+        let mut materials = topic("materials", vec![]);
+        materials
+            .builder
+            .add_node(
+                GraphNodeKindV1::Knowledge,
+                "wood".into(),
+                "1".into(),
+                "verified_knowledge",
+                "a".repeat(64),
+            )
+            .unwrap();
+        let dependent = |key: &str| {
+            let mut item = page(key);
+            item.current_revision.as_mut().unwrap().authored_knowledge =
+                serde_json::from_value(serde_json::json!([{
+                    "kind":"knowledge","context_key":"topic|workshop|materials",
+                    "claim_key":"wood","revision":1,"receipt_hash":"a".repeat(64)
+                }]))
+                .unwrap();
+            item
+        };
+        let mut catalog = vec![dependent("alder")];
+        catalog.extend((0..511).map(|i| page(&format!("model-{i}"))));
+        let snapshot = assemble_site_graph(
+            &scope,
+            BTreeMap::from([
+                ("materials".into(), materials),
+                ("catalog".into(), topic("catalog", catalog)),
+                (
+                    "guides".into(),
+                    topic("guides", vec![dependent("wood-guide")]),
+                ),
+            ]),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        validate_snapshot(
+            &snapshot,
+            GraphSourceScope::Site(&scope),
+            &GraphCorpusV1::SiteRevision,
+            &bytes,
+            "tenant",
+        )
+        .unwrap();
+        assert!(bytes.len() > GRAPH_INLINE_BYTES);
+        let reference = transport(snapshot, bytes.len(), "tenant").unwrap();
+        assert!(reference.nodes.is_empty() && reference.edges.is_empty());
+        assert!(serde_json::to_vec(&reference).unwrap().len() <= GRAPH_INLINE_BYTES);
+        let full = reference
+            .resolve_receipt(serde_json::from_slice(&bytes).unwrap(), "tenant")
+            .unwrap();
+        assert_eq!(
+            full.nodes
+                .iter()
+                .filter(|n| n.id.kind == GraphNodeKindV1::PageRevision)
+                .count(),
+            513
+        );
+        let fact = full
+            .nodes
+            .iter()
+            .find(|n| n.id.kind == GraphNodeKindV1::Knowledge)
+            .unwrap();
+        let impact = projection_contracts::graph::analyze_impact(
+            &full,
+            &projection_contracts::graph::GraphImpactQueryV1 {
+                changed: fact.id.clone(),
+            },
+            "tenant",
+        )
+        .unwrap();
+        let mut revisions: Vec<_> = impact
+            .confirmed_in_snapshot
+            .iter()
+            .filter(|p| p.affected.kind == GraphNodeKindV1::PageRevision)
+            .map(|p| p.affected.revision.as_str())
+            .collect();
+        revisions.sort_unstable();
+        assert_eq!(revisions, ["alder-r1", "wood-guide-r1"]);
+    }
+
+    #[test]
     fn site_impact_follows_exact_references_across_topics_without_certifying_manual_use() {
         let scope = SiteGraphScopeV1 {
             tenant_id: "tenant".into(),

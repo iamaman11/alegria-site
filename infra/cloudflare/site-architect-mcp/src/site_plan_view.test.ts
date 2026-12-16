@@ -53,6 +53,8 @@ test("inconsistent plan output, step, provenance and scope all fail closed", () 
     r => { r.outputs[0]!.source.step = "read"; },
     r => { r.outputs[0]!.source.port = "wrong"; },
     r => { r.outputs[0]!.schema.revision = 2; },
+    r => { r.outputs[0]!.operation.id = "planning.site_inventory.read"; },
+    r => { r.outputs[0]!.operation.revision = 2; },
     r => { r.outputs[0]!.byte_length++; },
     r => { r.outputs.push(r.outputs[0]!); },
     r => { r.history_receipt_plan_consistency_verified = false; },
@@ -69,7 +71,7 @@ test("inconsistent plan output, step, provenance and scope all fail closed", () 
   assert.equal(previewRun(nativeResponseSchema.parse(example()), "other").status, "unavailable");
 });
 
-function sitePreview(site = "workshop", producer = "planning.site_inventory.read") {
+function sitePreview(site = "workshop", producer = "planning.site_inventory.read", sourceState = "planned", targetState = "published") {
   const author = example();
   const setText = (response:ReturnType<typeof example>, data:unknown) => {
     const item = response.result.outputs[0]!;
@@ -78,6 +80,7 @@ function sitePreview(site = "workshop", producer = "planning.site_inventory.read
   };
   const plan = JSON.parse(author.result.outputs[0]!.json_text);
   plan.source.current.scope = {site_key:"workshop", topic_key:"desks"};
+  plan.tree.page_nodes[0].lifecycle_state = sourceState;
   setText(author,plan);
   const read = example();
   const output = read.result.outputs[0]!;
@@ -87,7 +90,7 @@ function sitePreview(site = "workshop", producer = "planning.site_inventory.read
   const scope = {site_key:site,topic_key:"ergonomics"};
   setText(read,{site_key:site, observed_at:"2026-12-01", next_after:"e", pages:[
     {scope, page_key:"c", url_path:"/new", lifecycle:"published", body:"private-content"},
-    {scope, page_key:"d", url_path:"/height/", lifecycle:"published"},
+    {scope, page_key:"d", url_path:"/height/", lifecycle:targetState},
     {scope, page_key:"e", url_path:"/obsolete/", lifecycle:"blocked"},
   ]});
   return previewRun(nativeResponseSchema.parse(author),"author",{
@@ -149,8 +152,30 @@ test("site preview finds a collision and link on later inventory pages, includin
   assert.equal(result.has_more,false);
   assert.equal(result.conflicts[0]?.occupied_by,"d");
   assert.equal(result.links[0]?.status,"candidate");
+  assert.equal(result.links[0]?.to_market,"gb");
+  assert.equal(result.links[0]?.to_lifecycle,"planned");
+  const opaque = check([second,inventory("third","e","/"+"a".repeat(64)+"/","chairs",false)]);
+  assert.equal((opaque.result!.site_inventory as typeof result).links[0]?.status,"blocked");
+  // An old and a new inventory page can both claim the same route even
+  // with strictly ascending keys. Never recommend the ambiguous target.
+  assert.equal(check([second,inventory("third","e","/old","chairs",false)]).status,"unavailable");
   assert.equal(check([second]).status,"unavailable");
   assert.equal(check([third,second]).status,"unavailable");
   assert.equal(check([inventory("second","c","/bad/","chairs",true),third]).status,"unavailable");
   assert.equal(check([inventory("second","d","/new/","desks",false),third]).status,"unavailable");
+});
+
+test("cross-topic links require eligible pages at both ends", () => {
+  for (const state of ["stale", "needs_rebuild", "blocked", "deprecated"]) {
+    for (const response of [sitePreview(undefined,undefined,state),sitePreview(undefined,undefined,"planned",state)]) {
+      const inventory = response.result!.site_inventory as ReturnType<typeof import("./site_inventory_view.ts").compareInventory>;
+      assert.equal(inventory.links[1]!.status,"blocked");
+    }
+  }
+});
+
+test("reconciliation can also produce a site plan preview", () => {
+  const reply=example();
+  reply.result.outputs[0]!.operation.id="planning.site_reconcile";
+  assert.equal(previewRun(nativeResponseSchema.parse(reply),"author").status,"observed");
 });

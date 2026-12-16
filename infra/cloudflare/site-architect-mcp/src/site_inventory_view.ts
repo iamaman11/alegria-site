@@ -12,7 +12,7 @@ const inventory = z.object({
 });
 const plan = z.object({
   source:z.object({current:z.object({scope})}),
-  tree:z.object({page_nodes:z.array(z.object({page_node_key:key, canonical_url_path:path}))}),
+  tree:z.object({page_nodes:z.array(z.object({page_node_key:key, canonical_url_path:path, lifecycle_state:key}))}),
   retired_page_keys:z.array(key),
 });
 const locator = z.strictObject({
@@ -23,6 +23,13 @@ export const inventorySelection = locator.extend({
   links:z.array(z.strictObject({from_page_key:key, to_page_key:key})).max(64).optional(),
 });
 export type InventoryRead = {selection:z.infer<typeof inventorySelection>, reply:NativeResponse, additional?:NativeResponse[]};
+
+// Only offer pages eligible for link planning. A candidate still needs a
+// release check, especially when it belongs to another locale or market.
+function eligible(state:string, url:string) {
+  return ["candidate","planned","draft_ready","review_required","approved","published"].includes(state)
+    && !url.split("/").some(part => /^[a-fA-F0-9]{32,}$/.test(part.trim().replace(/^sha256:/,"").replaceAll("-","")));
+}
 
 function canonical(url:string) {
   return url.replace(/\/+$/, "") || "/";
@@ -61,13 +68,17 @@ export function compareInventory(changes:string, {selection, reply, additional=[
   if (observed.some((row,i)=>row.scope.site_key !== current.site_key
       || (i > 0 && observed[i-1]!.page_key >= row.page_key)))
     throw new Error("Inconsistent inventory rows");
+  // Pagination is ordered by key, not path. Independently fetched pages
+  // can disagree about who owns a route after a move or reassignment.
+  if (new Set(observed.map(row => canonical(row.url_path))).size !== observed.length)
+    throw new Error("Ambiguous inventory path");
   const rows = new Map(observed.map(row => [row.page_key,row]));
   const retired = new Set(next.retired_page_keys);
   const targets = new Map<string,string>();
-  const sources = new Map<string,string>();
+  const sources = new Map<string,typeof next.tree.page_nodes[number]>();
   for (const node of next.tree.page_nodes) {
     if (retired.has(node.page_node_key)) continue;
-    sources.set(node.page_node_key, node.canonical_url_path);
+    sources.set(node.page_node_key, node);
     targets.set(canonical(node.canonical_url_path), node.page_node_key);
   }
   if (targets.size !== sources.size) throw new Error("Ambiguous plan path");
@@ -84,9 +95,11 @@ export function compareInventory(changes:string, {selection, reply, additional=[
     const target = rows.get(to);
     if (!source || !target || target.scope.topic_key === current.topic_key || from === to)
       return {from, to, status:"unresolved"};
-    if (blocked.has(from) || blocked.has(to) || ["deprecated","blocked"].includes(target.lifecycle))
+    if (blocked.has(from) || blocked.has(to)
+      || !eligible(source.lifecycle_state,source.canonical_url_path) || !eligible(target.lifecycle,target.url_path))
       return {from, to, status:"blocked"};
-    return {from, to, from_path:source, to_path:target.url_path, to_topic:target.scope.topic_key, status:"candidate"};
+    return {from, to, from_path:source.canonical_url_path, to_path:target.url_path, to_topic:target.scope.topic_key,
+      to_market:target.scope.market ?? null, to_locale:target.scope.locale ?? null, to_lifecycle:target.lifecycle, status:"candidate"};
   });
   return {request_id:selection.request_id, step:selection.step, observed_at:pages[0]!.observed_at,
     observations:pages.map(p=>({observed_at:p.observed_at,rows:p.pages.length})),

@@ -48,6 +48,8 @@ pub fn execute(input: &CommercialSignalInput) -> CommercialSignalOutput {
         || text.has("our fee")
         || text.has("price")
         || text.has("prices")
+        || text.has("цена")
+        || text.has("цены")
     {
         signals.push(CommercialSignal {
             signal_type: "commercial_price".to_owned(),
@@ -73,6 +75,21 @@ mod tests {
         assert_eq!(result.signals[0].confidence, 0.84);
         assert_eq!(result.signals[1].signal_type, "commercial_price");
         assert_eq!(result.signals[1].confidence, 0.81);
+    }
+
+    #[test]
+    fn russian_price_label_is_distinct_from_a_consular_fee() {
+        for (raw, expected) in [
+            ("Цена 12 990,50 ₽", 1),
+            ("Консульский сбор 80 EUR", 0),
+            ("Оценка стола", 0),
+        ] {
+            let result = execute(&CommercialSignalInput {
+                section_id: "alder".into(),
+                raw_text: raw.into(),
+            });
+            assert_eq!(result.signals.len(), expected);
+        }
     }
 
     #[test]
