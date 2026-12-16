@@ -196,6 +196,24 @@ try {
   assert.ok(!retiredHome.includes('href="/guide'));
   assert.ok(!retiredSitemap.includes(origin+"/guide"));
   assert.ok(!(await readdir(retiredOutput)).includes("guide"));
+  // A large site must not repeat all product links in every header.
+  const large = structuredClone(snapshot);
+  large.pages = [page("home","/",[],[]),page("parts","/parts/",[],[]),
+    page("other","/other/",[],[]),page("one","/other/one/",[],[]),
+    ...Array.from({length:40},(_,i)=>page("p"+i,"/parts/p"+i+"/",[],[]))];
+  const catalog=await run("catalog",large,true,origin);
+  const readRoute=path=>readFile(join(catalog,path,"index.html"),"utf8");
+  const part=await readRoute("parts/p1");
+  assert.ok(!part.includes('href="/parts/p2"'));
+  assert.ok(!part.includes('href="/other/one"'));
+  assert.ok(part.includes('href="/parts"'));
+  const directory=await readRoute("parts");
+  for (let i=0;i<40;i++) assert.ok(directory.includes('href="/parts/p'+i+'"'));
+  const catalogHome=await readRoute("");
+  assert.ok(catalogHome.includes('href="/parts"') && catalogHome.includes('href="/other"'));
+  assert.ok(!catalogHome.includes('href="/parts/p1"'));
+  const catalogMap=await readFile(join(catalog,"sitemap.xml"),"utf8");
+  assert.equal(catalogMap.match(/<loc>/g).length,large.pages.length);
   console.log("CI_ASTRO_ROUTE_RENDER=PASS moved_stable_page canonical_links navigation sitemap removed_html dangling_links_denied no_http_effect");
   console.log("CI_ASTRO_RELEASE_BYTES=PASS same_templates exact_media canonical sitemap robots private_staging invalid_origin_denied");
 } finally {

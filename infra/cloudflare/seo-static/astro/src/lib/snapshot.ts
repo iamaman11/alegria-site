@@ -66,18 +66,25 @@ export type Snapshot = {
   published_route_plans: RoutePlan[];
 };
 
+// Each private build runs in a fresh process with one immutable input.
+// Avoid parsing every revision again on every rendered page.
+let loaded: { path: string; snapshot: Snapshot } | undefined;
+
 export function loadSnapshot(): Snapshot {
   const path = process.env.ALEGRIA_ASTRO_SNAPSHOT;
   if (!path || !isAbsolute(path)) throw new Error("Private Astro snapshot path required");
+  if (loaded?.path === path) return loaded.snapshot;
   // Node 26 provides original numeric lexemes. Do not lose authored i64 chart
   // values or revision numbers at the JavaScript boundary.
-  return JSON.parse(readFileSync(path, "utf8"), (_key, value: unknown, context?: { source: string }) => {
+  const snapshot = JSON.parse(readFileSync(path, "utf8"), (_key, value: unknown, context?: { source: string }) => {
     if (typeof value === "number" && !Number.isSafeInteger(value)) {
       if (!context || !/^-?\d+$/.test(context.source)) throw new Error("Invalid snapshot integer");
       return BigInt(context.source);
     }
     return value;
   }) as Snapshot;
+  loaded = {path, snapshot};
+  return snapshot;
 }
 
 const extensions: Record<string, string> = {
@@ -156,6 +163,49 @@ export function pageHref(page: Page): string {
 
 export function canonicalUrl(origin: string, page: Page): string {
   return origin + canonicalPath(page);
+}
+
+// The snapshot contains selected routes, not the live planning tree. Use
+// only real, navigable ancestors as directories, just as breadcrumbs use
+// actual paths. Explicit links in authored content are never filtered.
+const MAX_SHARED_LINKS = 16;
+type Menu = { shared: Page[]; children: Page[] };
+const menus = new WeakMap<Snapshot, Map<string, Menu>>();
+
+export function navigationFor(snapshot: Snapshot, page: Page): Menu {
+  if (snapshot.pages.length <= MAX_SHARED_LINKS) return {shared:snapshot.pages, children:[]};
+  let index = menus.get(snapshot);
+  if (!index) {
+    index = new Map<string, Menu>();
+    const design = snapshot.design.design;
+    const enabled = snapshot.pages.filter(p =>
+      design.templates[p.template ?? design.default_template].navigation);
+    // Partial previews may lack a home page. Keep a real directory reachable
+    // even then, without emitting a guessed link to a missing root.
+    const directory = enabled.reduce((best,p) =>
+      p.url_path.length < best.url_path.length ? p : best, enabled[0]);
+    if (!directory) return {shared:[],children:[]};
+    const byPath = new Map(enabled.map(p=>[p.url_path,p]));
+    const shared = [directory];
+    for (const p of enabled) index.set(p.url_path,{shared,children:[]});
+    for (const target of snapshot.pages) {
+      if (target === directory) continue;
+      let path = target.url_path;
+      let parent: Page | undefined;
+      while (!parent && path !== "/") {
+        path = path.slice(0,path.lastIndexOf("/",path.length-2)+1);
+        parent = byPath.get(path);
+      }
+      index.get((parent ?? directory).url_path)!.children.push(target);
+    }
+    const root = index.get(directory.url_path)!;
+    if (root.children.length < MAX_SHARED_LINKS) {
+      shared.push(...root.children);
+      root.children = [];
+    }
+    menus.set(snapshot,index);
+  }
+  return index.get(page.url_path) ?? {shared:[],children:[]};
 }
 
 // Breadcrumbs are a projection of actual pages in this immutable
