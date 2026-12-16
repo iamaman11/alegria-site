@@ -194,8 +194,43 @@ fn amount_type(before: &[(String, String)]) -> &'static str {
     }
 }
 
-fn is_day_unit(token: &str) -> bool {
-    matches!(normalized(token).as_str(), "дн" | "дней" | "day" | "days")
+// Keep product and fulfilment terms distinct from legacy processing times.
+// Scope the label to the adjacent duration, never to the entire section.
+fn duration_type(tokens: &[(String, String)], i: usize) -> Option<&'static str> {
+    let (raw_unit, unit) = tokens.get(i + 1)?;
+    let day = match normalized(unit).as_str() {
+        "дн" | "дней" | "день" | "дня" | "day" | "days" => true,
+        "год" | "года" | "лет" | "year" | "years" | "месяц" | "месяца" | "месяцев" | "month"
+        | "months" | "week" | "weeks" | "неделя" | "недели" | "недель" => false,
+        _ => return None,
+    };
+    let boundary = |raw: &str| raw.ends_with(['.', '!', '?', ';', ',']);
+    let mut before = tokens[..i]
+        .iter()
+        .rev()
+        .take_while(|(raw, _)| !boundary(raw))
+        .map(|(_, label)| normalized(label));
+    let mut label = before.next().unwrap_or_default();
+    if matches!(
+        label.as_str(),
+        "is" | "of" | "in" | "за" | "на" | "составляет" | "—" | "-"
+    ) {
+        label = before.next().unwrap_or_default();
+    }
+    match label.as_str() {
+        "гарантия" | "гарантии" | "warranty" => Some("warranty_period"),
+        "доставка" | "доставки" | "delivery" | "shipping" => Some("delivery_time"),
+        "возврат" | "возврата" | "returns" => Some("return_window"),
+        _ if !boundary(raw_unit)
+            && tokens.get(i + 2).is_some_and(|(_, next)| {
+                matches!(normalized(next).as_str(), "warranty" | "гарантии")
+            }) =>
+        {
+            Some("warranty_period")
+        }
+        _ if day => Some("timeline"),
+        _ => None,
+    }
 }
 
 fn is_date_token(token: &str) -> bool {
@@ -274,10 +309,13 @@ pub fn execute(input: &EntitySpanInput) -> EntitySpanOutput {
         let Some((_, right)) = tokens.get(i + 1) else {
             break;
         };
-        if is_decimal_token(left) && is_day_unit(right) {
+        if !is_decimal_token(left) || tokens[i].0.ends_with(['.', ',', ';', '!', '?']) {
+            continue;
+        }
+        if let Some(kind) = duration_type(&tokens, i) {
             mentions.push(EntityMention {
                 raw_text: format!("{} {}", left, right),
-                entity_type: "timeline".to_string(),
+                entity_type: kind.to_string(),
                 has_numeric: true,
                 is_central: true,
                 confidence: 0.93,
@@ -326,6 +364,38 @@ pub fn execute(input: &EntitySpanInput) -> EntitySpanOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_durations_keep_their_meaning_through_mapping() {
+        use crate::canonical_mapping::{map_mentions, MentionForMapping};
+        let output = execute(&EntitySpanInput {
+            section_id: "alder".into(),
+            raw_text: "Гарантия 90 дней. Срок доставки — 2 дня. 2 year warranty. Возврат 14 дней. Processing time 5 days. Warranty. 6 years ago.".into(),
+        });
+        let mentions = output
+            .mentions
+            .into_iter()
+            .map(|m| MentionForMapping {
+                raw_text: m.raw_text,
+                entity_type: m.entity_type,
+            })
+            .collect::<Vec<_>>();
+        let output = map_mentions(&mentions);
+        assert_eq!(
+            output
+                .mappings
+                .iter()
+                .map(|m| (m.raw_text.as_str(), m.canonical_key.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("90 дней", Some("warranty_period")),
+                ("2 дня", Some("delivery_time")),
+                ("2 year", Some("warranty_period")),
+                ("14 дней", Some("return_window")),
+                ("5 days", Some("processing_time")),
+            ]
+        );
+    }
 
     #[test]
     fn detects_fee_timeline_date_and_concepts_without_regex() {

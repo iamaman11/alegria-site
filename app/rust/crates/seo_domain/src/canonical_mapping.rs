@@ -115,6 +115,9 @@ pub fn map_mentions(mentions: &[MentionForMapping]) -> CanonicalMappingOutput {
             "fee" => Some(("fee", "typed_entity", 0.95f32)),
             "price" => Some(("price", "typed_entity", 0.95f32)),
             "amount" => Some(("amount", "typed_entity", 0.95f32)),
+            "warranty_period" | "delivery_time" | "return_window" => {
+                Some((entity_type.as_str(), "typed_entity", 0.93f32))
+            }
             "timeline" => Some(("processing_time", "typed_entity", 0.96f32)),
             "organization" if normalized(&m.raw_text).contains("vfs") => {
                 Some(("vfs_global", "typed_entity", 0.94f32))
