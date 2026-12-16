@@ -51,13 +51,13 @@ separate. Windows installs signed exact-source images without local builds.
 
 Rust is pinned to 1.100.1 in the root `rust-toolchain.toml`, and the native
 runtime producers and Docker builders use the same official
-`rust:1.100.1-slim-bookworm` image. Scoped and full PR native runtime
+`rust:1.100.1-slim-trixie` image. Scoped and full PR native runtime
 executables use the single application release profile in
 `app/rust/Cargo.toml`; the test/dev settings also live there rather than in
 job-local environment overrides. The Cargo test harness is not a second
 deployable application profile. Separate feature graphs remain deliberate
 runtime ownership boundaries, not alternate compiler versions.
-Debian Bookworm preserves the native runtime glibc ABI.
+Debian Trixie preserves the native runtime glibc ABI.
 
 The existing browser cache is keyed by the Playwright package and provisioning
 script; a hit in main is lookup-only. Cargo source caches and sccache objects
@@ -73,7 +73,7 @@ or installable artifact. Routine Rust body changes never trigger this
 additional dependency preparation. Cache hits and write diagnostics must
 still be measured on the next PR. The trusted writer explicitly proves a tiny
 Rust library write and readback in each compiler environment before expensive
-priming. It forwards the same GitHub cache service environment into Bookworm
+priming. It forwards the same GitHub cache service environment into Trixie
 and reports the actual daemon snapshot before it exits. A failed or degraded
 writer is not accepted as a successful cache population. Keep PR compiler cache access read-only:
 past write-pressure experiments made the critical path slower.
@@ -134,3 +134,13 @@ runs or use CI as a site-state store.
 - The `cf` CLI is still in a release-candidate cycle, and its `v1` Build Output
   differs from the current deployment artifact. Do not silently replace the
   pinned beta with an incompatible prerelease during a fast CI optimization.
+
+### Compiler OS consolidation
+
+The hosted Linux runner is pinned to Ubuntu 26.04; independent Rust release,
+E2E harness, service and scoped test compiler jobs run in the same official
+Rust 1.100.1 Debian 13 Trixie container. All first-party release/runtime
+Dockerfiles use Trixie; the Node publishing runtime uses the matching Trixie
+base. Mixed architecture/verify host compiler steps and the existing host
+library-cache prime still need to move to this environment. No ABI compatibility
+claim or warm-cache timing is accepted before the exact PR and package checks.

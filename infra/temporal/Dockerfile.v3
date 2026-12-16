@@ -1,7 +1,7 @@
 # Five existing native Rust binaries, five independent final images. None
 # contains the legacy provider-linked temporal_worker executable.
 # This is an opt-in runtime topology experiment, not a production cutover.
-FROM rust:1.100.1-slim-bookworm AS build-base
+FROM rust:1.100.1-slim-trixie AS build-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     protobuf-compiler libprotobuf-dev libssl-dev pkg-config \
@@ -53,7 +53,7 @@ FROM build-base AS source-issuer-builder
 
 FROM build-base AS request-issuer-builder
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 USER 65532:65532

@@ -40,7 +40,9 @@ def check() -> None:
     rust_action = "dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc"
     action_lines = workflow.splitlines()
     action_indices = [i for i, line in enumerate(action_lines) if "dtolnay/rust-toolchain@" in line]
-    assert len(action_indices) >= 10
+    # Hosts pin Rust only for metadata, mixed policy jobs and explicit studies.
+    assert action_indices
+    assert len(action_indices) == 9
     for index in action_indices:
         line = action_lines[index]
         assert rust_action in line
@@ -51,9 +53,18 @@ def check() -> None:
     assert "dtolnay/rust-toolchain@stable" not in workflow
     # Cargo, container producers and every Docker builder must agree with the
     # canonical rust-toolchain.toml; no compiler-specific profile overrides.
-    image = f"rust:{version}-slim-bookworm"
+    image = f"rust:{version}-slim-trixie"
     images = re.findall(r"(?m)^\s+image: (rust:[^\s]+)", workflow)
     assert images and all(value == image for value in images)
+    # Independent compiler jobs use the same OS, toolchain and native libraries
+    # as release binaries; the host runner is not their compiler environment.
+    for owner in ("rust-scoped-harness-compiler", "rust-e2e-graph-harness", "rust-e2e-qdrant-harness", "rust-e2e-qdrant-temporal-harness", "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness", "rust-e2e-pg-harness", "rust-e2e-outbox-harness", "rust-workspace-services", "rust-scoped-cargo-tests"):
+        body = workflow.split(f"  {owner}:\n", 1)[1]
+        body = re.split(r"\n  [\w-]+:\n", body, maxsplit=1)[0]
+        assert f"image: {image}" in body, owner
+        assert 'test "$VERSION_CODENAME" = trixie' in body, owner
+        assert "dtolnay/rust-toolchain@" not in body, owner
+        assert "CARGO_HOME: /github/home/.cargo" in body, owner
     dockerfiles = [
         *(ROOT / "app" / "rust").rglob("Dockerfile*"),
         *(ROOT / "infra").rglob("Dockerfile*"),
@@ -297,7 +308,7 @@ def check() -> None:
     assert "FROM rust:" not in native_dockerfile
     assert "FROM publishing-base AS publishing-prebuilt" in dockerfile
     assert "COPY --link --from=release-binaries /temporal_worker" in dockerfile
-    assert f"FROM rust:{version}-slim-bookworm AS release-deps" in dockerfile
+    assert f"FROM rust:{version}-slim-trixie AS release-deps" in dockerfile
     assert "FROM release-deps AS builder" in dockerfile
     assert dockerfile.index("WORKDIR /deps") < dockerfile.index("xargs cargo clean --locked --offline --release") < dockerfile.index("WORKDIR /app")
     assert "< ./app/workspace-packages" in dockerfile
@@ -595,8 +606,7 @@ def check() -> None:
         assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
         assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
         assert "uses: actions/github-script@v8" in job
-        if role == "runtime":
-            assert f"image: rust:{version}-slim-bookworm" in job
+        assert f"image: rust:{version}-slim-trixie" in job
         assert f"--role {role}" in job
         assert "python3 automation/scoped_ci_artifacts.py" in job
         assert f"name: rust-scoped-{role}-${{{{ github.sha }}}}" in job
@@ -905,8 +915,8 @@ def check() -> None:
         "cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins".split()
     )
     for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job, qdrant_effects_job):
-        assert f"image: rust:{version}-slim-bookworm" in producer
-        assert 'test "$VERSION_CODENAME" = bookworm' in producer
+        assert f"image: rust:{version}-slim-trixie" in producer
+        assert 'test "$VERSION_CODENAME" = trixie' in producer
         assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in producer
         assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in producer
         assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in producer
@@ -1211,7 +1221,7 @@ def check() -> None:
     assert 'run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
     # Only the existing trusted push/main cache writer may explicitly grant writes.
     assert workflow.count("cache-mode: write") == 1
-    assert "\n    cache-mode: write\n" in prime
+    assert prime.startswith("    cache-mode: write\n")
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in prime
     assert "cargo test -p integration_harness --features e2e" not in architecture
     assert "  rust-contract-smokes:\n" not in workflow
@@ -1358,7 +1368,7 @@ def check() -> None:
     assert "cargo build --locked -p temporal_worker -p outbox_worker" not in prime
     assert "core.exportVariable('ACTIONS_RUNTIME_TOKEN', token)" in prime
     assert "--prepare-release-dependencies" in prime
-    assert '"rust:$version-slim-bookworm"' in prime
+    assert '"rust:$version-slim-trixie"' in prime
     assert '"$scratch/dependency-skeleton:$native_workspace"' in prime
     assert "MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT" in prime
     assert "uses: actions/upload-artifact" not in prime
