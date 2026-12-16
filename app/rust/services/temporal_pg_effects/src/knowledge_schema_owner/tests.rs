@@ -133,7 +133,8 @@ fn exact_contract_schemas_and_scoped_decode() {
     let writers = functions(Access::Writer);
     let readers = functions(Access::Reader);
     let unique: std::collections::BTreeSet<_> = writers.iter().chain(&readers).collect();
-    let declared: std::collections::BTreeSet<_> = REGISTRATIONS.iter().map(|r| r.sql_function).collect();
+    let declared: std::collections::BTreeSet<_> =
+        REGISTRATIONS.iter().map(|r| r.sql_function).collect();
     assert_eq!(unique.len(), declared.len() + 1);
     assert_eq!(writers.len() + readers.len(), unique.len());
     let refs: std::collections::BTreeSet<_> =
