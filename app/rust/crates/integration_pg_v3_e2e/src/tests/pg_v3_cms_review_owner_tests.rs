@@ -763,7 +763,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     let dynamic_hash=owner_content_hash(dynamic_html.as_bytes());
     let dynamic_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::OfflineDynamicSnapshot{url:"https://example.test/guide".into(),content_hash:dynamic_hash.clone(),html:dynamic_html},viewport_width_css_px:360,viewport_height_css_px:800};
     let BrowserObserveSourceV1::LiveStaticPage{request:public_request}=&public_browser_input.source else {unreachable!()};
-    let public_dynamic_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveDynamicPage{request:public_request.clone()},viewport_width_css_px:360,viewport_height_css_px:800};
+    // Cover the desktop dynamic path separately from the mobile static path.
+    let public_dynamic_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveDynamicPage{request:public_request.clone()},viewport_width_css_px:1280,viewport_height_css_px:800};
     let BrowserObserveSourceV1::LiveStaticPage{request:denied_request}=&live_input.source else {unreachable!()};
     let denied_dynamic_input=BrowserObserveRequestV1{source:BrowserObserveSourceV1::LiveDynamicPage{request:denied_request.clone()},viewport_width_css_px:360,viewport_height_css_px:800};
     let property=serde_json::json!({"kind":"domain","domain":"example.org"});
@@ -2042,8 +2043,16 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
                     assert_eq!(requested_url,"https://example.org/");
                     assert_eq!(value.url,"https://example.org/");
                     assert_eq!(content_hash.len(),64);
+                    assert!(content_hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
                     assert_eq!(*failed_resources,0);
                     assert_eq!(value.http_status,Some(200));
+                    assert_eq!(value.viewport_width_css_px,1280);
+                    assert_eq!(value.viewport_height_css_px,800);
+                    assert!(matches!((value.document_scroll_width_css_px,value.document_client_width_css_px),
+                        (Some(scroll),Some(client)) if client>0 && scroll>=client));
+                    assert!(matches!((value.dom_content_loaded_ms,value.load_event_ms),
+                        (Some(dom),Some(load)) if dom<=load));
+                    assert_eq!(value.largest_contentful_paint_ms.is_some(),value.cumulative_layout_shift_millionths.is_some());
                     assert!(value.console_error_count.is_some() && value.request_failure_count.is_some());
                     assert!(matches!(browser_network_sentinel.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
                 },
@@ -2154,6 +2163,7 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         if case==26 {
             gate_a_pg_evidence(&contract.reference,"public_https_browser_dynamic_sql_child_both_replays");
             eprintln!("CI_TEMPORAL_BROWSER_PUBLIC_DYNAMIC_OBSERVE=PASS");
+            eprintln!("CI_TEMPORAL_BROWSER_PUBLIC_VIEWPORTS=PASS static_360 dynamic_1280");
         }
         gate_a_pg_evidence(&contract.reference, if succeeds {
             "execution_replay_after_typed_fixture_checks"
