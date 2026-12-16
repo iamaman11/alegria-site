@@ -169,6 +169,7 @@ GATE_A_PURE_SUITE_PATHS = {
     "truth_native_v2": {
         "app/rust/crates/truth_domain/src/operations.rs",
         "app/rust/crates/truth_domain/src/knowledge_operations.rs",
+        "app/rust/crates/truth_domain/src/knowledge_review.rs",
     },
 }
 GATE_A_INTERNAL_OPERATIONS = frozenset({"seo_steps.prepare_opportunity_input@1"})
@@ -259,6 +260,8 @@ def gate_a_fixture_observations(
                 f"negative={len(negative)} required={required} "
                 f"without_positive={sorted(expected - positive)} "
                 f"without_negative={sorted(expected_negative - negative)} "
+                f"unexpected_positive={sorted(positive - expected)} "
+                f"unexpected_negative={sorted(negative - expected_negative)} "
                 f"projection_without_replay={sorted(produced_only - replayed)} "
                 f"projection_without_diagnostic={sorted(produced_only - diagnosed)}"
             )

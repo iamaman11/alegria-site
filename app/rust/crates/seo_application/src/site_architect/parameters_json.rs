@@ -416,7 +416,7 @@ impl SiteArchitectCatalog {
     }
 }
 
-/// These five known in-process pure semantic operations have no configurable
+/// These known in-process pure semantic operations have no configurable
 /// command parameters. Their *artifact inputs* retain their concrete DTOs.
 /// Do not assume every future pure semantic operation has no parameters: its
 /// independently registered owner must explicitly publish its own schema.
@@ -428,6 +428,8 @@ pub fn installed_semantic_operation_catalog(
         LayerRoute::contract().reference,
         EntitySpans::contract().reference,
         CanonicalizeMentions::contract().reference,
+        seo_domain::extraction::contextual::LocateSpans::contract().reference,
+        seo_domain::extraction::contextual::MatchMentions::contract().reference,
         EditorialTopics::contract().reference,
         OperationalEntities::contract().reference,
     ];

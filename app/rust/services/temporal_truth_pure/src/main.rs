@@ -868,7 +868,9 @@ mod tests {
             let contract = contract(&operation).unwrap();
             let entry = entries
                 .iter()
-                .find(|entry| entry["contract"]["reference"]["id"] == operation.id.as_str())
+                .find(|entry| {
+                    entry["contract"]["reference"] == serde_json::to_value(&operation).unwrap()
+                })
                 .unwrap();
             assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
             assert_eq!(entry["route"]["build_id"], build_id.as_str());

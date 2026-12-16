@@ -21,6 +21,7 @@ use crate::knowledge_operations::{
     AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, KnowledgeClaimSetV1,
     KnowledgeCoverageInputV1, ValidateKnowledgeClaims, ValidateKnowledgeSchema,
 };
+use crate::knowledge_review::*;
 use crate::operations::{
     BuildFactAssertionsV1, DetectContradictionsV1, JudgeCompletenessV1, PureTruthOperation,
     ResolveFactConflictV1, ValidateTruthCandidateV1,
@@ -1568,6 +1569,10 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
         leaf!(ValidateKnowledgeClaims, decode_unique_input),
         leaf!(ClassifyKnowledgeConflicts, decode_unique_input),
         leaf!(AssessKnowledgeCoverage, decode_unique_input),
+        leaf!(CompareClaims, decode_unique_input),
+        leaf!(BuildAuthoredClaims, decode_unique_input),
+        leaf!(AssessCoverage, decode_unique_input),
+        leaf!(AssessAdmission, decode_unique_input),
     ];
     entries.sort_by(|a, b| a.contract.reference.cmp(&b.contract.reference));
     entries
@@ -1643,7 +1648,22 @@ pub fn validate_knowledge_tenant(
     payload: &[u8],
     tenant_id: &str,
 ) -> Result<(), TruthPureWireError> {
-    let valid = if operation == &ValidateKnowledgeSchema::contract().reference {
+    let valid = if operation == &CompareClaims::contract().reference {
+        decode_unique_input::<ConflictInput>(payload)?
+            .set
+            .tenant(tenant_id)
+    } else if operation == &BuildAuthoredClaims::contract().reference {
+        decode_unique_input::<ReviewSet>(payload)?.tenant(tenant_id)
+    } else if operation == &AssessCoverage::contract().reference {
+        decode_unique_input::<CoverageInput>(payload)?
+            .set
+            .tenant(tenant_id)
+    } else if operation == &AssessAdmission::contract().reference {
+        decode_unique_input::<AdmissionInput>(payload)?
+            .coverage
+            .set
+            .tenant(tenant_id)
+    } else if operation == &ValidateKnowledgeSchema::contract().reference {
         decode_unique_input::<KnowledgeSchemaV1>(payload)?
             .scope
             .tenant_id

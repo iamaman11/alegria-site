@@ -104,6 +104,8 @@ fn schema_is_derived_for_each_real_installed_semantic_contract() {
     let expected = [
         LayerRoute::contract().reference,
         EntitySpans::contract().reference,
+        LocateSpans::contract().reference,
+        MatchMentions::contract().reference,
         CanonicalizeMentions::contract().reference,
         EditorialTopics::contract().reference,
         OperationalEntities::contract().reference,

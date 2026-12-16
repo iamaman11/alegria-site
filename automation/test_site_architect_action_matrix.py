@@ -191,6 +191,153 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertTrue(all("independent_runtime_admission_and_execution_receipt" in row["missing_evidence"]
                             for row in rows.values()))
 
+    def test_scoped_product_review_matches_research_and_current_contracts(self) -> None:
+        # Snapshot of the cited research, not a quota for future runtime IDs.
+        from collections import Counter
+        review = self.original["product_review"]
+        self.assertEqual(76, len(review["baseline"]))
+        self.assertEqual({f"U{i:02}" for i in range(1, 23)}, set(review["tasks"]))
+        self.assertEqual(92, len(review["actions"]))
+        self.assertEqual({f"A{i}" for i in range(1, 15)} | {f"B{i}" for i in range(1, 12)},
+                         set(review["proposals"]))
+        contracts = review["contracts"]
+        self.assertEqual(set(range(1, 172)), {item["number"] for item in contracts.values()})
+        self.assertEqual(Counter(KEEP=63, REVISE=73, CONSOLIDATE=16, INTERNAL=19),
+                         Counter(item["decision"] for item in contracts.values()))
+        self.assertEqual({"P01", "P02", "P03", "P08", "P11", "P12", "Q05", "M12", "M13"},
+                         {k for k, action in review["actions"].items() if action.get("gap")})
+        self.assertEqual(["P10"], contracts["publishing.release.verify_astro@1"]["actions"])
+        self.assertEqual(["C07"], contracts["editorial.draft.generate@1"]["actions"])
+        self.assertEqual("INTERNAL", contracts["editorial.draft.generate@1"]["decision"])
+
+    def test_independent_inputs_and_compatible_sources_are_explicit(self) -> None:
+        review = self.original["product_review"]
+        actions = review["actions"]
+        for code, required in [
+            ("P07", {"P05", "P08"}),
+            ("P11", {"P09", "P10"}),
+            ("G06", {"G02"}),
+            ("M11", {"M10"}),
+            ("Q05", {"Q01", "Q03", "Q04"}),
+        ]:
+            self.assertTrue(required <= set(actions[code]["input_basis"]["from_actions"]))
+        self.assertNotIn("C07", actions["C02"]["input_basis"]["from_actions"])
+        self.assertFalse(actions["S01"]["input_basis"]["from_actions"])
+
+    def test_final_scope_reconciles_every_reference_without_enabling_plans(self) -> None:
+        from collections import Counter
+        review = self.original["product_review"]
+        specs = {k: v for row in review["actions"].values() for k, v in row["operations"].items()}
+        self.assertEqual(len(specs), review["final_count"])
+        self.assertEqual(Counter(retain=58, revise=63, split=6, expose=4, add=9),
+                         Counter(row["mode"] for row in specs.values()))
+        self.assertEqual({source for v in specs.values() for source in v["sources"]},
+                         review["contracts"].keys())
+        self.assertEqual({k for k, v in specs.items() if v["mode"] == "retain"},
+                         specs.keys() & review["contracts"].keys())
+        self.assertLessEqual(self.original["declared_rust_contracts"].keys() - review["contracts"].keys(), specs.keys())
+        self.assertTrue(specs.keys().isdisjoint(self.original["proposed_ports"]))
+        self.assertEqual(0, coverage(self.original, set())["summary"]["runtime_ready"])
+
+    def test_missing_actions_have_distinct_authority_and_no_accidental_route(self) -> None:
+        review = self.original["product_review"]
+        actions = review["actions"]
+        for code, mode, owner, effect in [
+            ("P01", "add", "publication_runtime", "M"),
+            ("P02", "add", "seo_steps", "P"),
+            ("P03", "add", "publication_runtime", "X"),
+            ("P08", "add", "postgres_store", "W"),
+            ("P11", "split", "postgres_store", "W"),
+            ("P12", "add", "postgres_store", "R"),
+            ("Q05", "add", "seo_steps", "P"),
+            ("M12", "expose", "temporal_schedule", "W"),
+            ("M13", "expose", "temporal_schedule", "R"),
+        ]:
+            with self.subTest(code=code):
+                [(reference, spec)] = actions[code]["operations"].items()
+                self.assertEqual((mode, owner, effect), (spec["mode"], spec["owner"], spec["effect"]))
+                self.assertNotIn(reference, review["contracts"])
+                self.assertTrue(actions[code]["resolution"]["negative"])
+        for group in [("P01", "P02", "P03"), ("P07", "P08", "P09", "P10", "P11", "P12"),
+                      ("M12", "M13")]:
+            rights = {next(iter(actions[k]["operations"].values()))["authority"] for k in group}
+            self.assertEqual(len(group), len(rights))
+        old = "publishing.release.verify_astro@1"
+        self.assertEqual({"P10", "P11"}, {code for code, row in actions.items()
+                                         for spec in row["operations"].values() if old in spec["sources"]})
+
+    def test_final_scope_rejects_lost_capabilities_or_guessed_authority(self) -> None:
+        from site_architect_product_review import validate_review
+        for field, value in [("owner", ""), ("mode", "retain"), ("readback", ["P06"]),
+                             ("readback", []), ("sources", []), ("sources", ["publishing.unknown@1"]),
+                             ("effect", "P"), ("ports", {}), ("ready", True)]:
+            with self.subTest(field=field):
+                review = copy.deepcopy(self.original["product_review"])
+                review["actions"]["P11"]["operations"]["publishing.release.finalize@1"][field] = value
+                self.assertTrue(validate_review(review, set(review["contracts"]), ROOT))
+        for change in ("count", "version", "lost", "duplicate", "evidence"):
+            with self.subTest(change=change):
+                review = copy.deepcopy(self.original["product_review"])
+                targets = review["actions"]
+                if change == "count":
+                    review["final_count"] -= 1
+                elif change == "version":
+                    specs = targets["P10"]["operations"]
+                    specs["publishing.release.verify_astro@1"] = specs.pop("publishing.release.verify_astro@2")
+                elif change == "lost":
+                    specs = targets["E03"]["operations"]
+                    specs["evidence.authored_source.import@2"]["sources"].remove("evidence.supplied_pdf.import@1")
+                elif change == "duplicate":
+                    targets["M12"]["operations"].update(targets["M13"]["operations"])
+                else:
+                    targets["M13"]["resolution"]["evidence"] = ["app/rust/unknown.rs#read"]
+                self.assertTrue(validate_review(review, set(review["contracts"]), ROOT))
+
+    def test_retained_owner_and_schema_are_independently_pinned(self) -> None:
+        import csv
+        from site_architect_product_review import verify_retained_interfaces
+        review = self.original["product_review"]
+        with (ROOT / "docs/SITE_ARCHITECT_PRODUCT_EVIDENCE.csv").open(encoding="utf-8") as source:
+            evidence = {r["operation"]: r for r in csv.DictReader(source)}
+        owners = {
+            k: {"owner": v["owner"], "contract_hash": evidence[k]["contract_hash"],
+                "schema_hash": evidence[k]["owner_schema_hash"]}
+            for action in review["actions"].values() for k, v in action["operations"].items()
+            if v["mode"] == "retain"
+        }
+        verify_retained_interfaces(review, owners, ROOT)
+        for field in ("owner", "contract_hash", "schema_hash"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "without revising"):
+                changed = copy.deepcopy(owners)
+                next(iter(changed.values()))[field] = "changed"
+                verify_retained_interfaces(review, changed, ROOT)
+
+    def test_review_cannot_claim_readiness_or_lose_lineage(self) -> None:
+        from site_architect_product_review import validate_review, unique_object
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            json.loads('{"stage": 2, "stage": 3}', object_pairs_hook=unique_object)
+        original = self.original["product_review"]
+        for group, key, field, value in [
+            ("actions", "P11", "gap", False),
+            ("actions", "P11", "input_basis", {"example": "delivery", "from_actions": ["P99"]}),
+            ("actions", "M12", "input_basis", {"example": "", "from_actions": []}),
+            ("actions", "K02", "input_basis", {"example": "schema", "from_actions": ["K02"]}),
+            ("actions", "P10", "gap", True),
+            ("actions", "S01", "tasks", ["U99"]),
+            ("actions", "S01", "effect", "approved"),
+            ("contracts", "semantic.entity_spans@1", "number", 8),
+            ("contracts", "semantic.entity_spans@1", "ready", True),
+            ("contracts", "semantic.entity_spans@1", "check", ""),
+            ("contracts", "truth.verified.commit@1", "successors", ["truth.verified.commit@1"]),
+            ("contracts", "truth.verified.commit@1", "successors", ["knowledge.verified.commit@99"]),
+            ("proposals", "A8", "actions", ["P99"]),
+            ("baseline", "publishing.release.verify@1", "related", ["publishing.release.verify@1"]),
+        ]:
+            with self.subTest(key=key, field=field):
+                review = copy.deepcopy(original)
+                review[group][key][field] = value
+                self.assertTrue(validate_review(review, set(original["contracts"]), ROOT))
+
     def test_exact_source_dto_evidence_is_derived_for_all_55_actions(self) -> None:
         details: dict[str, dict] = {}
         self.assertEqual([], validate(self.original, self.source_rows, self.phases,
@@ -402,6 +549,15 @@ class ActionMatrixTests(unittest.TestCase):
             output = json.loads(passed.stdout)
             self.assertEqual(1, output["summary"]["owner_route_declared_in_structural_audit"])
             self.assertEqual(0, output["summary"]["runtime_ready"])
+
+            linked = [row for row in output["operations"] if row["structural_owner_report"]]
+            self.assertEqual(len(linked), 1)
+            row = linked[0]
+            self.assertEqual(row["structural_owner_report"], report["operations"][0])
+            self.assertEqual(row["operation"], "acquisition.classify_source_page@1")
+            self.assertEqual(row["review"]["number"], 3)
+            for key in row["review"]["actions"]:
+                self.assertTrue(set(output["target_actions"][key]["tasks"]) <= output["user_tasks"].keys())
 
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)

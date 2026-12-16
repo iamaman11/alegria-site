@@ -70,7 +70,11 @@ enum SiteArchitectCommand {
     /// Print the installed siteArchitect product version without loading owners.
     Version,
     /// Show the trusted, installed operation catalog and declared contracts.
-    Tools,
+    Tools {
+        /// Browse product goals with "tasks", a task code (U01) or a target code (S01).
+        #[arg(long)]
+        guide: Option<String>,
+    },
     /// Compute page and link changes from local JSON without a workflow or database write.
     PlanPreview {
         /// SiteSnapshotV1 from planning.site_plan.read, or '-' for stdin.

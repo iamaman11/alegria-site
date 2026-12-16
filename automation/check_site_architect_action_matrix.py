@@ -16,18 +16,19 @@ from collections import defaultdict
 from pathlib import Path
 
 import audit_operation_inventory as ledger
+from site_architect_product_review import unique_object, validate_review, verify_retained_interfaces
 
 ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
 ACTION_ID = re.compile(r"^[a-z][a-z0-9]*(?:[._][a-z][a-z0-9_]*)+@[1-9][0-9]*$")
 # The historical ledger and exact matrix references are the authorities.
 # Group vocabulary is checked, not the number of actions in each group.
-LIFECYCLE_GROUPS = {"DEM", "DES", "MED", "QA", "GOO", "MON", "STATE", "KN", "KGEN"}
+LIFECYCLE_GROUPS = {"ACQ", "EX", "TR", "DEM", "DES", "MED", "QA", "GOO", "MON", "STATE", "KN", "KGEN"}
 MATRIX_FIELDS = {
     "revision", "authority", "source_matrix", "purpose", "candidate_readiness",
     "candidates", "declared_rust_contracts", "proposed_ports",
     "shared_operation_ids", "legacy_phase_mapping", "legacy_phase_dispositions",
-    "open_source_gaps",
+    "open_source_gaps", "product_review",
 }
 RESOLVED_LEGACY_PHASES = {
     "load_verified_support_bundle": (["KN-02c"], "reuse_proposed_action", "knowledge.verified_rules.load@1"),
@@ -326,6 +327,7 @@ def validate(
     elif any(not any(marker in gap for gap in gaps) for marker in PENDING_INVENTORY_GAPS):
         errors.append("pending external provider inventory gap disappeared without source review")
 
+    errors.extend(validate_review(manifest.get("product_review"), set(referenced), root))
     return errors
 
 
@@ -401,7 +403,7 @@ def _check_descriptor(operation: str, label: str, descriptor: object) -> None:
 
 def coverage(
     manifest: dict, audited: set[str], catalog_routes: set[str] | None = None,
-    *, source_details: dict[str, dict] | None = None,
+    *, source_details: dict[str, dict] | None = None, owner_details: dict[str, dict] | None = None,
 ) -> dict:
     declared = set(manifest["declared_rust_contracts"])
     # Keep the source boundary explicit: an unimplemented planning port cannot
@@ -412,8 +414,13 @@ def coverage(
     for row in manifest["candidates"]:
         for operation in row["operations"]:
             candidates[operation].append(row["id"])
+    review = manifest["product_review"]
     return {
         "schema_revision": 3,
+        "user_tasks": review["tasks"],
+        "target_actions": review["actions"],
+        "final_count": review["final_count"],
+        "proposals": review["proposals"],
         "status": "planning_and_structural_evidence_only",
         "summary": {
             "proposed_actions": len(candidates),
@@ -426,6 +433,12 @@ def coverage(
             {
                 "operation": operation,
                 "candidates": sorted(candidates[operation]),
+                "review": review["contracts"].get(operation),
+                "target_actions": [key for key, row in review["actions"].items()
+                                   if operation in row["operations"]],
+                "structural_owner_report": (
+                    (owner_details or {}).get(operation) if operation in audited else None
+                ),
                 "rust_declaration": operation in declared,
                 "source_contract": (
                     (source_details or {}).get(operation) if operation in declared else None
@@ -474,7 +487,11 @@ def main() -> int:
         parser.error("--require-complete-v3, --require-v3-for and --require-route-for require --catalog-audit")
     source_rows, source_errors = ledger.candidates()
     phases, phase_errors = ledger.legacy_phases()
-    manifest = json.loads(MATRIX.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(MATRIX.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    except ValueError as exc:
+        print(f"FAIL invalid action matrix: {exc}", file=sys.stderr)
+        return 1
     source_details: dict[str, dict] = {}
     errors = source_errors + phase_errors + validate(
         manifest, source_rows, phases, source_details=source_details,
@@ -487,11 +504,16 @@ def main() -> int:
     selected = {action for row in manifest["candidates"] for action in row["operations"]}
     audited: set[str] = set()
     catalog_routes: set[str] = set()
+    owner_details = {}
     if args.catalog_audit:
         try:
-            report = json.loads(args.catalog_audit.read_text(encoding="utf-8"))
+            report = json.loads(args.catalog_audit.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
             audited = audit_operations(report)
             catalog_routes = declared_catalog_routes(report)
+            owner_details = {
+                f'{row["operation"]["id"]}@{row["operation"]["revision"]}': row
+                for row in report["operations"]
+            }
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"FAIL catalog audit: {error}", file=sys.stderr)
             return 1
@@ -499,6 +521,12 @@ def main() -> int:
     if args.require_complete_v3 and incomplete:
         print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(incomplete))}", file=sys.stderr)
         return 1
+    if args.require_complete_v3:
+        try:
+            verify_retained_interfaces(manifest["product_review"], owner_details, ROOT)
+        except ValueError as error:
+            print(f"FAIL retained interfaces: {error}", file=sys.stderr)
+            return 1
     required = set(args.require_v3_for) | set(args.require_route_for)
     unknown = required - selected
     if unknown:
@@ -516,12 +544,15 @@ def main() -> int:
     # machine-readable report. Otherwise a downstream reader can accidentally
     # consume the JSON body while ignoring the non-zero process exit code.
     if args.coverage_json:
-        print(json.dumps(coverage(manifest, audited, catalog_routes, source_details=source_details), indent=2))
+        print(json.dumps(coverage(
+            manifest, audited, catalog_routes, source_details=source_details, owner_details=owner_details,
+        ), indent=2, ensure_ascii=False))
         return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
         f"{len(manifest['candidates'])} candidates; "
-        f"{len(selected)} proposed unique actions, {len(declared)} source-declared "
+        f"{manifest['product_review']['final_count']} final target operations; "
+        f"{len(selected)} inventory entries, {len(declared)} source-declared "
         f"contracts, {len(selected - declared)} proposed-only, 22 legacy phases "
         f"({len(RESOLVED_LEGACY_PHASES)} source-reviewed dispositions, 0 unresolved legacy phases); 0 readiness claims"
     )

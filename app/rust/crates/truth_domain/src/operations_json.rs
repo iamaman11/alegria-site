@@ -124,7 +124,7 @@ fn truth_owner_dto_schemas_match_concrete_strict_structures() {
 #[test]
 fn pinned_owner_schema_is_generated_and_rejects_tampered_nested_field_type() {
     let trusted = truth_pure_operation_owner_schemas().unwrap();
-    assert_eq!(trusted.len(), 10);
+    assert_eq!(trusted.len(), 14);
     use crate::knowledge_operations::{
         AssessKnowledgeCoverage, ClassifyKnowledgeConflicts, ValidateKnowledgeClaims,
         ValidateKnowledgeSchema,
@@ -568,6 +568,9 @@ fn produced_assertions_are_scoped_to_the_exact_registered_operation_and_port() {
         &assertions
     ));
     reference.revision += 1;
+    assert!(truth_pure_contract(&reference).is_some());
+    assert!(!supports_produced(&reference, &assertions));
+    reference.revision += 1;
     assert!(!supports_produced(&reference, &assertions));
     assert!(truth_pure_contract(&reference).is_none());
 }
@@ -676,4 +679,38 @@ fn authored_source_wire_rejects_manual_identity() {
         forged[field] = json!("manual");
         assert!(serde_json::from_value::<AuthoredSourceImportV1>(forged).is_err());
     }
+}
+
+#[test]
+fn edition_metadata_can_describe_market_or_language_independently() {
+    use crate::knowledge_editions::{Edition, SourceEvidenceQuery, Window};
+    use crate::knowledge_model::KnowledgeScopeV1;
+
+    let query = |edition| SourceEvidenceQuery {
+        window: Window {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            edition,
+            snapshot: None,
+            offset: 0,
+            limit: 1,
+        },
+        source_key: None,
+        snapshot_ref: None,
+    };
+    assert!(query(None).validate("tenant").is_ok());
+    for json in [
+        serde_json::json!({"market": "pl"}),
+        serde_json::json!({"language": "de"}),
+        serde_json::json!({"market": "ch", "language": "fr"}),
+    ] {
+        let edition: Edition = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&edition).unwrap(), json);
+        assert!(query(Some(edition)).validate("tenant").is_ok());
+    }
+    let empty: Edition = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert!(query(Some(empty)).validate("tenant").is_err());
 }

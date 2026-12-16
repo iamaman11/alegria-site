@@ -1206,6 +1206,32 @@ mod tests {
     }
 
     #[test]
+    fn one_build_request_never_silently_truncates_a_large_inventory() {
+        let mut request = AstroBuildRequestV1 {
+            scope: SiteDesignScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+            },
+            design_revision: 1,
+            pages: (1..=512)
+                .map(|n| AstroPageSelectionV1 {
+                    page_key: format!("model-{n}"),
+                    revision_id: format!("revision-{n}"),
+                })
+                .collect(),
+        };
+        assert_eq!(request.validate(), Ok(()));
+        request.pages.push(AstroPageSelectionV1 {
+            page_key: "model-513".into(),
+            revision_id: "revision-513".into(),
+        });
+        assert_eq!(
+            request.validate(),
+            Err(crate::publishing_contracts::PublishingFailureV1::InvalidInput)
+        );
+    }
+
+    #[test]
     fn exact_authored_snapshot_and_media_pin() {
         let valid = fixture();
         assert_eq!(valid.validate("tenant"), Ok(()));

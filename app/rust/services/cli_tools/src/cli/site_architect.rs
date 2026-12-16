@@ -531,6 +531,32 @@ fn site_architect_installed_catalog() -> Result<SiteArchitectCatalog> {
     Ok(installed)
 }
 
+fn site_architect_tools_selection(
+    catalog: &SiteArchitectCatalog,
+    guide: Option<&str>,
+) -> std::result::Result<Value, Value> {
+    let Some(selection) = guide else {
+        return site_architect_tools_report(catalog);
+    };
+    let tools = describe_tools(catalog).map_err(|error| json!(error.problem()))?;
+    seo_application::site_architect::matrix::product_guide(selection, &tools)
+        .map(|report| json!(report))
+        .map_err(|error| match error {
+            seo_application::site_architect::matrix::MatrixError::UnknownSelection => {
+                site_architect_problem(
+                    "unknown_guide_selection",
+                    &error.to_string(),
+                    "Start with guide=tasks and select an exact code from the result.",
+                )
+            }
+            _ => site_architect_problem(
+                "operation_matrix_invalid",
+                &error.to_string(),
+                "Correct the bundled product matrix.",
+            ),
+        })
+}
+
 fn site_architect_tools_report(
     catalog: &SiteArchitectCatalog,
 ) -> std::result::Result<Value, Value> {
@@ -678,8 +704,8 @@ fn site_architect_command(action: SiteArchitectCommand) -> Result<i32> {
         SiteArchitectCommand::CatalogAssemble { .. } => {
             unreachable!("assembled before loading installed catalog")
         }
-        SiteArchitectCommand::Tools => {
-            match site_architect_tools_report(catalog) {
+        SiteArchitectCommand::Tools { guide } => {
+            match site_architect_tools_selection(catalog, guide.as_deref()) {
                 Ok(report) => site_architect_print(&report)?,
                 Err(problem) => {
                     site_architect_print(&problem)?;
@@ -988,7 +1014,7 @@ mod site_architect_cli_tests {
         // same pure registration path is used when no V3 file is installed.
         site_architect_install_trusted_bundle(&mut catalog, None).unwrap();
         let contracts = catalog.catalog().contracts().collect::<Vec<_>>();
-        assert_eq!(contracts.len(), 5);
+        assert_eq!(contracts.len(), semantic_extraction_owner_schemas().unwrap().len());
         for contract in contracts {
             let structural = catalog.owner_schema_summary(&contract.reference).unwrap();
             assert_eq!(structural.verification, "structurally_valid_only");

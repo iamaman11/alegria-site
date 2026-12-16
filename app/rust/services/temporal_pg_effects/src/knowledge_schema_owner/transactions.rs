@@ -199,3 +199,30 @@ pub(super) fn supplied_pdf_parse_failure(error: source_pdf::PdfParseFailureV1) -
         }
     }
 }
+
+use truth_domain::knowledge_editions::{ImportMaterialRequest, Material, SaveSchemaRequest};
+impl KnowledgeSchemaOwner {
+    pub(super) async fn save_schema(
+        &self,
+        invocation: &OwnerInvocationV1,
+        pool: &PgPool,
+        run: KnowledgeSchemaRun<'_>,
+        input: SaveSchemaRequest,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        self.commit_schema(invocation, pool, run, input.request)
+            .await
+    }
+    pub(super) async fn import_material(
+        &self,
+        invocation: &OwnerInvocationV1,
+        pool: &PgPool,
+        run: KnowledgeSchemaRun<'_>,
+        input: ImportMaterialRequest,
+    ) -> Result<OwnerResultV1, ActivityError> {
+        match input.request {
+            Material::Text(req) => self.import_text(invocation, pool, run, req).await,
+            Material::Office(req) => self.import_office(invocation, pool, run, req).await,
+            Material::Pdf(req) => self.import_pdf(invocation, pool, run, req).await,
+        }
+    }
+}

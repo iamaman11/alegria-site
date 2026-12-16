@@ -233,6 +233,8 @@ fn functions(access: Access) -> Vec<&'static str> {
         functions
             .push("pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)");
     }
+    functions.sort_unstable();
+    functions.dedup();
     functions
 }
 

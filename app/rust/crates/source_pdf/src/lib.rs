@@ -117,6 +117,38 @@ pub fn parse_original_pdf_v1(
 }
 
 fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfParseFailureV1> {
+    parse_pages(bytes, false).map(|p| p.document)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PageAnchor {
+    pub page: u32,
+    pub section_order: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnchoredPdfSections {
+    pub document: DocumentSectionsV1,
+    pub anchors: Vec<PageAnchor>,
+    pub unavailable_pages: Vec<u32>,
+    pub complete: bool,
+    pub content_hash: String,
+}
+
+pub fn parse_anchored(input: &PdfSnapshotV1) -> Result<AnchoredPdfSections, PdfParseFailureV1> {
+    validate_pdf_snapshot_v1(input)?;
+    parse_pages(&input.pdf_bytes, true)
+}
+
+// Coordinates refer to extracted UTF-8 bytes within each page, never invented
+// visual bounding boxes. Resource and stream errors remain hard failures.
+fn parse_pages(bytes: &[u8], partial: bool) -> Result<AnchoredPdfSections, PdfParseFailureV1> {
+    let mut anchors = Vec::new();
+    let mut unavailable_pages = Vec::new();
     let doc = lopdf::Document::load_mem_with_options(
         bytes,
         lopdf::LoadOptions {
@@ -178,8 +210,13 @@ fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfP
                     PdfParseFailureV1::UnreadablePage { page }
                 }
             })?;
+        let mut offset = text.len() - text.trim_start().len();
         let text = text.trim().to_owned();
         if text.is_empty() {
+            if partial {
+                unavailable_pages.push(page);
+                continue;
+            }
             return Err(PdfParseFailureV1::EmptyPage { page });
         }
         text_bytes = text_bytes
@@ -187,6 +224,13 @@ fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfP
             .filter(|total| *total <= MAX_PDF_TEXT_BYTES_V1)
             .ok_or(PdfParseFailureV1::TextLimitExceeded { page })?;
         for chunk in raw_section_chunks(&text) {
+            anchors.push(PageAnchor {
+                page,
+                section_order: sections.len(),
+                byte_start: offset,
+                byte_end: offset + chunk.len(),
+            });
+            offset += chunk.len();
             sections.push(DocumentSectionV1 {
                 heading_path: format!("PDF page {page}"),
                 heading_level: 1,
@@ -197,5 +241,11 @@ fn parse_pdf_bytes(bytes: &[u8]) -> std::result::Result<DocumentSectionsV1, PdfP
             });
         }
     }
-    Ok(DocumentSectionsV1 { sections })
+    Ok(AnchoredPdfSections {
+        document: DocumentSectionsV1 { sections },
+        anchors,
+        complete: unavailable_pages.is_empty(),
+        unavailable_pages,
+        content_hash: primitives::hash::blake3_hex(bytes),
+    })
 }

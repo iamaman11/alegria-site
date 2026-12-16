@@ -15,6 +15,7 @@ use operation_protocol::{
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::document::{CompareEvidence, ParseAnchored, SectionDocument};
 use crate::operations::{
     ClassifySourcePage, EvaluateDomBlocks, ParsePdf, PdfParseFailureV1, PrepareEntitySpanInput,
     PrepareEntitySpanInputFailure, PureAcquisitionOperation, SectionHtml, SectionText,
@@ -57,6 +58,14 @@ const OPERATIONS: &[Registration] = &[
         execute: |bytes| encode_output(&prepare(bytes)?),
     },
     pure::<SectionHtml>(),
+    pure::<SectionDocument>(),
+    pure::<CompareEvidence>(),
+    Registration {
+        contract: ParseAnchored::contract,
+        schema: || fallible_schema::<ParseAnchored>("acquisition.pdf_parse_failure"),
+        validate: |b| anchored(b).map(drop),
+        execute: |b| encode_output(&anchored(b)?),
+    },
     pure::<SectionText>(),
     Registration {
         contract: ParsePdf::contract,
@@ -136,6 +145,10 @@ fn decode_comparison(payload: &[u8]) -> WireResult<<CompareSourceVersions as Ope
     serde_json::from_value(unique).map_err(|_| AcquisitionPureWireError::InvalidInput)
 }
 
+fn anchored(payload: &[u8]) -> WireResult<<ParseAnchored as Operation>::Output> {
+    source_pdf::parse_anchored(&decode::<ParseAnchored>(payload)?)
+        .map_err(AcquisitionPureWireError::PdfRejected)
+}
 fn parse_pdf(payload: &[u8]) -> WireResult<<ParsePdf as Operation>::Output> {
     ParsePdf::evaluate(&decode::<ParsePdf>(payload)?).map_err(AcquisitionPureWireError::PdfRejected)
 }
@@ -228,6 +241,7 @@ mod tests {
             }
             if operation != PrepareEntitySpanInput::contract().reference
                 && operation != ParsePdf::contract().reference
+                && operation != ParseAnchored::contract().reference
             {
                 assert_eq!(pinned.schema.failure.descriptor_bytes, b"false");
             }

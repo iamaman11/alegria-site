@@ -1,5 +1,8 @@
 # Issue #94 — source-based candidate decision ledger
 
+[Сверка #94 и #235 для этапа 1 плана #150](SITE_ARCHITECT_DOMAIN_MAP.md#как-выбрать-операцию-по-задаче-сайта)
+доступна в существующей матрице, CLI и MCP. Числа в ранних разделах ниже относятся к соответствующим версиям каталога.
+
 **Принятая предметная декомпозиция 28.11.2026:** [единая матрица операций](../app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json)
 содержит точное соответствие всех 52 исходных строк проектным действиям
 (29 KEEP, 12 SPLIT, 11 INTERNAL), 55 уникальных предложенных action IDs

@@ -249,21 +249,23 @@ fn prove_independent_pure_operation<O: PureExtractionOperation>(
 }
 
 #[test]
-fn installed_pure_registry_contains_exactly_five_named_semantic_operations() {
+fn installed_pure_registry_has_exact_versioned_semantic_operations() {
     let registry = semantic_extraction_registry().unwrap();
     let installed = registry
         .catalog()
         .contracts()
-        .map(|contract| contract.reference.id.as_str())
+        .map(|contract| contract.reference.clone())
         .collect::<Vec<_>>();
     assert_eq!(
         installed,
         [
-            "semantic.canonicalize_mentions",
-            "semantic.editorial_topics",
-            "semantic.entity_spans",
-            "semantic.layer_route",
-            "semantic.operational_entities",
+            CanonicalizeMentions::contract().reference,
+            MatchMentions::contract().reference,
+            EditorialTopics::contract().reference,
+            EntitySpans::contract().reference,
+            LocateSpans::contract().reference,
+            LayerRoute::contract().reference,
+            OperationalEntities::contract().reference
         ]
     );
 }
@@ -907,7 +909,7 @@ fn semantic_codec_chains_owner_operations_and_rejects_ambiguous_inputs() {
         assert!(execute_semantic_operation(&entity, invalid).is_err());
     }
     let mut unknown = entity.clone();
-    unknown.revision += 1;
+    unknown.revision = 99;
     assert!(matches!(
         execute_semantic_operation(&unknown, &input),
         Err(OperationRunError::MissingExecutor(_))

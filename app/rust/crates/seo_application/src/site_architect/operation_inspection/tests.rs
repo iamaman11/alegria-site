@@ -93,7 +93,7 @@ fn all_uninstalled_matrix_actions_are_explicitly_not_ready_and_cannot_accept_par
     assert_eq!(action_count, declared + proposed);
     assert_eq!(
         (planned, source_declared, installed),
-        (proposed, declared - 5, 5)
+        (proposed, declared - 7, 7)
     );
 }
 

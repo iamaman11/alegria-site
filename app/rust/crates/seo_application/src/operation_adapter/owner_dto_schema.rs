@@ -16,6 +16,7 @@ use operation_protocol::{
     OperationRef, OwnerSchemaErrorV3, PinnedOwnerOperationSchemaV3,
 };
 use schemars::JsonSchema;
+use seo_domain::extraction::contextual::{LocateSpans, MatchMentions};
 use seo_domain::extraction::operations::{
     CanonicalizeMentions, EditorialTopics, EntitySpans, LayerRoute, OperationalEntities,
     PureExtractionOperation,
@@ -33,7 +34,7 @@ where
     infallible_owner_schema::<O>("semantic.infallible_failure", 1)
 }
 
-/// Complete owner-originated structural attestations for all five installed
+/// Complete owner-originated structural attestations for all installed
 /// `semantic.*` operations. A trusted deployment can register these beside
 /// owner routes, without permitting authoring clients to mint descriptors.
 pub fn semantic_extraction_owner_schemas(
@@ -41,6 +42,8 @@ pub fn semantic_extraction_owner_schemas(
     let schemas = [
         extraction_schema::<LayerRoute>()?,
         extraction_schema::<EntitySpans>()?,
+        extraction_schema::<LocateSpans>()?,
+        extraction_schema::<MatchMentions>()?,
         extraction_schema::<CanonicalizeMentions>()?,
         extraction_schema::<EditorialTopics>()?,
         extraction_schema::<OperationalEntities>()?,
