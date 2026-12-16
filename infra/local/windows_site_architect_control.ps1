@@ -21,8 +21,10 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows_site_architect_process.ps1')
 . (Join-Path $PSScriptRoot 'windows_site_architect_plan.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$docker = Join-Path $HomeOnB 'docker\app\resources\bin\docker.exe'
-$dockerPresent = Test-Path -LiteralPath $docker -PathType Leaf
+# Resolve the native path lexically: Join-Path fails before any diagnostic
+# report when the configured Windows drive is absent.
+$docker = [IO.Path]::Combine($HomeOnB, 'docker\app\resources\bin\docker.exe')
+$dockerPresent = [IO.File]::Exists($docker)
 $sourceSha = 'unavailable'
 if (Get-Command 'git' -ErrorAction SilentlyContinue) {
     $candidate = (& git -C $repoRoot rev-parse HEAD | Out-String).Trim()
