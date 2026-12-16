@@ -370,6 +370,15 @@ fn policy_node_key(source: &PolicySourceV1, edition: Option<&Edition>) -> Result
     }
 }
 
+// A legacy claim key can itself be a 64-character digest. The colon
+// makes the edition namespace disjoint from all legal legacy keys.
+fn claim_node_key(claim: &str, edition: Option<&Edition>) -> Result<String, Failure> {
+    match edition {
+        Some(ed) => Ok(format!("edition:{}", digest(&(claim, ed))?)),
+        None => Ok(claim.to_owned()),
+    }
+}
+
 fn digest<T: Serialize>(value: &T) -> Result<String, Failure> {
     let bytes = serde_json::to_vec(value).map_err(|_| Failure::WireInvalid)?;
     Ok(owner_content_hash(&bytes))
@@ -641,7 +650,8 @@ impl HistoryGraph {
         ) {
             return Err(Failure::ReceiptInvalid);
         }
-        let previous = self.last.get(&commit.claim_key).cloned();
+        let claim_id = claim_node_key(&commit.claim_key, edition.as_ref())?;
+        let previous = self.last.get(&claim_id).cloned();
         if previous.as_ref().map_or(0, |(revision, _)| *revision) != commit.expected_revision {
             return Err(Failure::ReceiptInvalid);
         }
@@ -651,7 +661,7 @@ impl HistoryGraph {
             } else {
                 GraphNodeKindV1::Knowledge
             },
-            commit.claim_key.clone(),
+            claim_id.clone(),
             commit.revision.to_string(),
             "verified_knowledge",
             digest(receipt)?,
@@ -682,7 +692,7 @@ impl HistoryGraph {
             let candidate = &evidence.candidate;
             let candidate_id = self.add_node(
                 GraphNodeKindV1::KnowledgeCandidate,
-                commit.claim_key.clone(),
+                claim_id.clone(),
                 candidate.revision.to_string(),
                 "candidate",
                 digest(candidate)?,
@@ -690,7 +700,7 @@ impl HistoryGraph {
             let decision = &evidence.decision;
             let decision_id = self.add_node(
                 GraphNodeKindV1::ExpertDecision,
-                format!("{}:{}", commit.claim_key, candidate.revision),
+                format!("{}:{}", claim_id, candidate.revision),
                 decision.decision.decision_revision.to_string(),
                 "expert_decision",
                 digest(decision)?,
@@ -722,7 +732,7 @@ impl HistoryGraph {
             return Err(Failure::ReceiptInvalid);
         }
         self.last
-            .insert(commit.claim_key.clone(), (commit.revision, current));
+            .insert(claim_id, (commit.revision, current));
         Ok(())
     }
 
@@ -1591,6 +1601,23 @@ fn validate_snapshot(
 #[cfg(test)]
 mod inventory_tests {
     use super::*;
+
+    #[test]
+    fn claim_nodes_are_distinct_even_for_digest_shaped_legacy_keys() {
+        let mut keys = BTreeSet::new();
+        for language in ["de", "fr"] {
+            let ed = Edition {
+                market: Some("ch".into()),
+                language: Some(language.into()),
+            };
+            let key = claim_node_key("limit", Some(&ed)).unwrap();
+            assert!(keys.insert(key.clone()));
+            assert_eq!(claim_node_key("limit", Some(&ed)).unwrap(), key);
+            let legacy = digest(&("limit", &ed)).unwrap();
+            assert_eq!(claim_node_key(&legacy, None).unwrap(), legacy);
+            assert!(keys.insert(legacy));
+        }
+    }
 
     #[test]
     fn policy_nodes_preserve_legacy_keys_and_split_local_revision_numbers() {

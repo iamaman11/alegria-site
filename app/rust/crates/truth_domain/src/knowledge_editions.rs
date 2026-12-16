@@ -412,6 +412,34 @@ impl Operation for SaveCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SaveExpertDecisionRequest {
+    pub edition: Edition,
+    pub request: CandidateExpertDecisionV1,
+}
+impl SaveExpertDecisionRequest {
+    pub fn validate(&self, t: &str) -> Result<(), Failure> {
+        self.edition.validate()?;
+        self.request.validate(t)
+    }
+}
+pub struct SaveExpertDecision;
+impl Operation for SaveExpertDecision {
+    type Input = SaveExpertDecisionRequest;
+    type Output = RecordedCandidateExpertDecisionV1;
+    type Failure = KnowledgeSchemaFailureV1;
+    fn contract() -> OperationContract {
+        version(
+            RecordCandidateExpertDecision::contract(),
+            OperationRef {
+                id: "knowledge.expert_decision.record".into(),
+                revision: 2,
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SaveQuestionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edition: Option<Edition>,

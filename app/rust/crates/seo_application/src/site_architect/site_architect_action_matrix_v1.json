@@ -1250,6 +1250,13 @@
       ]
     },
     {
+      "id": "KGEN-K09-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.expert_decision.record@2"
+      ]
+    },
+    {
       "id": "KGEN-K11-1",
       "decision": "KEEP",
       "operations": [
@@ -1398,6 +1405,7 @@
     "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs",
     "knowledge.candidate.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.candidate.read@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.expert_decision.record@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
     "knowledge.expert_decision.record@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.expert_decisions.query@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.admissibility.assess@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
@@ -2561,8 +2569,8 @@
         "acceptance": "Связать решение эксперта с идентичностью и рассмотренной версией. Устаревший предмет возвращается на проверку.",
         "stage": 2,
         "operations": {
-          "knowledge.expert_decision.record@1": {
-            "mode": "retain",
+          "knowledge.expert_decision.record@2": {
+            "mode": "revise",
             "owner": "postgres_store",
             "effect": "W",
             "authority": "knowledge.expert_decide",
@@ -2572,7 +2580,12 @@
             ],
             "readback": [
               "K13"
-            ]
+            ],
+            "ports": {
+              "input": "SaveExpertDecisionRequest",
+              "output": "RecordedCandidateExpertDecisionV1",
+              "failure": "KnowledgeSchemaFailureV1"
+            }
           }
         },
         "input_basis": {
@@ -7743,7 +7756,7 @@
       "knowledge.expert_decision.record@1": {
         "number": 120,
         "stage": 2,
-        "decision": "KEEP",
+        "decision": "REVISE",
         "actions": [
           "K09"
         ],

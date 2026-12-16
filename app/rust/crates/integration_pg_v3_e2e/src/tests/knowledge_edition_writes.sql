@@ -17,6 +17,8 @@ GRANT EXECUTE ON FUNCTION
     pipeline.commit_knowledge_schema_v2(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT),
     pipeline.write_knowledge_entity_dictionary_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BOOLEAN),
     pipeline.write_knowledge_candidate_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BOOLEAN),
+    pipeline.commit_research_question_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT),
+    pipeline.record_candidate_expert_decision_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT),
     pipeline.write_verified_knowledge_v1(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT,BOOLEAN),
     pipeline.read_knowledge_window_v2(UUID,TEXT,BYTEA,BYTEA,TEXT,TEXT)
     TO edition_test_owner;
@@ -26,6 +28,8 @@ INSERT INTO pipeline.site_architect_execution_policies_v1
         ARRAY['postgres.knowledge.schema.read','postgres.knowledge.entities.read','postgres.evidence.source_policy.read',
               'postgres.knowledge.schema.commit','postgres.knowledge.entities.commit',
               'postgres.evidence.source_policy.commit','postgres.knowledge.candidate.commit',
+              'postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query',
+              'postgres.knowledge.expert_decision.record',
               'postgres.knowledge.verified.commit','postgres.knowledge.verified.search','postgres.evidence.sources.read'],
         524288,1,600);
 
@@ -77,9 +81,13 @@ BEGIN
             answer:=pipeline.commit_source_policy_v1(rid,parent,start_bytes,payload,dispatch,'test');
         WHEN 'knowledge.candidate.commit' THEN
             answer:=pipeline.write_knowledge_candidate_v1(rid,parent,start_bytes,payload,dispatch,'test',true);
+        WHEN 'knowledge.research_question.commit' THEN
+            answer:=pipeline.commit_research_question_v1(rid,parent,start_bytes,payload,dispatch,'test');
+        WHEN 'knowledge.expert_decision.record' THEN
+            answer:=pipeline.record_candidate_expert_decision_v1(rid,parent,start_bytes,payload,dispatch,'test');
         WHEN 'knowledge.verified.commit' THEN
             answer:=pipeline.write_verified_knowledge_v1(rid,parent,start_bytes,payload,dispatch,'test',true)->'receipt';
-        WHEN 'knowledge.verified.search','evidence.sources.read' THEN
+        WHEN 'knowledge.verified.search','knowledge.research_questions.query','evidence.sources.read' THEN
             answer:=pipeline.read_knowledge_window_v2(rid,parent,start_bytes,payload,'test',op);
         END CASE;
         IF (answer IS NULL AND legacy_schema IS NULL) OR (attempt=2 AND answer IS DISTINCT FROM previous)

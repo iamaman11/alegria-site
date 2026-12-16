@@ -287,7 +287,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     ];
     use truth_domain::knowledge_editions::*;
     let knowledge_contracts=[
-        SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
+        SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
@@ -309,6 +309,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<SavePolicy>(failure).unwrap()
         } else if contract.reference==SaveCandidate::contract().reference {
             owner_schema::<SaveCandidate>(failure).unwrap()
+        } else if contract.reference==SaveExpertDecision::contract().reference {
+            owner_schema::<SaveExpertDecision>(failure).unwrap()
         } else if contract.reference==SaveQuestion::contract().reference {
             owner_schema::<SaveQuestion>(failure).unwrap()
         } else if contract.reference==SaveVerified::contract().reference {
@@ -924,6 +926,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0003_knowledge_edition_lineage.sql",include_str!("../../../../../db/migrations/20261217_0003_knowledge_edition_lineage.sql")),
         ("20261217_0004_edition_revision_keys.sql",include_str!("../../../../../db/migrations/20261217_0004_edition_revision_keys.sql")),
         ("20261217_0005_graph_policy_edition.sql",include_str!("../../../../../db/migrations/20261217_0005_graph_policy_edition.sql")),
+        ("20261217_0006_claim_edition_keys.sql",include_str!("../../../../../db/migrations/20261217_0006_claim_edition_keys.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
@@ -936,6 +939,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 include_str!("knowledge_edition_lineage.sql"),
                 upgrade,
                 include_str!("knowledge_edition_writes.sql"),
+                include_str!("../../../../../db/migrations/20261217_0005_graph_policy_edition.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("../../../../../db/migrations/20261217_0006_claim_edition_keys.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("knowledge_claim_editions.sql"),
                 "SET CONSTRAINTS ALL IMMEDIATE",
             ] {
                 sqlx::raw_sql(statement).execute(&mut *lineage).await.unwrap();
@@ -8610,7 +8618,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             serde_json::to_vec(&SavePolicyRequest{edition:Some(ed.clone()),request}).unwrap()
         };
         let mut local_candidate=candidate.clone();
-        local_candidate.claim.claim_key="table-a-material-ch".into();
+        // Same claim and revision as the unlabelled candidate.
         local_candidate.claim.schema_revision=1;local_candidate.dictionary_revision=1;
         let mut local_decision=first_decision.clone();
         local_decision.claim_key=local_candidate.claim.claim_key.clone();
@@ -8794,7 +8802,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("edition_dict_us",SaveDictionary::contract(),local_dict(&other_edition,"Table A")),
             ("edition_candidate",SaveCandidate::contract(),serde_json::to_vec(&SaveCandidateRequest{
                 edition:Some(edition.clone()),request:local_candidate.clone()}).unwrap()),
-            ("edition_expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&local_decision).unwrap()),
+            ("edition_expert",SaveExpertDecision::contract(),serde_json::to_vec(&SaveExpertDecisionRequest{
+                edition:edition.clone(),request:local_decision.clone()}).unwrap()),
             ("edition_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
                 edition:Some(edition.clone()),request:local_verified.clone()}).unwrap()),
             ("edition_fact_ch",BrowseKnowledge::contract(),local_search(&edition)),
@@ -9065,6 +9074,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     }
                     "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
                     "graph_editions"=>{
+                        for kind in [GraphNodeKindV1::Knowledge,GraphNodeKindV1::KnowledgeCandidate,GraphNodeKindV1::ExpertDecision] {
+                            let original=graph_final.as_ref().unwrap().nodes.iter().filter(|n|n.id.kind==kind).count();
+                            let current=snapshot.nodes.iter().filter(|n|n.id.kind==kind).count();
+                            assert_eq!(current,original+1);
+                        }
                         // Two revision-1 policies cite the very same source fragment.
                         let policies=snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::SourcePolicyRevision)
                             .map(|n|&n.id).collect::<Vec<_>>();
