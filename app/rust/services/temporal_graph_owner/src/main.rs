@@ -1,6 +1,5 @@
-//! Independent native Neo4j owner. PostgreSQL supplies admission only;
-//! the actual graph body crosses the typed Temporal port, never a direct
-//! PostgreSQL-to-Neo4j data transfer.
+//! Independent native Neo4j owner. Large bodies are resolved only through
+//! the PostgreSQL admission call, bound to the exact typed Temporal input.
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
@@ -135,7 +134,10 @@ fn decode_snapshot(bytes: &[u8], tenant: &str) -> Result<GraphSnapshotV1, Failur
     let snapshot: GraphSnapshotV1 = decode(bytes, GRAPH_ARTIFACT_BYTES)?;
     snapshot.validate(tenant)?;
     validate_revision(&snapshot.projection, tenant)?;
-    if snapshot.coverage != GraphCoverageV1::WholeRevision {
+    if !matches!(
+        snapshot.coverage,
+        GraphCoverageV1::WholeRevision | GraphCoverageV1::StoredRevision
+    ) {
         return Err(Failure::ProjectionIncomplete);
     }
     Ok(snapshot)
@@ -366,15 +368,24 @@ impl GraphActivities {
         }
         let bytes = if materialize {
             let snapshot = decode_snapshot(&bound.artifact.payload, tenant).map_err(terminal)?;
-            sqlx::query("SELECT pipeline.authorize_graph_materialize_v1($1,$2,$3,$4,$5)")
-                .bind(run)
-                .bind(&invocation.parent.run_id)
-                .bind(proof.parent_start_bytes())
-                .bind(&bound.artifact.payload)
-                .bind(checked.instance.as_str())
-                .execute(&self.pool)
-                .await
-                .map_err(sql_error)?;
+            let receipt: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT pipeline.authorize_graph_materialize_v1($1,$2,$3,$4,$5)",
+            )
+            .bind(run)
+            .bind(&invocation.parent.run_id)
+            .bind(proof.parent_start_bytes())
+            .bind(&bound.artifact.payload)
+            .bind(checked.instance.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(sql_error)?;
+            let snapshot = match (receipt, &snapshot.coverage) {
+                (Some(bytes), GraphCoverageV1::StoredRevision) => {
+                    snapshot.resolve_receipt(&bytes, tenant).map_err(terminal)?
+                }
+                (None, GraphCoverageV1::WholeRevision) => snapshot,
+                _ => return Err(terminal(Failure::ProjectionIncomplete)),
+            };
             site_graph::materialize(&self.graph, &snapshot, tenant)
                 .await
                 .map_err(provider_error)?;

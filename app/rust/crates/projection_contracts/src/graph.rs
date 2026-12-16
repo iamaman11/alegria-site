@@ -419,6 +419,9 @@ impl GraphRevisionV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphCoverageV1 {
     WholeRevision,
+    /// The projection identifies an immutable PostgreSQL producer receipt.
+    /// No graph body travels in this artifact. Only materialize can resolve it.
+    StoredRevision,
     BoundedNeighborhood {
         selection: GraphNeighborhoodSelectionV1,
         /// Some eligible neighbors are beyond the requested hop limit.
@@ -441,6 +444,10 @@ pub struct GraphSnapshotV1 {
 
 /// Budget for one transported graph artifact, not for the stored site.
 pub const GRAPH_ARTIFACT_BYTES: usize = DAG_MAX_RESULT_BYTES / 4;
+/// Separate storage budget. Raw snapshots never use this budget on Temporal.
+pub const GRAPH_RECEIPT_BYTES: usize = 768 * 1024 * 1024;
+/// Parent receipts include two copies of each byte array as JSON integers.
+pub const GRAPH_INLINE_BYTES: usize = DAG_MAX_RESULT_BYTES / 16;
 
 fn wire_len<T: Serialize>(value: &T) -> Result<usize, GraphFailureV1> {
     let bytes = serde_json::to_vec(value).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
@@ -567,7 +574,41 @@ impl GraphSnapshotV1 {
     }
 
     fn digest(&self) -> Result<String, GraphFailureV1> {
-        hash(&(&self.projection, &self.coverage, &self.nodes, &self.edges))
+        let body = (&self.projection, &self.coverage, &self.nodes, &self.edges);
+        if self.coverage != GraphCoverageV1::WholeRevision {
+            return hash(&body);
+        }
+        let mut hasher = blake3::Hasher::new();
+        serde_json::to_writer(&mut hasher, &body).map_err(|_| GraphFailureV1::InvalidSnapshot)?;
+        Ok(hasher.finalize().to_hex().to_string())
+    }
+
+    /// Call only after persisting and validating the complete immutable receipt.
+    pub fn stored_reference(&self, tenant: &str) -> Result<Self, GraphFailureV1> {
+        if self.coverage != GraphCoverageV1::WholeRevision {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        Self {
+            projection: self.projection.clone(),
+            coverage: GraphCoverageV1::StoredRevision,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            snapshot_hash: String::new(),
+        }
+        .seal(tenant)
+    }
+
+    pub fn resolve_receipt(&self, bytes: &[u8], tenant: &str) -> Result<Self, GraphFailureV1> {
+        self.validate(tenant)?;
+        if self.coverage != GraphCoverageV1::StoredRevision || bytes.len() > GRAPH_RECEIPT_BYTES {
+            return Err(GraphFailureV1::InvalidSnapshot);
+        }
+        let full: Self = serde_json::from_slice(bytes).map_err(|_| GraphFailureV1::WireInvalid)?;
+        if full.coverage != GraphCoverageV1::WholeRevision || full.projection != self.projection {
+            return Err(GraphFailureV1::ProjectionIncomplete);
+        }
+        full.validate(tenant)?;
+        Ok(full)
     }
 
     pub fn seal(mut self, tenant: &str) -> Result<Self, GraphFailureV1> {
@@ -579,6 +620,11 @@ impl GraphSnapshotV1 {
     pub fn validate(&self, tenant: &str) -> Result<(), GraphFailureV1> {
         use GraphFailureV1 as Failure;
         self.projection.validate(tenant)?;
+        if self.coverage == GraphCoverageV1::StoredRevision
+            && !(self.nodes.is_empty() && self.edges.is_empty())
+        {
+            return Err(Failure::InvalidSnapshot);
+        }
         if self.nodes.len() as u64 > self.projection.node_count
             || self.edges.len() as u64 > self.projection.edge_count
             || self.nodes.windows(2).any(|p| p[0].id >= p[1].id)
@@ -1227,6 +1273,25 @@ mod tests {
             evidence,
             origin: from.origin.clone(),
         }
+    }
+
+    #[test]
+    fn stored_graph_requires_exact_complete_receipt_and_tenant() {
+        let (full, _) = fixture();
+        let bytes = serde_json::to_vec(&full).unwrap();
+        let mut handle = full.stored_reference("tenant").unwrap();
+        assert_eq!(handle.resolve_receipt(&bytes, "tenant").unwrap(), full);
+        assert!(handle.resolve_receipt(&bytes, "other").is_err());
+        assert!(handle
+            .resolve_receipt(&serde_json::to_vec(&handle).unwrap(), "tenant")
+            .is_err());
+        let mut changed = full.clone();
+        changed.edges.pop();
+        assert!(handle
+            .resolve_receipt(&serde_json::to_vec(&changed).unwrap(), "tenant")
+            .is_err());
+        handle.nodes.push(full.nodes[0].clone());
+        assert!(handle.seal("tenant").is_err());
     }
 
     fn fixture() -> (GraphSnapshotV1, GraphImpactQueryV1) {

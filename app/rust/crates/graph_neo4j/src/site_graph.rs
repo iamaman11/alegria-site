@@ -110,11 +110,7 @@ pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) ->
     super::schema::verify_projection_schema(graph).await?;
     let expected = &full.projection;
     if manifest_exists(graph, expected).await? {
-        ensure!(
-            read_revision(graph, expected, tenant).await? == *full,
-            GraphFailureV1::ProjectionIncomplete
-        );
-        return Ok(());
+        return scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await;
     }
 
     let key = expected.physical_key()?;
@@ -185,11 +181,9 @@ pub async fn materialize(graph: &Graph, full: &GraphSnapshotV1, tenant: &str) ->
         .await?;
     }
     tx.commit().await.context("commit graph revision")?;
-    ensure!(
-        read_revision(graph, expected, tenant).await? == *full,
-        GraphFailureV1::ProjectionIncomplete
-    );
-    Ok(())
+    // scan_revision validates every ordered identity, count and the BLAKE3
+    // body digest without building a second copy under the wire budget.
+    scan_revision(graph, expected, tenant, |_, _| Ok(()), |_| Ok(())).await
 }
 
 fn ordinal(row: &Row, name: &str) -> Result<usize> {

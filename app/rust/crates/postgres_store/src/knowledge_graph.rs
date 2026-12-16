@@ -7,7 +7,7 @@ use futures_util::TryStreamExt;
 use operation_protocol::{owner_content_hash, IdempotencyPolicy, Operation, OperationContract};
 use projection_contracts::graph::{
     GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1, GraphNodeV1,
-    GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_ARTIFACT_BYTES,
+    GraphOriginV1, GraphRevisionV1, SiteGraphScopeV1, GRAPH_INLINE_BYTES, GRAPH_RECEIPT_BYTES,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -200,7 +200,7 @@ pub async fn compare_saved_graph_revisions(
             .await
             .map_err(db_error)?;
     let decode = |bytes: Vec<u8>, manifest: &GraphRevisionV1| {
-        if bytes.len() > GRAPH_ARTIFACT_BYTES {
+        if bytes.len() > GRAPH_RECEIPT_BYTES {
             return Err(Failure::ResultTooLarge);
         }
         let snapshot: GraphSnapshotV1 =
@@ -387,7 +387,7 @@ impl HistoryGraph {
 
     fn reserve(&mut self, added: usize) -> Result<(), Failure> {
         self.bytes = self.bytes.saturating_add(added);
-        if self.bytes > GRAPH_ARTIFACT_BYTES {
+        if self.bytes > GRAPH_RECEIPT_BYTES {
             return Err(Failure::ResultTooLarge);
         }
         Ok(())
@@ -1369,7 +1369,7 @@ async fn prepare_graph_snapshot(
             serde_json::from_slice(&saved).map_err(|_| Failure::ReceiptInvalid)?;
         validate_snapshot(&snapshot, scope, &corpus, &saved, run.tenant_id)?;
         tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
-        return Ok(snapshot);
+        return transport(snapshot, saved.len(), run.tenant_id);
     }
     let snapshot = match &corpus {
         GraphCorpusV1::TopicKnowledgeHistory { .. } => {
@@ -1414,7 +1414,7 @@ async fn prepare_graph_snapshot(
                         .map_err(|_| Failure::WireInvalid)?
                         .len(),
                 );
-                if bytes > GRAPH_ARTIFACT_BYTES {
+                if bytes > GRAPH_RECEIPT_BYTES {
                     return Err(Failure::ResultTooLarge);
                 }
                 pages.push(page);
@@ -1449,7 +1449,7 @@ async fn prepare_graph_snapshot(
                                 .map_err(|_| Failure::WireInvalid)?
                                 .len(),
                         );
-                        if bytes > GRAPH_ARTIFACT_BYTES {
+                        if bytes > GRAPH_RECEIPT_BYTES {
                             return Err(Failure::ResultTooLarge);
                         }
                         pages.push(*page);
@@ -1509,7 +1509,7 @@ async fn prepare_graph_snapshot(
                     }
                     None => bytes = bytes.saturating_add(topic.scope.topic_key.len() + 64),
                 }
-                if bytes > GRAPH_ARTIFACT_BYTES {
+                if bytes > GRAPH_RECEIPT_BYTES {
                     return Err(Failure::ResultTooLarge);
                 }
             }
@@ -1535,7 +1535,19 @@ async fn prepare_graph_snapshot(
         return Err(Failure::ReceiptInvalid);
     }
     tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
-    Ok(snapshot)
+    transport(snapshot, bytes.len(), run.tenant_id)
+}
+
+fn transport(
+    snapshot: GraphSnapshotV1,
+    bytes: usize,
+    tenant: &str,
+) -> Result<GraphSnapshotV1, Failure> {
+    if bytes <= GRAPH_INLINE_BYTES {
+        Ok(snapshot)
+    } else {
+        snapshot.stored_reference(tenant).map_err(graph_error)
+    }
 }
 
 fn validate_snapshot(
@@ -1546,7 +1558,7 @@ fn validate_snapshot(
     tenant: &str,
 ) -> Result<(), Failure> {
     snapshot.validate(tenant).map_err(graph_error)?;
-    if bytes.len() > GRAPH_ARTIFACT_BYTES {
+    if bytes.len() > GRAPH_RECEIPT_BYTES {
         return Err(Failure::ResultTooLarge);
     }
     if snapshot.projection.scope != scope.site()
