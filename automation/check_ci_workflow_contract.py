@@ -1209,7 +1209,10 @@ def check() -> None:
     # on the same runner: CI #492 proved no speed gain and a 40s startup delay.
     assert "--parallel-architecture-e2e" not in architecture
     assert 'run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
-    assert "cache-mode: write" not in workflow
+    # Only the existing trusted push/main cache writer may explicitly grant writes.
+    assert workflow.count("cache-mode: write") == 1
+    assert "\n    cache-mode: write\n" in prime
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in prime
     assert "cargo test -p integration_harness --features e2e" not in architecture
     assert "  rust-contract-smokes:\n" not in workflow
     assert "cargo metadata --format-version 1 --no-deps --locked" not in verify
@@ -1354,7 +1357,6 @@ def check() -> None:
     assert "cargo test -p integration_harness --features e2e --lib --no-run --locked" not in prime
     assert "cargo build --locked -p temporal_worker -p outbox_worker" not in prime
     assert "core.exportVariable('ACTIONS_RUNTIME_TOKEN', token)" in prime
-    assert "cache-mode: write" not in prime
     assert "--prepare-release-dependencies" in prime
     assert '"rust:$version-slim-bookworm"' in prime
     assert '"$scratch/dependency-skeleton:$native_workspace"' in prime
