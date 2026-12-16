@@ -1,11 +1,15 @@
 ---
+import { readFileSync } from "node:fs";
 import ContentBlock from "../components/ContentBlock.astro";
 import { pageStyle } from "../lib/design";
 import { routes, breadcrumbPages, canonicalUrl, navigationFor, loadSnapshot, pageHref, pageStructuredData, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
 export function getStaticPaths() {
   const snapshot = loadSnapshot();
   validateRoutes(snapshot);
-  return snapshot.pages.map(page => ({
+  const list = process.env.ALEGRIA_RENDER_LIST;
+  const paths = list ? new Set<string>(JSON.parse(readFileSync(list, "utf8"))) : undefined;
+  const selected = paths ? snapshot.pages.filter(p => paths.has(p.url_path)) : snapshot.pages;
+  return selected.map(page => ({
     params: { path: page.url_path === "/" ? undefined : page.url_path.slice(1, -1) },
     props: { page },
   }));

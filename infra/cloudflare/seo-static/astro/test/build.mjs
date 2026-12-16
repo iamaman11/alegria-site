@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { readlink, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -214,6 +214,40 @@ try {
   assert.ok(!catalogHome.includes('href="/parts/p1"'));
   const catalogMap=await readFile(join(catalog,"sitemap.xml"),"utf8");
   assert.equal(catalogMap.match(/<loc>/g).length,large.pages.length);
+  const state = join(root, "generations");
+  const current = join(state, "current");
+  const publish = async (value, succeeds=true) => {
+    await writeFile(input, JSON.stringify(value));
+    const env = {...process.env,ALEGRIA_ASTRO_SNAPSHOT:input,ALEGRIA_ASTRO_STAGED_ASSETS:staged,
+      ALEGRIA_ASTRO_INCREMENTAL_STATE:state,ALEGRIA_ASTRO_RELEASE_ORIGIN:origin};
+    delete env.ALEGRIA_ASTRO_OUTPUT;
+    const child = spawnSync(process.execPath,[builder],{encoding:"utf8",env});
+    if (!succeeds) return assert.notEqual(child.status,0);
+    assert.equal(child.status,0,child.stdout + child.stderr);
+    return JSON.parse(child.stdout.trim().split("\n").at(-1));
+  };
+  assert.equal((await publish(snapshot)).rendered,2);
+  assert.equal((await publish(snapshot)).rendered,0);
+  const edit = structuredClone(snapshot);
+  edit.pages[1].revision.content.meta_description = "Changed";
+  assert.equal((await publish(edit)).reused,1);
+  const clean = await run("clean",edit,true,origin);
+  for (const file of ["index.html","details/index.html","robots.txt","sitemap.xml",relativePath]) {
+    assert.deepEqual(await readFile(join(current,file)),await readFile(join(clean,file)));
+  }
+  edit.pages[1].revision.content.title = "Renamed";
+  assert.equal((await publish(edit)).rendered,2);
+  assert.ok((await readFile(join(current,"index.html"),"utf8")).includes("Renamed"));
+  assert.equal((await publish(moved)).removed,1);
+  assert.ok(!(await readdir(current)).includes("details"));
+  const before = await readlink(current);
+  await publish({...moved,pages:moved.pages.slice(0,1)},false);
+  assert.equal(await readlink(current),before);
+  await writeFile(join(current,"index.html"),"corrupt");
+  await publish(moved,false);
+  assert.equal(await readlink(current),before);
+  assert.equal((await publish(retired)).removed,1);
+  console.log("CI_ASTRO_INCREMENTAL=PASS reuse clean_parity nav move remove corruption failure_atomicity");
   console.log("CI_ASTRO_ROUTE_RENDER=PASS moved_stable_page canonical_links navigation sitemap removed_html dangling_links_denied no_http_effect");
   console.log("CI_ASTRO_RELEASE_BYTES=PASS same_templates exact_media canonical sitemap robots private_staging invalid_origin_denied");
 } finally {
