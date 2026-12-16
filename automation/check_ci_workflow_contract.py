@@ -1343,8 +1343,8 @@ def check() -> None:
     assert "python3 automation/smoke_manual_llm_queue.py" in legacy
 
     # Main-only compiler warm-up runs after an accepted main CI gate, never on
-    # a PR or a manual deep dispatch, and skips non-Rust AND test-only pushes.
-    # A changed production source alongside tests must still prime main.
+    # a PR or manual deep dispatch, and skips ordinary Rust body changes.
+    # Only changed compiler/dependency inputs justify a new cache warm-up.
     for forbidden in ("  pull_request_target:\n", "  workflow_run:\n"):
         assert forbidden not in workflow
     assert "    needs: [gate, select-image]\n" in prime
@@ -1356,8 +1356,11 @@ def check() -> None:
         ([".github/workflows/ci.yml"], False),
         (["app/rust/crates/integration_harness/src/tests/manual_llm_temporal_tests.rs"], False),
         (["app/rust/crates/integration_harness/src/tests/manual_llm_temporal_tests.rs",
-          "app/rust/crates/seo_domain/src/cms_revision.rs"], True),
-        (["app/rust/crates/integration_harness/src/containers.rs"], True),
+          "app/rust/crates/seo_domain/src/cms_revision.rs"], False),
+        (["app/rust/crates/integration_harness/src/containers.rs"], False),
+        (["app/rust/crates/seo_domain/Cargo.toml"], True),
+        (["automation/report_sccache_failures.py"], False),
+        (["automation/run_main_cache_prime.py"], False),
         (["app/rust/Cargo.lock"], True),
         (["rust-toolchain.toml"], True),
     ):
@@ -1367,7 +1370,12 @@ def check() -> None:
     assert prime.count("if: needs.select-image.outputs.cache_prime_required == 'true'") >= 6
     assert "if: always() && needs.select-image.outputs.cache_prime_required == 'true'" in prime
     assert "SCCACHE_GHA_RW_MODE: READ_WRITE" in prime
-    assert 'CARGO_BUILD_JOBS: "3"' in prime
+    assert 'CARGO_BUILD_JOBS: "2"' in prime
+    cache_prime_source = (ROOT / "automation/run_main_cache_prime.py").read_text(encoding="utf-8")
+    assert 'if not main_cache_prime_required(report["changed_paths"]):' in cache_prime_source
+    assert 'python3 /cache-reporter.py --log "$SCCACHE_ERROR_LOG" --require-writer' in cache_prime_source
+    assert 'measurements.append(run_cargo(command, cwd=WORKSPACE))' in cache_prime_source
+    assert '"--log", os.environ["SCCACHE_ERROR_LOG"], "--require-writer"' in cache_prime_source
     assert "SCCACHE_LOG: sccache::server=debug" in prime
     compiler_prime = prime.split("name: Pin stable Rust toolchain", 1)[1]
     assert "runner.temp" not in compiler_prime
