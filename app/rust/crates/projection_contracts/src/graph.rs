@@ -1279,7 +1279,10 @@ mod tests {
     fn stored_graph_requires_exact_complete_receipt_and_tenant() {
         let (full, _) = fixture();
         let mut handle = full.stored_reference("tenant").unwrap();
-        assert_eq!(handle.resolve_receipt(full.clone(), "tenant").unwrap(), full);
+        assert_eq!(
+            handle.resolve_receipt(full.clone(), "tenant").unwrap(),
+            full
+        );
         assert!(handle.resolve_receipt(full.clone(), "other").is_err());
         assert!(handle.resolve_receipt(handle.clone(), "tenant").is_err());
         let mut changed = full.clone();
