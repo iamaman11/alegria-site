@@ -45,6 +45,10 @@ use web_fetch_contracts::{
     WebPublicPdfFetchV1,
 };
 
+// Candidate @2 lifecycle is compiled and tested, but not exported or
+// dispatched until the route, ValidateOnly and registration are ready.
+pub mod crawl_effect;
+
 const QUEUE: &str = "alegria-web-owner-v1";
 
 fn contracts() -> [OperationContract; 4] {

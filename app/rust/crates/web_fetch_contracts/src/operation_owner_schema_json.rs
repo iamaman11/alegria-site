@@ -310,17 +310,23 @@ pub fn encode_web_owner_receipt_v1(
     .map_err(|_| WebPreflightError::InvalidInput)
 }
 
-/// Bound the canonical result before returning it to the native owner.
-pub fn validate_crawl_result_size_v2(
+/// Bound and encode the canonical result at the existing JSON boundary.
+pub fn encode_crawl_result_v2(
     result: &crate::site_crawl::SiteCrawlInventoryResultV2,
-) -> Result<(), crate::site_crawl::SiteCrawlFailureV1> {
+) -> Result<Vec<u8>, crate::site_crawl::SiteCrawlFailureV1> {
     use crate::site_crawl::{SiteCrawlFailureV1, MAX_CRAWL_RESULT_BYTES_V2};
 
     let bytes = serde_json::to_vec(result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
     if bytes.len() > MAX_CRAWL_RESULT_BYTES_V2 {
         return Err(SiteCrawlFailureV1::ResultTooLarge);
     }
-    Ok(())
+    Ok(bytes)
+}
+
+pub fn validate_crawl_result_size_v2(
+    result: &crate::site_crawl::SiteCrawlInventoryResultV2,
+) -> Result<(), crate::site_crawl::SiteCrawlFailureV1> {
+    encode_crawl_result_v2(result).map(|_| ())
 }
 
 /// An exact page selected from a typed, committed Web result. Selection
