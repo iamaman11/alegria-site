@@ -8568,6 +8568,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         foreign_graph.scope.topic_key="unowned-topic".into();
         let window=Window{scope:schema_scope.clone(),edition:None,snapshot:None,offset:0,limit:1};
         let edition=Edition{market:"ch".into(),language:"de".into()};
+        let other_edition=Edition{market:"us".into(),language:"en".into()};
         let mut saved:Option<SnapshotRef>=None;
         let mut linked=question.clone();
         linked.question_key="check-width".into();linked.question="Is the cited width still valid?".into();
@@ -8712,6 +8713,22 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("edition_evidence",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
                 window:window.clone(),source_key:Some(candidate.claim.evidence.source.source_key.clone()),
                 snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
+            ("edition_import_ch",ImportMaterial::contract(),serde_json::to_vec(&ImportMaterialRequest{
+                edition:edition.clone(),request:Material::Text(material.clone())}).unwrap()),
+            ("edition_import_us",ImportMaterial::contract(),serde_json::to_vec(&ImportMaterialRequest{
+                edition:other_edition.clone(),request:Material::Text(material.clone())}).unwrap()),
+            ("edition_read_ch",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
+                window:Window{edition:Some(edition.clone()),..window.clone()},
+                source_key:Some(candidate.claim.evidence.source.source_key.clone()),
+                snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
+            ("edition_read_us",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
+                window:Window{edition:Some(other_edition.clone()),..window.clone()},
+                source_key:Some(candidate.claim.evidence.source.source_key.clone()),
+                snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
+            ("edition_read_all",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
+                window:Window{limit:3,..window.clone()},
+                source_key:Some(candidate.claim.evidence.source.source_key.clone()),
+                snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
         ] {
             let bytes=if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
@@ -8781,9 +8798,28 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         assert_eq!(page.rows[0].candidate.as_ref().unwrap().claim.evidence,candidate.claim.evidence);
                         assert!(page.rows[0].decision.is_some());assert!(page.rows[2].candidate.is_none());
                     }
-                    "edition_evidence"=>{
+                    "edition_import_ch"|"edition_import_us"=>{
+                        let row:truth_domain::authored_source::AuthoredSourceReceiptV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.source,material.summary());
+                    }
+                    "edition_evidence"|"edition_read_ch"|"edition_read_us"|"edition_read_all"=>{
                         let page:SourceEvidencePage=serde_json::from_slice(payload).unwrap();
                         assert_eq!(page.rows[0].source.reference.snapshot_ref,candidate.claim.evidence.source.snapshot_ref);
+                        if case=="edition_read_all"{
+                            assert_eq!(page.snapshot.count,3);assert_eq!(page.rows.len(),3);
+                            assert!(page.rows.iter().any(|r|r.edition.is_none()));
+                            assert!(page.rows.iter().any(|r|r.edition.as_ref()==Some(&edition)));
+                            assert!(page.rows.iter().any(|r|r.edition.as_ref()==Some(&other_edition)));
+                        }else{
+                            assert_eq!(page.snapshot.count,1);assert_eq!(page.rows.len(),1);
+                            let expected=match case{
+                                "edition_read_ch"=>Some(&edition),
+                                "edition_read_us"=>Some(&other_edition),
+                                _=>None,
+                            };
+                            assert_eq!(page.rows[0].edition.as_ref(),expected);
+                        }
+                        assert!(page.rows.iter().all(|r|r.source.observation_count==1));
                     }
                     _=>{
                         let page:ReviewStatePage=serde_json::from_slice(payload).unwrap();
@@ -9170,7 +9206,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 |"question_open"|"question_current"|"fragment_first"|"fragment_current"
                 |"commit"|"exact"|"expert"|"history_all"|"admission_eligible"
                 |"verified_first"|"verified_current"|"search_current"
-                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence") {
+                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence"|"edition_import_ch") {
                 verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
                     gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");

@@ -69,21 +69,37 @@ BEGIN
             THEN RAISE EXCEPTION 'Knowledge window capacity exceeded' USING ERRCODE='AV004'; END IF;
             sid:=gen_random_uuid();
             IF p_operation='evidence.sources.read' THEN
+                -- Bound the base catalog before materializing policy and edition
+                -- joins. Never report a truncated catalog as a complete window.
+                items:=pipeline.source_catalog_rows_v1(ctx,tenant,req->>'source_key',req->>'snapshot_ref',
+                    NULL,NULL,10001,'{}'::jsonb);
+                IF jsonb_array_length(items)>10000
+                THEN RAISE EXCEPTION 'Source catalog exceeds window limit; narrow selection' USING ERRCODE='AV004'; END IF;
                 INSERT INTO pipeline.knowledge_window_items_v2
-                SELECT sid,row_number() OVER(ORDER BY x.ord)-1,
-                    jsonb_build_object('edition',e.edition,'source',x.item)
-                FROM jsonb_array_elements(pipeline.source_catalog_with_policies_v1(ctx,
-                    pipeline.source_catalog_rows_v1(ctx,tenant,req->>'source_key',req->>'snapshot_ref',
-                        NULL,NULL,NULL,'{}'::jsonb))) WITH ORDINALITY AS x(item,ord)
+                SELECT sid,row_number() OVER(ORDER BY x.ord,e.edition NULLS FIRST)-1,
+                    jsonb_build_object('edition',e.edition,'source',
+                        CASE WHEN e.observation_count IS NULL THEN x.item
+                        ELSE jsonb_set(x.item,'{summary,observed_at_utc_seconds}',to_jsonb(e.first_observed))
+                            ||jsonb_build_object('latest_observed_at_utc_seconds',e.latest_observed,
+                                'observation_count',e.observation_count,'recorded_at_utc_seconds',e.first_recorded)
+                        END)
+                FROM jsonb_array_elements(pipeline.source_catalog_with_policies_v1(ctx,items))
+                    WITH ORDINALITY AS x(item,ord)
                 LEFT JOIN LATERAL (
-                    SELECT m.edition FROM pipeline.authored_source_receipts_v1 a
-                    LEFT JOIN pipeline.knowledge_editions_v2 m USING(run_id,instance)
-                    WHERE a.context_key=ctx AND a.source_key=x.item#>>'{summary,source_key}'
+                    SELECT m.edition,min(a.observed_at_utc_seconds) AS first_observed,
+                        max(a.observed_at_utc_seconds) AS latest_observed,
+                        count(DISTINCT a.observed_at_utc_seconds) AS observation_count,
+                        floor(extract(epoch FROM min(a.recorded_at)))::bigint AS first_recorded
+                    FROM pipeline.authored_source_receipts_v1 a
+                    JOIN pipeline.operation_dag_business_runs_v1 b ON b.run_id=a.run_id
+                    LEFT JOIN pipeline.knowledge_editions_v2 m ON m.run_id=a.run_id AND m.instance=a.instance
+                    WHERE a.context_key=ctx AND b.tenant_id=tenant
+                      AND a.source_key=x.item#>>'{summary,source_key}'
                       AND a.snapshot_key=x.item#>>'{summary,snapshot_key}'
-                    ORDER BY a.recorded_at DESC,a.run_id,a.instance LIMIT 1
+                    GROUP BY m.edition
                 ) e ON true
                 WHERE sel#>'{window,edition}' IS NULL OR e.edition=sel#>'{window,edition}'
-                ORDER BY x.ord LIMIT 10001;
+                ORDER BY x.ord,e.edition NULLS FIRST LIMIT 10001;
             ELSIF p_operation='knowledge.research_questions.query' THEN
                 INSERT INTO pipeline.knowledge_window_items_v2
                 SELECT sid,row_number() OVER(ORDER BY q.question_key COLLATE "C",q.revision)-1,
