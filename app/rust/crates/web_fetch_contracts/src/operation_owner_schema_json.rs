@@ -17,7 +17,7 @@ use crate::availability::{
 };
 use crate::site_crawl::{
     CrawlContinuationErrorV2, CrawlFrontierV1, SiteCrawlInventoryResultV2, SiteCrawlPolicyErrorV1,
-    SiteCrawlRequestV1, SiteCrawlRequestV2, WebSiteCrawlV1,
+    SiteCrawlRequestV1, SiteCrawlRequestV2, WebSiteCrawlV1, WebSiteCrawlV2,
 };
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1,
@@ -138,6 +138,12 @@ pub fn web_owner_schemas(
         .collect())
 }
 
+/// Candidate schema for the next crawl revision, deliberately excluded
+/// from the installed Web schema map until the durable route is complete.
+pub fn crawl_owner_schema_v2() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
+    typed_owner_schema::<WebSiteCrawlV2>()
+}
+
 /// Typed owner output readback. The bytes are still untrusted until their
 /// SQL receipt and immutable archive references have been verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +242,14 @@ pub fn decode_crawl_checkpoint_v2(
         serde_json::from_slice(request_bytes).map_err(|_| invalid())?;
     let result: SiteCrawlInventoryResultV2 =
         serde_json::from_slice(result_bytes).map_err(|_| invalid())?;
+    CrawlFrontierV1::new(request.crawl.clone()).map_err(|_| invalid())?;
+    if request
+        .resume_from
+        .as_ref()
+        .is_some_and(|reference| !reference.is_well_formed())
+    {
+        return Err(invalid());
+    }
     if serde_json::to_vec(&request).ok().as_deref() != Some(request_bytes)
         || serde_json::to_vec(&result).ok().as_deref() != Some(result_bytes)
     {
@@ -533,6 +547,29 @@ mod tests {
         );
         assert!(validate_crawl_result_size_v2(&result).is_ok());
 
+        let mut malformed_request: SiteCrawlRequestV2 =
+            serde_json::from_slice(&request_bytes).unwrap();
+        malformed_request.resume_from = Some(crate::site_crawl::CrawlContinuationRefV2 {
+            dispatch_key: "not-a-dispatch".into(),
+            result_content_hash: "a".repeat(64),
+        });
+        assert_eq!(
+            decode_crawl_checkpoint_v2(
+                &serde_json::to_vec(&malformed_request).unwrap(),
+                &result_bytes,
+            ),
+            Err(CrawlContinuationErrorV2::InvalidPreviousResult)
+        );
+        malformed_request.resume_from = None;
+        malformed_request.crawl.max_pages = 0;
+        assert_eq!(
+            decode_crawl_checkpoint_v2(
+                &serde_json::to_vec(&malformed_request).unwrap(),
+                &result_bytes,
+            ),
+            Err(CrawlContinuationErrorV2::InvalidPreviousResult)
+        );
+
         let mut spaced_request = request_bytes.clone();
         spaced_request.push(b' ');
         let mut spaced_result = result_bytes.clone();
@@ -562,6 +599,28 @@ mod tests {
         assert_eq!(
             validate_crawl_result_size_v2(&oversized_result),
             Err(crate::site_crawl::SiteCrawlFailureV1::ResultTooLarge)
+        );
+    }
+
+    #[test]
+    fn crawl_v2_contract_pins_distinct_dtos_without_installing_a_route() {
+        let legacy = WebSiteCrawlV1::contract();
+        let candidate = WebSiteCrawlV2::contract();
+        assert_eq!(candidate.reference.id, legacy.reference.id);
+        assert_eq!(candidate.reference.revision, 2);
+        assert_eq!(candidate.owner, legacy.owner);
+        assert_eq!(candidate.effects, legacy.effects);
+        assert_eq!(candidate.idempotency, legacy.idempotency);
+        assert_ne!(candidate.inputs, legacy.inputs);
+        assert_ne!(candidate.outputs, legacy.outputs);
+        let pinned = crawl_owner_schema_v2().unwrap();
+        pinned.validate(&candidate).unwrap();
+        assert!(pinned.validate(&legacy).is_err());
+        assert_eq!(pinned.schema.failure.revision, 2);
+        assert!(!web_owner_schemas().unwrap().contains_key(&candidate.reference));
+        assert_eq!(
+            parse(&candidate.reference, &crawl()),
+            Err(WebPreflightError::UnknownOperation)
         );
     }
 

@@ -559,6 +559,36 @@ impl Operation for WebSiteCrawlV1 {
     }
 }
 
+/// Source contract only. Installation requires the exact durable owner
+/// admission, receipt readback and native route; this grants no network access.
+pub struct WebSiteCrawlV2;
+
+impl Operation for WebSiteCrawlV2 {
+    type Input = SiteCrawlRequestV2;
+    type Output = SiteCrawlInventoryResultV2;
+    type Failure = SiteCrawlFailureV2;
+
+    fn contract() -> OperationContract {
+        let mut contract = WebSiteCrawlV1::contract();
+        contract.reference.revision = 2;
+        contract.inputs = BTreeMap::from([(
+            PortId::from("seed"),
+            ArtifactSchema {
+                id: "web.crawl_seed".into(),
+                revision: 2,
+            },
+        )]);
+        contract.outputs = BTreeMap::from([(
+            PortId::from("sources"),
+            ArtifactSchema {
+                id: "web.crawl_result".into(),
+                revision: 2,
+            },
+        )]);
+        contract
+    }
+}
+
 /// One deterministic breadth-first traversal, with an explicit one-target
 /// ownership handshake. Redirect and discovered URLs cannot enlarge the
 /// request's exact allowed-host set. The transport must apply independent

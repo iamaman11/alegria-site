@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use operation_protocol::owner_content_hash;
+use operation_protocol::{owner_content_hash, Operation, OwnerInvocationV1, OwnerResultV1, PortId};
 use scraper::{Html, Selector};
 use temporal_owner_history::ObservedCompletedOwnerV1;
 use url::Url;
@@ -18,8 +18,8 @@ use web_fetch_contracts::site_crawl::{
     CrawlContinuationRefV2, CrawlDispositionV2, CrawlFrontierV1, CrawlPageEvidenceV2,
     CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1, OperatorSiteCrawlPolicyV1,
     SiteCrawlFailureV1, SiteCrawlFailureV2, SiteCrawlInventoryResultV2, SiteCrawlPolicyErrorV1,
-    SiteCrawlRequestV1, SiteCrawlRequestV2, SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
-    MAX_CRAWL_RESULT_BYTES_V2,
+    SiteCrawlRequestV1, SiteCrawlRequestV2, SiteCrawlResultV1, WebSiteCrawlV2,
+    MAX_CRAWL_LINKS_PER_PAGE_V1, MAX_CRAWL_RESULT_BYTES_V2,
 };
 use web_fetch_contracts::{WebFetchPolicyError, MAX_URL_LENGTH_V1};
 
@@ -316,36 +316,14 @@ pub fn verify_previous_crawl_v2(
     tenant_id: &str,
 ) -> Result<VerifiedPreviousCrawlV2, SiteCrawlFailureV2> {
     let invalid = || CrawlContinuationErrorV2::InvalidPreviousResult;
-    let invocation = observed.invocation();
-    let dispatch = &invocation.checked_dispatch;
-    let result = observed.result();
-    if !reference.is_well_formed()
-        || dispatch.operation.id.as_str() != "web.site.crawl"
-        || dispatch.operation.revision != 2
-        || dispatch.scope.tenant_id != tenant_id
-        || dispatch.execution_key != reference.dispatch_key
-        || invocation.bound_inputs.len() != 1
-        || result.outputs.len() != 1
-        || committed_result.len() > MAX_CRAWL_RESULT_BYTES_V2
-        || owner_content_hash(committed_result) != reference.result_content_hash
-    {
-        return Err(invalid().into());
-    }
-    let input = invocation
-        .bound_inputs
-        .values()
-        .next()
-        .ok_or_else(invalid)?;
-    let output = result.outputs.values().next().ok_or_else(invalid)?;
-    if output.payload.as_slice() != committed_result
-        || input.artifact.schema.id.as_str() != "web.crawl_seed"
-        || input.artifact.schema.revision != 2
-        || output.schema.id.as_str() != "web.crawl_result"
-        || output.schema.revision != 2
-    {
-        return Err(invalid().into());
-    }
-    let (request, result) = decode_crawl_checkpoint_v2(&input.artifact.payload, committed_result)?;
+    let input = checkpoint_input_v2(
+        reference,
+        observed.invocation(),
+        observed.result(),
+        committed_result,
+        tenant_id,
+    )?;
+    let (request, result) = decode_crawl_checkpoint_v2(input, committed_result)?;
     if request.crawl.seed.tenant_id != tenant_id {
         return Err(invalid().into());
     }
@@ -356,6 +334,42 @@ pub fn verify_previous_crawl_v2(
         request,
         result,
     })
+}
+
+// Structural comparison only: never substitutes for the attested History or
+// independently scoped immutable SQL receipt required by the public verifier.
+fn checkpoint_input_v2<'a>(
+    reference: &CrawlContinuationRefV2,
+    invocation: &'a OwnerInvocationV1,
+    result: &OwnerResultV1,
+    committed_result: &[u8],
+    tenant_id: &str,
+) -> Result<&'a [u8], CrawlContinuationErrorV2> {
+    let invalid = || CrawlContinuationErrorV2::InvalidPreviousResult;
+    let dispatch = &invocation.checked_dispatch;
+    let contract = WebSiteCrawlV2::contract();
+    if !reference.is_well_formed()
+        || dispatch.scope.tenant_id != tenant_id
+        || dispatch.execution_key != reference.dispatch_key
+        || result.dispatch_execution_key != dispatch.execution_key
+        || result.outputs.len() != contract.outputs.len()
+        || committed_result.len() > MAX_CRAWL_RESULT_BYTES_V2
+        || owner_content_hash(committed_result) != reference.result_content_hash
+    {
+        return Err(invalid());
+    }
+    let input = invocation
+        .single_external_payload(&contract, b"{}")
+        .map_err(|_| invalid())?;
+    let port = PortId::from("sources");
+    let output = result.outputs.get(&port).ok_or_else(invalid)?;
+    if output.payload.as_slice() != committed_result
+        || contract.outputs.get(&port) != Some(&output.schema)
+        || output.scope != dispatch.scope
+    {
+        return Err(invalid());
+    }
+    Ok(input)
 }
 
 /// Continue only with a newly authorized round and the verified previous
@@ -542,6 +556,107 @@ mod tests {
     use std::collections::BTreeSet;
     use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
     use web_fetch_contracts::WebFetchRequestV1;
+
+    #[test]
+    fn checkpoint_requires_exact_owner_revision_ports_scope_and_receipt() {
+        use operation_protocol::{
+            AdmittedArtifactV1, ArtifactBinding, BoundArtifactV1, CheckedDispatch, RunScope,
+            TemporalExecutionIdentityV4, OWNER_INVOCATION_SCHEMA_REVISION,
+        };
+        use std::collections::BTreeMap;
+
+        let contract = WebSiteCrawlV2::contract();
+        let scope = RunScope {
+            tenant_id: "tenant-a".into(),
+            run_id: "previous-run".into(),
+        };
+        let reference = CrawlContinuationRefV2 {
+            dispatch_key: "a".repeat(64),
+            result_content_hash: owner_content_hash(b"result"),
+        };
+        let seed = PortId::from("seed");
+        let sources = PortId::from("sources");
+        let invocation = OwnerInvocationV1 {
+            schema_revision: OWNER_INVOCATION_SCHEMA_REVISION,
+            parent: TemporalExecutionIdentityV4 {
+                workflow_id: "parent".into(),
+                run_id: "parent-run".into(),
+            },
+            checked_dispatch: CheckedDispatch {
+                plan_hash: "plan".into(),
+                scope: scope.clone(),
+                instance: "crawl".into(),
+                operation: contract.reference,
+                owner: contract.owner,
+                effects: contract.effects,
+                idempotency: contract.idempotency,
+                input_hash: "b".repeat(64),
+                execution_key: reference.dispatch_key.clone(),
+            },
+            command_bytes: b"{}".to_vec(),
+            bound_inputs: BTreeMap::from([(
+                seed.clone(),
+                BoundArtifactV1 {
+                    artifact_id: "seed".into(),
+                    source: ArtifactBinding::External {
+                        artifact: "seed".into(),
+                    },
+                    artifact: AdmittedArtifactV1 {
+                        schema: contract.inputs[&seed].clone(),
+                        scope: scope.clone(),
+                        provenance: "test".into(),
+                        payload: b"request".to_vec(),
+                    },
+                    produced_evidence: None,
+                },
+            )]),
+        };
+        let result = OwnerResultV1 {
+            dispatch_execution_key: reference.dispatch_key.clone(),
+            outputs: BTreeMap::from([(
+                sources.clone(),
+                AdmittedArtifactV1 {
+                    schema: contract.outputs[&sources].clone(),
+                    scope,
+                    provenance: "test".into(),
+                    payload: b"result".to_vec(),
+                },
+            )]),
+            receipt_bytes: vec![],
+        };
+        let check = |input: &OwnerInvocationV1, output: &OwnerResultV1| {
+            checkpoint_input_v2(&reference, input, output, b"result", "tenant-a").is_ok()
+        };
+        assert!(check(&invocation, &result));
+
+        let mut wrong = invocation.clone();
+        wrong.checked_dispatch.operation.revision = 1;
+        assert!(!check(&wrong, &result));
+        let mut wrong = invocation.clone();
+        wrong.checked_dispatch.owner = "other-owner".into();
+        assert!(!check(&wrong, &result));
+        let mut wrong = invocation.clone();
+        wrong.checked_dispatch.effects.clear();
+        assert!(!check(&wrong, &result));
+        let mut wrong = invocation.clone();
+        let bound = wrong.bound_inputs.remove(&seed).unwrap();
+        wrong.bound_inputs.insert("other".into(), bound);
+        assert!(!check(&wrong, &result));
+
+        let mut wrong = result.clone();
+        wrong.dispatch_execution_key = "b".repeat(64);
+        assert!(!check(&invocation, &wrong));
+        let mut wrong = result.clone();
+        let output = wrong.outputs.remove(&sources).unwrap();
+        wrong.outputs.insert("other".into(), output);
+        assert!(!check(&invocation, &wrong));
+        let mut wrong = result.clone();
+        wrong.outputs.get_mut(&sources).unwrap().scope.tenant_id = "other".into();
+        assert!(!check(&invocation, &wrong));
+        assert!(
+            checkpoint_input_v2(&reference, &invocation, &result, b"wrong", "tenant-a").is_err()
+        );
+    }
 
     #[test]
     fn extracts_only_html_link_attributes_and_bounds_link_count() {
