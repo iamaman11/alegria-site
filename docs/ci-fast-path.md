@@ -141,6 +141,11 @@ The hosted Linux runner is pinned to Ubuntu 26.04; independent Rust release,
 E2E harness, service and scoped test compiler jobs run in the same official
 Rust 1.100.1 Debian 13 Trixie container. All first-party release/runtime
 Dockerfiles use Trixie; the Node publishing runtime uses the matching Trixie
-base. Mixed architecture/verify host compiler steps and the existing host
-library-cache prime still need to move to this environment. No ABI compatibility
-claim or warm-cache timing is accepted before the exact PR and package checks.
+base. Mixed architecture/verify jobs run source policies on the host but execute
+Cargo in the same Trixie image via the one CI container launcher. Both main
+cache-prime phases use that launcher and the same absolute source path as the
+PR compilers. The write token is exported with GitHub's actual cache mode from
+the authenticated action; no shell step infers write authorization. Explicit
+manual comprehensive, public Web and physical measurement workflows still need
+separate review. No ABI compatibility claim or warm-cache timing is accepted
+before the exact PR and package checks.

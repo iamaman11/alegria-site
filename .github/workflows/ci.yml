@@ -255,7 +255,6 @@ jobs:
       # for GitHub's per-repository cache-write rate limit. sccache 0.16 counts
       # read-only skips as write "errors"; the diagnostic distinguishes them.
       SCCACHE_GHA_RW_MODE: READ_ONLY
-      SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
       SCCACHE_LOG: sccache::server=debug
       RUSTC_WRAPPER: sccache
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
@@ -413,15 +412,15 @@ jobs:
         if: needs.impact.outputs.cargo_scope == 'scoped'
         env:
           SQLX_OFFLINE: "true"
-        run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only
-
-      - name: Publish Rust compiler cache hit/miss statistics
-        if: always()
-        run: sccache --show-stats
+        run: |
+          bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/architecture-rust" \
+            python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only
 
       - name: Classify cache write errors without publishing daemon logs
-        if: always()
-        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+        if: always() && needs.impact.outputs.cargo_scope == 'scoped'
+        run: |
+          directory="$RUNNER_TEMP/architecture-rust"
+          python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json"
 
       - name: Measure Cargo dependency and compilation footprints
         if: always()
@@ -3185,7 +3184,6 @@ jobs:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
-      SCCACHE_ERROR_LOG: /tmp/sccache-verify-errors.log
       SCCACHE_LOG: sccache::server=debug
     steps:
       - name: Checkout
@@ -3278,7 +3276,8 @@ jobs:
           policy_pid=$!
           (
             set -euo pipefail
-            python3 automation/run_workspace_tests.py --group crates \
+            bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/verify-rust" \
+              python3 automation/run_workspace_tests.py --group crates \
               --browser-artifact-dir automation/reports/rust-ci-artifacts/browser_adapter_test
           ) &
           rust_pid=$!
@@ -3303,13 +3302,11 @@ jobs:
       # integration harness instead of recompiling it after workspace tests.
       # The original `verify` owner keeps all unit and source-policy gates.
 
-      - name: Full-scope compiler cache statistics
-        if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'
-        run: sccache --show-stats
-
       - name: Classify full-scope Rust cache failures
         if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'
-        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+        run: |
+          directory="$RUNNER_TEMP/verify-rust"
+          python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json"
 
       - name: Preserve Cargo crate compiler timings
         if: always() && needs.impact.outputs.cargo_scope == 'full'
@@ -3908,7 +3905,6 @@ jobs:
       SQLX_OFFLINE: "true"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_WRITE
-      SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log
       SCCACHE_LOG: sccache::server=debug
       RUSTC_WRAPPER: sccache
     steps:
@@ -3963,10 +3959,6 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
 
-      - name: Install native Rust build dependencies
-        if: needs.select-image.outputs.cache_prime_required == 'true'
-        run: bash automation/install_ci_native_tools.sh protoc
-
       - name: Pin stable Rust toolchain
         if: needs.select-image.outputs.cache_prime_required == 'true'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
@@ -3986,11 +3978,13 @@ jobs:
           script: |
             const url = process.env.ACTIONS_RESULTS_URL;
             const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            if (!url || !token) {
-              throw new Error('GitHub Actions cache service credentials are unavailable');
+            const mode = process.env.ACTIONS_CACHE_MODE;
+            if (!url || !token || mode !== 'write') {
+              throw new Error('Trusted main cache write authorization is unavailable');
             }
             core.exportVariable('ACTIONS_RESULTS_URL', url);
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
+            core.exportVariable('ACTIONS_CACHE_MODE', mode);
 
       - name: Populate shared Cargo dependency sources
         if: needs.select-image.outputs.cache_prime_required == 'true'
@@ -4003,68 +3997,42 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      # Prove the trusted backend is writable before any expensive compilation.
-      # Capture the actual host daemon before the later container phase.
-      # Compile only reusable library objects selected by the accepted-main
-      # impact report. Test/bin linking remains owned by the earlier PR.
-      - name: Prime affected reusable Rust library objects
+      # Prepare the source-free dependency skeleton before either compiler
+      # container touches the shared Cargo dependency sources.
+      - name: Prepare exact native dependency graph
         if: needs.select-image.outputs.cache_prime_required == 'true'
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          trap 'sccache --show-stats --stats-format=json > "$RUNNER_TEMP/main-sccache-stats.json"' EXIT
-          python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG" --probe
-          python3 automation/run_main_cache_prime.py \
-            --base-sha "$(git rev-parse HEAD^1)" \
-            --source-sha "$SOURCE_SHA" \
-            --report automation/reports/worker_image_impact.json
-
-      # Same trusted writer, exact release compiler container, dependency
-      # inputs only. The scratch skeleton is never an installable artifact.
-      - name: Prime native release dependencies only when compiler inputs change
-        if: needs.select-image.outputs.cache_prime_required == 'true'
-        env:
-          SOURCE_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
           scratch="$RUNNER_TEMP/native-release-prime"
           python3 automation/run_main_cache_prime.py \
             --base-sha "$(git rev-parse HEAD^1)" --source-sha "$SOURCE_SHA" \
             --report automation/reports/worker_image_impact.json \
             --prepare-release-dependencies "$scratch"
+
+      # Both phases use the same Trixie compiler as PR producers. Only reusable
+      # objects are warmed; accepted PR owns all test/product executable linking.
+      - name: Prime affected reusable Rust library objects
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/main-rust-prime" \
+            python3 automation/run_main_cache_prime.py \
+              --base-sha "$(git rev-parse HEAD^1)" \
+              --source-sha "$SOURCE_SHA" \
+              --report automation/reports/worker_image_impact.json
+
+      - name: Prime native release dependencies only when compiler inputs change
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/native-release-prime"
           if [[ ! -f "$scratch/dependency-skeleton/prime-release-deps.sh" ]]; then
             exit 0
           fi
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
-          native_workspace="/__w/${GITHUB_REPOSITORY##*/}/${GITHUB_REPOSITORY##*/}"
-          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "$scratch/diagnostics"
-          docker run --rm \
-            --env ACTIONS_RESULTS_URL --env ACTIONS_RUNTIME_TOKEN \
-            --env ACTIONS_CACHE_SERVICE_V2 --env ACTIONS_CACHE_MODE \
-            --env SCCACHE_GHA_ENABLED --env SCCACHE_GHA_RW_MODE --env SCCACHE_GHA_VERSION --env SCCACHE_LOG \
-            --env GITHUB_SHA --env GITHUB_RUN_ID --env GITHUB_RUN_ATTEMPT \
-            --env SCCACHE_ERROR_LOG=/diagnostics/sccache.log \
-            --env CARGO_BUILD_JOBS --env RUSTC_WRAPPER --env SQLX_OFFLINE \
-            --env PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 \
-            --env CARGO_HOME=/github/home/.cargo --env HOME=/github/home \
-            --volume "$scratch/dependency-skeleton:$native_workspace" \
-            --volume "$scratch/diagnostics:/diagnostics" \
-            --volume "$GITHUB_WORKSPACE/automation/report_sccache_failures.py:/cache-reporter.py:ro" \
-            --volume "$HOME/.cargo/registry:/github/home/.cargo/registry" \
-            --volume "$HOME/.cargo/git:/github/home/.cargo/git" \
-            --volume "$(readlink -f "$SCCACHE_PATH"):/usr/local/bin/sccache:ro" \
-            --workdir "$native_workspace/app/rust" "rust:$version-slim-trixie" \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
-              rm -rf /var/lib/apt/lists/*
-              rustc --version
-              sccache --version
-              trap "sccache --show-stats --stats-format=json > /diagnostics/stats.json" EXIT
-              python3 /cache-reporter.py --log /diagnostics/sccache.log --probe
-              bash ../../prime-release-deps.sh
-            '
+          bash automation/run_ci_rust_container.sh "$scratch/dependency-skeleton" "$scratch/diagnostics" \
+            bash -euo pipefail -c 'cd app/rust && bash ../../prime-release-deps.sh'
           echo MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT
 
       - name: Classify native release dependency cache diagnostics
@@ -4078,7 +4046,8 @@ jobs:
       - name: Classify cache failures without exposing tokens or service URLs
         if: always() && needs.select-image.outputs.cache_prime_required == 'true'
         run: |
-          python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG" --stats "$RUNNER_TEMP/main-sccache-stats.json" --require-writer
+          directory="$RUNNER_TEMP/main-rust-prime"
+          python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json" --require-writer
 
   # Source-specific release packaging is part of this SAME workflow. It starts
   # only after the accepted-main CI provenance gate; PRs never build an image.

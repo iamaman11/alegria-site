@@ -1518,7 +1518,8 @@ def main_cache_prime_required(changed: list[str]) -> bool:
     if not changed or any(not isinstance(path, str) or not path for path in changed):
         raise ValueError("MAIN_CACHE_PRIME=FAIL invalid changed paths")
     if {"automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
-        "automation/report_sccache_failures.py", "rust-toolchain.toml"} & set(changed):
+        "automation/report_sccache_failures.py", "automation/run_ci_rust_container.sh",
+        "rust-toolchain.toml"} & set(changed):
         return True
     return any(
         path.startswith("app/rust/")
@@ -1541,7 +1542,7 @@ def native_release_dependency_prime_required(changed: list[str]) -> bool:
     return any(
         path in {"rust-toolchain.toml", "app/rust/Cargo.lock",
                  "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
-                 "automation/report_sccache_failures.py"}
+                 "automation/report_sccache_failures.py", "automation/run_ci_rust_container.sh"}
         or (path.startswith("app/rust/") and path.endswith("/Cargo.toml"))
         for path in changed
     )

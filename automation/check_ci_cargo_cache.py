@@ -683,7 +683,9 @@ class LiveSccacheDiagnosticContract(unittest.TestCase):
                       "CI_SOURCE_SHA": SOURCE, "SCCACHE_GHA_RW_MODE": "READ_WRITE",
                   }),
                   patch.object(sccache_reporter.argparse.ArgumentParser, "parse_args",
-                               return_value=sccache_reporter.argparse.Namespace(log=log)),
+                               return_value=sccache_reporter.argparse.Namespace(
+                                   log=log, stats=None, probe=False, require_writer=False,
+                               )),
                   redirect_stdout(stdout)):
                 sccache_reporter.main()
             run.assert_called_once_with(
@@ -710,7 +712,7 @@ class LiveSccacheDiagnosticContract(unittest.TestCase):
         self.assertNotIn("SCCACHE_LOG:", product)
         for block in (product, architecture, verify):
             self.assertNotIn("report_ci_sccache_write_errors.py", block)
-        self.assertIn("SCCACHE_ERROR_LOG:", architecture)
+        self.assertIn("run_ci_rust_container.sh", architecture)
 
 
 if __name__ == "__main__":

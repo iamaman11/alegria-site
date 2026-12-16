@@ -509,11 +509,10 @@ def check() -> None:
     # A new PR restores cache objects from the trusted default branch. It does
     # not flood the service with cache writes in its PR-local merge ref.
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in architecture
-    assert "SCCACHE_ERROR_LOG:" in architecture
-    assert "SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log" in architecture
+    assert "run_ci_rust_container.sh" in architecture
     assert "SCCACHE_LOG: sccache::server=debug" in architecture
     assert "runner.temp" not in architecture
-    assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in architecture
+    assert 'python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json"' in architecture
     assert "cargo_scope: ${{ steps.decide.outputs.cargo_scope }}" in workflow
     for name in ("graph", "qdrant", "pg_app", "temporal_legacy", "temporal_v3", "truth"):
         assert f"{name}_e2e_shards: ${{{{ steps.decide.outputs.{name}_e2e_shards }}}}" in workflow
@@ -524,7 +523,7 @@ def check() -> None:
     assert "f.write('cargo_scope=' + report['scope'] + '\\n')" in workflow
     assert "if: needs.impact.outputs.cargo_scope == 'scoped'" in architecture
     assert "--delegate-workspace-unit-tests-to-verify" not in architecture
-    assert "run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only" in architecture
+    assert "python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only" in architecture
     assert 'git fetch --depth=1 origin "refs/pull/${CI_PR_NUMBER}/head"' in architecture
     assert 'test "$(git rev-parse FETCH_HEAD)" = "${CI_SOURCE_SHA}"' in architecture
 
@@ -1218,7 +1217,7 @@ def check() -> None:
     # Architecture's real Temporal and graph container suites must not compete
     # on the same runner: CI #492 proved no speed gain and a 40s startup delay.
     assert "--parallel-architecture-e2e" not in architecture
-    assert 'run: python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
+    assert 'python3 automation/run_scoped_cargo_feedback.py --report automation/reports/ci_impact.json --scoped-check-only' in architecture
     # Only the existing trusted push/main cache writer may explicitly grant writes.
     assert workflow.count("cache-mode: write") == 1
     assert prime.startswith("    cache-mode: write\n")
@@ -1288,9 +1287,10 @@ def check() -> None:
             assert 'wait "$policy_pid" || policy_result=$?' in step
             assert 'wait "$rust_pid" || rust_result=$?' in step
             assert 'if [[ "$policy_result" -ne 0 || "$rust_result" -ne 0 ]]' in step
-    for step_name in ("Full-scope compiler cache statistics", "Classify full-scope Rust cache failures"):
-        step = verify.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
-        assert "        if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'" in step, step_name
+    step = verify.split("      - name: Classify full-scope Rust cache failures\n", 1)[1].split("\n      - name:", 1)[0]
+    assert "        if: always() && needs.impact.outputs.cargo_scope == 'full' && steps.verify_sccache.outcome == 'success'" in step
+    assert '--stats "$directory/stats.json"' in step
+    assert 'bash automation/run_ci_rust_container.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/verify-rust"' in verify
     assert "python3 automation/check_crawler_invariants.py" in fast
     assert "python3 automation/check_module_boundaries.py" not in architecture
     for phase, owner in (("contracts", verify), ("product", product), ("integration", verify)):
@@ -1351,9 +1351,8 @@ def check() -> None:
     assert "if: always() && needs.select-image.outputs.cache_prime_required == 'true'" in prime
     assert "SCCACHE_GHA_RW_MODE: READ_WRITE" in prime
     assert 'CARGO_BUILD_JOBS: "3"' in prime
-    assert "SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log" in prime
     assert "SCCACHE_LOG: sccache::server=debug" in prime
-    compiler_prime = prime.split("name: Install native Rust build dependencies", 1)[1]
+    compiler_prime = prime.split("name: Pin stable Rust toolchain", 1)[1]
     assert "runner.temp" not in compiler_prime
     assert "SCCACHE_GHA_ENABLED: \"on\"" in prime
     assert "version: \"v0.16.0\"" in prime
@@ -1368,17 +1367,25 @@ def check() -> None:
     assert "cargo build --locked -p temporal_worker -p outbox_worker" not in prime
     assert "core.exportVariable('ACTIONS_RUNTIME_TOKEN', token)" in prime
     assert "--prepare-release-dependencies" in prime
-    assert '"rust:$version-slim-trixie"' in prime
-    assert '"$scratch/dependency-skeleton:$native_workspace"' in prime
+    assert 'bash automation/run_ci_rust_container.sh "$scratch/dependency-skeleton" "$scratch/diagnostics"' in prime
     assert "MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT" in prime
     assert "uses: actions/upload-artifact" not in prime
     assert workflow.count("SCCACHE_GHA_RW_MODE: READ_WRITE") == 1
-    assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in prime
     assert "cache-mode: write" in prime
-    assert "--env ACTIONS_CACHE_SERVICE_V2 --env ACTIONS_CACHE_MODE" in prime
-    assert '--stats "$RUNNER_TEMP/main-sccache-stats.json" --require-writer' in prime
-    assert '--stats "$directory/stats.json" --require-writer' in prime
-    assert prime.count("--probe") == 2
+    assert "const mode = process.env.ACTIONS_CACHE_MODE;" in prime
+    assert "mode !== 'write'" in prime
+    assert "core.exportVariable('ACTIONS_CACHE_MODE', mode);" in prime
+    assert prime.count('--stats "$directory/stats.json" --require-writer') == 2
+    assert prime.count("bash automation/run_ci_rust_container.sh") == 2
+    launcher = (ROOT / "automation/run_ci_rust_container.sh").read_text(encoding="utf-8")
+    assert '"rust:$version-slim-trixie"' in launcher
+    assert '--volume "$source_dir:$native_workspace"' in launcher
+    assert "--env ACTIONS_CACHE_SERVICE_V2 --env ACTIONS_CACHE_MODE" in launcher
+    assert 'test "$VERSION_CODENAME" = trixie' in launcher
+    assert 'sccache --show-stats --stats-format=json > /diagnostics/stats.json' in launcher
+    assert '--log /diagnostics/sccache.log --probe' in launcher
+    assert '$GITHUB_REF" != refs/heads/main' in launcher
+    assert "READ_WRITE" in launcher and "READ_ONLY" in launcher
 
     # Only safe aggregates may leave the disposable sccache daemon log.
     classified = summarize([
