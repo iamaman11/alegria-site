@@ -969,7 +969,7 @@ def check() -> None:
     author_step = "      - name: Authenticate exact independent planning owner\n"
     assert pg_runner.count(author_step) == 1
     author_install = pg_runner.split(author_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'" in author_install
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'" in author_install
     assert '--kind seo_steps_pure --source-sha "$GITHUB_SHA"' in author_install
     assert pg_runner.index(author_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
@@ -993,12 +993,12 @@ def check() -> None:
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
     # Astro is installed only for the existing CMS/planning/browser shard.
-    astro_node = '      - uses: actions/setup-node@v7\n        if: matrix.shard == \'pg_effect_cms_planning\' || matrix.shard == \'pg_effect_site_plan\'\n        with:\n          node-version: "26"\n'
+    astro_node = '      - uses: actions/setup-node@v7\n        if: matrix.shard == \'pg_effect_cms_planning\' || matrix.shard == \'pg_effect_site_plan\' || matrix.shard == \'pg_effect_site_workspace\'\n        with:\n          node-version: "26"\n'
     astro_step = "      - name: Provision exact Astro builder for native preview acceptance\n"
     assert pg_runner.count(astro_node) == 1
     assert pg_runner.count(astro_step) == 1
     astro_install = pg_runner.split(astro_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in astro_install
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'" in astro_install
     assert "run: bash automation/provision_ci_astro.sh" in astro_install
     astro_install = (ROOT / "automation/provision_ci_astro.sh").read_text(encoding="utf-8")
     assert "npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
@@ -1006,13 +1006,13 @@ def check() -> None:
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
     assert pg_runner.count("if: matrix.shard") == 8
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'\n") == 4
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'\n") == 2
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_site_plan'\n") == 2
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'\n") == 4
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'\n") == 2
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_site_workspace'\n") == 2
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1
     redirect_test = pg_runner.split(redirect_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_site_plan'" in redirect_test
+    assert "        if: matrix.shard == 'pg_effect_site_workspace'" in redirect_test
     assert "bash automation/check_ci_browser_adapter.sh" in redirect_test
     redirect_test = (ROOT / "automation/check_ci_browser_adapter.sh").read_text(encoding="utf-8")
     assert "--ignored --exact --nocapture" in redirect_test
@@ -1029,7 +1029,7 @@ def check() -> None:
         assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in browser_provision
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'" in browser_provision
     assert "run: bash automation/provision_ci_browser.sh" in browser_provision
     browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert 'devDependencies["playwright-core"]' in browser_provision
@@ -1146,7 +1146,7 @@ def check() -> None:
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "pg_local", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
     assert len(E2E_ARCH_SHARDS) == 16 and len(E2E_VERIFY_SHARDS) == 14
-    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_site_plan", "pg_effect_tenant"}
+    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_site_plan", "pg_effect_site_workspace", "pg_effect_tenant"}
     assert set(E2E_OUTBOX_SHARDS) == {"outbox"}
     assert set().union(*(set(shards) for shards in E2E_RUNNER_PARTITIONS.values())) == set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)
     assert "if any(not routes[owner] for owner in routes if owner != 'rust-truth-e2e')" in workflow

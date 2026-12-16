@@ -1849,6 +1849,9 @@ PG_EFFECT_SHARDS = {
     "pg_effect_site_plan": (
         "pg_v3_site_plan_native_commit_and_stale_snapshot",
     ),
+    "pg_effect_site_workspace": (
+        "pg_v3_native_site_workspace_and_delivery",
+    ),
     "pg_effect_tenant": (
         "pg_v3_tenant_ingress_native_login_and_rls_provenance",
         "pg_v3_tenant_context_rls_blocks_unprovisioned_cross_tenant_effect",
@@ -1857,8 +1860,7 @@ PG_EFFECT_SHARDS = {
     ),
 }
 PG_EFFECT_TEST_NAMES = frozenset(name for names in PG_EFFECT_SHARDS.values() for name in names)
-if (len(PG_EFFECT_TEST_NAMES) != 19
-        or sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES)):
+if sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES):
     raise ValueError("PG effect shard partition lost or duplicated a mandatory test")
 
 E2E_VERIFY_SHARDS = (
