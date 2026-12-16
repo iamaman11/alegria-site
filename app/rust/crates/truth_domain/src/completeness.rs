@@ -295,8 +295,9 @@ mod tests {
         assert!(gaps
             .iter()
             .any(|m| m.loss_type == "number" && m.raw_fragment == "1234567"));
-        assert!(gaps.iter().any(|m| m.loss_type == "source_inventory_mismatch"
-            && m.raw_fragment == "234567"));
+        assert!(gaps
+            .iter()
+            .any(|m| m.loss_type == "source_inventory_mismatch" && m.raw_fragment == "234567"));
         assert_eq!(canonical_number("1,249"), "1.249");
         assert_eq!(
             numeric_fragments("1,234,567.89 2.345.678,90 12.02.2026"),
