@@ -1517,7 +1517,8 @@ def main_cache_prime_required(changed: list[str]) -> bool:
     """
     if not changed or any(not isinstance(path, str) or not path for path in changed):
         raise ValueError("MAIN_CACHE_PRIME=FAIL invalid changed paths")
-    if "automation/run_main_cache_prime.py" in changed:
+    if {"automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
+        "rust-toolchain.toml"} & set(changed):
         return True
     return any(
         path.startswith("app/rust/")
@@ -1528,6 +1529,22 @@ def main_cache_prime_required(changed: list[str]) -> bool:
         and not path.endswith("/Dockerfile")
         for path in changed
     )
+
+def native_release_dependency_prime_required(changed: list[str]) -> bool:
+    """Only compiler/dependency inputs invalidate native dependency warm-up.
+
+    Routine Rust body changes, test fixtures and website state do not rebuild
+    the release dependency graph on accepted main.
+    """
+    if not changed or any(not isinstance(path, str) or not path for path in changed):
+        raise ValueError("MAIN_NATIVE_RELEASE_DEPENDENCIES=FAIL invalid changed paths")
+    return any(
+        path in {"rust-toolchain.toml", "app/rust/Cargo.lock",
+                 "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py"}
+        or (path.startswith("app/rust/") and path.endswith("/Cargo.toml"))
+        for path in changed
+    )
+
 
 # GitHub job IDs, not display names. The PR gate checks every one of these;
 # only this planner can mark an owner not applicable to an exact source diff.
@@ -1849,6 +1866,9 @@ PG_EFFECT_SHARDS = {
     "pg_effect_site_plan": (
         "pg_v3_site_plan_native_commit_and_stale_snapshot",
     ),
+    "pg_effect_site_workspace": (
+        "pg_v3_native_site_workspace_and_delivery",
+    ),
     "pg_effect_tenant": (
         "pg_v3_tenant_ingress_native_login_and_rls_provenance",
         "pg_v3_tenant_context_rls_blocks_unprovisioned_cross_tenant_effect",
@@ -1857,8 +1877,7 @@ PG_EFFECT_SHARDS = {
     ),
 }
 PG_EFFECT_TEST_NAMES = frozenset(name for names in PG_EFFECT_SHARDS.values() for name in names)
-if (len(PG_EFFECT_TEST_NAMES) != 19
-        or sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES)):
+if sum(map(len, PG_EFFECT_SHARDS.values())) != len(PG_EFFECT_TEST_NAMES):
     raise ValueError("PG effect shard partition lost or duplicated a mandatory test")
 
 E2E_VERIFY_SHARDS = (
@@ -2112,6 +2131,18 @@ def scoped_native_e2e_suites_for_report(report: dict[str, Any]) -> list[str]:
     if not needed:
         return ["not_applicable"]
     return sorted(name for name, _ in commands)
+
+
+def scoped_native_e2e_routes_for_report(report: dict[str, Any]) -> list[str]:
+    """Reuse the full-CI PG partition with one scoped compiler artifact set."""
+    suites = scoped_native_e2e_suites_for_report(report)
+    routes = [
+        route for name in suites
+        for route in (tuple(PG_EFFECT_SHARDS) if name == "pg_effect_v3" else (name,))
+    ]
+    if len(routes) != len(set(routes)) or len(routes) > 64:
+        raise ValueError("scoped native E2E matrix has invalid physical routes")
+    return routes
 
 
 def parse_name_status(raw: bytes) -> list[str]:

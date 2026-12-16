@@ -40,9 +40,9 @@ def run_cargo(
 ) -> dict:
     if len(command) < 2 or command[0] != "cargo" or (
         command[1] not in {"check", "test"}
-        and not (command[1] == "build" and "--locked" in command and "--release" not in command)
+        and not (command[1] == "build" and "--locked" in command)
     ):
-        raise ValueError("only scoped Cargo check/test or locked debug build may be instrumented")
+        raise ValueError("only scoped Cargo check/test or locked build may be instrumented")
 
     traced = [*command[:2], "--message-format=json-render-diagnostics", *command[2:]]
     started = time.monotonic()

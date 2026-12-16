@@ -2,16 +2,13 @@
 # This image cannot accidentally choose the PG, vector, graph or legacy Rust
 # service binary. The build context MUST be prepared from a clean exact Git
 # source SHA for image owner temporal-orchestrator-v3, never a broad checkout.
-FROM rust:1.100.0-slim-bookworm AS pure-builder
+FROM rust:1.100.1-slim-bookworm AS pure-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     protobuf-compiler libprotobuf-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-ENV SQLX_OFFLINE=true \
-    CARGO_PROFILE_RELEASE_OPT_LEVEL=0 \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 \
-    CARGO_PROFILE_RELEASE_STRIP=symbols
+ENV SQLX_OFFLINE=true
 
 COPY dependency-skeleton/app ./app
 RUN cargo build --release --locked --manifest-path /app/app/rust/Cargo.toml \

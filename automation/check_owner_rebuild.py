@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import unittest
 
+from scoped_ci_artifacts import FULL_RELEASE_COMMANDS
+
 from measure_owner_rebuild import (
     BUILD_COMMAND, EXECUTABLE_PACKAGES, OWNER_SOURCES, ROOT,
     compiler_unit, numeric_stats_delta, owner_of_artifact, probe_marker, sha256,
@@ -46,11 +48,18 @@ class OwnerRebuildTests(unittest.TestCase):
 
     def test_all_live_native_temporal_binaries_are_in_the_physical_probe(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        for package in ("temporal_orchestrator", "temporal_pg_effects", "temporal_qdrant_effects"):
-            with self.subTest(package=package):
-                self.assertIn(f"-p {package}", workflow)
-                self.assertIn(package, EXECUTABLE_PACKAGES)
-                self.assertTrue((ROOT / f"app/rust/services/{package}/src/main.rs").is_file())
+        for owner, packages in (
+            ("v3", ("temporal_orchestrator", "temporal_pg_effects")),
+            ("qdrant-effects", ("temporal_qdrant_effects",)),
+        ):
+            self.assertIn(f"run: python3 automation/scoped_ci_artifacts.py --full-release-build {owner}\n", workflow)
+            command = FULL_RELEASE_COMMANDS[owner]
+            selected = {command[index + 1] for index, token in enumerate(command) if token == "-p"}
+            for package in packages:
+                with self.subTest(package=package):
+                    self.assertIn(package, selected)
+                    self.assertIn(package, EXECUTABLE_PACKAGES)
+                    self.assertTrue((ROOT / f"app/rust/services/{package}/src/main.rs").is_file())
 
     def test_artifact_keeps_package_profile_kind_fresh_and_owner(self) -> None:
         source = str(ROOT / OWNER_SOURCES["graph_neo4j"])

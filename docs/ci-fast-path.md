@@ -7,157 +7,95 @@ certification runs on demand through GitHub Actions → `ci` →
 accepted-main packaging and dependency maintenance are defined in
 `.github/workflows/ci.yml`; packaging is not part of PR feedback.
 
-## Measured result (GitHub Actions, 21 November 2026)
+## Normal development and release
 
-| Exact PR CI | Full wall-clock | Slowest work |
-| --- | ---: | --- |
-| [#223](https://github.com/iamaman11/alegria-site/actions/runs/44915481077) | ~7m 02s | Truth 416s; Rust contracts 368s; architecture 356s; verify 322s |
-| [#224](https://github.com/iamaman11/alegria-site/actions/runs/44917627978) | **3m 28s** | RustSec 199s; architecture 189s |
-| [#230](https://github.com/iamaman11/alegria-site/actions/runs/44920111633) | **3m 24s** | Rust architecture 184s; RustSec 4s |
-| [#39](https://github.com/iamaman11/alegria-site/actions/runs/44934597524) | **8m 33s** | Cold Rust workspace tests 5m 12s, then E2E feature-graph rebuild 2m 20s |
-| [#40, first attempt](https://github.com/iamaman11/alegria-site/actions/runs/44935699114) | **6m 46s** | Cold unit tests of all operational crates still exceeded the PR budget |
-| [#40, lightweight gate](https://github.com/iamaman11/alegria-site/actions/runs/44936425556) | **1m 14s** | All ten mandatory jobs passed with Rust model regressions and no full-workspace compilation |
-| [#62, new PR canary](https://github.com/iamaman11/alegria-site/actions/runs/45238064039) | **9m 13s** | Scoped integration harness, 2 real CMS E2E and 2 Temporal E2E tests; 65.47% compiler cache hit rate |
-| [#70, exact PR](https://github.com/iamaman11/alegria-site/actions/runs/45265863563) | **4m 49s** | Dependency-scoped Worker Docker context; PR gate passed, release not built |
-| [#71, exact PR](https://github.com/iamaman11/alegria-site/actions/runs/45267484566) | **4m 57s** | Main release gating fixes; architecture-and-rust 281s, other owners ≤54s |
+One workflow, one mandatory aggregate gate, and one impact planner
+(`automation/ci_impact.py`). Do not maintain a second list of affected crates
+or independently guess which operations need testing.
 
-The three earlier runs passed every then-required job. After the version refresh, a cold
-Docker rebuild revealed a separate release-compilation bottleneck, so Docker
-image packaging has been removed from the PR critical path. These timings are
-**warm-cache** observations, not a guarantee for a cold Rust rebuild. Run #230
-retained full workspace tests and one real PostgreSQL e2e regression while
-the `sccache` compiler cache reported 100% hits.
+| Event | Work |
+| --- | --- |
+| PR with known scoped change | Select affected Rust owners, reverse consumers, unit tests and exact independent physical E2E suites. |
+| PR with global/unknown input | Fail closed to full workspace and mandatory physical E2E. |
+| Accepted main push | Verify exact tested Git tree, compute one accepted-main impact report, package selected images and share the same report with cache priming. |
+| Explicit comprehensive run | Run deep runtime certification; not an alternative to mandatory PR checks. |
 
-Run #39 exposed the opposite case: `sccache` had no Rust compiler hits, and
-the second E2E feature graph made the cold PR gate exceed five minutes.
-Removing the E2E rebuild was insufficient (#40). The regular prototype PR
-gate now exercises lightweight Rust model regressions, source/format/contract
-checks and operational container checks; the full workspace and E2E feature
-graph are available in the manual `comprehensive` job before release.
-The current impact-selected PR Rust path can invoke real PostgreSQL and
-Temporal tests; #62 exceeded the five-minute target. Do not treat earlier
-lightweight-PR runs as cold-run proof.
+The impact job checks the exact synthetic merge source and publishes
+`ci-owner-impact`. All PR owners consume that immutable plan; the architecture
+owner verifies source/base/scope rather than recomputing it. Formatting is
+checked once before expensive compiler jobs start, as are the source-only
+impact, workflow, compiler-cache, artifact and Cargo command contracts. The physical E2E partition is
+validated by source inventory and exact selected routes rather than fixed
+numbers of shards. Scoped runtime and harness
+compilers operate in parallel; the independent physical E2E jobs install
+SHA-256-verified binaries, not a second Cargo build. A successful aggregate
+gate requires every selected owner and rejects a missing, failed or unexpected
+owner. A scoped skip is never a successful live test.
 
-## On each pull request
+After merging, `gate` proves that the accepted Git tree equals the successful
+PR tree. `select-image` creates the only main impact plan
+(`worker-image-impact-<sha>`), including both image and cache decisions.
+`package` and `rust-cache-prime` depend on that plan and can execute in
+parallel. The compiler-cache job consumes the same verified report instead of
+fetching the diff and resolving Cargo metadata again.
 
-- Real Rust model regressions and `cargo fmt --all -- --check`.
-  The impact-selected Rust owner checks dependent crates and selected
-  PostgreSQL/Temporal E2E; whole-workspace tests and *all* fixtures remain
-  manual. The PR gate does not certify every unselected feature combination.
-- Python/SQLx/SEO/Truth policy contracts and native Windows operator checks.
-- RustSec dependency audit, Cloudflare static build, Temporal/PostgreSQL and
-  storage/graph container checks, plus source-level Docker boundary checks.
-- A single Rust compilation owner; the static contract jobs no longer compile
-  or repeatedly bootstrap Rust/Temporal/PostgreSQL.
-- Source-only crawler, protobuf and run-report checks run once in `verify`.
-  The former parallel `rust-contract-smokes` job was removed; real Rust-backed
-  deep checks still execute in `comprehensive`, never as a synthetic PR PASS.
-  Cargo metadata and its toolchain/cache setup remain only with the actual
-  Rust impact/compilation owner; Python-only `verify` needs no Rust setup.
-- The dependency-impact report is produced on PRs and used by the single Rust
-  compilation owner. No other PR job compiles the same broad Cargo graph.
+For a full native release, the accepted PR's release-profile executable
+artifacts are downloaded from the exact successful run, verified against
+their owner manifests and Git tree, then copied into Publishing and all
+native owner images in one Buildx graph. The packaged executable digests are
+checked inside the images before attestation. No Rust compilation or Cargo
+metadata resolution is necessary in full packaging. The independent manual
+or scoped Publishing-only path retains a dependency-scoped compilation when
+the complete PR artifacts do not exist. Explicit Outbox packaging remains
+separate. Windows installs signed exact-source images without local builds.
 
-## Release Worker image (inside the same CI workflow)
+Rust is pinned to 1.100.1 in the root `rust-toolchain.toml`, and the native
+runtime producers and Docker builders use the same official
+`rust:1.100.1-slim-bookworm` image. Scoped and full PR native runtime
+executables use the single application release profile in
+`app/rust/Cargo.toml`; the test/dev settings also live there rather than in
+job-local environment overrides. The Cargo test harness is not a second
+deployable application profile. Separate feature graphs remain deliberate
+runtime ownership boundaries, not alternate compiler versions.
+Debian Bookworm preserves the native runtime glibc ABI.
 
-The repository has **one** GitHub Actions workflow: `.github/workflows/ci.yml`.
-On an accepted push to `main`, its `CI` gate verifies the merge against the
-exact successful PR source; only then does `select-image` decide whether to run
-`package`. When the shared owner registry selects the Temporal Worker image,
-`package` builds the real Docker image, runs its runtime smoke, signs the
-archive, and publishes an exact-source artifact **in the same CI run**.
-Changes limited to an explicit allowlist of CI/Windows operator maintenance
-do not rebuild unchanged runtime bytes, even though their PR verification
-remains fail-closed. Mixed or unknown source changes retain image selection.
-The maintenance allowlist and release-decision function now belong to the same
-`ci_impact.py` registry as the Cargo and image graph, not to copied YAML
-conditions. CI control changes can require full PR tests while leaving the
-shipped image unchanged; a mixed CI + Worker input still requires packaging.
+The existing browser cache is keyed by the Playwright package and provisioning
+script; a hit in main is lookup-only. Cargo source caches and sccache objects
+are independent from Buildx runtime/compiler layers. The trusted main cache
+primer only warms selected reusable library objects after relevant changes,
+not the linked test and release binaries. A root toolchain update also
+requires priming. The same trusted writer prepares release dependency
+objects in the official Debian compiler image only for changed Cargo
+manifests, lockfile, toolchain or compiler recipe. It uses the existing
+dependency skeleton and exactly the commands shared with the full PR
+runtime compilers; the scratch tree contains no application implementation
+or installable artifact. Routine Rust body changes never trigger this
+additional dependency preparation. Cache hits and write diagnostics must
+still be measured on the next PR. Keep PR compiler cache access read-only:
+past write-pressure experiments made the critical path slower.
+Do not use a whole target-directory cache.
 
-GitHub can briefly report no associated PR for a merge immediately after the
-`main` push. The exact-head provenance gate retries that one association lookup
-for at most 30 seconds, then fails closed. It never accepts a mismatching PR,
-different source tree, failed or absent PR job as release proof. The original
-main run [#45268441516](https://github.com/iamaman11/alegria-site/actions/runs/45268441516)
-failed before image selection because of this indexing window; a fixed main
-push must still prove the complete accepted-main release path.
+## Measured baseline
 
-Before Buildx, automation/prepare_worker_build_context.py uses the existing
-ci_impact.py Cargo graph and Worker image roots to create a reduced exact-source
-Docker context. Cargo still sees every original workspace manifest and the
-unchanged Cargo.lock; unrelated workspace members get only inert source
-placeholders. Only live Worker/CLI consumer Rust sources, SQLx offline data,
-protobuf inputs and delivered Python/Cloudflare assets are copied. Independent
-changes to analytics_svc, gsc_sync, integration_harness, outbox_worker or
-reconcile therefore cannot invalidate the release compilation layer unless
-the Cargo dependency graph changes. BuildKit's existing GHA cache is reused;
-no second impact selector, release workflow or cargo-chef was added.
-The Docker release also isolates the Cloudflare `npm install` stage behind
-its package manifest: source-only, website asset-only and source-SHA-only
-changes cannot invalidate that dependency install. The GHA Buildx exporter
-uses low-level zstd compression while retaining intermediate Rust dependency
-layers (`mode=max`). The first accepted release after these changes must
-measure both the Rust cache reuse and the export time; stage order and
-synthetic impact checks alone are not a warm-cache measurement.
+[CI #2420](https://github.com/iamaman11/alegria-site/actions/runs/49676735976)
+passed 49 jobs with 14 explicit skips before the new shared-plan change.
+Its longest independent jobs were Effect Owners (331s), Verify (299s),
+V3 Binaries (291s) and PostgreSQL Site Plan (283s). In #2416, pure/effect
+release sccache hit rates were 0%; the site-plan test itself took 260.72s.
+The 180s target is not yet demonstrated. Do not equate faster packaging,
+offline contract tests, or reduced job count with an end-to-end timing proof.
+Observe actual selected PR compiler/E2E critical paths and accepted-main
+package timings. Improve genuine test/fixture boundaries rather than
+dropping assertions or adding artificial delays.
 
-The Dockerfile now requires worker-context.json produced by that exact-SHA
-preparation. For local reproduction, prepare the context from a clean checked
-out commit using Cargo and build with that directory as context, specifying
-the repository Dockerfile using -f. The repository root is intentionally not
-a release context. PR CI checks that the prepared workspace still resolves
-with cargo metadata --locked; it does not pay for a release build.
-The five-minute target still requires real accepted-main warm-cache timings.
+## Deep verification and maintenance
 
-For an explicit rebuild, dispatch `ci` on **main** with
-`operation: worker-image`: it re-verifies the accepted-PR provenance before
-packaging, and never packages an arbitrary unreviewed branch. Windows staging
-requires a successful `ci` run containing a successful `package` job for the
-exact commit; it verifies the `ci.yml` signer and loads the archive without
-compiling on Windows. A successful CI run with `package` skipped does **not**
-certify a deployable Worker artifact for that SHA.
-
-Cold image compilation **can still exceed five minutes**: that packaging is
-release work rather than a requirement before each experimental PR review.
-
-## Deep verification on demand
-
-Dispatch `ci` with `operation: comprehensive` (the default); that job retains all 16 real-worker Truth
-certification fixtures, Qdrant REST→gRPC transport, the manual LLM lifecycle,
-rebuild/extraction Rust-backed checks, semantic fixtures, protocol checks,
-and the remaining PostgreSQL regressions.
-
-Run it before a release, or after changes to Temporal workflow behavior,
-truth admission, publishing, or SQL schema. These checks were **moved out of
-the PR critical path**, not deleted or represented as having run on PR.
-
-For an isolated dependency lock refresh, dispatch `ci` with
-`operation: dependency-refresh` on a non-`main` review branch.
-This operation never writes directly to `main`; the resulting lockfile
-candidate still enters through the ordinary PR acceptance gate.
-
-## Trusted compiler-cache warm-up
-
-The `rust-cache-prime` job also lives in `ci.yml`. Only successful,
-provenance-checked main pushes may run it, and it performs heavy work only if
-Rust compilation inputs changed. Changes limited to CI files or the
-`integration_harness/src/tests/` regression sources do not launch another
-long compiler build. Mixed changes including production Rust still prime.
-It now reuses the **same exact-source Cargo graph, reverse consumers and
-integration-suite selection** as the PR Rust owner: affected crate tests are
-compiled without running them, reverse consumers are checked, and the E2E
-feature profile is compiled only when an affected live suite needs it. For
-Temporal/Truth suites that spawn real workers, the corresponding debug binaries
-are prepared once, using the suite's existing shared command. A leaf-crate
-change does not unconditionally rebuild all three harness profiles. These
-debug builds are not release artifacts; Docker builds its own release image.
-PRs read the shared compiler cache without uploading PR-local compiler
-objects. This is *not* proof that a cold PR will finish
-within five minutes; exact new-PR timings and cache errors must be measured.
-The PR Rust owner and this trusted-main primer now share CI-only dev/test
-profiles with `debug=0`; production release profiles and local developer
-defaults stay unchanged. This targets the measured 14-GB unarchived Rust
-test build tree, reducing symbol emission and linking work. It intentionally
-invalidates previous debug-enabled sccache objects on the first PR, so only
-subsequent warmed runs can establish whether the change achieves ≤300s.
+Dispatch `ci` with `operation: comprehensive` for explicitly requested
+deep certification. Dispatch `operation: worker-image` only on accepted
+main for an explicit Publishing/Outbox package. Dispatch
+`operation: dependency-refresh` on a non-main review branch; the lockfile
+candidate must pass ordinary PR acceptance. Do not dispatch duplicate main
+runs or use CI as a site-state store.
 
 ## Dependency strategy
 

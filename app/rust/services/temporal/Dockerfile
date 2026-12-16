@@ -1,4 +1,4 @@
-FROM rust:1.100.0-slim-bookworm AS release-deps
+FROM rust:1.100.1-slim-bookworm AS release-deps
 
 WORKDIR /deps
 
@@ -12,11 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV SQLX_OFFLINE=true
 # The final stage supplies its own pinned driver on the existing Node runtime.
 ENV PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1
-# Experimental deployment: ship native binaries with a fast Rust codegen
-# profile. Optimized release codegen was the cold Docker CI bottleneck.
-ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=0
-ENV CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256
-ENV CARGO_PROFILE_RELEASE_STRIP=symbols
+# The workspace Cargo.toml owns the application release codegen profile.
 
 # CI generates a stable, source-free Cargo skeleton from the *actual* workspace
 # metadata. This native Cargo step caches third-party .rlib dependencies in an

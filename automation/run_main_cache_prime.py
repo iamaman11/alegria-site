@@ -13,11 +13,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 from pathlib import Path
 
 from cargo_feedback import run_cargo
-from ci_impact import ROOT, WORKSPACE, load_cargo_metadata, suite_commands_for_report
+from ci_impact import (
+    ROOT, WORKSPACE, load_cargo_metadata, suite_commands_for_report,
+    native_release_dependency_prime_required, workspace_graph,
+)
+from check_worker_dependency_skeleton import graph_signature
+from prepare_worker_build_context import SKELETON_ROOT, write_dependency_skeleton
+from scoped_ci_artifacts import FULL_RELEASE_COMMANDS
 
 
 def prime_commands_for_report(report: dict, metadata: dict) -> list[list[str]]:
@@ -76,11 +83,56 @@ def prime_commands_for_report(report: dict, metadata: dict) -> list[list[str]]:
     return commands
 
 
+def release_dependency_commands_for_report(report: dict) -> list[tuple[str, tuple[str, ...]]]:
+    """Reuse the accepted impact and exact full-PR release compiler graphs."""
+    suite_commands_for_report(report)
+    if not native_release_dependency_prime_required(report["changed_paths"]):
+        return []
+    affected = report["affected_crates"]
+    if not isinstance(affected, list) or len(set(affected)) != len(affected):
+        raise ValueError("invalid native release cache selection")
+    commands: list[tuple[str, tuple[str, ...]]] = []
+    for owner, command in FULL_RELEASE_COMMANDS.items():
+        packages = {command[index + 1] for index, token in enumerate(command) if token == "-p"}
+        if report["analysis"] == "full" or packages.intersection(affected):
+            commands.append((owner, command))
+    return commands
+
+
+def prepare_release_dependencies(report: dict, destination: Path) -> int:
+    commands = release_dependency_commands_for_report(report)
+    if not commands:
+        print("MAIN_NATIVE_RELEASE_DEPENDENCIES=SKIPPED no changed dependency graph", flush=True)
+        return 0
+    if destination.exists():
+        raise ValueError("refuse existing native release dependency scratch directory")
+    destination.mkdir(parents=True)
+    metadata = load_cargo_metadata()
+    owners, _ = workspace_graph(metadata)
+    # Reuse the existing Docker dependency skeleton. No real application
+    # source or linked product executable is built in this scratch tree.
+    write_dependency_skeleton(destination, metadata=metadata, owners=owners,
+                              release=set(owners.values()), root=ROOT, source_root=ROOT)
+    skeleton = destination / SKELETON_ROOT
+    if graph_signature(metadata) != graph_signature(
+        load_cargo_metadata(workspace=skeleton / "app/rust")
+    ):
+        raise ValueError("MAIN_NATIVE_RELEASE_DEPENDENCIES=FAIL Cargo graph mismatch")
+    lines = ["#!/usr/bin/env bash", "set -euo pipefail"]
+    for owner, command in commands:
+        lines.extend((f"echo MAIN_NATIVE_RELEASE_DEPENDENCY_GRAPH={owner}", shlex.join(command)))
+    (skeleton / "prime-release-deps.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("MAIN_NATIVE_RELEASE_DEPENDENCIES=SELECTED graphs="
+          + ",".join(owner for owner, _ in commands), flush=True)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--prepare-release-dependencies", type=Path)
     args = parser.parse_args()
     actual_sha = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
@@ -91,6 +143,9 @@ def main() -> int:
     if (report.get("source_sha") != actual_sha or report.get("head_sha") != actual_sha
             or report.get("base_sha") != args.base_sha or report.get("base") != args.base_sha):
         raise ValueError("MAIN_CACHE_PRIME=FAIL impact plan not bound to exact accepted main SHA")
+
+    if args.prepare_release_dependencies is not None:
+        return prepare_release_dependencies(report, args.prepare_release_dependencies)
 
     commands = prime_commands_for_report(report, load_cargo_metadata())
     if not commands:

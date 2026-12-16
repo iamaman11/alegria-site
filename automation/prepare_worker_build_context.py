@@ -83,28 +83,28 @@ def dependency_skeleton_targets(
 
 def write_dependency_skeleton(
     destination: Path, *, metadata: dict, owners: dict[str, str],
-    release: set[str], root: Path,
+    release: set[str], root: Path, source_root: Path | None = None,
 ) -> None:
-    """Persist dependency objects as an ordinary Buildx-exportable Docker layer.
+    """Prepare exact dependency-only Cargo inputs, not application binaries.
 
     BuildKit cache mounts are not included in `cache-to: type=gha`; a native
     Cargo compile against stable stub targets gives real reusable .rlib files
     in the layer instead. It is rebuilt when Cargo manifests/lock change, but
     not when Rust functions, protobuf schemas or workspace build.rs change.
     """
-    actual = destination / "app"
+    actual = destination if source_root is None else source_root
     skeleton = destination / SKELETON_ROOT / "app"
-    # Keep only exact Cargo resolution inputs. Dummy workspace build.rs files
-    # compile their *declared build dependencies* without generating outputs;
-    # the real build scripts/protos run after the second COPY of actual source.
-    for source in sorted(actual.rglob("*")):
+    # The canonical workspace inventory already identifies every manifest.
+    # Do not recursively scan Rust sources or a populated target directory.
+    manifests = {"app/rust/Cargo.toml", "app/rust/Cargo.lock",
+                 *(f"{directory}/Cargo.toml" for directory in owners)}
+    for relpath in sorted(manifests):
+        source = actual / relpath
         if not source.is_file():
-            continue
-        relpath = source.relative_to(destination).as_posix()
-        if relpath.startswith("app/rust/") and source.name in {"Cargo.toml", "Cargo.lock"}:
-            target = skeleton / source.relative_to(actual)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+            raise ValueError(f"dependency skeleton missing manifest: {relpath}")
+        target = destination / SKELETON_ROOT / relpath
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 
     # Cargo clean takes package selectors from the same workspace inventory.
     # No paths, shell syntax or optional targets are accepted in this file.
@@ -116,7 +116,7 @@ def write_dependency_skeleton(
     )
     stubs = dependency_skeleton_targets(metadata, owners, release, root=root)
     for relpath, content in sorted(stubs.items()):
-        if not (destination / relpath).is_file():
+        if not (actual / relpath).is_file():
             raise ValueError(f"Cargo entrypoint missing from release context: {relpath}")
         target = destination / SKELETON_ROOT / relpath
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -125,7 +125,7 @@ def write_dependency_skeleton(
         if package_name not in release:
             # Preserve the same inert non-consumer placeholder as the actual
             # release context, to maintain workspace resolution parity.
-            stub = destination / directory / "src/lib.rs"
+            stub = actual / directory / "src/lib.rs"
             target = destination / SKELETON_ROOT / directory / "src/lib.rs"
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(stub, target)

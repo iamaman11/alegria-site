@@ -161,9 +161,11 @@ def package(kind: str, source_sha: str, output: Path, *, harness: Path | None = 
     return manifest
 
 
-def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET) -> ArtifactManifest:
+def install(kind: str, source_sha: str, bundle: Path, *, target: Path = TARGET,
+            expected_profile: str | None = None) -> ArtifactManifest:
     assert_source_sha(source_sha)
-    return install_verified_source(kind, source_sha, bundle, target=target)
+    return install_verified_source(kind, source_sha, bundle, target=target,
+                                   expected_profile=expected_profile)
 
 
 def install_verified_source(
