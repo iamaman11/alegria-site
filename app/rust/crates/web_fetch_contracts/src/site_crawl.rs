@@ -464,9 +464,11 @@ impl SiteCrawlInventoryResultV2 {
         };
         if stop != Some(self.stop)
             || (self.resume_from.is_none()
-                && self.inventory.discoveries.iter().any(|entry| {
-                    entry.disposition == CrawlDispositionV2::PreviouslyAttempted
-                }))
+                && self
+                    .inventory
+                    .discoveries
+                    .iter()
+                    .any(|entry| entry.disposition == CrawlDispositionV2::PreviouslyAttempted))
         {
             return Err(CrawlContinuationErrorV2::InvalidPreviousResult);
         }
@@ -1155,12 +1157,9 @@ mod tests {
                 "https://example.org/z"
             ]
         );
-        let mut second = CrawlFrontierV1::continue_inventory(
-            first_request.clone(),
-            &first_request,
-            &inventory,
-        )
-        .unwrap();
+        let mut second =
+            CrawlFrontierV1::continue_inventory(first_request.clone(), &first_request, &inventory)
+                .unwrap();
         assert_eq!(second.progress().observed_body_bytes, 0);
         assert_eq!(second.progress().attempted_pages, 0);
         let (b, _) = second.next_request().unwrap().unwrap();
@@ -1190,7 +1189,9 @@ mod tests {
             )
             .unwrap();
         let second_inventory = second.finish_inventory().unwrap();
-        second_inventory.validate_checkpoint(&first_request).unwrap();
+        second_inventory
+            .validate_checkpoint(&first_request)
+            .unwrap();
         assert_eq!(second_inventory.attempt_order, vec![b, c]);
         assert_eq!(second_inventory.pending_order.len(), 1);
         assert_eq!(second_inventory.skipped_links.duplicate, 3);

@@ -329,7 +329,11 @@ pub fn verify_previous_crawl_v2(
     {
         return Err(invalid().into());
     }
-    let input = invocation.bound_inputs.values().next().ok_or_else(invalid)?;
+    let input = invocation
+        .bound_inputs
+        .values()
+        .next()
+        .ok_or_else(invalid)?;
     let output = result.outputs.values().next().ok_or_else(invalid)?;
     if output.payload.as_slice() != committed_result
         || input.artifact.schema.id.as_str() != "web.crawl_seed"
@@ -344,8 +348,7 @@ pub fn verify_previous_crawl_v2(
     let result: SiteCrawlInventoryResultV2 =
         serde_json::from_slice(committed_result).map_err(|_| invalid())?;
     if request.crawl.seed.tenant_id != tenant_id
-        || serde_json::to_vec(&request).ok().as_deref()
-            != Some(input.artifact.payload.as_slice())
+        || serde_json::to_vec(&request).ok().as_deref() != Some(input.artifact.payload.as_slice())
         || serde_json::to_vec(&result).ok().as_deref() != Some(committed_result)
     {
         return Err(invalid().into());
