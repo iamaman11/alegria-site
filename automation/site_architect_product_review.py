@@ -24,12 +24,11 @@ def _identifiers(values: object, known: dict) -> bool:
             and len(set(values)) == len(values))
 
 
-def _resolution(action: str, decision: object, actions: dict, root: Path) -> list[str]:
+def _resolution(action: str, decision: object, root: Path) -> list[str]:
     if (not isinstance(decision, dict)
-            or decision.keys() != {"basis", "decision", "negative", "evidence", "uses"}
+            or decision.keys() != {"basis", "decision", "negative", "evidence"}
             or decision["basis"] not in ("missing", "coupled", "control_plane")
             or not all(isinstance(decision[k], str) and decision[k].strip() for k in ("decision", "negative"))
-            or not _identifiers(decision["uses"], actions) or not decision["uses"]
             or not isinstance(decision["evidence"], list) or not decision["evidence"]):
         return [f"{action}: missing resolution, negative case or source evidence"]
     for source in decision["evidence"]:
@@ -49,8 +48,13 @@ def _validate_targets(review: dict, root: Path) -> list[str]:
     migrated = set()
     errors = []
     for action, target in actions.items():
+        basis = target["input_basis"]
+        if (not isinstance(basis, dict) or basis.keys() != {"example", "from_actions"}
+                or not isinstance(basis["example"], str) or not basis["example"].strip()
+                or not _identifiers(basis["from_actions"], actions) or action in basis["from_actions"]):
+            return [f"{action}: invalid independent input or evidence producers"]
         if target.get("gap"):
-            errors.extend(_resolution(action, target["resolution"], actions, root))
+            errors.extend(_resolution(action, target["resolution"], root))
         specs = target["operations"]
         if not isinstance(specs, dict) or not specs:
             return [f"{action}: no final operation"]
@@ -112,7 +116,7 @@ def _validate_targets(review: dict, root: Path) -> list[str]:
 def validate_review(review: object, operations: set[str], root: Path) -> list[str]:
     fields = {
         "tasks": {"name", "outcome"},
-        "actions": {"name", "tasks", "intent", "effect", "acceptance", "stage", "operations"},
+        "actions": {"name", "tasks", "intent", "effect", "acceptance", "stage", "operations", "input_basis"},
         "contracts": {"number", "stage", "decision", "actions", "user", "check"},
         "baseline": {"decision", "actions", "reason", "related"},
         "proposals": {"name", "actions", "change", "scope"},
@@ -133,7 +137,7 @@ def validate_review(review: object, operations: set[str], root: Path) -> list[st
             if not isinstance(row, dict) or row.keys() != expected:
                 return [f"{key}: invalid product_review.{group} fields"]
             for field, value in row.items():
-                if field in {"operations", "resolution"}:
+                if field in {"operations", "resolution", "input_basis"}:
                     continue
                 if field in {"actions", "tasks", "successors", "related"}:
                     if not (isinstance(value, list) and value and all(isinstance(s, str) for s in value)

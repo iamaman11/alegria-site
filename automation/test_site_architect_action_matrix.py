@@ -210,6 +210,20 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertEqual(["C07"], contracts["editorial.draft.generate@1"]["actions"])
         self.assertEqual("INTERNAL", contracts["editorial.draft.generate@1"]["decision"])
 
+    def test_independent_inputs_and_compatible_sources_are_explicit(self) -> None:
+        review = self.original["product_review"]
+        actions = review["actions"]
+        for code, required in [
+            ("P07", {"P05", "P08"}),
+            ("P11", {"P09", "P10"}),
+            ("G06", {"G02"}),
+            ("M11", {"M10"}),
+            ("Q05", {"Q01", "Q03", "Q04"}),
+        ]:
+            self.assertTrue(required <= set(actions[code]["input_basis"]["from_actions"]))
+        self.assertNotIn("C07", actions["C02"]["input_basis"]["from_actions"])
+        self.assertFalse(actions["S01"]["input_basis"]["from_actions"])
+
     def test_final_scope_reconciles_every_reference_without_enabling_plans(self) -> None:
         from collections import Counter
         review = self.original["product_review"]
@@ -304,6 +318,9 @@ class ActionMatrixTests(unittest.TestCase):
         original = self.original["product_review"]
         for group, key, field, value in [
             ("actions", "P11", "gap", False),
+            ("actions", "P11", "input_basis", {"example": "delivery", "from_actions": ["P99"]}),
+            ("actions", "M12", "input_basis", {"example": "", "from_actions": []}),
+            ("actions", "K02", "input_basis", {"example": "schema", "from_actions": ["K02"]}),
             ("actions", "P10", "gap", True),
             ("actions", "S01", "tasks", ["U99"]),
             ("actions", "S01", "effect", "approved"),

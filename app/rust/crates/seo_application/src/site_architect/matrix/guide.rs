@@ -29,6 +29,7 @@ pub struct Target {
     intent: String,
     effect: String,
     acceptance: String,
+    input_basis: InputBasis,
     #[serde(default)]
     gap: bool,
     // These are expanded only for an individual action, never in the task list.
@@ -45,7 +46,13 @@ struct Resolution {
     decision: String,
     negative: String,
     evidence: Vec<String>,
-    uses: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+struct InputBasis {
+    from_actions: Vec<String>,
+    example: String,
 }
 
 /// Planned names describe a future owner interface. For a retained revision

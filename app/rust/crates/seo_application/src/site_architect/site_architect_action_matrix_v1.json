@@ -1552,6 +1552,10 @@
               "failure": "SiteCreateFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Автор задаёт назначение, аудиторию, локали и ключ создания. Повтор с другим заданием отклонить."
         }
       },
       "S02": {
@@ -1599,6 +1603,12 @@
               "failure": "TopicChangeFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04"
+          ],
+          "example": "Настройки и версия сайта. Изменение цели не переписывает измерения и не выпускает сайт."
         }
       },
       "S03": {
@@ -1622,6 +1632,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Область поиска и курсор. Исключить чужую организацию."
         }
       },
       "S04": {
@@ -1652,6 +1666,12 @@
               "failure": "SiteReadFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S03"
+          ],
+          "example": "Идентификатор сайта и вид обзора. Не скрывать незавершённые эффекты и неполное покрытие."
         }
       },
       "E01": {
@@ -1686,6 +1706,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Разрешённый адрес и предел загрузки. Указать конечный адрес и тип. Отказ не означает пустую страницу."
         }
       },
       "E02": {
@@ -1716,6 +1740,12 @@
               "failure": "CrawlFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E01"
+          ],
+          "example": "Стартовые адреса и бюджет обхода. Указать непосещённый остаток."
         }
       },
       "E03": {
@@ -1749,6 +1779,10 @@
               "failure": "SourceImportFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Авторский текст или разрешённый файл с источником и правами. Отклонить несовпадение фактического формата."
         }
       },
       "E04": {
@@ -1799,6 +1833,14 @@
               "failure": "SpanFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E01",
+            "E02",
+            "E03"
+          ],
+          "example": "Точный снимок. Сохранять контекст таблиц, ссылки, отрицания и смещения. Гипотеза не разрешает отбросить фрагмент."
         }
       },
       "E05": {
@@ -1826,6 +1868,16 @@
               "E06"
             ]
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E01",
+            "E02",
+            "E03",
+            "E04",
+            "E09"
+          ],
+          "example": "Снимок и разделы одной версии. Исключить цитату от другого источника."
         }
       },
       "E06": {
@@ -1887,6 +1939,12 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E05"
+          ],
+          "example": "Селектор источника, версии и фрагмента. Ограничить область и проверить курсор."
         }
       },
       "E07": {
@@ -1930,6 +1988,12 @@
               "E06"
             ]
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E06"
+          ],
+          "example": "Источник и решение автора о доверии. Изменение политики не подтверждает утверждения автоматически."
         }
       },
       "E08": {
@@ -1959,6 +2023,15 @@
               "failure": "SourceDiffFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E01",
+            "E02",
+            "E03",
+            "E06"
+          ],
+          "example": "Два снимка. Недоступность источника не равна удалению условия."
         }
       },
       "E09": {
@@ -1988,6 +2061,13 @@
               "failure": "PdfParseFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E01",
+            "E03"
+          ],
+          "example": "Точные байты PDF. Скан без текста пометить неполным."
         }
       },
       "K01": {
@@ -2011,6 +2091,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Авторская схема. Отказ при неизвестной размерности или неоднозначном ключе."
         }
       },
       "K02": {
@@ -2042,6 +2126,13 @@
               "failure": "KnowledgeSchemaFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K01",
+            "K03"
+          ],
+          "example": "Схема и ожидаемая версия. Не менять существующие значения задним числом."
         }
       },
       "K03": {
@@ -2093,6 +2184,13 @@
               "failure": "IdentityFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E04",
+            "V02"
+          ],
+          "example": "Селектор словаря либо упоминание с кандидатами. Разрешить отказ от отождествления."
         }
       },
       "K04": {
@@ -2134,6 +2232,14 @@
               "failure": "ClaimTransformFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E04",
+            "E06",
+            "K03"
+          ],
+          "example": "Набор авторских утверждений с цитатами и правилами единиц. Не извлекать значение свойства из одного совпадения."
         }
       },
       "K05": {
@@ -2165,6 +2271,14 @@
               "failure": "CandidateStoreFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K03",
+            "K04",
+            "E06"
+          ],
+          "example": "Авторские кандидаты и область. Сохранение не присваивает проверенный статус."
         }
       },
       "K06": {
@@ -2196,6 +2310,14 @@
               "failure": "CoverageFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K03",
+            "K12",
+            "E06"
+          ],
+          "example": "Требования автора и факты. Разделить отсутствие данных и противоречие."
         }
       },
       "K07": {
@@ -2228,6 +2350,13 @@
               "failure": "ConflictFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K03",
+            "K12"
+          ],
+          "example": "Сопоставимые условия, единицы и сроки полного набора. Пропущенная порция исключает вывод об отсутствии конфликта."
         }
       },
       "K08": {
@@ -2260,6 +2389,13 @@
               "failure": "ReviewTaskFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K12",
+            "E06"
+          ],
+          "example": "Фрагмент или кандидат и вопрос. Не создавать фиктивное утверждение."
         }
       },
       "K09": {
@@ -2286,6 +2422,14 @@
               "K13"
             ]
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K13",
+            "K12",
+            "E06"
+          ],
+          "example": "Проверяемый субъект, решение эксперта и версия. Не принимать устаревшую цитату."
         }
       },
       "K10": {
@@ -2325,6 +2469,17 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K04",
+            "K06",
+            "K07",
+            "K12",
+            "K13",
+            "E06"
+          ],
+          "example": "Факты, политика и основания проверки. Оценка источника не определяет победителя спора."
         }
       },
       "K11": {
@@ -2357,6 +2512,14 @@
               "failure": "VerificationFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K10",
+            "K12",
+            "K13"
+          ],
+          "example": "Решение и ожидаемые версии. При отзыве основания запись отклонить."
         }
       },
       "K12": {
@@ -2410,6 +2573,13 @@
               "failure": "KnowledgeSearchFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K05",
+            "K11"
+          ],
+          "example": "Область, момент времени и курсор. Отделить кандидатов от подтверждённых фактов."
         }
       },
       "K13": {
@@ -2449,6 +2619,13 @@
               "failure": "ReviewQueryFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K08",
+            "K09"
+          ],
+          "example": "Запрос открытых вопросов и истории решений. Сохранить исходную версию субъекта."
         }
       },
       "K14": {
@@ -2481,6 +2658,12 @@
               "failure": "EntityChangeFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "K03"
+          ],
+          "example": "Изменения словаря и версия. Не сливать сущности по сходству названия."
         }
       },
       "R01": {
@@ -2518,6 +2701,10 @@
               "failure": "RankedKeywordFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Исходные фразы либо точный URL или домен, рынок и лимит. Нельзя расширить одну страницу до всего домена."
         }
       },
       "R02": {
@@ -2543,6 +2730,13 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "R01",
+            "M10"
+          ],
+          "example": "Запросы, рынок и окно. Недоступная частота отличается от нуля."
         }
       },
       "R03": {
@@ -2569,6 +2763,12 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "R01"
+          ],
+          "example": "Рынок, запрос, устройство и бюджет. Не смешивать выдачу разных устройств."
         }
       },
       "R04": {
@@ -2641,6 +2841,15 @@
               "failure": "DemandOverlapFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "R01",
+            "R03",
+            "M10",
+            "L04"
+          ],
+          "example": "Для расчёта дать снимки. Для отдельного сбора конкурентов или ссылок указать рынок и лимит. Анализ не вызывает платный сбор."
         }
       },
       "R05": {
@@ -2670,6 +2879,14 @@
               "failure": "OpportunityFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "R02",
+            "R04",
+            "M10"
+          ],
+          "example": "Свидетельства и веса автора. Не суммировать пересекающиеся объёмы."
         }
       },
       "V02": {
@@ -2777,6 +2994,15 @@
               "failure": "ReviewSearchFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E06",
+            "K03",
+            "K12",
+            "V06"
+          ],
+          "example": "Запрос, допустимые индексы и фильтры. Чужой или устаревший фрагмент исключить до ранжирования."
         }
       },
       "V03": {
@@ -2803,6 +3029,13 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "V02",
+            "E06"
+          ],
+          "example": "Запрос и выбранный список. Проверить идентичность фрагментов после сортировки."
         }
       },
       "V04": {
@@ -2834,6 +3067,12 @@
               "failure": "ClusterFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "V06"
+          ],
+          "example": "Совместимые векторы и параметры. Сохранять выбросы и пограничные случаи."
         }
       },
       "V05": {
@@ -2883,6 +3122,13 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "V06",
+            "V02"
+          ],
+          "example": "Совместимые пары и порог. Совпадение не разрешает удалить одну из страниц."
         }
       },
       "V06": {
@@ -2921,6 +3167,14 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E06",
+            "K12",
+            "D07"
+          ],
+          "example": "Текст, контекст или разрешённые медиа и профиль. Несовместимые пространства не смешивать."
         }
       },
       "G02": {
@@ -2981,6 +3235,18 @@
               "failure": "GraphQueryFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04",
+            "K12",
+            "L04",
+            "C03",
+            "D03",
+            "D07",
+            "P12"
+          ],
+          "example": "Область, версия и лимит обхода. Отличать фактические ссылки от рекомендаций."
         }
       },
       "G03": {
@@ -3005,6 +3271,12 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "G02"
+          ],
+          "example": "Граф и направление расчёта. Локальный ранг не является позицией в поиске."
         }
       },
       "G04": {
@@ -3030,6 +3302,12 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "G02"
+          ],
+          "example": "Снимок и политика группировки. Компонента не доказывает достижимость от главной."
         }
       },
       "G05": {
@@ -3054,6 +3332,12 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "G02"
+          ],
+          "example": "Область и критерий соседства. Проверить полноту пар при одном и нескольких потоках."
         }
       },
       "G06": {
@@ -3103,6 +3387,15 @@
               "failure": "GraphDiffFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "G02",
+            "L02",
+            "C04",
+            "E08"
+          ],
+          "example": "Правка и полный снимок зависимостей. При отсечении неизвестную часть показать отдельно."
         }
       },
       "G07": {
@@ -3135,6 +3428,14 @@
               "failure": "LinkPolicyFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "G02",
+            "V02",
+            "L04"
+          ],
+          "example": "Снимок страниц, контекст и ограничения автора. Не рекомендовать уже существующий переход."
         }
       },
       "L01": {
@@ -3167,6 +3468,16 @@
               "failure": "PlanValidationFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04",
+            "L04",
+            "R04",
+            "R05",
+            "V04"
+          ],
+          "example": "Авторский план с необязательными данными спроса. Проверить уникальность адресов и циклы."
         }
       },
       "L02": {
@@ -3193,6 +3504,13 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "L01",
+            "L04"
+          ],
+          "example": "Два состояния плана. Не считать переименование удалением сущности."
         }
       },
       "L03": {
@@ -3243,6 +3561,15 @@
               "failure": "RouteFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "L01",
+            "L02",
+            "L04",
+            "G07"
+          ],
+          "example": "Авторские назначения, меню и версия. Сохранить альтернативы и отложенные решения."
         }
       },
       "L04": {
@@ -3311,6 +3638,13 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04",
+            "L03"
+          ],
+          "example": "Идентичность сайта и ревизии. Курсор не перескакивает на новую версию при параллельной правке."
         }
       },
       "C01": {
@@ -3345,6 +3679,14 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "L04",
+            "K12",
+            "D07"
+          ],
+          "example": "Авторский документ и схема блоков. Проверить ссылки и обязательные поля."
         }
       },
       "C02": {
@@ -3379,6 +3721,16 @@
               "failure": "PageCommitFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "C01",
+            "C03",
+            "L04",
+            "K12",
+            "D07"
+          ],
+          "example": "Текст автора и редакция. Не требовать генерации. Не затирать локальные правки."
         }
       },
       "C03": {
@@ -3436,6 +3788,15 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "L04",
+            "C02",
+            "C05",
+            "C06"
+          ],
+          "example": "Стабильная страница и фильтр редакций. Черновик не считать опубликованным."
         }
       },
       "C04": {
@@ -3466,6 +3827,12 @@
               "failure": "ContentDiffFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "C03"
+          ],
+          "example": "Два снимка и режим сравнения. Различать разные страницы и версии одной страницы."
         }
       },
       "C05": {
@@ -3498,6 +3865,14 @@
               "failure": "EditorialRequestFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "C03",
+            "C01",
+            "Q04"
+          ],
+          "example": "Точная редакция и оценки. Запрос проверки не одобряет содержание."
         }
       },
       "C06": {
@@ -3532,6 +3907,13 @@
               "failure": "EditorialDecisionFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "C03",
+            "C05"
+          ],
+          "example": "Полномочие рецензента и ожидаемая версия. Отклонить устаревшее решение."
         }
       },
       "C07": {
@@ -3560,6 +3942,14 @@
               "failure": "DraftSuggestionFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "Q06",
+            "E06",
+            "K12"
+          ],
+          "example": "Задание, разрешение на передачу данных и бюджет. Результат остаётся предложением."
         }
       },
       "D01": {
@@ -3583,6 +3973,12 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "C01"
+          ],
+          "example": "Спецификация и контракты компонентов. Ошибка ссылки на отсутствующий токен."
         }
       },
       "D02": {
@@ -3615,6 +4011,15 @@
               "failure": "DesignCommitFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "D01",
+            "D03",
+            "S04",
+            "L04"
+          ],
+          "example": "Изменения и область назначения. Не заменять локальные варианты без выбора автора."
         }
       },
       "D03": {
@@ -3650,6 +4055,13 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04",
+            "D02"
+          ],
+          "example": "Селектор версии и назначения. Вернуть происхождение применённого варианта."
         }
       },
       "D04": {
@@ -3673,6 +4085,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Разрешённый файл. Сверить фактический тип и размеры."
         }
       },
       "D05": {
@@ -3715,6 +4131,12 @@
               "D07"
             ]
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "D04"
+          ],
+          "example": "Версия файла, контрольная сумма и права. Отклонить подмену байтов."
         }
       },
       "D06": {
@@ -3746,6 +4168,13 @@
               "failure": "VariantFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "D07",
+            "D05"
+          ],
+          "example": "Право на обработку и параметры преобразования. Сохранить идентичность оригинала."
         }
       },
       "D07": {
@@ -3801,6 +4230,15 @@
               "failure": "AssetUsageFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "D05",
+            "D06",
+            "C03",
+            "D03"
+          ],
+          "example": "Ревизия или фильтр медиа. Не терять использования в других локалях."
         }
       },
       "P01": {
@@ -3838,10 +4276,13 @@
           "evidence": [
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#parse_astro_destinations",
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#require_native_static_destination"
-          ],
-          "uses": [
-            "S04"
           ]
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04"
+          ],
+          "example": "Ссылка на выбранный аккаунт, сайт, домен и окружение с правом чтения."
         }
       },
       "P02": {
@@ -3876,10 +4317,13 @@
           "negative": "Одинаковые состояния дают пустую разницу. Конфликт чужого маршрута показан отдельно. Нельзя записать настройки, выпустить сайт или выдать согласование.",
           "evidence": [
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#parse_astro_destinations"
-          ],
-          "uses": [
-            "P01"
           ]
+        },
+        "input_basis": {
+          "from_actions": [
+            "P01"
+          ],
+          "example": "Желаемое состояние автора и точное наблюдение среды."
         }
       },
       "P03": {
@@ -3919,12 +4363,15 @@
           "evidence": [
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#deploy_cloudflare_static_release_mode",
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#require_cloudflare_publication_backend"
-          ],
-          "uses": [
+          ]
+        },
+        "input_basis": {
+          "from_actions": [
             "P01",
             "P02",
             "P12"
-          ]
+          ],
+          "example": "Подписанный план и ожидаемая версия среды. Нужны полномочия на конкретные ресурсы."
         }
       },
       "P04": {
@@ -3956,6 +4403,16 @@
               "failure": "SnapshotReadFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "L04",
+            "C03",
+            "D03",
+            "D07",
+            "K12"
+          ],
+          "example": "Точные версии сайта и режим сборки. Черновик не даёт разрешения на выпуск."
         }
       },
       "P05": {
@@ -3990,6 +4447,12 @@
               "failure": "BuildFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "P04"
+          ],
+          "example": "Неизменяемый снимок и закреплённый инструментарий. Отклонить пропуск маршрута между частями."
         }
       },
       "P06": {
@@ -4021,6 +4484,12 @@
               "failure": "PreviewFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "P05"
+          ],
+          "example": "Ссылка на артефакт и границы доступа. Закрытый просмотр не изменяет публичную версию."
         }
       },
       "P07": {
@@ -4052,6 +4521,17 @@
               "failure": "AdmissionFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "P01",
+            "P05",
+            "P08",
+            "Q01",
+            "Q03",
+            "Q04"
+          ],
+          "example": "Разрешение на точный артефакт. Смена прав или отзыв решения блокируют допуск."
         }
       },
       "P08": {
@@ -4091,13 +4571,16 @@
             "app/rust/crates/infrastructure/src/adapters/astro_build_adapter.rs#current_approval_state",
             "app/rust/crates/infrastructure/src/adapters/astro_build_adapter.rs#check_prepared_release",
             "app/rust/crates/editorial_core/src/cms_content.rs#CmsContentReviewActionV1"
-          ],
-          "uses": [
+          ]
+        },
+        "input_basis": {
+          "from_actions": [
             "P01",
             "P05",
             "P06",
             "P12"
-          ]
+          ],
+          "example": "Авторизованное решение человека о конкретном кандидате и ожидаемая версия решения."
         }
       },
       "P09": {
@@ -4130,6 +4613,14 @@
               "failure": "DeliveryFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "P01",
+            "P07",
+            "P12"
+          ],
+          "example": "Актуальный допуск, цель и ключ идемпотентности. При неизвестном исходе не отправлять повторно."
         }
       },
       "P10": {
@@ -4160,6 +4651,15 @@
               "failure": "PublicVerificationFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "P01",
+            "P05",
+            "P09",
+            "P12"
+          ],
+          "example": "Манифест и ожидаемая публичная цель. Несовпадение или неполный обход не меняют указатель CMS."
         }
       },
       "P11": {
@@ -4201,13 +4701,16 @@
           "evidence": [
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#verify_admitted_astro_release",
             "app/rust/crates/postgres_store/src/cms_publication.rs#finalize_astro_site_in_tx"
-          ],
-          "uses": [
+          ]
+        },
+        "input_basis": {
+          "from_actions": [
             "P07",
             "P09",
             "P10",
             "P12"
-          ]
+          ],
+          "example": "Квитанция доставки и независимое свидетельство по тому же манифесту с ожидаемым предшественником."
         }
       },
       "P12": {
@@ -4246,10 +4749,13 @@
           "evidence": [
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#recover_astro_site_journal",
             "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#read_pending_publication"
-          ],
-          "uses": [
-            "S04"
           ]
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04"
+          ],
+          "example": "Сайт, среда, фильтр состояния, исходный идентификатор или курсор. История включает незавершённые изменения цели."
         }
       },
       "Q01": {
@@ -4281,6 +4787,16 @@
               "failure": "TechnicalAuditFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "E02",
+            "P05",
+            "P10",
+            "M02",
+            "M03"
+          ],
+          "example": "Предоставленные снимки и правила. Не выдавать статический разбор за проверку индекса поисковика."
         }
       },
       "Q02": {
@@ -4325,6 +4841,13 @@
               "failure": "BrowserObservationFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "P06",
+            "P10"
+          ],
+          "example": "Разрешённая цель, браузерный сценарий, профиль. Не отправлять реальные заявки."
         }
       },
       "Q03": {
@@ -4354,6 +4877,13 @@
               "failure": "BrowserAnalysisFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "Q02",
+            "D03"
+          ],
+          "example": "Наблюдения по устройствам и политика. Неизмеренный параметр не считать нулём."
         }
       },
       "Q04": {
@@ -4386,6 +4916,14 @@
               "failure": "ContentAuditFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "C03",
+            "K12",
+            "E06"
+          ],
+          "example": "Элементы страницы и их подтверждения. Выделить устаревшую или потерянную оговорку."
         }
       },
       "Q05": {
@@ -4423,13 +4961,16 @@
           "evidence": [
             "app/rust/crates/seo_steps/src/monitoring_series.rs#CompareMonitoringSeries",
             "app/rust/crates/seo_steps/src/quality_audit.rs#technical_audit_parses_structure_and_does_not_invent_http_evidence"
-          ],
-          "uses": [
+          ]
+        },
+        "input_basis": {
+          "from_actions": [
             "Q01",
             "Q03",
             "Q04",
             "M10"
-          ]
+          ],
+          "example": "Два отчёта, версии правил, область и политика сопоставления."
         }
       },
       "Q06": {
@@ -4454,6 +4995,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Авторский текст и политика удаления. Ограниченное распознавание не гарантирует анонимность."
         }
       },
       "M01": {
@@ -4484,6 +5029,10 @@
               "failure": "PerformanceQueryFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Разрешённый ресурс Search Console и ключи отчёта. Показывать пороги и неполноту."
         }
       },
       "M02": {
@@ -4508,6 +5057,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Ресурс и URL. Статус последнего индексирования не описывает текущий ответ HTTP."
         }
       },
       "M03": {
@@ -4532,6 +5085,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "Ресурс и фильтр карт. Наличие карты не доказывает индексацию страниц."
         }
       },
       "M04": {
@@ -4558,6 +5115,13 @@
               "M03"
             ]
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "M03",
+            "P10"
+          ],
+          "example": "Разрешение на точную карту и ресурс. При таймауте проверить текущее состояние."
         }
       },
       "M05": {
@@ -4587,6 +5151,13 @@
               "failure": "AnalyticsQueryFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "S04",
+            "D03"
+          ],
+          "example": "Разрешённый ресурс GA4 и определение события. Не приписывать конкретному запросу продажу по общему отчёту."
         }
       },
       "M06": {
@@ -4612,6 +5183,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "URL и лабораторный профиль. Не смешивать с полевыми измерениями."
         }
       },
       "M07": {
@@ -4636,6 +5211,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "URL либо источник и окно. Не подменять отсутствие данных страницы показателями домена."
         }
       },
       "M08": {
@@ -4661,6 +5240,10 @@
             ],
             "readback": []
           }
+        },
+        "input_basis": {
+          "from_actions": [],
+          "example": "URL и границы пробы. Не путать ошибку наблюдателя и недоступность сервиса."
         }
       },
       "M09": {
@@ -4733,6 +5316,25 @@
               "failure": "LogImportFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "M01",
+            "M02",
+            "M03",
+            "M05",
+            "M06",
+            "M07",
+            "M08",
+            "R01",
+            "R02",
+            "R03",
+            "Q01",
+            "Q03",
+            "Q04",
+            "Q05"
+          ],
+          "example": "Типизированные измерения или разрешённый журнал. Обновлённые данные хранить без дублей и потери исходной версии."
         }
       },
       "M10": {
@@ -4778,6 +5380,13 @@
               "failure": "ObservationReadFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "M09",
+            "P12"
+          ],
+          "example": "Ключи измерения и интервал. Не назначать смешанный период последней редакции."
         }
       },
       "M11": {
@@ -4817,6 +5426,12 @@
               "failure": "CohortComparisonFailure"
             }
           }
+        },
+        "input_basis": {
+          "from_actions": [
+            "M10"
+          ],
+          "example": "Сопоставимые окна или заранее заданные группы. Общая правка шаблона загрязняет контроль."
         }
       },
       "M12": {
@@ -4858,10 +5473,13 @@
             "app/rust/services/temporal_orchestrator/src/native_schedule.rs#pause",
             "app/rust/services/temporal_orchestrator/src/native_schedule.rs#resume",
             "app/rust/services/temporal_orchestrator/src/native_schedule.rs#attest_firing"
-          ],
-          "uses": [
-            "M13"
           ]
+        },
+        "input_basis": {
+          "from_actions": [
+            "M13"
+          ],
+          "example": "Выбранные наблюдения, подписанное расписание, лимит расходов и ожидаемая версия."
         }
       },
       "M13": {
@@ -4898,11 +5516,14 @@
           "evidence": [
             "app/rust/services/temporal_orchestrator/src/native_schedule.rs#observe",
             "app/rust/services/temporal_orchestrator/src/native_schedule.rs#ScheduleObservation"
-          ],
-          "uses": [
+          ]
+        },
+        "input_basis": {
+          "from_actions": [
             "S04",
             "M10"
-          ]
+          ],
+          "example": "Область и фильтр расписаний или идентификатор конкретного наблюдения."
         }
       }
     },
