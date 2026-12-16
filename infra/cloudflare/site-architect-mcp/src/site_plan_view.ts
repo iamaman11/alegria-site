@@ -79,6 +79,8 @@ export function previewRun(reply: NativeResponse, step: string, inventory?: Inve
     }
     const [item] = run.outputs;
     if (!item || run.outputs.length !== 1 || item.source.step !== step || item.source.port !== "changes"
+      || !["planning.site_plan.author","planning.site_reconcile"].includes(item.operation.id)
+      || item.operation.revision !== 1
       || item.source.request_id !== run.request_id || item.schema.id !== "planning.site_changes"
       || item.schema.revision !== 1 || item.json_text === undefined || item.byte_length > 512 * 1024
       || item.byte_length !== new TextEncoder().encode(item.json_text).length) return refused;
