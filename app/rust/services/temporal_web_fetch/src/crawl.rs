@@ -8,7 +8,9 @@ use operation_protocol::owner_content_hash;
 use scraper::{Html, Selector};
 use temporal_owner_history::ObservedCompletedOwnerV1;
 use url::Url;
-use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
+use web_fetch_contracts::operation_owner_schema_json::{
+    decode_crawl_checkpoint_v2, validate_crawl_result_size_v2, SelectedWebCaptureV1,
+};
 #[cfg(test)]
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
@@ -343,14 +345,8 @@ pub fn verify_previous_crawl_v2(
     {
         return Err(invalid().into());
     }
-    let request: SiteCrawlRequestV2 =
-        serde_json::from_slice(&input.artifact.payload).map_err(|_| invalid())?;
-    let result: SiteCrawlInventoryResultV2 =
-        serde_json::from_slice(committed_result).map_err(|_| invalid())?;
-    if request.crawl.seed.tenant_id != tenant_id
-        || serde_json::to_vec(&request).ok().as_deref() != Some(input.artifact.payload.as_slice())
-        || serde_json::to_vec(&result).ok().as_deref() != Some(committed_result)
-    {
+    let (request, result) = decode_crawl_checkpoint_v2(&input.artifact.payload, committed_result)?;
+    if request.crawl.seed.tenant_id != tenant_id {
         return Err(invalid().into());
     }
     result.validate_round(&request)?;
@@ -422,10 +418,7 @@ fn persist_inventory_batch(
         page_evidence,
     };
     verify_crawl_non_pages(root, &result)?;
-    let bytes = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
-    if bytes.len() > MAX_CRAWL_RESULT_BYTES_V2 {
-        return Err(SiteCrawlFailureV1::ResultTooLarge);
-    }
+    validate_crawl_result_size_v2(&result)?;
     Ok(result)
 }
 

@@ -16,7 +16,8 @@ use crate::availability::{
     AvailabilityObservationV1, AvailabilityRequestV1, ObserveAvailabilityV1,
 };
 use crate::site_crawl::{
-    CrawlFrontierV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, WebSiteCrawlV1,
+    CrawlContinuationErrorV2, CrawlFrontierV1, SiteCrawlInventoryResultV2, SiteCrawlPolicyErrorV1,
+    SiteCrawlRequestV1, SiteCrawlRequestV2, WebSiteCrawlV1,
 };
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1,
@@ -216,6 +217,43 @@ pub fn decode_web_result_bytes(
             Ok(WebResultV1::Crawl(output))
         }
     }
+}
+
+/// Decode only the exact, canonical typed V2 crawl checkpoint wire bytes.
+/// This is not a receipt, History, tenant or archive attestation. The Web
+/// owner must perform those checks and validate the round before restoration.
+pub fn decode_crawl_checkpoint_v2(
+    request_bytes: &[u8],
+    result_bytes: &[u8],
+) -> Result<(SiteCrawlRequestV2, SiteCrawlInventoryResultV2), CrawlContinuationErrorV2> {
+    let invalid = || CrawlContinuationErrorV2::InvalidPreviousResult;
+    if request_bytes.len() > DAG_MAX_INPUT_BYTES
+        || result_bytes.len() > crate::site_crawl::MAX_CRAWL_RESULT_BYTES_V2
+    {
+        return Err(invalid());
+    }
+    let request: SiteCrawlRequestV2 = serde_json::from_slice(request_bytes).map_err(|_| invalid())?;
+    let result: SiteCrawlInventoryResultV2 =
+        serde_json::from_slice(result_bytes).map_err(|_| invalid())?;
+    if serde_json::to_vec(&request).ok().as_deref() != Some(request_bytes)
+        || serde_json::to_vec(&result).ok().as_deref() != Some(result_bytes)
+    {
+        return Err(invalid());
+    }
+    Ok((request, result))
+}
+
+/// Bound the canonical result before returning it to the native owner.
+pub fn validate_crawl_result_size_v2(
+    result: &crate::site_crawl::SiteCrawlInventoryResultV2,
+) -> Result<(), crate::site_crawl::SiteCrawlFailureV1> {
+    use crate::site_crawl::{SiteCrawlFailureV1, MAX_CRAWL_RESULT_BYTES_V2};
+
+    let bytes = serde_json::to_vec(result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
+    if bytes.len() > MAX_CRAWL_RESULT_BYTES_V2 {
+        return Err(SiteCrawlFailureV1::ResultTooLarge);
+    }
+    Ok(())
 }
 
 /// An exact page selected from a typed, committed Web result. Selection
@@ -454,6 +492,79 @@ mod tests {
             &hash,
         )
         .is_err());
+    }
+
+    #[test]
+    fn crawl_checkpoint_codec_rejects_noncanonical_and_wrong_shape_bytes() {
+        use crate::site_crawl::{CrawlInventoryV2, CrawlProgressV1, CrawlStopV1};
+
+        // Wire fixture only: the owner separately validates the round and
+        // attests History, the committed receipt and archived evidence.
+        let request = SiteCrawlRequestV2 {
+            crawl: serde_json::from_value(crawl()).unwrap(),
+            resume_from: None,
+        };
+        let result = SiteCrawlInventoryResultV2 {
+            tenant_id: "tenant-a".into(),
+            resume_from: None,
+            pages: vec![],
+            non_pages: vec![],
+            progress: CrawlProgressV1 {
+                attempted_pages: 0,
+                observed_body_bytes: 0,
+                elapsed_millis: 0,
+                queued_pages: 0,
+            },
+            stop: CrawlStopV1::FrontierExhausted,
+            inventory: CrawlInventoryV2 {
+                discoveries: vec![],
+                attempt_order: vec![],
+                pending_order: vec![],
+                skipped_links: Default::default(),
+            },
+            page_evidence: vec![],
+        };
+        let request_bytes = serde_json::to_vec(&request).unwrap();
+        let result_bytes = serde_json::to_vec(&result).unwrap();
+        assert_eq!(
+            decode_crawl_checkpoint_v2(&request_bytes, &result_bytes),
+            Ok((request, result.clone()))
+        );
+        assert!(validate_crawl_result_size_v2(&result).is_ok());
+
+        let mut spaced_request = request_bytes.clone();
+        spaced_request.push(b' ');
+        let mut spaced_result = result_bytes.clone();
+        spaced_result.push(b' ');
+        let mut duplicate_request = request_bytes.clone();
+        assert_eq!(duplicate_request.pop(), Some(b'}'));
+        duplicate_request.extend_from_slice(br#", "resume_from":null}"#);
+        for (input, output) in [
+            (spaced_request.as_slice(), result_bytes.as_slice()),
+            (request_bytes.as_slice(), spaced_result.as_slice()),
+            (result_bytes.as_slice(), request_bytes.as_slice()),
+            (
+                duplicate_request.as_slice(),
+                result_bytes.as_slice(),
+            ),
+            (request_bytes.as_slice(), br#"{"unknown":true}"#.as_slice()),
+        ] {
+            assert_eq!(
+                decode_crawl_checkpoint_v2(input, output),
+                Err(CrawlContinuationErrorV2::InvalidPreviousResult)
+            );
+        }
+        let oversized = vec![b' '; crate::site_crawl::MAX_CRAWL_RESULT_BYTES_V2 + 1];
+        assert_eq!(
+            decode_crawl_checkpoint_v2(&request_bytes, &oversized),
+            Err(CrawlContinuationErrorV2::InvalidPreviousResult)
+        );
+        let mut oversized_result = result;
+        oversized_result.tenant_id = "a".repeat(crate::site_crawl::MAX_CRAWL_RESULT_BYTES_V2);
+        assert_eq!(
+            validate_crawl_result_size_v2(&oversized_result),
+            Err(crate::site_crawl::SiteCrawlFailureV1::ResultTooLarge)
+        );
     }
 
     #[test]
