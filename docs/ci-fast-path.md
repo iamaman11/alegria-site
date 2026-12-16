@@ -146,6 +146,7 @@ Cargo in the same Trixie image via the one CI container launcher. Both main
 cache-prime phases use that launcher and the same absolute source path as the
 PR compilers. The write token is exported with GitHub's actual cache mode from
 the authenticated action; no shell step infers write authorization. Explicit
-manual comprehensive, public Web and physical measurement workflows still need
-separate review. No ABI compatibility claim or warm-cache timing is accepted
+manual comprehensive and public Web acceptance still need separate review of
+physical infrastructure access. Compiler-only physical studies use the same
+Trixie image and retain cold/warm isolation and exact source provenance. No ABI compatibility claim or warm-cache timing is accepted
 before the exact PR and package checks.

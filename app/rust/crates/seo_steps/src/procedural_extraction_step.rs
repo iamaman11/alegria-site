@@ -199,6 +199,13 @@ pub fn execute(input: &ProceduralExtractionInput) -> ProceduralExtractionOutput 
         return finish(input, rules, reasons);
     }
     let clauses = clauses(&input.raw_text);
+    // Generic monetary amounts and commercial prices are not procedural fees.
+    // Preserve the review obligation without inventing a consular rule.
+    if input.mentions.iter().any(|mention| {
+        mention.has_numeric && matches!(mention.entity_type.as_str(), "price" | "amount")
+    }) {
+        reasons.insert(Review::UnsupportedScalarStatement);
+    }
     static FEE: OnceLock<Regex> = OnceLock::new();
     static DAYS: OnceLock<Regex> = OnceLock::new();
     let fee_tokens = numeric_candidate(
@@ -434,6 +441,38 @@ mod tests {
             });
             assert!(output.rules.is_empty(), "{raw_text}");
             assert!(!output.review_required.is_empty(), "{raw_text}");
+        }
+    }
+
+    #[test]
+    fn commercial_prices_and_unclassified_amounts_require_review_without_fee_promotion() {
+        for raw_text in [
+            "Our agency service costs 250 EUR.",
+            "The amount is 250 EUR.",
+            "Стоимость услуги 250 евро.",
+        ] {
+            let mentions = seo_domain::extraction::entity_spans::execute(
+                &seo_domain::extraction::entity_spans::EntitySpanInput {
+                    section_id: "section".into(),
+                    raw_text: raw_text.into(),
+                },
+            )
+            .mentions;
+            assert!(mentions.iter().any(|mention| {
+                mention.has_numeric && matches!(mention.entity_type.as_str(), "price" | "amount")
+            }));
+            let output = execute(&ProceduralExtractionInput {
+                section_id: "section".into(),
+                raw_text: raw_text.into(),
+                mentions,
+            });
+            assert!(output.rules.is_empty(), "{raw_text}");
+            assert_eq!(output.review_required.len(), 1);
+            assert_eq!(
+                output.review_required[0].reason,
+                ProceduralReviewReasonV1::UnsupportedScalarStatement
+            );
+            assert_eq!(output.review_required[0].source_byte_end, raw_text.len());
         }
     }
 

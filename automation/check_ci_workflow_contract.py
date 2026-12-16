@@ -42,7 +42,7 @@ def check() -> None:
     action_indices = [i for i, line in enumerate(action_lines) if "dtolnay/rust-toolchain@" in line]
     # Hosts pin Rust only for metadata, mixed policy jobs and explicit studies.
     assert action_indices
-    assert len(action_indices) == 9
+    assert len(action_indices) == 8
     for index in action_indices:
         line = action_lines[index]
         assert rust_action in line
@@ -545,6 +545,8 @@ def check() -> None:
     scoped_tests = scoped_job("rust-scoped-cargo-tests")
     scoped_e2e = scoped_job("rust-scoped-native-e2e")
     assert "--scoped-test-only" in scoped_tests and "--scoped-check-only" not in scoped_tests
+    assert "install -d -o root -g root -m 0700 /var/lib/alegria-ci-private" in scoped_tests
+    assert "ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private" in scoped_tests
     assert '--scoped-precompiled-suite "$CI_SCOPED_SUITE"' in scoped_e2e
     assert '--scoped-suite "$CI_SCOPED_SUITE"' not in scoped_e2e
     assert "Publish scoped Cargo unit-test feedback" in scoped_tests
@@ -682,6 +684,11 @@ def check() -> None:
     qdrant_effects_job = job_block("rust-e2e-qdrant-effects-binaries", "rust-graph-e2e")
     assert "github.event_name == 'workflow_dispatch' && inputs.operation == 'physical-study'" in optional_pg_ab
     assert "continue-on-error: true" not in optional_pg_ab
+    assert f"image: rust:{version}-slim-trixie" in optional_pg_ab
+    assert 'test "$VERSION_CODENAME" = trixie' in optional_pg_ab
+    assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in optional_pg_ab
+    assert "dtolnay/rust-toolchain@" not in optional_pg_ab
+    assert "/usr/bin/time --version" in optional_pg_ab
     assert "CI_SOURCE_SHA: ${{ inputs.expected_source_sha }}" in optional_pg_ab
     assert "ref: ${{ inputs.expected_source_sha }}" in optional_pg_ab
     assert "fetch-depth: 0" in optional_pg_ab

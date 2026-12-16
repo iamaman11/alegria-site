@@ -878,7 +878,13 @@ jobs:
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
           npm ci --prefix infra/cloudflare/site-architect-mcp --no-audit --no-fund
 
+      - name: Provision isolated private operator test root
+        run: |
+          install -d -o root -g root -m 0700 /var/lib/alegria-ci-private
+          test "$(stat -c '%u:%g:%a' /var/lib/alegria-ci-private)" = '0:0:700'
       - name: Test exact selected scoped Rust crates
+        env:
+          ALEGRIA_TEST_PRIVATE_ROOT: /var/lib/alegria-ci-private
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json \
@@ -1767,18 +1773,41 @@ jobs:
   rust-pg-physical-ab:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'physical-study'
     runs-on: ubuntu-26.04
+    container:
+      image: rust:1.100.1-slim-trixie
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 90
     env:
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       CI_SOURCE_SHA: ${{ inputs.expected_source_sha }}
       RUSTC_WRAPPER: ""
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install canonical Trixie compiler and measurement dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config ripgrep time
+          rm -rf /var/lib/apt/lists/*
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
+          /usr/bin/time --version
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.expected_source_sha }}
           fetch-depth: 0
+      - name: Trust only the exact mounted repository
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
       - name: Fail closed unless exact selected source already passed full PR CI
         env:
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
@@ -1844,18 +1873,18 @@ jobs:
             // Exact current checkout provenance is checked independently by
             // compare_physical_build_options.verify_pr_source_provenance().
             core.info(`PHYSICAL_STUDY_GREEN_PR_RUN=FOUND sha=${expected} run=${green.id} historical_checkout_tree=UNVERIFIED`);
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
-      - name: Install and identify GNU time for physical CPU and RSS evidence
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y time
-          /usr/bin/time --version
+      - name: Authorize read-only physical study cache
+        uses: actions/github-script@v8
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error('Rust cache service credentials unavailable');
+            }
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
       - uses: actions/cache/restore@v4
         with:
           path: |
