@@ -75,6 +75,28 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert_eq!(raw_route.build_id,build);
     document["entries"].as_array_mut().unwrap().push(raw_entry.clone());
 
+    // Only the opt-in live test needs the existing pure SEO owner. Read
+    // its actual exported contract; do not introduce a second test registry
+    // or a new dependency from the isolated PG harness into SEO steps.
+    let live_projection=if live_capture {
+        let seo_bin=parent_bin.with_file_name("temporal_seo_steps_pure");
+        let export=Command::new(&seo_bin).arg("--export-trusted-catalog-v3")
+            .env("WORKER_BUILD_ID",&build).output().unwrap();
+        assert!(export.status.success(),"SEO owner catalog export failed");
+        let seo:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
+        let entries=seo["entries"].as_array().unwrap();
+        let entry=entries.iter().find(|e|
+            e["contract"]["reference"]["id"]=="monitoring.projection.http_probe"
+            && e["contract"]["reference"]["revision"]==2).unwrap();
+        let contract:OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        assert!(contract.effects.is_empty());
+        assert_eq!(contract.inputs[&"observation".into()],ObserveAvailabilityV1::contract().outputs[&"output".into()]);
+        document["entries"].as_array_mut().unwrap().extend(entries.iter().cloned());
+        Some((seo_bin,contract,route))
+    } else {None};
+
     let pg=PostgresHarness::start().await.unwrap();
     for (index, migration) in [
         include_str!("../../../../../db/migrations/20261125_0017_qdrant_mixed_owner_v2.sql"),
@@ -157,6 +179,14 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         .env("WORKER_BUILD_ID",&build)
         .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
         .env_remove("DATABASE_URL").spawn().unwrap()};
+    let _seo_owner=live_projection.as_ref().map(|(bin,_,_)|ChildGuard {
+        child:Command::new(bin)
+            .env("ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1","true")
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+            .env("WORKER_BUILD_ID",&build)
+            .env("TEMPORAL_URL",&temporal.temporal_url).env("TEMPORAL_NAMESPACE",&temporal.namespace)
+            .env_remove("DATABASE_URL").spawn().unwrap()
+    });
     let client=connect_client(&temporal.temporal_url,format!("ci-web-{marker}"),&temporal.namespace)
         .await.unwrap();
 
@@ -1177,6 +1207,162 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         gate_a_pg_evidence(&raw_contract.reference,"verified_archive_registration_sql_receipt_both_replays");
         eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS source={operation}");
     }
+    // One real HTTPS probe feeds both measurements in the same parent.
+    // The SEO owner must independently attest the actual producer History.
+    // This is a composition regression, not a one-node Gate A assertion.
+    let (seo_bin,projection,projection_route)=live_projection.unwrap();
+    let run_id=Uuid::new_v4();
+    let scope=RunScope{tenant_id:tenant.clone(),run_id:run_id.to_string()};
+    let probe=availability_contract;
+    let mut catalog=ContractCatalog::default();
+    catalog.register_contract(probe.clone()).unwrap();
+    catalog.register_contract(projection.clone()).unwrap();
+    let mut admitted=BTreeMap::new();
+    let mut external_artifacts=BTreeMap::new();
+    let mut nodes=Vec::new();
+    let mut owner_commands=BTreeMap::new();
+    for (instance,contract,selection) in [
+        ("probe",&probe,serde_json::to_vec(&AvailabilityRequestV1{probe:capture_request}).unwrap()),
+        ("availability",&projection,serde_json::to_vec(&serde_json::json!({
+            "scope":{"tenant_id":tenant,"context_key":context},"metric":"availability"})).unwrap()),
+        ("latency",&projection,serde_json::to_vec(&serde_json::json!({
+            "scope":{"tenant_id":tenant,"context_key":context},"metric":"latency_ms"})).unwrap()),
+    ] {
+        let port=if instance=="probe" {"input"} else {"selection"};
+        let artifact=format!("{instance}_request");
+        let schema=contract.inputs[&port.into()].clone();
+        external_artifacts.insert(artifact.as_str().into(),ExternalArtifact{
+            schema:schema.clone(),scope:scope.clone(),provenance:"live-ci:monitoring-selection".into(),
+        });
+        admitted.insert(artifact.as_str().into(),AdmittedArtifactV1{
+            schema,scope:scope.clone(),provenance:"live-ci:monitoring-selection".into(),payload:selection,
+        });
+        let mut inputs=BTreeMap::from([(port.into(),ArtifactBinding::External{artifact:artifact.as_str().into()})]);
+        if instance!="probe" {
+            inputs.insert("observation".into(),ArtifactBinding::Produced{
+                producer:"probe".into(),port:"output".into(),artifact:"probe_result".into(),
+            });
+        }
+        let output=format!("{instance}_result");
+        nodes.push(OperationNode{
+            instance:instance.into(),operation:contract.reference.clone(),inputs,
+            outputs:BTreeMap::from([("output".into(),output.as_str().into())]),
+            after:BTreeSet::new(),permitted_effects:contract.effects.clone(),
+        });
+        owner_commands.insert(instance.into(),OwnerCommandWireV1{
+            operation:contract.reference.clone(),owner:contract.owner.clone(),
+            contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+        });
+    }
+    let plan=ExecutionPlan{
+        schema_revision:PLAN_SCHEMA_REVISION,scope:scope.clone(),
+        allowed_effects:probe.effects.clone(),external_artifacts,pinned_contracts:Vec::new(),
+        nodes,hash:PlanHash(String::new()),
+    }.seal(&catalog).unwrap();
+    let run=OperationDagRunV6{
+        schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan,admitted,owner_commands,
+        pinned_routes:vec![routes[&probe.reference].clone(),projection_route],
+    };
+    assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+        .bind(run_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&run).unwrap())
+        .fetch_one(&start_pool).await.unwrap());
+    let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+        RawValue::from_value(&run,&PayloadConverter::serde_json()),
+        WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,
+            operation_dag_parent_workflow_id_v2(&scope.run_id)).build()).await.unwrap();
+    let parent_run=parent.describe(WorkflowDescribeOptions::builder().build())
+        .await.unwrap().run_id().to_owned();
+    let result=timeout(Duration::from_secs(90),parent.get_result(WorkflowGetResultOptions::default()))
+        .await.expect("live monitoring DAG timeout").expect("live monitoring DAG failed");
+    let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
+    assert_eq!(receipt.order.len(),3);
+    assert_eq!(receipt.order[0].as_str(),"probe");
+    let upstream=&receipt.artifacts[&"probe_result".into()].payload;
+    let observation:AvailabilityObservationV1=serde_json::from_slice(upstream).unwrap();
+    let requested:AvailabilityRequestV1=serde_json::from_slice(&run.admitted[&"probe_request".into()].payload).unwrap();
+    observation.validate(&requested).unwrap();
+    assert_eq!(observation.status,AvailabilityStatusV1::HttpSuccess);
+    let dispatch=&receipt.owner_results[&"probe".into()].dispatch_execution_key;
+    let (sql_bytes,sql_sha):(Vec<u8>,String)=sqlx::query_as(
+        "SELECT r.result_bytes,r.result_sha256 FROM pipeline.web_owner_attempts_v1 a
+         JOIN pipeline.web_owner_receipts_v1 r USING(dispatch_key)
+         WHERE a.run_id=$1 AND a.dispatch_key=$2")
+        .bind(run_id).bind(dispatch).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(&sql_bytes,upstream);
+    let expected_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+        .bind(upstream.as_slice()).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(sql_sha,expected_sha);
+    use planning_contracts::monitoring::{MonitoringMetricV1,MonitoringPersistRequestV1,MonitoringProviderSourceV1};
+    for (instance,metric,value) in [
+        ("availability",MonitoringMetricV1::HttpProbeAvailability,1.0),
+        ("latency",MonitoringMetricV1::HttpProbeLatencyMs,observation.elapsed_ms as f64),
+    ] {
+        let output=format!("{instance}_result");
+        let payload=&receipt.artifacts[&output.as_str().into()].payload;
+        let projected:MonitoringPersistRequestV1=serde_json::from_slice(payload).unwrap();
+        projected.validate(&tenant).unwrap();
+        assert_eq!(projected.scope.context_key,context);
+        assert_eq!(projected.identity.subject,observation.final_url);
+        assert_eq!(projected.identity.metric,metric);
+        assert_eq!(projected.measurements.len(),1);
+        assert_eq!(projected.measurements[0].sample.value,value);
+        assert_eq!(projected.measurements[0].sample.observed_at_utc_seconds,
+            observation.observed_at_utc_millis/1000);
+        assert_eq!(projected.measurements[0].provider_source,Some(MonitoringProviderSourceV1::HttpProbe{
+            run_id:scope.run_id.clone(),dispatch_key:dispatch.clone(),receipt_sha256:sql_sha.clone(),
+        }));
+        let owner=&receipt.owner_results[&instance.into()];
+        let child=client.get_workflow_handle::<UntypedWorkflow>(
+            operation_protocol::owner_child_workflow_id_v2(&owner.dispatch_execution_key));
+        let actual:operation_protocol::OwnerResultV1=timeout(Duration::from_secs(90),child.get_result(WorkflowGetResultOptions::default()))
+            .await.unwrap().unwrap().to_value(&PayloadConverter::serde_json());
+        assert_eq!(operation_protocol::canonical_owner_result_hash(&actual).unwrap(),
+            operation_protocol::canonical_owner_result_hash(owner).unwrap());
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        assert_eq!(scheduled_temporal_activities(&history),
+            vec!["attest_seo_steps_owner_history_v1".to_string()]);
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&seo_bin).arg("--replay-history").arg(&files.history)
+            .env("WORKER_BUILD_ID",&build).env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+            .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"monitoring replay: {}",String::from_utf8_lossy(&replay.stderr));
+        assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+    }
+    // ValidateOnly of both projections, with the exact Produced input binding.
+    let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+        .into_events().await.unwrap();
+    let mut validated=BTreeSet::new();
+    for event in events {
+        let Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(start))=event.attributes else {continue};
+        let child_id=start.workflow_execution.unwrap().workflow_id;
+        if !child_id.starts_with("alegria-owner-validate-v1-") {continue}
+        let child=client.get_workflow_handle::<UntypedWorkflow>(child_id);
+        let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+        let decoded:History=serde_json::from_slice(&history).unwrap();
+        let Some(Attributes::WorkflowExecutionStartedEventAttributes(start))=&decoded.events[0].attributes
+            else {panic!("missing monitoring ValidateOnly start")};
+        let request:operation_protocol::OwnerValidationRequestV1=
+            serde_json::from_slice(&start.input.as_ref().unwrap().payloads[0].data).unwrap();
+        if request.operation!=projection.reference {continue}
+        request.verify_against_run(&run).unwrap();
+        assert_eq!(request.parent.run_id,parent_run);
+        assert_eq!(request.produced_input_ports,BTreeSet::from(["observation".into()]));
+        assert!(validated.insert(request.instance.clone()));
+        let result:operation_protocol::OwnerValidationResultV1=child.get_result(WorkflowGetResultOptions::default())
+            .await.unwrap().to_value(&PayloadConverter::serde_json());
+        result.verify_success(&request).unwrap();
+        fs::write(&files.history,history).unwrap();
+        let replay=Command::new(&seo_bin).arg("--replay-history").arg(&files.history)
+            .env("WORKER_BUILD_ID",&build).env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",&files.catalog)
+            .env_remove("DATABASE_URL").env("TEMPORAL_URL","http://127.0.0.1:1").output().unwrap();
+        assert!(replay.status.success(),"monitoring ValidateOnly replay: {}",String::from_utf8_lossy(&replay.stderr));
+    }
+    assert_eq!(validated,BTreeSet::from(["availability".into(),"latency".into()]));
+    let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.web_owner_attempts_v1 WHERE run_id=$1")
+        .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+    assert_eq!(attempts,1);
+    eprintln!("LIVE_TEMPORAL_WEB_MONITORING_PROJECTION=PASS one_probe two_metrics exact_sql_receipt independent_child_readback both_replays");
+
     assert_eq!(capture_runs.len(),4);
     assert_eq!(registration_runs.len(),3);
     assert!(capture_runs.is_disjoint(&registration_runs));

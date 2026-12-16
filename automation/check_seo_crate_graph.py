@@ -31,12 +31,18 @@ FORBIDDEN_DIRECT_EXTERNAL = {
 
 
 def main() -> int:
+    # The policy examines direct dependency declarations, not the resolved
+    # transitive graph. Keep it independent of the registry/cache used by
+    # the concurrent native compiler and do not resolve or fetch crates.
     raw = subprocess.check_output(
         [
             "cargo",
             "metadata",
             "--format-version",
             "1",
+            "--no-deps",
+            "--locked",
+            "--offline",
             "--manifest-path",
             str(MANIFEST),
         ],
