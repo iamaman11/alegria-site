@@ -64,6 +64,27 @@ fn is_decimal_token(token: &str) -> bool {
     seen_digit
 }
 
+// Preserve the original spelling. Accept thousands groups only when
+// the separator and every group agree, so a date is not a grouped price.
+fn money_number(value: &str) -> bool {
+    if is_decimal_token(value) {
+        return true;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(separator) = value.chars().find(|c| matches!(c, ',' | '.')) else {
+        return false;
+    };
+    let decimal = if separator == ',' { '.' } else { ',' };
+    let whole = match value.split_once(decimal) {
+        Some((whole, fraction)) if fraction.len() <= 2 && digits(fraction) => whole,
+        Some(_) => return false,
+        None => value,
+    };
+    let mut groups = whole.split(separator);
+    let first = groups.next().unwrap_or_default();
+    first.len() <= 3 && digits(first) && groups.all(|g| g.len() == 3 && digits(g))
+}
+
 fn is_currency_unit(token: &str) -> bool {
     matches!(
         normalized(token).as_str(),
@@ -93,13 +114,13 @@ fn amount_len(tokens: &[(String, String)]) -> Option<usize> {
     let (raw, first) = tokens.first()?;
     let separated = |s: &str| s.ends_with(['.', ',', ';', '!', '?']);
     let prefix = is_currency_unit(first);
-    if prefix || is_decimal_token(first) {
+    if prefix || money_number(first) {
         if separated(raw) {
             return None;
         }
         let start = usize::from(prefix);
         let (number_raw, number) = tokens.get(start)?;
-        if !is_decimal_token(number) {
+        if !money_number(number) {
             return None;
         }
         let mut end = start + 1;
@@ -107,11 +128,20 @@ fn amount_len(tokens: &[(String, String)]) -> Option<usize> {
         {
             // Bound lookahead even on a document full of unlabelled numbers.
             for (raw, part) in tokens[end..].iter().take(4) {
-                if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+                let (group, fraction) = match part.split_once(['.', ',']) {
+                    Some((group, tail))
+                        if (1..=2).contains(&tail.len())
+                            && tail.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        (group, true)
+                    }
+                    _ => (part.as_str(), false),
+                };
+                if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
                     break;
                 }
                 end += 1;
-                if separated(raw) {
+                if fraction || separated(raw) {
                     break;
                 }
             }
@@ -137,7 +167,7 @@ fn amount_len(tokens: &[(String, String)]) -> Option<usize> {
         (1.., true) => &first[..start],
         _ => return None,
     };
-    (is_currency_unit(unit) && is_decimal_token(&first[start..end])).then_some(1)
+    (is_currency_unit(unit) && money_number(&first[start..end])).then_some(1)
 }
 
 // Only adjacent labels qualify an amount. A visa fee elsewhere on the page
@@ -339,6 +369,28 @@ mod tests {
                 ("€25", "price"),
                 ("45GBP", "amount"),
                 ("80 USD", "amount"),
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_prices_keep_the_leading_digits_and_local_label() {
+        let output = execute(&EntitySpanInput {
+            section_id: "lamps".into(),
+            raw_text: "Price $1,249.99. Цена 12 990,50 ₽. Cost 1.249,99 EUR. Fee USD 2 345.95. 1,2.30€ 12.02.2026€".into(),
+        });
+        let values: Vec<_> = output
+            .mentions
+            .iter()
+            .map(|m| (m.raw_text.as_str(), m.entity_type.as_str()))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("$1,249.99", "price"),
+                ("12 990,50 ₽", "price"),
+                ("1.249,99 EUR", "price"),
+                ("USD 2 345.95", "fee")
             ]
         );
     }
