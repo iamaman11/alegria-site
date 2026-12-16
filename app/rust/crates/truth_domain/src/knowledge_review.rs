@@ -11,6 +11,10 @@ use std::convert::Infallible;
 
 const MAX_ROWS: usize = 1024;
 const MAX_PAIRS: usize = 2016;
+// Sparse sets can span a full knowledge window. Bound actual comparisons
+// separately, preserving the worst-case cost of the old dense 1024-row set.
+const MAX_CONFLICT_ROWS: usize = 10_000;
+const MAX_COMPARISONS: usize = MAX_ROWS * (MAX_ROWS - 1) / 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -118,7 +122,7 @@ impl ReviewSet {
         Some(())
     }
 
-    fn prepare(&self) -> (PreparedClaims, Vec<ClaimWithEvidenceV1>) {
+    fn prepare(&self, limit: usize) -> (PreparedClaims, Vec<ClaimWithEvidenceV1>) {
         let mut rows = self.data.claims.clone();
         let mut issues = Vec::new();
         if !self.read_complete || self.revision == 0 || self.expected_count as usize != rows.len() {
@@ -127,7 +131,7 @@ impl ReviewSet {
         if self.normalize(&mut rows).is_none() {
             issues.push(ReviewIssue::InvalidConversion)
         }
-        let assessment = assess_bounded(&self.data.schema, &rows, MAX_ROWS);
+        let assessment = assess_bounded(&self.data.schema, &rows, limit);
         if assessment
             .batch_issues
             .iter()
@@ -178,7 +182,7 @@ pub struct ConflictReport {
 }
 
 pub fn compare_set(input: &ConflictInput) -> ConflictReport {
-    let (prepared, _) = input.set.prepare();
+    let (prepared, _) = input.set.prepare(MAX_CONFLICT_ROWS);
     let mut result = ConflictReport {
         revision: prepared.revision,
         comparison_complete: false,
@@ -209,6 +213,15 @@ pub fn compare_set(input: &ConflictInput) -> ConflictReport {
             ))
             .or_insert_with(Vec::new)
             .push((claim, assessment.status));
+    }
+    let comparisons: usize = groups
+        .values()
+        .map(|group| group.len() * (group.len() - 1) / 2)
+        .sum();
+    if comparisons > MAX_COMPARISONS {
+        // Never present a prefix of the groups as a conflict-free result.
+        result.issues.push(ReviewIssue::InvalidSet);
+        return result;
     }
     for group in groups.values() {
         for (i, &(left, ls)) in group.iter().enumerate() {
@@ -275,7 +288,7 @@ pub struct CoverageReport {
     pub assessment: Option<KnowledgeCoverageReportV1>,
 }
 fn assess(input: &CoverageInput) -> CoverageReport {
-    let (prepared, rows) = input.set.prepare();
+    let (prepared, rows) = input.set.prepare(MAX_ROWS);
     let mut issues = prepared.issues;
     if input.policy_revision == 0
         || !key_valid(&input.policy_key)
@@ -362,7 +375,7 @@ impl Operation for BuildAuthoredClaims {
 }
 impl PureTruthOperation for BuildAuthoredClaims {
     fn evaluate(input: &Self::Input) -> Self::Output {
-        input.prepare().0
+        input.prepare(MAX_ROWS).0
     }
 }
 
@@ -471,6 +484,49 @@ mod tests {
                 revision: 1,
             },
             pair_offset: 0,
+        }
+    }
+
+    #[test]
+    fn large_sparse_review_checks_both_ends_and_rejects_missing_interior() {
+        for size in [1025, 10_000] {
+            let mut i = input();
+            let last = i.set.data.claims.pop().unwrap();
+            for n in 1..size - 1 {
+                let mut row = i.set.data.claims[0].clone();
+                row.claim.claim_key = format!("other-{n}");
+                row.claim.subject.entity_key = row.claim.claim_key.clone();
+                i.set.data.claims.push(row);
+            }
+            i.set.data.claims.push(last);
+            i.set.expected_count = size;
+            let report = CompareClaims::evaluate(&i);
+            assert!(report.comparison_complete);
+            assert_eq!(
+                (report.compared, report.conflicts, report.indeterminate),
+                (1, 1, 0)
+            );
+            assert_eq!(report.pairs.len(), 1);
+            assert_eq!(report.next_offset, None);
+            i.set.data.claims.reverse();
+            assert_eq!(CompareClaims::evaluate(&i), report);
+            i.set.data.claims.remove(size as usize / 2);
+            let missing = CompareClaims::evaluate(&i);
+            assert!(!missing.comparison_complete);
+            assert!(missing.issues.contains(&ReviewIssue::IncompleteRead));
+
+            for row in &mut i.set.data.claims {
+                row.claim.subject.entity_key = "table-a".into();
+            }
+            i.set.data.claims.push({
+                let mut row = i.set.data.claims[0].clone();
+                row.claim.claim_key = "replacement".into();
+                row
+            });
+            let dense = CompareClaims::evaluate(&i);
+            assert!(!dense.comparison_complete);
+            assert!(dense.issues.contains(&ReviewIssue::InvalidSet));
+            assert_eq!((dense.compared, dense.next_offset), (0, None));
         }
     }
 

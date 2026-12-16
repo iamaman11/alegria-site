@@ -921,11 +921,17 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261216_0002_stored_graph_transport.sql",include_str!("../../../../../db/migrations/20261216_0002_stored_graph_transport.sql")),
         ("20261217_0001_knowledge_editions.sql",include_str!("../../../../../db/migrations/20261217_0001_knowledge_editions.sql")),
         ("20261217_0002_knowledge_windows.sql",include_str!("../../../../../db/migrations/20261217_0002_knowledge_windows.sql")),
+        ("20261217_0003_knowledge_edition_lineage.sql",include_str!("../../../../../db/migrations/20261217_0003_knowledge_edition_lineage.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
+    let mut lineage = pg.pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("knowledge_edition_lineage.sql"))
+        .execute(&mut *lineage).await.unwrap();
+    lineage.rollback().await.unwrap();
+
     // Two independent reads may be seconds apart. Only the current
     // evaluation clock can vary, and only while the source remains fresh.
     let identity_sql = "SELECT pipeline.astro_approval_identity_v1($1)";
@@ -8807,6 +8813,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     "edition_evidence"|"edition_read_ch"|"edition_read_us"|"edition_read_all"=>{
                         let page:SourceEvidencePage=serde_json::from_slice(payload).unwrap();
                         assert_eq!(page.rows[0].source.reference.snapshot_ref,candidate.claim.evidence.source.snapshot_ref);
+                        for row in &page.rows {
+                            let policy_revision=row.source.assessment.policy.as_ref().map(|p|p.policy.revision);
+                            assert_eq!(policy_revision,row.edition.is_none().then_some(withdrawn.policy.revision));
+                        }
                         if case=="edition_read_all"{
                             assert_eq!(page.snapshot.count,3);assert_eq!(page.rows.len(),3);
                             assert!(page.rows.iter().any(|r|r.edition.is_none()));
