@@ -39,7 +39,6 @@ pub fn btree_env(vars: impl IntoIterator<Item = (String, String)>) -> BTreeMap<S
     vars.into_iter().collect()
 }
 
-
 /// Resolve the checked-out Rust workspace at test execution time.
 /// Cargo starts tests in the package directory; CI runs exact precompiled
 /// artifacts in the workspace directory. Neither depends on the compiler's

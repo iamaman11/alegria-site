@@ -37,7 +37,6 @@ pub(super) fn private_operator_test_dir(prefix: &str) -> std::path::PathBuf {
     path
 }
 
-
 pub(super) fn read_private_operator_file(path: &Path, purpose: &str) -> Result<Vec<u8>> {
     ensure!(path.is_absolute(), "{purpose} path must be absolute");
     ensure!(
