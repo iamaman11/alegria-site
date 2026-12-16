@@ -13,7 +13,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::runtime_policy::{
-    check_operator_admission, OperatorFetchPolicyV1, RuntimeWebFetchError,
+    check_operator_admission, OperatorFetchPolicyV1, RuntimeWebFetchError, WebFetchRedirectHopV1,
 };
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1, MAX_URL_LENGTH_V1,
@@ -225,6 +225,27 @@ pub struct SiteCrawlResultV1 {
     pub stop: CrawlStopV1,
 }
 
+/// A declared canonical is an HTML observation, not a selected canonical
+/// or authority to fetch its URL. Keep missing, invalid and conflicting
+/// declarations rather than selecting one silently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlCanonicalDeclarationV2 {
+    pub href: Option<String>,
+    pub resolved_url: Option<String>,
+}
+
+/// Observations recomputed from one immutable capture and its evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlPageEvidenceV2 {
+    pub target: CrawlTargetV1,
+    pub status_code: u16,
+    pub redirect_hops: Vec<WebFetchRedirectHopV1>,
+    pub document_base_url: String,
+    pub canonical_declarations: Vec<CrawlCanonicalDeclarationV2>,
+}
+
 /// Inventory-bearing native result. Owner registration is intentionally
 /// separate from this typed payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -232,6 +253,7 @@ pub struct SiteCrawlResultV1 {
 pub struct SiteCrawlInventoryResultV2 {
     pub crawl: SiteCrawlResultV1,
     pub inventory: CrawlInventoryV2,
+    pub page_evidence: Vec<CrawlPageEvidenceV2>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -454,6 +476,20 @@ impl CrawlFrontierV1 {
         elapsed_millis: u64,
         outcome: CrawlPageOutcomeV1,
     ) -> Result<(), SiteCrawlPolicyErrorV1> {
+        self.complete_with_document_base(target, observed_body_bytes, elapsed_millis, outcome, None)
+    }
+
+    /// Resolve discovered hrefs against the observed HTML document base, if
+    /// provided. It cannot grant access: the resulting URL still passes the
+    /// exact seed allowlist and independent transport admission.
+    pub fn complete_with_document_base(
+        &mut self,
+        target: &CrawlTargetV1,
+        observed_body_bytes: u32,
+        elapsed_millis: u64,
+        outcome: CrawlPageOutcomeV1,
+        document_base: Option<&Url>,
+    ) -> Result<(), SiteCrawlPolicyErrorV1> {
         let Some((pending, issued_millis)) = self.outstanding.as_ref() else {
             return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion);
         };
@@ -489,7 +525,7 @@ impl CrawlFrontierV1 {
                 && (self.inventory.is_some() || target.depth < self.request.max_depth)
             {
                 for link in links {
-                    match self.discovered_url(base, link) {
+                    match self.discovered_url(document_base.unwrap_or(base), link) {
                         Ok(url) => {
                             if url == base.as_str()
                                 || self.seen.contains(&url)
@@ -692,6 +728,41 @@ mod tests {
     }
 
     #[test]
+    fn document_base_resolves_links_without_extending_authorized_hosts() {
+        let mut crawl = CrawlFrontierV1::new_inventory(request()).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        let base = Url::parse("https://foreign.org/directory/").unwrap();
+        crawl
+            .complete_with_document_base(
+                &root,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links: vec!["relative".into(), "https://example.org/allowed".into()],
+                },
+                Some(&base),
+            )
+            .unwrap();
+        let (next, _) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(next.url, "https://example.org/allowed");
+        crawl
+            .complete(&next, 10, 100, CrawlPageOutcomeV1::Failed)
+            .unwrap();
+        assert!(crawl.next_request().unwrap().is_none());
+        let inventory = crawl.finish_inventory().unwrap();
+        assert_eq!(inventory.skipped_links.outside_allowed_hosts, 1);
+        assert!(inventory
+            .discoveries
+            .iter()
+            .all(|entry| !entry.target.url.contains("foreign.org")));
+        assert_eq!(
+            inventory.discoveries[1].discovered_from.as_deref(),
+            Some(root.url.as_str())
+        );
+    }
+
+    #[test]
     fn inventory_returns_all_admitted_remainder_at_page_limit() {
         let mut request = request();
         request.max_pages = 1;
@@ -811,7 +882,10 @@ mod tests {
             .iter()
             .find(|entry| entry.target.url.ends_with("/b"))
             .unwrap();
-        assert_eq!(redirected.disposition, CrawlDispositionV2::ReachedByRedirect);
+        assert_eq!(
+            redirected.disposition,
+            CrawlDispositionV2::ReachedByRedirect
+        );
     }
 
     #[test]

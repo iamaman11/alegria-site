@@ -5,14 +5,17 @@ use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use scraper::{Html, Selector};
+use url::Url;
+use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
 #[cfg(test)]
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
-    CrawlFrontierV1, CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
-    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlInventoryResultV2,
-    SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
-    MAX_CRAWL_RESULT_BYTES_V1,
+    ArchivedCrawlPageV1, CrawlCanonicalDeclarationV2, CrawlFrontierV1, CrawlPageEvidenceV2,
+    CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1, OperatorSiteCrawlPolicyV1,
+    SiteCrawlFailureV1, SiteCrawlInventoryResultV2, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1,
+    SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1, MAX_CRAWL_RESULT_BYTES_V1,
 };
+use web_fetch_contracts::{WebFetchPolicyError, MAX_URL_LENGTH_V1};
 
 use web_https_transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
 
@@ -40,10 +43,13 @@ enum LinkExtractionFailure {
     LinkLimit,
 }
 
-fn extract_links(bytes: &[u8]) -> Result<Vec<String>, LinkExtractionFailure> {
+fn parse_document(bytes: &[u8]) -> Result<Html, LinkExtractionFailure> {
     // Invalid UTF-8 is explicit; never guess or silently transcode evidence.
     let text = std::str::from_utf8(bytes).map_err(|_| LinkExtractionFailure::InvalidUtf8)?;
-    let html = Html::parse_document(text);
+    Ok(Html::parse_document(text))
+}
+
+fn extract_links(html: &Html) -> Result<Vec<String>, LinkExtractionFailure> {
     let links = Selector::parse("a[href], area[href]").expect("static link selector");
     let mut result = Vec::new();
     for element in html.select(&links) {
@@ -55,6 +61,77 @@ fn extract_links(bytes: &[u8]) -> Result<Vec<String>, LinkExtractionFailure> {
         }
     }
     Ok(result)
+}
+
+fn resolve_http_href(base: &Url, href: &str) -> Option<Url> {
+    if href.is_empty()
+        || href.len() > MAX_URL_LENGTH_V1
+        || href.chars().any(char::is_control)
+        || href.contains('\\')
+    {
+        return None;
+    }
+    let url = base.join(href).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().len() > MAX_URL_LENGTH_V1
+    {
+        return None;
+    }
+    Some(url)
+}
+
+fn document_base(html: &Html, final_url: &str) -> Result<Url, SiteCrawlPolicyErrorV1> {
+    let final_url = Url::parse(final_url).map_err(|_| WebFetchPolicyError::InvalidUrl)?;
+    let selector = Selector::parse("base[href]").expect("static base selector");
+    let base = html
+        .select(&selector)
+        .next()
+        .and_then(|element| element.value().attr("href"))
+        .and_then(|href| resolve_http_href(&final_url, href));
+    Ok(base.unwrap_or(final_url))
+}
+
+fn canonical_declarations(
+    html: &Html,
+    base: &Url,
+) -> Result<Vec<CrawlCanonicalDeclarationV2>, LinkExtractionFailure> {
+    let selector = Selector::parse("head link[rel]").expect("static canonical selector");
+    let mut declarations = Vec::new();
+    for element in html.select(&selector) {
+        let is_canonical = element.value().attr("rel").is_some_and(|rel| {
+            rel.split_ascii_whitespace()
+                .any(|token| token.eq_ignore_ascii_case("canonical"))
+        });
+        if !is_canonical {
+            continue;
+        }
+        let href = element.value().attr("href");
+        if declarations.len() >= MAX_CRAWL_LINKS_PER_PAGE_V1
+            || href.is_some_and(|value| value.len() > MAX_URL_LENGTH_V1)
+        {
+            return Err(LinkExtractionFailure::LinkLimit);
+        }
+        declarations.push(CrawlCanonicalDeclarationV2 {
+            href: href.map(str::to_owned),
+            resolved_url: href
+                .and_then(|value| resolve_http_href(base, value))
+                .map(|url| url.to_string()),
+        });
+    }
+    Ok(declarations)
+}
+
+fn extraction_failure(target: &CrawlTargetV1, error: LinkExtractionFailure) -> SiteCrawlFailureV1 {
+    match error {
+        LinkExtractionFailure::LinkLimit => SiteCrawlFailureV1::LinkLimit {
+            target: target.clone(),
+        },
+        LinkExtractionFailure::InvalidUtf8 => SiteCrawlFailureV1::InvalidHtml {
+            target: target.clone(),
+        },
+    }
 }
 
 /// After independent tenant/host/limit authorization, drive the existing
@@ -99,17 +176,17 @@ fn capture_admitted_site(
             .ok()
             .and_then(|duration| u64::try_from(duration.as_millis()).ok())
             .ok_or(SiteCrawlFailureV1::Clock)?;
-        let links = extract_links(&capture.html_bytes).map_err(|error| match error {
-            LinkExtractionFailure::LinkLimit => NativeSiteCrawlErrorV1::LinkLimit {
-                target: target.clone(),
-            },
-            LinkExtractionFailure::InvalidUtf8 => NativeSiteCrawlErrorV1::InvalidHtml {
-                target: target.clone(),
-            },
-        })?;
+        let html = parse_document(&capture.html_bytes)
+            .map_err(|error| extraction_failure(&target, error))?;
+        let links = extract_links(&html).map_err(|error| extraction_failure(&target, error))?;
+        let base = if inventory {
+            Some(document_base(&html, &capture.checked_transport.final_url)?)
+        } else {
+            None
+        };
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let elapsed_delta = elapsed.saturating_sub(frontier.progress().elapsed_millis);
-        frontier.complete(
+        frontier.complete_with_document_base(
             &target,
             observed_bytes,
             elapsed_delta,
@@ -117,6 +194,7 @@ fn capture_admitted_site(
                 final_url: capture.checked_transport.final_url.clone(),
                 links,
             },
+            base.as_ref(),
         )?;
         pages.push(NativeCrawledPageV1 {
             target,
@@ -160,12 +238,74 @@ pub fn capture_admitted_site_inventory_and_persist_v2(
         .finish_inventory()
         .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?;
     let crawl = crate::archive::persist_captured_site_v1(trusted_archive_root, capture)?;
-    let result = SiteCrawlInventoryResultV2 { crawl, inventory };
+    let page_evidence = crawl
+        .pages
+        .iter()
+        .map(|page| read_crawl_page_evidence_v2(trusted_archive_root, &crawl.tenant_id, page))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = SiteCrawlInventoryResultV2 {
+        crawl,
+        inventory,
+        page_evidence,
+    };
     let bytes = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
     if bytes.len() > MAX_CRAWL_RESULT_BYTES_V1 {
         return Err(SiteCrawlFailureV1::ResultTooLarge);
     }
     Ok(result)
+}
+
+/// Read from the same immutable HTML and source evidence used for source
+/// registration. No HTTP call, inferred redirect code or canonical selection.
+pub(crate) fn read_crawl_page_evidence_v2(
+    root: &Path,
+    tenant_id: &str,
+    page: &ArchivedCrawlPageV1,
+) -> Result<CrawlPageEvidenceV2, SiteCrawlFailureV1> {
+    let archive_failure = || SiteCrawlFailureV1::Archive {
+        target: page.target.clone(),
+    };
+    let selected = SelectedWebCaptureV1::Crawl {
+        tenant_id: tenant_id.to_owned(),
+        page: page.clone(),
+    };
+    let verified = crate::archive::read_selected_capture_v1(root, &selected)
+        .map_err(|_| archive_failure())?;
+    let evidence = verified.evidence();
+    // Revision 1 evidence cannot prove the codes of redirect hops.
+    let redirect_hops = evidence.redirect_hops.clone().ok_or_else(archive_failure)?;
+    let html =
+        parse_document(verified.html()).map_err(|error| extraction_failure(&page.target, error))?;
+    let base = document_base(&html, &page.final_url)?;
+    let canonical_declarations = canonical_declarations(&html, &base)
+        .map_err(|error| extraction_failure(&page.target, error))?;
+    Ok(CrawlPageEvidenceV2 {
+        target: page.target.clone(),
+        status_code: evidence.status_code,
+        redirect_hops,
+        document_base_url: base.to_string(),
+        canonical_declarations,
+    })
+}
+
+/// Verify exact page evidence on a later receipt read. The inventory and
+/// original admission/History still require their own owner checks.
+pub fn verify_crawl_page_evidence_v2(
+    root: &Path,
+    result: &SiteCrawlInventoryResultV2,
+) -> Result<(), SiteCrawlFailureV1> {
+    if result.page_evidence.len() != result.crawl.pages.len() {
+        return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion.into());
+    }
+    for (page, claimed) in result.crawl.pages.iter().zip(&result.page_evidence) {
+        let observed = read_crawl_page_evidence_v2(root, &result.crawl.tenant_id, page)?;
+        if observed != *claimed {
+            return Err(SiteCrawlFailureV1::Archive {
+                target: page.target.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -179,19 +319,60 @@ mod tests {
     fn extracts_only_html_link_attributes_and_bounds_link_count() {
         assert_eq!(
             extract_links(
-                b"<script>location='/bad'</script><a href='/fee'>fee</a><area href='/map'>"
+                &parse_document(
+                    b"<script>location='/bad'</script><a href='/fee'>fee</a><area href='/map'>"
+                )
+                .unwrap()
             )
             .unwrap(),
             vec!["/fee".to_owned(), "/map".to_owned()]
         );
         assert_eq!(
-            extract_links(&[0xff]),
+            parse_document(&[0xff]).map(|_| ()),
             Err(LinkExtractionFailure::InvalidUtf8)
         );
         let html = "<a href='/x'>x</a>".repeat(MAX_CRAWL_LINKS_PER_PAGE_V1 + 1);
         assert_eq!(
-            extract_links(html.as_bytes()),
+            extract_links(&parse_document(html.as_bytes()).unwrap()),
             Err(LinkExtractionFailure::LinkLimit)
+        );
+    }
+
+    #[test]
+    fn canonical_declarations_preserve_conflict_absence_and_invalid_values() {
+        let html = parse_document(
+            br#"<head>
+                <base href="/docs/">
+                <link rel="alternate CANONICAL" href="page">
+                <link rel="canonical" href="https://other.example.org/source">
+                <link rel="canonical" href="javascript:bad()">
+                <link rel="canonical">
+                <link rel="stylesheet" href="/style.css">
+            </head>"#,
+        )
+        .unwrap();
+        let base = document_base(&html, "https://example.org/old").unwrap();
+        assert_eq!(base.as_str(), "https://example.org/docs/");
+        assert_eq!(
+            canonical_declarations(&html, &base).unwrap(),
+            vec![
+                CrawlCanonicalDeclarationV2 {
+                    href: Some("page".into()),
+                    resolved_url: Some("https://example.org/docs/page".into()),
+                },
+                CrawlCanonicalDeclarationV2 {
+                    href: Some("https://other.example.org/source".into()),
+                    resolved_url: Some("https://other.example.org/source".into()),
+                },
+                CrawlCanonicalDeclarationV2 {
+                    href: Some("javascript:bad()".into()),
+                    resolved_url: None,
+                },
+                CrawlCanonicalDeclarationV2 {
+                    href: None,
+                    resolved_url: None,
+                },
+            ]
         );
     }
 

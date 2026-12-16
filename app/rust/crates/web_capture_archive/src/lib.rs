@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use web_fetch_contracts::runtime_policy::{consistent_redirect_trace_v1, WebFetchRedirectHopV1};
 
 pub const ARCHIVE_DIRECTORY: &str = "web-page-snapshots-v1";
 const MAX_EVIDENCE_BYTES: u64 = 2 * 1024 * 1024;
@@ -46,6 +47,10 @@ pub struct ReadSourceEvidenceV1 {
     pub content_type: String,
     pub visited_urls: Vec<String>,
     pub robots_by_url: std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
+    /// Historical revision 1 recorded URLs only. Missing is not an empty
+    /// chain with known codes. Every new revision 2 record has this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_hops: Option<Vec<WebFetchRedirectHopV1>>,
 }
 
 /// Bytes and evidence verified together against an immutable archive reference.
@@ -193,8 +198,15 @@ fn read_document(
             evidence.status_code == 200 && mime == "application/pdf" && html.starts_with(b"%PDF-")
         }
     };
+    let valid_redirect_evidence = match (evidence.revision, &evidence.redirect_hops) {
+        (1, None) => true,
+        (2, Some(hops)) => {
+            consistent_redirect_trace_v1(&evidence.visited_urls, snapshot.final_url, hops)
+        }
+        _ => false,
+    };
     if canonical != bytes
-        || evidence.revision != 1
+        || !valid_redirect_evidence
         || !valid_document
         || evidence.visited_urls.first().map(String::as_str) != Some(snapshot.source_url)
         || evidence.visited_urls.last().map(String::as_str) != Some(snapshot.final_url)

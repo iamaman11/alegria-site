@@ -197,7 +197,8 @@ pub trait WebFetchOwnerTransportV1 {
 /// Exact HTTP redirect metadata from the common guarded GET loop.
 /// The destination is resolved against the original URL and independently
 /// admitted before any next-hop DNS lookup or connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WebFetchRedirectHopV1 {
     pub source_url: String,
     pub status_code: u16,
@@ -250,19 +251,32 @@ impl WebFetchTransportResultV1 {
     /// Check that the exact hop metadata agrees with the checked URL order.
     /// This does not independently grant network authority.
     pub fn has_consistent_redirect_trace(&self) -> bool {
-        self.visited_urls.last() == Some(&self.final_url)
-            && self.redirect_hops.len() == usize::from(self.validated_redirects)
-            && self.visited_urls.len() == self.redirect_hops.len() + 1
-            && self
-                .visited_urls
-                .windows(2)
-                .zip(&self.redirect_hops)
-                .all(|(urls, hop)| {
-                    urls[0] == hop.source_url
-                        && urls[1] == hop.destination_url
-                        && matches!(hop.status_code, 301 | 302 | 303 | 307 | 308)
-                })
+        self.redirect_hops.len() == usize::from(self.validated_redirects)
+            && consistent_redirect_trace_v1(
+                &self.visited_urls,
+                &self.final_url,
+                &self.redirect_hops,
+            )
     }
+}
+
+/// One consistency check for transport and immutable archive readers.
+pub fn consistent_redirect_trace_v1(
+    visited_urls: &[String],
+    final_url: &str,
+    redirect_hops: &[WebFetchRedirectHopV1],
+) -> bool {
+    redirect_hops.len() <= usize::from(MAX_REDIRECTS_V1)
+        && visited_urls.last().map(String::as_str) == Some(final_url)
+        && visited_urls.len() == redirect_hops.len() + 1
+        && visited_urls
+            .windows(2)
+            .zip(redirect_hops)
+            .all(|(urls, hop)| {
+                urls[0] == hop.source_url
+                    && urls[1] == hop.destination_url
+                    && matches!(hop.status_code, 301 | 302 | 303 | 307 | 308)
+            })
 }
 
 /// A conservative public Internet address check. Reject all private, loopback,
