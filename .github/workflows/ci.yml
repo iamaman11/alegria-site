@@ -1170,6 +1170,7 @@ jobs:
       - name: Execute exact selected scoped native E2E suite
         env:
           CI_SCOPED_SUITE: ${{ matrix.suite }}
+          ALEGRIA_CI_PUBLIC_BROWSER_ACCEPTANCE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && contains(github.event.pull_request.labels.*.name, 'public-browser-acceptance') && matrix.suite == 'pg_effect_cms_planning' }}
         run: |
           python3 automation/run_scoped_cargo_feedback.py \
             --report automation/reports/ci_impact.json \
