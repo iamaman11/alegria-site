@@ -683,16 +683,34 @@ fn authored_source_wire_rejects_manual_identity() {
 
 #[test]
 fn edition_metadata_can_describe_market_or_language_independently() {
-    use crate::knowledge_editions::Edition;
+    use crate::knowledge_editions::{Edition, SourceEvidenceQuery, Window};
+    use crate::knowledge_model::KnowledgeScopeV1;
+
+    let query = |edition| SourceEvidenceQuery {
+        window: Window {
+            scope: KnowledgeScopeV1 {
+                tenant_id: "tenant".into(),
+                site_key: "catalog".into(),
+                topic_key: "furniture".into(),
+            },
+            edition,
+            snapshot: None,
+            offset: 0,
+            limit: 1,
+        },
+        source_key: None,
+        snapshot_ref: None,
+    };
+    assert!(query(None).validate("tenant").is_ok());
     for json in [
         serde_json::json!({"market": "pl"}),
         serde_json::json!({"language": "de"}),
         serde_json::json!({"market": "ch", "language": "fr"}),
     ] {
         let edition: Edition = serde_json::from_value(json.clone()).unwrap();
-        assert!(edition.validate().is_ok());
-        assert_eq!(serde_json::to_value(edition).unwrap(), json);
+        assert_eq!(serde_json::to_value(&edition).unwrap(), json);
+        assert!(query(Some(edition)).validate("tenant").is_ok());
     }
     let empty: Edition = serde_json::from_value(serde_json::json!({})).unwrap();
-    assert!(empty.validate().is_err());
+    assert!(query(Some(empty)).validate("tenant").is_err());
 }
