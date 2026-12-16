@@ -119,6 +119,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql"),
         include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql"),
         include_str!("../../../../../db/migrations/20261217_0007_web_crawl_checkpoint_fence.sql"),
+        include_str!("../../../../../db/migrations/20261217_0008_web_crawl_effect_v2.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -133,7 +134,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
          GRANT EXECUTE ON FUNCTION
            pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
            pipeline.confirm_web_owner_effect_v1(text,uuid,bytea),
-           pipeline.read_web_crawl_checkpoint_v2(uuid,text,text,text,bytea,bytea)
+           pipeline.read_web_crawl_checkpoint_v2(uuid,text,text,text,bytea,bytea),
+           pipeline.begin_web_crawl_effect_v2(uuid,text,text,text,text,text,bytea,bytea,boolean)
          TO {role};"
     ))).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
@@ -884,9 +886,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     }
     eprintln!("CI_PG_WEB_BOTH_OPERATIONS_ONE_PERMIT_RECEIPT=PASS");
 
-    // SQL-only checkpoint fixture. @2 has no installed route or send permit
-    // yet. The DBA seeds an opaque, independently governed prior attempt to
-    // exercise the future reader; no successful Web/Temporal History is faked.
+    // SQL-only checkpoint and one-use effect fixture. @2 has no installed
+    // native route; SQL claims and opaque receipts test the durable fence,
+    // not successful Web capture or Temporal History.
     {
         use web_fetch_contracts::site_crawl::{
             CrawlContinuationRefV2, SiteCrawlRequestV2, WebSiteCrawlV2,
@@ -975,24 +977,48 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             .bind(&prior_bytes).fetch_one(&pg.pool).await.unwrap();
         let source_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
             .bind(prior_source).fetch_one(&pg.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-            .bind(prior_id).bind(&tenant).bind(&context)
-            .bind(operation_dag_parent_workflow_id_v2(&prior.plan.scope.run_id))
-            .bind(&prior_parent).bind(OPERATION_DAG_PARENT_TYPE_V2)
-            .bind(OPERATION_DAG_PARENT_QUEUE_V2).bind(prior.plan.hash.as_str()).bind(&parent_sha)
-            .execute(&governance_pool).await.unwrap();
-        // Direct insertion only by the disposable fixture DBA, not the
-        // production worker. Confirm uses the real one-use receipt fence.
-        let nonce:Uuid=sqlx::query_scalar("INSERT INTO pipeline.web_owner_attempts_v1
-            (run_id,instance_id,tenant_id,operation_id,operation_revision,parent_run,
-             child_run,dispatch_key,source_sha256,policy_snapshot,started_by)
-            VALUES($1,'one_step',$2,'web.site.crawl',2,$3,$4,$5,$6,'{}'::jsonb,$7::name)
-            RETURNING send_nonce")
-            .bind(prior_id).bind(&tenant).bind(&prior_parent).bind(&prior_child)
-            .bind(&prior_dispatch).bind(&source_sha).bind(&role).fetch_one(&pg.pool).await.unwrap();
+        type Effect=(String,Option<Uuid>,Option<Vec<u8>>,Option<String>);
+        let effect=|run:Uuid,parent:&str,child:&str,dispatch:&str,bytes:&[u8],
+                    source:&[u8],subject:&str,claim:bool| {
+            sqlx::query_as::<_,Effect>("SELECT state,send_permit,result,result_hash
+                FROM pipeline.begin_web_crawl_effect_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(run).bind("one_step").bind(subject.to_owned()).bind(parent.to_owned())
+                .bind(child.to_owned()).bind(dispatch.to_owned()).bind(bytes.to_vec())
+                .bind(source.to_vec()).bind(claim)
+        };
+        let empty=(String::from("unclaimed"),None,None,None);
+        assert_eq!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,false).fetch_one(&owner_pool).await.unwrap(),empty);
+        assert!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,true).fetch_one(&reader_pool).await.is_err());
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.operation_dag_run_governance_v2
+            WHERE canonical_run_id=$1").bind(prior_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,0);
+        // Preclaim rollback does not burn an attempt or commit governance.
+        let mut tx=owner_pool.begin().await.unwrap();
+        let aborted=effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,true).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(aborted.0,"started");
+        assert!(aborted.1.is_some());
+        tx.rollback().await.unwrap();
+        let mut tx=owner_pool.begin().await.unwrap();
+        assert_eq!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,false).fetch_one(&mut *tx).await.unwrap(),empty);
+        let started=effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,true).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(started.0,"started");
+        let nonce=started.1.unwrap();
+        assert_ne!(Some(nonce),aborted.1);
+        assert_eq!((started.2,started.3),(None,None));
+        tx.commit().await.unwrap();
+        let uncertain=(String::from("uncertain"),None,None,None);
+        for claim in [false,true] {
+            assert_eq!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+                prior_source,&tenant,claim).fetch_one(&owner_pool).await.unwrap(),uncertain);
+        }
+        let revision:i32=sqlx::query_scalar("SELECT operation_revision FROM pipeline.web_owner_attempts_v1
+            WHERE dispatch_key=$1").bind(&prior_dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(revision,2);
         let opaque=b"sql-only previous checkpoint; not a verified crawl".to_vec();
         let reference=CrawlContinuationRefV2{
             dispatch_key:prior_dispatch.clone(),
@@ -1002,6 +1028,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let current_bytes=authorize(&current,&context).await;
         let current_id=Uuid::parse_str(&current.plan.scope.run_id).unwrap();
         let current_parent=Uuid::new_v4().to_string();
+        let current_child=Uuid::new_v4().to_string();
+        let current_dispatch=operation_protocol::owner_content_hash(current_child.as_bytes());
         let current_source=&current.admitted.values().next().unwrap().payload;
         type Checkpoint=(Uuid,String,String,String,Vec<u8>,String,String,String);
         let read=|run:Uuid,parent:&str,bytes:&[u8],source:&[u8],subject:&str| {
@@ -1012,13 +1040,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                 .bind(run).bind("one_step").bind(subject.to_owned()).bind(parent.to_owned())
                 .bind(bytes.to_vec()).bind(source.to_vec())
         };
-        // An uncertain attempt never yields bytes or a fresh permit.
+        // An uncertain previous attempt never yields bytes or a fresh permit.
         assert!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
             .fetch_one(&owner_pool).await.is_err());
+        assert!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,&tenant,true).fetch_one(&owner_pool).await.is_err());
         let sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
             .bind(&prior_dispatch).bind(nonce).bind(&opaque).fetch_one(&owner_pool).await.unwrap();
         let expected=(prior_id,prior_parent.clone(),prior_child.clone(),"one_step".to_string(),
-            opaque.clone(),sha,parent_sha.clone(),source_sha.clone());
+            opaque.clone(),sha.clone(),parent_sha.clone(),source_sha.clone());
         assert_eq!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
             .fetch_one(&owner_pool).await.unwrap(),expected);
         let changed_source=serde_json::to_vec(&SiteCrawlRequestV2{
@@ -1072,7 +1102,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(read(Uuid::parse_str(&unknown.plan.scope.run_id).unwrap(),&Uuid::new_v4().to_string(),
             &unknown_bytes,&unknown.admitted.values().next().unwrap().payload,&tenant)
             .fetch_one(&owner_pool).await.is_err());
-        // The current @2 Start is still not an installed send capability.
+        // The older @1 entry point cannot issue an @2 permit.
         assert!(sqlx::query("SELECT * FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(current_id).bind("one_step").bind(&tenant).bind("web.site.crawl")
             .bind(&current_parent).bind(Uuid::new_v4().to_string()).bind("b".repeat(64))
@@ -1080,13 +1110,65 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.web_owner_attempts_v1 WHERE run_id=$1")
             .bind(current_id).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(count,0);
+        // SQL checks exact scoped previous receipt even when called directly.
+        assert!(effect(Uuid::parse_str(&other.plan.scope.run_id).unwrap(),&Uuid::new_v4().to_string(),
+            &current_child,&current_dispatch,&other_bytes,other_source,&tenant,true)
+            .fetch_one(&owner_pool).await.is_err());
+        assert!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            &changed_source,&tenant,true).fetch_one(&owner_pool).await.is_err());
+        let mut tx=owner_pool.begin().await.unwrap();
+        assert_eq!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,&tenant,false).fetch_one(&mut *tx).await.unwrap(),empty);
+        // The actual native caller must attest History/archive within this same
+        // transaction before claim. This disposable fixture tests SQL only.
+        let claimed=effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,&tenant,true).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(claimed.0,"started");
+        tx.commit().await.unwrap();
+        let current_result=b"sql-only continuation receipt".to_vec();
+        let current_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+            .bind(&current_dispatch).bind(claimed.1.unwrap()).bind(&current_result)
+            .fetch_one(&owner_pool).await.unwrap();
+        // Another independent admitted run stays uncertain after its permit.
+        let lost=make_run(None);
+        let lost_bytes=authorize(&lost,&context).await;
+        let lost_id=Uuid::parse_str(&lost.plan.scope.run_id).unwrap();
+        let lost_parent=Uuid::new_v4().to_string();
+        let lost_child=Uuid::new_v4().to_string();
+        let lost_dispatch=operation_protocol::owner_content_hash(lost_child.as_bytes());
+        let lost_source=&lost.admitted.values().next().unwrap().payload;
+        assert_eq!(effect(lost_id,&lost_parent,&lost_child,&lost_dispatch,&lost_bytes,
+            lost_source,&tenant,true).fetch_one(&owner_pool).await.unwrap().0,"started");
         assert!(sqlx::query("UPDATE pipeline.web_owner_attempts_v1 SET operation_revision=1 WHERE dispatch_key=$1")
             .bind(&prior_dispatch).execute(&pg.pool).await.is_err());
         sqlx::query("DELETE FROM pipeline.web_owner_policies_v1 WHERE role_name=$1::name AND operation_id='web.site.crawl'")
             .bind(&role).execute(&pg.pool).await.unwrap();
         assert!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
             .fetch_one(&owner_pool).await.is_err());
+        // No new egress policy or checkpoint read is needed to recover an
+        // exact committed result. The uncertain attempt never gets a nonce.
+        for claim in [false,true] {
+            assert_eq!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+                current_source,&tenant,claim).fetch_one(&owner_pool).await.unwrap(),
+                ("confirmed".into(),None,Some(current_result.clone()),Some(current_sha.clone())));
+            assert_eq!(effect(lost_id,&lost_parent,&lost_child,&lost_dispatch,&lost_bytes,
+                lost_source,&tenant,claim).fetch_one(&owner_pool).await.unwrap(),uncertain);
+        }
+        assert!(effect(current_id,&current_parent,"wrong-child",&current_dispatch,&current_bytes,
+            current_source,&tenant,false).fetch_one(&owner_pool).await.is_err());
+        assert!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,"foreign-tenant",false).fetch_one(&owner_pool).await.is_err());
+        let fresh=make_run(None);
+        let fresh_bytes=authorize(&fresh,&context).await;
+        let fresh_id=Uuid::parse_str(&fresh.plan.scope.run_id).unwrap();
+        let fresh_parent=Uuid::new_v4().to_string();
+        let fresh_source=&fresh.admitted.values().next().unwrap().payload;
+        assert_eq!(effect(fresh_id,&fresh_parent,&lost_child,&"d".repeat(64),&fresh_bytes,
+            fresh_source,&tenant,false).fetch_one(&owner_pool).await.unwrap(),empty);
+        assert!(effect(fresh_id,&fresh_parent,&lost_child,&"d".repeat(64),&fresh_bytes,
+            fresh_source,&tenant,true).fetch_one(&owner_pool).await.is_err());
         eprintln!("CI_PG_WEB_CRAWL_CHECKPOINT_V2_FENCE=PASS revision scope exact_start committed_only no_permit");
+        eprintln!("CI_PG_WEB_CRAWL_EFFECT_V2_FENCE=PASS rollback one_permit exact_recovery revoked_egress uncertain_no_resend");
     }
 
     if !live_capture {
