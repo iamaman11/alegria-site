@@ -47,13 +47,13 @@ impl MonitoringMetricV1 {
             | Self::LighthouseSeoRatio => value <= 1.0,
             Self::SearchConsolePosition => value >= 1.0,
             Self::DataForSeoOrganicRank => (1.0..=100.0).contains(&value) && value.fract() == 0.0,
-            Self::DataForSeoMonthlySearches => {
-                value <= 9_007_199_254_740_991.0 && value.fract() == 0.0
-            }
-            Self::SearchConsoleClicks
+            // Match the exact count bound in Google report projection.
+            // Above this limit adjacent JSON integers can round to one f64.
+            Self::DataForSeoMonthlySearches
+            | Self::SearchConsoleClicks
             | Self::SearchConsoleImpressions
             | Self::AnalyticsSessions
-            | Self::AnalyticsUsers => value.fract() == 0.0,
+            | Self::AnalyticsUsers => value <= 9_007_199_254_740_991.0 && value.fract() == 0.0,
             _ => true,
         }
     }
@@ -963,6 +963,24 @@ impl Operation for QueryMonitoringObservationsV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_require_a_safe_integer_in_storage_and_series() {
+        use MonitoringMetricV1::*;
+        for metric in [
+            SearchConsoleClicks,
+            SearchConsoleImpressions,
+            AnalyticsSessions,
+            AnalyticsUsers,
+            DataForSeoMonthlySearches,
+        ] {
+            assert!(metric.accepts(9_007_199_254_740_991.0));
+            assert!(!metric.accepts(9_007_199_254_740_992.0));
+            assert!(!metric.accepts(3.5));
+            assert!(metric.accepts(0.0));
+        }
+        assert!(SearchConsolePosition.accepts(2.5));
+    }
 
     #[test]
     fn monitoring_failure_diagnostics_preserve_public_codes() {
