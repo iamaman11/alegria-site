@@ -587,7 +587,7 @@ def check() -> None:
     for required in ("rust-scoped-cargo-tests", "rust-scoped-native-e2e"):
         assert f"      - {required}\n" in gate
     assert "scoped_native_e2e_suites: ${{ steps.decide.outputs.scoped_native_e2e_suites }}" in workflow
-    assert "scoped_native_e2e_suites_for_report(report)" in impact
+    assert "scoped_native_e2e_routes_for_report(report)" in impact
     assert "CI_SCOPED_NATIVE_E2E_SUITES: ${{ needs.impact.outputs.scoped_native_e2e_suites }}" in gate
 
     def job_block(name: str, next_job: str) -> str:
@@ -1025,7 +1025,12 @@ def check() -> None:
     for script in ("automation/provision_ci_astro.sh", "automation/provision_ci_browser.sh", "automation/check_ci_browser_adapter.sh"):
         assert scoped_e2e.count("run: bash " + script) == 1
         step = scoped_e2e.split("run: bash " + script, 1)[0].rsplit("      - name:", 1)[1]
-        assert "if: matrix.suite == 'pg_effect_v3'" in step
+        condition = (
+            "matrix.suite == 'pg_effect_site_workspace'"
+            if script.endswith("check_ci_browser_adapter.sh")
+            else "matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'"
+        )
+        assert "if: " + condition in step
         assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")

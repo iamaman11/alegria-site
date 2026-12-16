@@ -25,7 +25,7 @@ from ci_impact import (
     ROOT, SUITE_OWNERS, WORKSPACE, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_SHARD_RUNS,
     PG_EFFECT_SHARDS, PG_EFFECT_TEST_NAMES,
     e2e_shard_commands_for_report,
-    scoped_native_e2e_suites_for_report,
+    scoped_native_e2e_routes_for_report,
     suite_commands_by_ci_job, suite_environment_for_report,
 )
 from dev_rust_feedback import commands_for_report
@@ -803,7 +803,7 @@ def main() -> int:
                         help="For scoped impact, execute only exact selected Cargo unit test commands")
     parser.add_argument("--scoped-suite", choices=tuple(SUITE_OWNERS),
                         help="Run one source-selected non-full native E2E and its trusted preparation")
-    parser.add_argument("--scoped-precompiled-suite", choices=tuple(SUITE_OWNERS),
+    parser.add_argument("--scoped-precompiled-suite", choices=(*SUITE_OWNERS, *PG_EFFECT_SHARDS),
                         help="Run one selected native E2E from separately SHA-verified compiler artifacts")
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8"))
@@ -870,14 +870,19 @@ def main() -> int:
             )
             actual_job = "rust-scoped-cargo-tests" if args.scoped_test_only else "architecture-and-rust"
         else:
+            route = args.scoped_precompiled_suite
+            pg_shard = route if route in PG_EFFECT_SHARDS else None
             name, command = scoped_suite_for_ci(
-                report, args.scoped_suite or args.scoped_precompiled_suite,
+                report, "pg_effect_v3" if pg_shard else args.scoped_suite or route,
             )
-            expected_tests = scoped_suite_expected_test_count(name, command)
+            expected_tests = (
+                len(PG_EFFECT_SHARDS[pg_shard]) if pg_shard
+                else scoped_suite_expected_test_count(name, command)
+            )
             measurements = []
             if args.scoped_precompiled_suite is not None:
-                if name not in scoped_native_e2e_suites_for_report(report):
-                    raise ValueError(f"scoped native suite {name} is absent from exact-source matrix")
+                if route not in scoped_native_e2e_routes_for_report(report):
+                    raise ValueError(f"scoped native route {route} is not selected by exact-source matrix")
                 # The workflow downloads two separately compiled, exact-SHA
                 # artifact groups and installs them before this stage. Never
                 # invoke Cargo, alias feature-incompatible workers, or allow a
@@ -893,9 +898,10 @@ def main() -> int:
                     )
                 runtime_env = suite_runtime_environment(report, name)
                 print(f"CI_SCOPED_E2E_PREBUILT=PASS suite={name} package={package}", flush=True)
+                group = {"exact_test_filters": PG_EFFECT_SHARDS[pg_shard]} if pg_shard else {}
                 measurements.append(run_precompiled_e2e_suite(
                     name, command, executable, runtime_env, threading.Lock(),
-                    expected_tests=expected_tests,
+                    expected_tests=expected_tests, **group,
                 ))
                 execution = "scoped_one_precompiled_native_suite"
             else:
@@ -918,7 +924,7 @@ def main() -> int:
                 measurements.append(result)
                 execution = "scoped_one_native_suite"
             selected_execution = [name]
-            output_name = f"scoped_cargo_feedback_suite_{name}.json"
+            output_name = f"scoped_cargo_feedback_suite_{route or name}.json"
             actual_job = "rust-scoped-native-e2e"
         output = ROOT / "automation/reports" / output_name
         output.parent.mkdir(parents=True, exist_ok=True)

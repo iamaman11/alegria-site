@@ -20,7 +20,7 @@ from ci_impact import (
     affected_crates_for_lock_change, declared_workspace_owners, parsed_lock_graph,
     e2e_shard_commands_for_report,
     main_cache_prime_required,
-    scoped_native_e2e_suites_for_report,
+    scoped_native_e2e_suites_for_report, scoped_native_e2e_routes_for_report,
     suite_commands_by_ci_job, suite_commands_for_report, suite_environment_for_report,
     truth_fixture_ids_for_paths,
     worker_release_decision, workspace_graph,
@@ -340,6 +340,7 @@ class ImpactFixtures(unittest.TestCase):
                      "rust-scoped-harness-compiler", "rust-scoped-cargo-tests"):
             self.assertIn(name, google_scoped["selected_ci_jobs"])
         self.assertEqual(scoped_native_e2e_suites_for_report(google_scoped), ["pg_effect_v3"])
+        self.assertEqual(scoped_native_e2e_routes_for_report(google_scoped), list(PG_EFFECT_SHARDS))
         for source in ("docs/ARCHITECTURE_BOUNDARIES.md", "automation/ci_impact.py"):
             with self.subTest(source=source):
                 other = self.impact(source)
@@ -427,7 +428,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 79)
+                             for _, _, _, count in rows), 60 + len(PG_EFFECT_TEST_NAMES))
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -864,7 +865,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_80_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -880,7 +881,8 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 55
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]),
+            36 + len(PG_EFFECT_TEST_NAMES)
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25

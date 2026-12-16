@@ -2116,6 +2116,18 @@ def scoped_native_e2e_suites_for_report(report: dict[str, Any]) -> list[str]:
     return sorted(name for name, _ in commands)
 
 
+def scoped_native_e2e_routes_for_report(report: dict[str, Any]) -> list[str]:
+    """Reuse the full-CI PG partition with one scoped compiler artifact set."""
+    suites = scoped_native_e2e_suites_for_report(report)
+    routes = [
+        route for name in suites
+        for route in (tuple(PG_EFFECT_SHARDS) if name == "pg_effect_v3" else (name,))
+    ]
+    if len(routes) != len(set(routes)) or len(routes) > 64:
+        raise ValueError("scoped native E2E matrix has invalid physical routes")
+    return routes
+
+
 def parse_name_status(raw: bytes) -> list[str]:
     """Decode a NUL-delimited Git diff, keeping both rename paths and deletes."""
     fields = raw.decode("utf-8", errors="surrogateescape").split("\0")

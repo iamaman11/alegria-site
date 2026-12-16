@@ -144,7 +144,7 @@ jobs:
           from ci_impact import (
               CI_PR_OWNERS, E2E_RUNNER_PARTITIONS,
               SCHEMA_VERSION, e2e_shard_commands_for_report,
-              scoped_native_e2e_suites_for_report,
+              scoped_native_e2e_routes_for_report,
           )
 
           output_keys = {
@@ -198,7 +198,7 @@ jobs:
               f.write('source_sha=' + os.environ['CI_HEAD_SHA'] + '\n')
               f.write('cargo_scope=' + report['scope'] + '\n')
               f.write('scoped_native_e2e_suites=' + json.dumps(
-                  scoped_native_e2e_suites_for_report(report), separators=(',', ':')) + '\n')
+                  scoped_native_e2e_routes_for_report(report), separators=(',', ':')) + '\n')
               for owner, key in output_keys.items():
                   # Truth may be genuinely unselected in otherwise full CI;
                   # the job's skip condition must not hide missing mandatory
@@ -1083,11 +1083,11 @@ jobs:
           import os
           import sys
           sys.path.insert(0, 'automation')
-          from ci_impact import scoped_native_e2e_suites_for_report
+          from ci_impact import scoped_native_e2e_routes_for_report
           with open('automation/reports/ci_impact.json', encoding='utf-8') as file:
               report = json.load(file)
           expected = json.loads(os.environ['CI_EXPECTED_SCOPED_SUITES'])
-          selected = scoped_native_e2e_suites_for_report(report)
+          selected = scoped_native_e2e_routes_for_report(report)
           if (report['source_sha'] != os.environ['GITHUB_SHA']
                   or report['head_sha'] != os.environ['GITHUB_SHA']
                   or expected != selected
@@ -1118,10 +1118,10 @@ jobs:
             --harness-dir "$RUNNER_TEMP/rust-scoped-harness"
 
       - name: Provision exact Astro builder for scoped PG acceptance
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         run: bash automation/provision_ci_astro.sh
       - name: Restore exact Playwright downloads
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         id: qa_browser_cache
         uses: actions/cache/restore@v4
         with:
@@ -1130,11 +1130,11 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for scoped PG acceptance
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
       - name: Execute exact scoped Rust CDP redirected stylesheet test
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_site_workspace'
         run: bash automation/check_ci_browser_adapter.sh
 
       - name: Execute exact selected scoped native E2E suite
