@@ -8568,11 +8568,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         foreign_graph.scope.topic_key="unowned-topic".into();
         let window=Window{scope:schema_scope.clone(),edition:None,snapshot:None,offset:0,limit:1};
         let edition=Edition{market:"ch".into(),language:"de".into()};
-        let mut saved=None;
+        let mut saved:Option<SnapshotRef>=None;
         let mut linked=question.clone();
         linked.question_key="check-width".into();linked.question="Is the cited width still valid?".into();
         let task=SaveQuestionRequest{edition:edition.clone(),request:linked,subject:ReviewSubject::Candidate{
             claim_key:candidate.claim.claim_key.clone(),revision:1}};
+        let mut cross_edition=task.clone();
+        cross_edition.edition=Edition{market:"us".into(),language:"en".into()};
+        cross_edition.request.revision=2;cross_edition.request.expected_revision=1;
         let mut closed=task.clone();closed.request.revision=2;closed.request.expected_revision=1;
         closed.request.state=ResearchQuestionStateV1::Resolved;closed.request.reason="No public claim needed".into();
         let history=ScopedKnowledgeQuery{window:Window{limit:3,..window.clone()},claim_key:Some(candidate.claim.claim_key.clone()),
@@ -8697,6 +8700,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
             ("edition_saved",SaveQuestion::contract(),serde_json::to_vec(&task).unwrap()),
             ("edition_first",BrowseQuestions::contract(),serde_json::to_vec(&query).unwrap()),
+            ("edition_wrong_revision",SaveQuestion::contract(),serde_json::to_vec(&cross_edition).unwrap()),
             ("edition_closed",SaveQuestion::contract(),serde_json::to_vec(&closed).unwrap()),
             ("edition_second",BrowseQuestions::contract(),Vec::new()),
             ("edition_fresh",BrowseQuestions::contract(),serde_json::to_vec(&query).unwrap()),
@@ -8758,7 +8762,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 continue;
             }
-            if case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
+            if case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
                 assert!(completed.is_err());
                 continue;
             }
@@ -9165,7 +9169,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 "graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta"
                 |"question_open"|"question_current"|"fragment_first"|"fragment_current"
                 |"commit"|"exact"|"expert"|"history_all"|"admission_eligible"
-                |"verified_first"|"verified_current"|"search_current") {
+                |"verified_first"|"verified_current"|"search_current"
+                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence") {
                 verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
                     gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
