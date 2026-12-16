@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    decode_unique_schema_json, owner_content_hash, owner_schema_json::typed_owner_schema, Operation,
-    OperationRef, OwnerSchemaErrorV3, OwnerValidationRequestV1, OwnerValidationResultV1,
+    decode_unique_schema_json, owner_content_hash, owner_schema_json::typed_owner_schema,
+    Operation, OperationRef, OwnerSchemaErrorV3, OwnerValidationRequestV1, OwnerValidationResultV1,
     PinnedOwnerOperationSchemaV3, RunScope, DAG_MAX_INPUT_BYTES,
 };
 use serde::{de::DeserializeOwned, Serialize};

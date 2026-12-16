@@ -312,13 +312,9 @@ impl WebActivities {
             .into_iter()
             .next()
             .ok_or_else(|| terminal(Lifecycle::ResultInvalid))?;
-        let receipt_bytes = encode_web_owner_receipt_v1(
-            &checked.execution_key,
-            &checked.operation,
-            sha,
-            &payload,
-        )
-        .map_err(|_| terminal(Lifecycle::ReceiptInvalid))?;
+        let receipt_bytes =
+            encode_web_owner_receipt_v1(&checked.execution_key, &checked.operation, sha, &payload)
+                .map_err(|_| terminal(Lifecycle::ReceiptInvalid))?;
         let result = OwnerResultV1 {
             dispatch_execution_key: checked.execution_key.clone(),
             outputs: BTreeMap::from([(

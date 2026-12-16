@@ -10,7 +10,7 @@ use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, operation_dag_parent_workflow_id_v2,
     owner_child_workflow_id_v2, owner_content_hash, owner_schema_json::typed_owner_schema,
-    AdmittedArtifactV1, ArtifactBinding, Operation, OperationRef, OwnerInvocationV1, OwnerResultV1,
+    AdmittedArtifactV1, ArtifactBinding, Operation, OwnerInvocationV1, OwnerResultV1,
     OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
     PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,

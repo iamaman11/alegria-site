@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use operation_protocol::{
-    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
-    Operation, OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4, TrustedRouteCatalog,
+    operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash, Operation,
+    OwnerInvocationV1, OwnerResultV1, TemporalExecutionIdentityV4, TrustedRouteCatalog,
 };
 use sqlx::{Postgres, Transaction};
 use temporalio_client::Client;
