@@ -931,13 +931,7 @@ mod tests {
             schema_matches: true,
         };
         let assess = |c: &KnowledgeCandidateCommitV1, r: &VerifiedCompetitor| {
-            assess_verified_competitors(
-                &schema,
-                c,
-                Some(&de),
-                std::slice::from_ref(r),
-                "tenant-a",
-            )
+            assess_verified_competitors(&schema, c, Some(&de), std::slice::from_ref(r), "tenant-a")
         };
         assert_eq!(
             assess(&candidate, &row).unwrap(),

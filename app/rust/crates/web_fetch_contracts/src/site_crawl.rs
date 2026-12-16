@@ -102,7 +102,7 @@ pub enum SiteCrawlPolicyErrorV1 {
     ByteBudgetExceeded,
     #[error("capture exceeds the remaining total elapsed-time budget")]
     TimeBudgetExceeded,
-    #[error("too many discovered links on one page")]
+    #[error("discovered link budget exceeded")]
     LinkBudgetExceeded,
 }
 
@@ -124,6 +124,80 @@ pub enum CrawlStopV1 {
     ByteLimit,
     TimeLimit,
     FrontierExhausted,
+}
+
+/// Disposition within one bounded traversal, not a statement that a page
+/// exists or can be fetched under a later operator policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlDispositionV2 {
+    Pending,
+    DepthLimited,
+    Attempted,
+    ReachedByRedirect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlDiscoveryV2 {
+    pub target: CrawlTargetV1,
+    pub discovered_from: Option<String>,
+    pub disposition: CrawlDispositionV2,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlSkippedLinksV2 {
+    pub invalid: u32,
+    pub outside_allowed_hosts: u32,
+    pub duplicate: u32,
+}
+
+/// Unique admitted URLs, including the seed and unvisited remainder.
+/// The original request bounds still govern every network effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrawlInventoryV2 {
+    pub discoveries: Vec<CrawlDiscoveryV2>,
+    pub skipped_links: CrawlSkippedLinksV2,
+}
+
+#[derive(Default)]
+struct CrawlInventoryBuilder {
+    discoveries: BTreeMap<String, CrawlDiscoveryV2>,
+    skipped_links: CrawlSkippedLinksV2,
+    charged_bytes: usize,
+}
+
+impl CrawlInventoryBuilder {
+    fn insert(&mut self, discovery: CrawlDiscoveryV2) -> Result<(), SiteCrawlPolicyErrorV1> {
+        // Charge the actual encoded entry plus room for a longer disposition
+        // and its array separator. An oversized inventory fails explicitly;
+        // it must never be reported as a complete list.
+        let bytes = serde_json::to_vec(&discovery)
+            .map_err(|_| SiteCrawlPolicyErrorV1::LinkBudgetExceeded)?;
+        let charged = self.charged_bytes + bytes.len() + 32;
+        if charged > MAX_CRAWL_RESULT_BYTES_V1 {
+            return Err(SiteCrawlPolicyErrorV1::LinkBudgetExceeded);
+        }
+        self.charged_bytes = charged;
+        self.discoveries
+            .insert(discovery.target.url.clone(), discovery);
+        Ok(())
+    }
+
+    fn set_disposition(&mut self, url: &str, disposition: CrawlDispositionV2) {
+        if let Some(discovery) = self.discoveries.get_mut(url) {
+            discovery.disposition = disposition;
+        }
+    }
+
+    fn finish(self) -> CrawlInventoryV2 {
+        CrawlInventoryV2 {
+            discoveries: self.discoveries.into_values().collect(),
+            skipped_links: self.skipped_links,
+        }
+    }
 }
 
 /// Persisted immutable archive references. The native owner still must
@@ -149,6 +223,15 @@ pub struct SiteCrawlResultV1 {
     pub pages: Vec<ArchivedCrawlPageV1>,
     pub progress: CrawlProgressV1,
     pub stop: CrawlStopV1,
+}
+
+/// Inventory-bearing native result. Owner registration is intentionally
+/// separate from this typed payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteCrawlInventoryResultV2 {
+    pub crawl: SiteCrawlResultV1,
+    pub inventory: CrawlInventoryV2,
 }
 
 #[derive(Debug, Error, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -231,6 +314,7 @@ pub struct CrawlFrontierV1 {
     attempted_pages: u16,
     observed_body_bytes: u32,
     elapsed_millis: u64,
+    inventory: Option<CrawlInventoryBuilder>,
 }
 
 impl CrawlFrontierV1 {
@@ -258,7 +342,30 @@ impl CrawlFrontierV1 {
             attempted_pages: 0,
             observed_body_bytes: 0,
             elapsed_millis: 0,
+            inventory: None,
         })
+    }
+
+    /// The same frontier and authorization, with an explicit inventory rather
+    /// than the legacy page-limited queue. This does not register a new
+    /// operation or grant more network calls.
+    pub fn new_inventory(request: SiteCrawlRequestV1) -> Result<Self, SiteCrawlPolicyErrorV1> {
+        let mut frontier = Self::new(request)?;
+        let mut inventory = CrawlInventoryBuilder::default();
+        for seed in &frontier.queued {
+            inventory.insert(CrawlDiscoveryV2 {
+                target: seed.clone(),
+                discovered_from: None,
+                disposition: CrawlDispositionV2::Pending,
+            })?;
+        }
+        frontier.inventory = Some(inventory);
+        Ok(frontier)
+    }
+
+    pub fn finish_inventory(self) -> Option<CrawlInventoryV2> {
+        self.stop_reason()?;
+        self.inventory.map(CrawlInventoryBuilder::finish)
     }
 
     pub fn progress(&self) -> CrawlProgressV1 {
@@ -311,6 +418,9 @@ impl CrawlFrontierV1 {
             .timeout_seconds
             .min((remaining_millis / 1000).min(255) as u8);
         self.attempted_pages += 1;
+        if let Some(inventory) = &mut self.inventory {
+            inventory.set_disposition(&target.url, CrawlDispositionV2::Attempted);
+        }
         self.outstanding = Some((target.clone(), u64::from(request.timeout_seconds) * 1000));
         Ok(Some((target, request)))
     }
@@ -320,7 +430,9 @@ impl CrawlFrontierV1 {
         if self.outstanding.is_some() {
             return None;
         }
-        if self.attempted_pages >= self.request.max_pages {
+        if self.inventory.is_some() && self.queued.is_empty() {
+            Some(CrawlStopV1::FrontierExhausted)
+        } else if self.attempted_pages >= self.request.max_pages {
             Some(CrawlStopV1::PageLimit)
         } else if self.observed_body_bytes >= self.request.max_total_bytes {
             Some(CrawlStopV1::ByteLimit)
@@ -370,45 +482,51 @@ impl CrawlFrontierV1 {
                 Some((base, links))
             }
         };
+        let mut candidates = BTreeSet::new();
+        if let Some((base, links)) = &page {
+            let mut skipped = CrawlSkippedLinksV2::default();
+            if observed_body_bytes > 0
+                && (self.inventory.is_some() || target.depth < self.request.max_depth)
+            {
+                for link in links {
+                    match self.discovered_url(base, link) {
+                        Ok(url) => {
+                            if url == base.as_str()
+                                || self.seen.contains(&url)
+                                || !candidates.insert(url)
+                            {
+                                skipped.duplicate += 1;
+                            }
+                        }
+                        Err(WebFetchPolicyError::HostNotAllowed) => {
+                            skipped.outside_allowed_hosts += 1;
+                        }
+                        Err(_) => skipped.invalid += 1,
+                    }
+                }
+            }
+            if self.inventory.is_some() {
+                self.record_inventory(target, base, &candidates, skipped)?;
+            }
+        }
         self.observed_body_bytes += observed_body_bytes;
         self.elapsed_millis += elapsed_millis;
         self.outstanding = None;
-        let Some((base, links)) = page else {
+        let Some((base, _)) = page else {
             return Ok(());
         };
         self.seen.insert(base.to_string());
         // A redirect may end at an already queued page. Avoid fetching it
         // again; the count already charged for the actual attempted request.
         self.queued.retain(|pending| pending.url != base.as_str());
-        if target.depth >= self.request.max_depth || observed_body_bytes == 0 {
-            return Ok(());
-        }
-        let mut candidates = BTreeSet::new();
-        for link in links {
-            if link.len() > MAX_URL_LENGTH_V1
-                || link.chars().any(char::is_control)
-                || link.contains('\\')
-            {
-                continue;
-            }
-            let Ok(mut url) = base.join(&link) else {
-                continue;
-            };
-            url.set_fragment(None);
-            let mut discovered = self.request.seed.clone();
-            discovered.source_url = url.to_string();
-            if validate_static_web_fetch_request_v1(&discovered).is_ok()
-                && !self.seen.contains(&discovered.source_url)
-            {
-                candidates.insert(discovered.source_url);
-            }
-        }
         for url in candidates {
-            if self.attempted_pages as usize + self.queued.len() >= self.request.max_pages as usize
+            if self.inventory.is_none()
+                && self.attempted_pages as usize + self.queued.len()
+                    >= self.request.max_pages as usize
             {
                 break;
             }
-            if self.seen.insert(url.clone()) {
+            if self.seen.insert(url.clone()) && target.depth < self.request.max_depth {
                 self.queued.push_back(CrawlTargetV1 {
                     url,
                     depth: target.depth + 1,
@@ -416,6 +534,70 @@ impl CrawlFrontierV1 {
             }
         }
         Ok(())
+    }
+
+    fn record_inventory(
+        &mut self,
+        target: &CrawlTargetV1,
+        base: &Url,
+        candidates: &BTreeSet<String>,
+        skipped: CrawlSkippedLinksV2,
+    ) -> Result<(), SiteCrawlPolicyErrorV1> {
+        let depth_limited = target.depth >= self.request.max_depth;
+        let mut additions = CrawlInventoryBuilder::default();
+        for url in candidates {
+            let discovery = CrawlDiscoveryV2 {
+                target: CrawlTargetV1 {
+                    url: url.clone(),
+                    depth: target.depth + 1,
+                },
+                discovered_from: Some(base.to_string()),
+                disposition: if depth_limited {
+                    CrawlDispositionV2::DepthLimited
+                } else {
+                    CrawlDispositionV2::Pending
+                },
+            };
+            additions.insert(discovery)?;
+        }
+        let inventory = self.inventory.as_mut().expect("inventory traversal");
+        if inventory.charged_bytes + additions.charged_bytes > MAX_CRAWL_RESULT_BYTES_V1 {
+            return Err(SiteCrawlPolicyErrorV1::LinkBudgetExceeded);
+        }
+        // All fallible validation precedes mutation, including the byte limit.
+        if base.as_str() != target.url {
+            if let Some(discovery) = inventory.discoveries.get_mut(base.as_str()) {
+                if matches!(
+                    discovery.disposition,
+                    CrawlDispositionV2::Pending | CrawlDispositionV2::DepthLimited
+                ) {
+                    discovery.disposition = CrawlDispositionV2::ReachedByRedirect;
+                }
+            }
+        }
+        inventory.charged_bytes += additions.charged_bytes;
+        inventory.skipped_links.invalid += skipped.invalid;
+        inventory.skipped_links.outside_allowed_hosts += skipped.outside_allowed_hosts;
+        inventory.skipped_links.duplicate += skipped.duplicate;
+        inventory.discoveries.extend(additions.discoveries);
+        Ok(())
+    }
+
+    fn discovered_url(&self, base: &Url, link: &str) -> Result<String, WebFetchPolicyError> {
+        if link.len() > MAX_URL_LENGTH_V1
+            || link.chars().any(char::is_control)
+            || link.contains('\\')
+        {
+            return Err(WebFetchPolicyError::InvalidUrl);
+        }
+        let mut url = base
+            .join(link)
+            .map_err(|_| WebFetchPolicyError::InvalidUrl)?;
+        url.set_fragment(None);
+        let mut discovered = self.request.seed.clone();
+        discovered.source_url = url.to_string();
+        validate_static_web_fetch_request_v1(&discovered)?;
+        Ok(discovered.source_url)
     }
 }
 
@@ -507,6 +689,205 @@ mod tests {
         assert_eq!(crawl.progress().attempted_pages, 3);
         assert_eq!(crawl.progress().observed_body_bytes, 150);
         assert_eq!(crawl.progress().elapsed_millis, 12_000);
+    }
+
+    #[test]
+    fn inventory_returns_all_admitted_remainder_at_page_limit() {
+        let mut request = request();
+        request.max_pages = 1;
+        let mut crawl = CrawlFrontierV1::new_inventory(request).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        crawl
+            .complete(
+                &root,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links: vec![
+                        "/c".into(),
+                        "/a".into(),
+                        "/b".into(),
+                        "/a#duplicate".into(),
+                        "https://foreign.org/".into(),
+                        "http://example.org/insecure".into(),
+                    ],
+                },
+            )
+            .unwrap();
+        assert!(crawl.next_request().unwrap().is_none());
+        assert_eq!(crawl.stop_reason(), Some(CrawlStopV1::PageLimit));
+        assert_eq!(crawl.progress().queued_pages, 3);
+        let inventory = crawl.finish_inventory().unwrap();
+        let pending: Vec<_> = inventory
+            .discoveries
+            .iter()
+            .filter(|entry| entry.disposition == CrawlDispositionV2::Pending)
+            .map(|entry| entry.target.url.as_str())
+            .collect();
+        assert_eq!(
+            pending,
+            [
+                "https://example.org/a",
+                "https://example.org/b",
+                "https://example.org/c"
+            ]
+        );
+        assert_eq!(inventory.skipped_links.duplicate, 1);
+        assert_eq!(inventory.skipped_links.outside_allowed_hosts, 1);
+        assert_eq!(inventory.skipped_links.invalid, 1);
+        assert!(inventory
+            .discoveries
+            .iter()
+            .filter(|entry| entry.disposition == CrawlDispositionV2::Pending)
+            .all(|entry| entry.discovered_from.as_deref() == Some(root.url.as_str())));
+    }
+
+    #[test]
+    fn inventory_reports_exhaustion_if_exact_page_limit_has_no_remainder() {
+        let mut request = request();
+        request.max_pages = 1;
+        let mut crawl = CrawlFrontierV1::new_inventory(request).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        crawl
+            .complete(
+                &root,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(crawl.stop_reason(), Some(CrawlStopV1::FrontierExhausted));
+        assert_eq!(crawl.finish_inventory().unwrap().discoveries.len(), 1);
+    }
+
+    #[test]
+    fn inventory_distinguishes_depth_remainder_from_redirect_reached() {
+        let mut crawl = CrawlFrontierV1::new_inventory(request()).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        crawl
+            .complete(
+                &root,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links: vec!["/a".into(), "/b".into()],
+                },
+            )
+            .unwrap();
+        let (next, _) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(next.url, "https://example.org/a");
+        crawl
+            .complete(
+                &next,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: "https://example.org/b".into(),
+                    links: vec!["/deeper".into()],
+                },
+            )
+            .unwrap();
+        assert!(crawl.next_request().unwrap().is_none());
+        assert_eq!(crawl.stop_reason(), Some(CrawlStopV1::FrontierExhausted));
+        let inventory = crawl.finish_inventory().unwrap();
+        let depth_limited = inventory
+            .discoveries
+            .iter()
+            .find(|entry| entry.target.url.ends_with("/deeper"))
+            .unwrap();
+        assert_eq!(depth_limited.target.depth, 2);
+        assert_eq!(depth_limited.disposition, CrawlDispositionV2::DepthLimited);
+        assert_eq!(
+            depth_limited.discovered_from.as_deref(),
+            Some("https://example.org/b")
+        );
+        let redirected = inventory
+            .discoveries
+            .iter()
+            .find(|entry| entry.target.url.ends_with("/b"))
+            .unwrap();
+        assert_eq!(redirected.disposition, CrawlDispositionV2::ReachedByRedirect);
+    }
+
+    #[test]
+    fn inventory_retains_pending_targets_at_byte_and_time_limits() {
+        for (total_bytes, elapsed, expected_stop) in [
+            (100, 100, CrawlStopV1::ByteLimit),
+            (10, 10_000, CrawlStopV1::TimeLimit),
+        ] {
+            let mut crawl = CrawlFrontierV1::new_inventory(request()).unwrap();
+            let (root, _) = crawl.next_request().unwrap().unwrap();
+            crawl
+                .complete(
+                    &root,
+                    total_bytes,
+                    elapsed,
+                    CrawlPageOutcomeV1::Captured {
+                        final_url: root.url.clone(),
+                        links: vec!["/next".into(), "/other".into()],
+                    },
+                )
+                .unwrap();
+            if expected_stop == CrawlStopV1::ByteLimit {
+                let (next, _) = crawl.next_request().unwrap().unwrap();
+                crawl
+                    .complete(
+                        &next,
+                        50,
+                        100,
+                        CrawlPageOutcomeV1::Captured {
+                            final_url: next.url.clone(),
+                            links: Vec::new(),
+                        },
+                    )
+                    .unwrap();
+            } else {
+                assert!(crawl.next_request_at(11_500).unwrap().is_none());
+            }
+            assert_eq!(crawl.stop_reason(), Some(expected_stop));
+            let inventory = crawl.finish_inventory().unwrap();
+            let pending = inventory
+                .discoveries
+                .iter()
+                .filter(|entry| entry.disposition == CrawlDispositionV2::Pending)
+                .count();
+            let expected_pending = if expected_stop == CrawlStopV1::TimeLimit {
+                2
+            } else {
+                1
+            };
+            assert_eq!(pending, expected_pending);
+        }
+    }
+
+    #[test]
+    fn oversized_inventory_rejects_completion_without_silent_truncation() {
+        let mut crawl = CrawlFrontierV1::new_inventory(request()).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        let suffix = "x".repeat(3000);
+        let links = (0..MAX_CRAWL_LINKS_PER_PAGE_V1)
+            .map(|index| format!("/{index}/{suffix}"))
+            .collect();
+        assert_eq!(
+            crawl.complete(
+                &root,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links,
+                },
+            ),
+            Err(SiteCrawlPolicyErrorV1::LinkBudgetExceeded)
+        );
+        assert_eq!(crawl.progress().observed_body_bytes, 0);
+        assert!(crawl.stop_reason().is_none());
+        assert!(crawl.finish_inventory().is_none());
     }
 
     #[test]

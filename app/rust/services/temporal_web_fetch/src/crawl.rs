@@ -9,8 +9,9 @@ use scraper::{Html, Selector};
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
     CrawlFrontierV1, CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
-    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1,
-    SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
+    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlInventoryResultV2,
+    SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
+    MAX_CRAWL_RESULT_BYTES_V1,
 };
 
 use web_https_transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
@@ -66,10 +67,22 @@ pub fn capture_admitted_site_v1(
     request: SiteCrawlRequestV1,
     operator: &OperatorSiteCrawlPolicyV1,
 ) -> Result<NativeSiteCaptureV1, NativeSiteCrawlErrorV1> {
+    capture_admitted_site(request, operator, false).map(|(capture, _)| capture)
+}
+
+fn capture_admitted_site(
+    request: SiteCrawlRequestV1,
+    operator: &OperatorSiteCrawlPolicyV1,
+    inventory: bool,
+) -> Result<(NativeSiteCaptureV1, CrawlFrontierV1), NativeSiteCrawlErrorV1> {
     operator.authorize(&request)?;
     let started = Instant::now();
     let tenant_id = request.seed.tenant_id.clone();
-    let mut frontier = CrawlFrontierV1::new(request)?;
+    let mut frontier = if inventory {
+        CrawlFrontierV1::new_inventory(request)?
+    } else {
+        CrawlFrontierV1::new(request)?
+    };
     let mut pages = Vec::new();
     while let Some((target, page_request)) = frontier
         .next_request_at(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))?
@@ -111,14 +124,15 @@ pub fn capture_admitted_site_v1(
             captured_at_unix_millis,
         });
     }
-    Ok(NativeSiteCaptureV1 {
+    let capture = NativeSiteCaptureV1 {
         tenant_id,
         pages,
         progress: frontier.progress(),
         stop: frontier
             .stop_reason()
             .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?,
-    })
+    };
+    Ok((capture, frontier))
 }
 
 /// Native capture and immutable storage form one bounded domain operation.
@@ -132,6 +146,26 @@ pub fn capture_admitted_site_and_persist_v1(
 ) -> Result<SiteCrawlResultV1, SiteCrawlFailureV1> {
     let capture = capture_admitted_site_v1(request, operator)?;
     crate::archive::persist_captured_site_v1(trusted_archive_root, capture)
+}
+
+/// Inventory-bearing capture through the same HTTPS owner and archive writer.
+/// This native adapter is not yet a registered Temporal operation.
+pub fn capture_admitted_site_inventory_and_persist_v2(
+    request: SiteCrawlRequestV1,
+    operator: &OperatorSiteCrawlPolicyV1,
+    trusted_archive_root: &Path,
+) -> Result<SiteCrawlInventoryResultV2, SiteCrawlFailureV1> {
+    let (capture, frontier) = capture_admitted_site(request, operator, true)?;
+    let inventory = frontier
+        .finish_inventory()
+        .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?;
+    let crawl = crate::archive::persist_captured_site_v1(trusted_archive_root, capture)?;
+    let result = SiteCrawlInventoryResultV2 { crawl, inventory };
+    let bytes = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
+    if bytes.len() > MAX_CRAWL_RESULT_BYTES_V1 {
+        return Err(SiteCrawlFailureV1::ResultTooLarge);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -191,7 +225,17 @@ mod tests {
             max_total_seconds: 10,
         };
         assert!(matches!(
-            capture_admitted_site_v1(request, &operator),
+            capture_admitted_site_v1(request.clone(), &operator),
+            Err(NativeSiteCrawlErrorV1::Policy(
+                SiteCrawlPolicyErrorV1::FetchPolicy(RuntimeWebFetchError::TenantNotAdmitted)
+            ))
+        ));
+        assert!(matches!(
+            capture_admitted_site_inventory_and_persist_v2(
+                request,
+                &operator,
+                Path::new("unused-archive")
+            ),
             Err(NativeSiteCrawlErrorV1::Policy(
                 SiteCrawlPolicyErrorV1::FetchPolicy(RuntimeWebFetchError::TenantNotAdmitted)
             ))
