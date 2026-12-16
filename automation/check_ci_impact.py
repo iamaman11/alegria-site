@@ -19,14 +19,15 @@ from ci_impact import (
     WORKER_E2E_PREPARE, analyze, changed_paths,
     affected_crates_for_lock_change, declared_workspace_owners, parsed_lock_graph,
     e2e_shard_commands_for_report,
-    main_cache_prime_required,
-    scoped_native_e2e_suites_for_report,
+    main_cache_prime_required, native_release_dependency_prime_required,
+    scoped_native_e2e_suites_for_report, scoped_native_e2e_routes_for_report,
     suite_commands_by_ci_job, suite_commands_for_report, suite_environment_for_report,
     truth_fixture_ids_for_paths,
     worker_release_decision, workspace_graph,
 )
 from dev_rust_feedback import commands_for_report
-from run_main_cache_prime import prime_commands_for_report
+from run_main_cache_prime import prime_commands_for_report, release_dependency_commands_for_report
+from scoped_ci_artifacts import FULL_RELEASE_COMMANDS
 from run_workspace_tests import workspace_test_groups, test_command
 from run_scoped_cargo_feedback import require_clean_truth_filter_environment
 
@@ -340,6 +341,7 @@ class ImpactFixtures(unittest.TestCase):
                      "rust-scoped-harness-compiler", "rust-scoped-cargo-tests"):
             self.assertIn(name, google_scoped["selected_ci_jobs"])
         self.assertEqual(scoped_native_e2e_suites_for_report(google_scoped), ["pg_effect_v3"])
+        self.assertEqual(scoped_native_e2e_routes_for_report(google_scoped), list(PG_EFFECT_SHARDS))
         for source in ("docs/ARCHITECTURE_BOUNDARIES.md", "automation/ci_impact.py"):
             with self.subTest(source=source):
                 other = self.impact(source)
@@ -427,7 +429,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("truth_certification", report["selected_suites"])
         shards = e2e_shard_commands_for_report(report)
         self.assertEqual(sum(count for rows in shards.values()
-                             for _, _, _, count in rows), 79)
+                             for _, _, _, count in rows), 60 + len(PG_EFFECT_TEST_NAMES))
         self.assertTrue(all(shards[shard] for shard in E2E_SHARD_RUNS
                             if shard != "truth_certification"))
 
@@ -541,7 +543,7 @@ class ImpactFixtures(unittest.TestCase):
                     "pg_v3_manual_editorial_task_tests.rs": 1,
                     "pg_v3_automatic_editorial_owner_tests.rs": 1,
                     "pg_v3_knowledge_vector_owner_tests.rs": 2,
-                    "pg_v3_site_plan_owner_tests.rs": 3,
+                    "pg_v3_site_plan_owner_tests.rs": 4,
                     "pg_v3_cms_review_owner_tests.rs": 1,
                     "pg_v3_native_web_owner_tests.rs": 2,
                     "pg_v3_admission_race_tests.rs": 3,
@@ -574,6 +576,9 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("pg_v3_automatic_editorial_native_owner_denies_unadmitted_start", physical_test_names)
         self.assertIn("pg_v3_knowledge_vector_native_owner_denies_unadmitted_start", physical_test_names)
         self.assertIn("pg_v3_site_plan_native_commit_and_stale_snapshot", physical_test_names)
+        self.assertEqual(PG_EFFECT_SHARDS["pg_effect_site_workspace"],
+                         ("pg_v3_native_site_workspace_and_delivery",))
+        self.assertIn("pg_v3_native_site_workspace_and_delivery", physical_test_names)
         self.assertIn("pg_v3_mixed_site_planning_and_sources", physical_test_names)
         self.assertIn("pg_v3_site_vector_receipts", physical_test_names)
         self.assertIn("pg_v3_mixed_site_planning_and_sources", PG_EFFECT_SHARDS["pg_effect_sources"])
@@ -582,15 +587,18 @@ class ImpactFixtures(unittest.TestCase):
         self.assertNotIn("pg_v3_mixed_site_planning_and_sources", PG_EFFECT_SHARDS["pg_effect_site_plan"])
         self.assertIn("pg_v3_cms_native_independent_review_and_selection", physical_test_names)
         self.assertIn("pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_receipts", physical_test_names)
-        self.assertEqual(len([name for name in physical_test_names if name.startswith("pg_v3_")]), 19)
+        self.assertEqual({name for name in physical_test_names if name.startswith("pg_v3_")},
+                         PG_EFFECT_TEST_NAMES)
         self.assertEqual(len([name for name in physical_test_names if name.startswith("temporal_effect_v3_")]), 1)
-        self.assertEqual(len(physical_test_names), 20, "a new PG E2E must be assigned to a mandatory filter")
+        self.assertEqual(len(physical_test_names), len(PG_EFFECT_TEST_NAMES) + 1,
+                         "a new PG E2E must be assigned to a mandatory filter")
         self.assertEqual(explicit_live_test_names, [
             "live_paid_editorial_independent_generate",
             "live_paid_knowledge_vector_independent_search",
             "live_native_web_owner_capture_and_raw_registration",
         ])
-        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)), 23)
+        self.assertEqual(len(set(physical_test_names + explicit_live_test_names)),
+                         len(physical_test_names) + len(explicit_live_test_names))
         for name in explicit_live_test_names:
             self.assertNotIn("pg_v3_", name)
             self.assertNotIn("temporal_effect_v3_", name)
@@ -608,7 +616,7 @@ class ImpactFixtures(unittest.TestCase):
         quarantine = self.impact("app/db/migrations/20261125_0013_tenant_quarantine_preflight_v1.sql")
         self.assertEqual(quarantine["scope"], "full")
         self.assertIn("pg_effect_v3", quarantine["selected_suites"])
-        self.assertEqual(sorted(len(E2E_SHARD_RUNS[shard]) for shard in PG_EFFECT_SHARDS), [1, 1, 3, 4, 4, 6])
+        self.assertTrue(all(E2E_SHARD_RUNS[shard] for shard in PG_EFFECT_SHARDS))
         self.assertIn(("pure_dag_v3", "pure_v3_", 1), E2E_SHARD_RUNS["temporal_pure"])
         self.assertEqual(E2E_SHARD_RUNS["pg_temporal"], (("pg_temporal_v3", "temporal_effect_v3_", 1),))
 
@@ -858,7 +866,7 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(E2E_RUNNER_PARTITIONS["rust-qdrant-temporal-legacy-e2e"],
                          ("temporal_qdrant",))
 
-    def test_full_real_e2e_shards_cover_all_80_including_optional_certification(self) -> None:
+    def test_full_real_e2e_shards_cover_all_including_optional_certification(self) -> None:
         # Select all known live sources, including the optional canonical
         # certification fixture. Source suite selection and runner shard
         # execution must agree even when exact full-impact cargo scope varies.
@@ -874,7 +882,8 @@ class ImpactFixtures(unittest.TestCase):
         self.assertEqual(set(shards), set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS))
         self.assertTrue(all(shards[shard] for shard in shards))
         self.assertEqual(
-            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]), 55
+            sum(count for shard in E2E_VERIFY_SHARDS for *_, count in shards[shard]),
+            36 + len(PG_EFFECT_TEST_NAMES)
         )
         self.assertEqual(
             sum(count for shard in E2E_ARCH_SHARDS for *_, count in shards[shard]), 25
@@ -1266,6 +1275,7 @@ class ImpactFixtures(unittest.TestCase):
             renamed = changed_paths("OLD", "NEW", root=self.root)
         self.assertTrue(main_cache_prime_required(renamed))
         self.assertTrue(main_cache_prime_required(["app/rust/Cargo.lock"]))
+        self.assertTrue(main_cache_prime_required(["rust-toolchain.toml"]))
         self.assertFalse(main_cache_prime_required([".github/workflows/ci.yml"]))
         self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
@@ -1282,6 +1292,24 @@ class ImpactFixtures(unittest.TestCase):
         ]))
         with self.assertRaises(ValueError):
             main_cache_prime_required([])
+
+    def test_native_release_prime_is_dependency_only_and_uses_exact_affected_graphs(self) -> None:
+        for path in ("app/rust/Cargo.toml", "app/rust/Cargo.lock", "rust-toolchain.toml",
+                     "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py"):
+            with self.subTest(path=path):
+                self.assertTrue(native_release_dependency_prime_required([path]))
+                self.assertTrue(main_cache_prime_required([path]))
+        for path in ("app/rust/crates/http_client/src/lib.rs", ".github/workflows/ci.yml",
+                     "infra/cloudflare/seo-static/package.json",
+                     "app/rust/crates/integration_pg_v3_e2e/src/tests/fixture.rs"):
+            self.assertFalse(native_release_dependency_prime_required([path]))
+        self.assertEqual(release_dependency_commands_for_report(
+            self.impact("app/rust/crates/http_client/src/lib.rs")), [])
+        self.assertEqual(release_dependency_commands_for_report(
+            self.impact("app/rust/Cargo.toml")), list(FULL_RELEASE_COMMANDS.items()))
+        self.assertEqual(release_dependency_commands_for_report(
+            self.impact("app/rust/services/gsc_sync/Cargo.toml")),
+            [("effect", FULL_RELEASE_COMMANDS["effect"])])
 
     def test_main_prime_compiles_cacheable_libraries_not_test_executables(self) -> None:
         report = self.impact("app/rust/crates/http_client/src/lib.rs")

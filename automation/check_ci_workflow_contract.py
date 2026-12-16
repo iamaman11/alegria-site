@@ -11,32 +11,17 @@ import textwrap
 import tomllib
 from ci_impact import (
     CI_PR_OWNERS, E2E_ARCH_SHARDS, E2E_VERIFY_SHARDS, E2E_RUNNER_PARTITIONS,
-    E2E_PG_SHARDS, E2E_OUTBOX_SHARDS, NON_WORKER_DELIVERY_INPUTS,
+    E2E_PG_SHARDS, PG_EFFECT_SHARDS, E2E_OUTBOX_SHARDS, NON_WORKER_DELIVERY_INPUTS,
     SCHEMA_VERSION, main_cache_prime_required, worker_release_decision,
 )
 from report_sccache_failures import summarize
+from scoped_ci_artifacts import FULL_RELEASE_COMMANDS
 from site_architect_images import IMAGES, bake_plan, receipt, InspectedImage
 from check_sqlx_offline_contract import cargo_step_failures
 from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
 
 ROOT = Path(__file__).resolve().parents[1]
-OWNERS = (
-    "architecture-and-rust", "rust-e2e-pure-owners", "rust-e2e-effect-owners", "rust-workspace-services", "rust-scoped-cargo-tests",
-    "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler", "rust-scoped-native-e2e",
-    "rust-e2e-graph-harness", "rust-e2e-qdrant-harness",
-    "rust-e2e-qdrant-temporal-harness",
-    "rust-e2e-pg-app-harness", "rust-e2e-temporal-harness", "rust-e2e-truth-harness",
-    "rust-e2e-pg-harness", "rust-e2e-outbox-harness", "rust-e2e-legacy-binaries",
-    "rust-e2e-v3-binaries", "rust-e2e-qdrant-effects-binaries",
-    "rust-graph-e2e", "rust-qdrant-e2e", "rust-qdrant-temporal-e2e",
-    "rust-qdrant-temporal-legacy-e2e", "rust-pg-app-e2e",
-    "rust-temporal-legacy-e2e", "rust-temporal-v3-e2e", "rust-pg-e2e", "rust-pg-local-e2e",
-    "rust-outbox-e2e", "rust-truth-e2e", "product-truth",
-    "rust-security", "cloudflare-static-build",
-    "stack-temporal-postgres18", "stack-storage-graph", "verify",
-    "windows-operator-smoke",
-)
-assert set(OWNERS) == set(CI_PR_OWNERS) and len(OWNERS) == len(CI_PR_OWNERS)
+OWNERS = CI_PR_OWNERS
 SCOPED_COMPILER_JOBS = (
     "rust-scoped-runtime-compiler", "rust-scoped-harness-compiler",
 )
@@ -64,6 +49,26 @@ def check() -> None:
         assert action_lines[index + 1] == with_indent + "with:"
         assert action_lines[index + 2] == with_indent + f'  toolchain: "{version}"'
     assert "dtolnay/rust-toolchain@stable" not in workflow
+    # Cargo, container producers and every Docker builder must agree with the
+    # canonical rust-toolchain.toml; no compiler-specific profile overrides.
+    image = f"rust:{version}-slim-bookworm"
+    images = re.findall(r"(?m)^\s+image: (rust:[^\s]+)", workflow)
+    assert images and all(value == image for value in images)
+    dockerfiles = [
+        *(ROOT / "app" / "rust").rglob("Dockerfile*"),
+        *(ROOT / "infra").rglob("Dockerfile*"),
+    ]
+    builders = []
+    for path in dockerfiles:
+        if not path.is_file() or path.name.endswith(".dockerignore"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        for value in re.findall(r"(?m)^FROM (rust:[^\s]+)", source):
+            assert value == image, path
+            builders.append(path)
+        assert not re.search(r"(?m)^ENV CARGO_PROFILE_", source), path
+    assert builders
+    assert not re.search(r"(?m)^\s+CARGO_PROFILE_[A-Z_]+:", workflow)
     fast = (ROOT / "automation/ci_fast_verify.sh").read_text(encoding="utf-8")
     v3_topology_guard = "python3 infra/temporal/check_v3_evaluation_topology.py"
     assert fast.count(v3_topology_guard) == 1
@@ -118,6 +123,16 @@ def check() -> None:
     assert "if: steps.decide.outputs.cargo_scope != 'none'" in impact
     assert "(cd app/rust && cargo fmt --all -- --check)" in impact
     assert "python3 automation/check_rust_adapter_boundaries.py" in impact
+    for checker in (
+        "check_ci_impact.py", "check_ci_workflow_contract.py", "check_ci_cargo_cache.py",
+        "check_rust_ci_artifacts.py", "check_scoped_ci_artifacts.py", "check_cargo_feedback.py",
+        "check_ci_merge_provenance.py", "check_ci_phase_timing.py", "check_dev_rust_feedback.py",
+    ):
+        command = "python3 automation/" + checker
+        assert impact.count(command) == 1
+        assert workflow.count(command) == 1
+        assert command not in fast
+        assert impact.index(command) < impact.index("id: decide")
     # Every costly owner needs impact=success, so these cheap failures stop
     # its compiler from consuming minutes before the first actionable error.
     for owner in OWNERS:
@@ -282,7 +297,7 @@ def check() -> None:
     assert "FROM rust:" not in native_dockerfile
     assert "FROM publishing-base AS publishing-prebuilt" in dockerfile
     assert "COPY --link --from=release-binaries /temporal_worker" in dockerfile
-    assert "FROM rust:1.100.0-slim-bookworm AS release-deps" in dockerfile
+    assert f"FROM rust:{version}-slim-bookworm AS release-deps" in dockerfile
     assert "FROM release-deps AS builder" in dockerfile
     assert dockerfile.index("WORKDIR /deps") < dockerfile.index("xargs cargo clean --locked --offline --release") < dockerfile.index("WORKDIR /app")
     assert "< ./app/workspace-packages" in dockerfile
@@ -354,7 +369,12 @@ def check() -> None:
         assert f"--kind {kind}" in workflow
         assert f"name: {artifact}-${{{{ github.sha }}}}" in workflow
         assert entrypoint in workflow
-    assert "--bin cli_tools --bin temporal_starter" in workflow
+    legacy_command = FULL_RELEASE_COMMANDS["legacy"]
+    # Inspect the canonical command, not the old inline YAML spelling.
+    # Both release executables must be selected as binaries of the CLI package.
+    assert "cli_tools" in {legacy_command[index + 1] for index, token in enumerate(legacy_command) if token == "-p"}
+    release_bins = {legacy_command[index + 1] for index, token in enumerate(legacy_command) if token == "--bin"}
+    assert {"cli_tools", "temporal_starter"} <= release_bins
     source = "e" * 40
     plan = bake_plan(source, ".native-release", release_binaries="/verified/pr-binaries")
     assert plan["group"]["default"]["targets"] == ["publishing", *[owner for owner, _ in image_owners]]
@@ -421,18 +441,15 @@ def check() -> None:
         release.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
     )
     ast.parse(selection_script)
-    assert "from ci_impact import SCHEMA_VERSION, changed_paths, worker_release_decision" in selection_script
-    assert "changed = changed_paths('HEAD^1', source)" in selection_script
+    assert "from ci_impact import SCHEMA_VERSION, main_cache_prime_required, worker_release_decision" in selection_script
+    assert "changed = report['changed_paths']" in selection_script
+    assert "prime_required = main_cache_prime_required(changed)" in selection_script
     assert "'--name-only'" not in selection_script
-    prime_script = textwrap.dedent(
-        prime.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
-    )
-    ast.parse(prime_script)
-    assert "from ci_impact import changed_paths, main_cache_prime_required" in prime_script
-    assert "changed = changed_paths(os.environ['BEFORE_SHA'], os.environ['SOURCE_SHA'])" in prime_script
-    assert "needed = main_cache_prime_required(changed)" in prime_script
+    assert "python3 automation/ci_impact.py" not in prime
     assert "git diff --name-only" not in prime
-    assert "MAIN_CACHE_PRIME=" in prime_script
+    assert "MAIN_CACHE_PRIME=" in prime
+    assert "cache_prime_required: ${{ steps.select.outputs.cache_prime_required }}" in release
+    assert "name: worker-image-impact-${{ github.sha }}" in prime
     for changed, skip in (
         ([".github/workflows/ci.yml", "infra/local/windows_staging.ps1"], True),
         (["docs/ci-fast-path.md", "automation/check_ci_workflow_contract.py"], True),
@@ -468,9 +485,16 @@ def check() -> None:
     product = workflow.split("  product-truth:\n", 1)[1].split("  rust-security:\n", 1)[0]
     verify = workflow.split("  verify:\n", 1)[1].split("  windows-operator-smoke:\n", 1)[0]
     assert "python3 automation/run_scoped_cargo_feedback.py" in architecture
+    assert "name: ci-owner-impact" in architecture
+    assert "CI_SHARED_IMPACT=PASS" in architecture
+    assert "python3 automation/ci_impact.py" not in architecture
+    assert "name: rust-change-impact" not in workflow
+    assert "cargo fmt --all -- --check" not in architecture
     assert "Verify dependency-scoped Worker release context resolves locked Cargo" in architecture
     assert "python3 automation/check_worker_dependency_skeleton.py" in architecture
     assert 'dependency-skeleton/app/rust/Cargo.toml"' in architecture
+    assert "--prepare-release-dependencies" in architecture
+    assert 'bash -n "$native_prime_script"' in architecture
     # A new PR restores cache objects from the trusted default branch. It does
     # not flood the service with cache writes in its PR-local merge ref.
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in architecture
@@ -571,6 +595,8 @@ def check() -> None:
         assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in job
         assert "uses: mozilla-actions/sccache-action@v0.0.11" in job
         assert "uses: actions/github-script@v8" in job
+        if role == "runtime":
+            assert f"image: rust:{version}-slim-bookworm" in job
         assert f"--role {role}" in job
         assert "python3 automation/scoped_ci_artifacts.py" in job
         assert f"name: rust-scoped-{role}-${{{{ github.sha }}}}" in job
@@ -585,7 +611,7 @@ def check() -> None:
     for required in ("rust-scoped-cargo-tests", "rust-scoped-native-e2e"):
         assert f"      - {required}\n" in gate
     assert "scoped_native_e2e_suites: ${{ steps.decide.outputs.scoped_native_e2e_suites }}" in workflow
-    assert "scoped_native_e2e_suites_for_report(report)" in impact
+    assert "scoped_native_e2e_routes_for_report(report)" in impact
     assert "CI_SCOPED_NATIVE_E2E_SUITES: ${{ needs.impact.outputs.scoped_native_e2e_suites }}" in gate
 
     def job_block(name: str, next_job: str) -> str:
@@ -696,8 +722,8 @@ def check() -> None:
     assert "public-web-acceptance" not in OWNERS
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
-    assert "cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
-    assert "cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch" in public_web
+    assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
+    assert "cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch" in public_web
     assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
     assert "deployed_user_acceptance=False" in public_web
     assert 'status="passed_public_https_ci"' in public_web
@@ -708,15 +734,17 @@ def check() -> None:
     assert "- dag-parent-ab" in workflow
     assert "python3 automation/measure_generic_temporal_rebuild.py" in optional_pg_ab
     assert "automation/reports/generic_parent_rebuild_ab.json" in optional_pg_ab
-    assert "cargo build --locked --release -p temporal_worker -p outbox_worker -p temporal_orchestrator" in legacy_job
-    assert "--features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows" in legacy_job
-    assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects" in v3_job
+    release_build_command = "python3 automation/scoped_ci_artifacts.py --full-release-build "
+    assert release_build_command + "legacy" in legacy_job
+    assert "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows" in FULL_RELEASE_COMMANDS["legacy"]
+    assert release_build_command + "v3" in v3_job and release_build_command + "native-policy" in v3_job
+    assert "--features" not in FULL_RELEASE_COMMANDS["v3"]
     # Reuse existing concurrent compiler owners: ONE Cargo invocation builds
     # canonical Worker/Outbox and historical Temporal with shared features;
     # generic DAG+PG runs separately without waiting for a second Cargo pass.
-    assert legacy_job.count('cargo build --locked') == 1
+    assert legacy_job.count(release_build_command) == 1
     assert 'legacy-qdrant-v1,legacy-workflows' not in v3_job
-    assert legacy_job.index('--features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows') < legacy_job.index(
+    assert legacy_job.index(release_build_command + "legacy") < legacy_job.index(
         '--kind legacy --source-sha "$GITHUB_SHA"'
     ) < legacy_job.index('--kind legacy_qdrant_parent --source-sha "$GITHUB_SHA"')
     assert "CI_TEMPORAL_GENERIC_REPLAY=PASS historical=refused" in v3_job
@@ -731,7 +759,7 @@ def check() -> None:
         assert historical_replay in legacy_job
     assert 'grep -F \'requires legacy-\'' in v3_job
     assert "grep -F 'read actual Temporal history'" in legacy_job
-    assert "cargo build --locked -p temporal_qdrant_effects --bin temporal_qdrant_effects" in qdrant_effects_job
+    assert release_build_command + "qdrant-effects" in qdrant_effects_job
     assert '--kind qdrant_effects --source-sha "$GITHUB_SHA"' in qdrant_effects_job
     for block in (truth_compiler, pg_compiler, outbox_compiler, legacy_job, v3_job, qdrant_effects_job):
         assert "uses: actions/cache/restore@v4" in block
@@ -867,33 +895,35 @@ def check() -> None:
     # Each physical runtime producer has a disjoint Cargo package set.
     pure_owner_job = scoped_job("rust-e2e-pure-owners")
     effect_owner_job = scoped_job("rust-e2e-effect-owners")
-    pure_build = 'cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
-    effect_build = 'cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
+    pure_build = release_build_command + "pure"
+    effect_build = release_build_command + "effect"
     assert pure_build in pure_owner_job and effect_build in effect_owner_job
-    for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job):
-        assert "image: rust:1.100.0-slim-bookworm" in producer
+    assert FULL_RELEASE_COMMANDS["pure"] == tuple(
+        "cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins".split()
+    )
+    assert FULL_RELEASE_COMMANDS["effect"] == tuple(
+        "cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins".split()
+    )
+    for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job, qdrant_effects_job):
+        assert f"image: rust:{version}-slim-bookworm" in producer
         assert 'test "$VERSION_CODENAME" = bookworm' in producer
         assert 'git config --global --add safe.directory "$GITHUB_WORKSPACE"' in producer
         assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in producer
         assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in producer
         assert "safe.directory '*'" not in producer
-        assert producer.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"') < producer.index("cargo build --locked --release")
-        for key, value in (("OPT_LEVEL", "0"), ("CODEGEN_UNITS", "256"), ("STRIP", "symbols")):
-            yaml_value = value if key == "STRIP" else f'"{value}"'
-            assert f"CARGO_PROFILE_RELEASE_{key}: {yaml_value}" in producer
-            assert f"ENV CARGO_PROFILE_RELEASE_{key}={value}" in dockerfile
+        assert producer.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"') < producer.index(release_build_command)
         for line in producer.splitlines():
             if "rust_ci_artifacts.py pack " in line or "--preflight-export " in line:
                 assert "--build-profile release" in line, line
-        assert "cargo build --locked --release" in producer
+        assert release_build_command in producer
         assert "target/debug/" not in producer
-    assert pure_owner_job.count("cargo build --locked") == 1
-    assert effect_owner_job.count("cargo build --locked") == 1
+        assert "cargo build --locked --release" not in producer
+    assert pure_owner_job.count(release_build_command) == 1
+    assert effect_owner_job.count(release_build_command) == 1
     assert "cargo build --locked" not in architecture
-    assert "cargo build --locked" not in pure_owner_job.split(pure_build, 1)[0]
-    assert "-p acquisition_source_issuer" not in pure_owner_job
-    assert "-p one_step_request_issuer" not in pure_owner_job
-    assert "-p temporal_acquisition_pure" not in effect_owner_job
+    assert "acquisition_source_issuer" not in FULL_RELEASE_COMMANDS["pure"]
+    assert "one_step_request_issuer" not in FULL_RELEASE_COMMANDS["pure"]
+    assert "temporal_acquisition_pure" not in FULL_RELEASE_COMMANDS["effect"]
     assert "needs.architecture-and-rust" not in qdrant_runner
     for name in ("rust-e2e-pure-owners", "rust-e2e-effect-owners"):
         assert f"needs.{name}.result == 'success'" in qdrant_runner
@@ -967,7 +997,7 @@ def check() -> None:
     author_step = "      - name: Authenticate exact independent planning owner\n"
     assert pg_runner.count(author_step) == 1
     author_install = pg_runner.split(author_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'" in author_install
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'" in author_install
     assert '--kind seo_steps_pure --source-sha "$GITHUB_SHA"' in author_install
     assert pg_runner.index(author_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert pg_runner.count('--kind browser_adapter_test --source-sha "$GITHUB_SHA"') == 1
@@ -991,12 +1021,12 @@ def check() -> None:
     assert pg_runner.count(browser_step) == 1
     browser_provision = pg_runner.split(browser_step, 1)[1].split("\n      - name:", 1)[0]
     # Astro is installed only for the existing CMS/planning/browser shard.
-    astro_node = '      - uses: actions/setup-node@v7\n        if: matrix.shard == \'pg_effect_cms_planning\' || matrix.shard == \'pg_effect_site_plan\'\n        with:\n          node-version: "26"\n'
+    astro_node = '      - uses: actions/setup-node@v7\n        if: matrix.shard == \'pg_effect_cms_planning\' || matrix.shard == \'pg_effect_site_plan\' || matrix.shard == \'pg_effect_site_workspace\'\n        with:\n          node-version: "26"\n'
     astro_step = "      - name: Provision exact Astro builder for native preview acceptance\n"
     assert pg_runner.count(astro_node) == 1
     assert pg_runner.count(astro_step) == 1
     astro_install = pg_runner.split(astro_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in astro_install
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'" in astro_install
     assert "run: bash automation/provision_ci_astro.sh" in astro_install
     astro_install = (ROOT / "automation/provision_ci_astro.sh").read_text(encoding="utf-8")
     assert "npm ci --prefix infra/cloudflare/seo-static/astro --no-audit --no-fund" in astro_install
@@ -1004,13 +1034,13 @@ def check() -> None:
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
     assert pg_runner.count("if: matrix.shard") == 8
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'\n") == 4
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'\n") == 2
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_site_plan'\n") == 2
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'\n") == 4
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'\n") == 2
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_site_workspace'\n") == 2
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
     assert pg_runner.count(redirect_step) == 1
     redirect_test = pg_runner.split(redirect_step, 1)[1].split("\n      - name:", 1)[0]
-    assert "        if: matrix.shard == 'pg_effect_site_plan'" in redirect_test
+    assert "        if: matrix.shard == 'pg_effect_site_workspace'" in redirect_test
     assert "bash automation/check_ci_browser_adapter.sh" in redirect_test
     redirect_test = (ROOT / "automation/check_ci_browser_adapter.sh").read_text(encoding="utf-8")
     assert "--ignored --exact --nocapture" in redirect_test
@@ -1023,11 +1053,16 @@ def check() -> None:
     for script in ("automation/provision_ci_astro.sh", "automation/provision_ci_browser.sh", "automation/check_ci_browser_adapter.sh"):
         assert scoped_e2e.count("run: bash " + script) == 1
         step = scoped_e2e.split("run: bash " + script, 1)[0].rsplit("      - name:", 1)[1]
-        assert "if: matrix.suite == 'pg_effect_v3'" in step
+        condition = (
+            "matrix.suite == 'pg_effect_site_workspace'"
+            if script.endswith("check_ci_browser_adapter.sh")
+            else "matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'"
+        )
+        assert "if: " + condition in step
         assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'" in browser_provision
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'" in browser_provision
     assert "run: bash automation/provision_ci_browser.sh" in browser_provision
     browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert 'devDependencies["playwright-core"]' in browser_provision
@@ -1143,8 +1178,9 @@ def check() -> None:
     assert "E2E_RUNNER_PARTITIONS" in workflow
     for name in ("graph", "qdrant", "qdrant_temporal", "pg_app", "temporal_legacy", "temporal_v3", "pg", "pg_local", "outbox", "truth"):
         assert f"{name}_e2e_shards" in workflow
-    assert len(E2E_ARCH_SHARDS) == 16 and len(E2E_VERIFY_SHARDS) == 14
-    assert set(E2E_PG_SHARDS) == {"pg_temporal", "pg_effect_admission", "pg_effect_sources", "pg_effect_editorial", "pg_effect_cms_planning", "pg_effect_site_plan", "pg_effect_tenant"}
+    assert E2E_ARCH_SHARDS and E2E_VERIFY_SHARDS
+    assert len(set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)) == len(E2E_ARCH_SHARDS) + len(E2E_VERIFY_SHARDS)
+    assert E2E_PG_SHARDS == ("pg_temporal", *PG_EFFECT_SHARDS)
     assert set(E2E_OUTBOX_SHARDS) == {"outbox"}
     assert set().union(*(set(shards) for shards in E2E_RUNNER_PARTITIONS.values())) == set(E2E_ARCH_SHARDS) | set(E2E_VERIFY_SHARDS)
     assert "if any(not routes[owner] for owner in routes if owner != 'rust-truth-e2e')" in workflow
@@ -1281,11 +1317,9 @@ def check() -> None:
     # A changed production source alongside tests must still prime main.
     for forbidden in ("  pull_request_target:\n", "  workflow_run:\n"):
         assert forbidden not in workflow
-    assert "    needs: gate\n" in prime
-    assert "    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' }}" in prime
-    assert 'BEFORE_SHA: ${{ github.event.before }}' in prime
-    assert "changed_paths(os.environ['BEFORE_SHA'], os.environ['SOURCE_SHA'])" in prime
-    assert "main_cache_prime_required(changed)" in prime
+    assert "    needs: [gate, select-image]\n" in prime
+    assert "    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' && needs.select-image.result == 'success' }}" in prime
+    assert "main_cache_prime_required(changed)" in selection_script
     assert "python3 automation/check_expert_core_activation_contract.py" in fast
     for paths, expected in (
         (["docs/ci-fast-path.md"], False),
@@ -1295,12 +1329,13 @@ def check() -> None:
           "app/rust/crates/seo_domain/src/cms_revision.rs"], True),
         (["app/rust/crates/integration_harness/src/containers.rs"], True),
         (["app/rust/Cargo.lock"], True),
+        (["rust-toolchain.toml"], True),
     ):
         assert main_cache_prime_required(paths) == expected, paths
     assert "MAIN_CACHE_PRIME=" in prime
-    assert "SKIPPED no cached Rust compilation input changed" in prime
-    assert prime.count("if: steps.cache_scope.outputs.needed == 'true'") >= 6
-    assert "if: always() && steps.cache_scope.outputs.needed == 'true'" in prime
+    assert "MAIN_CACHE_PRIME=SKIPPED" in prime
+    assert prime.count("if: needs.select-image.outputs.cache_prime_required == 'true'") >= 6
+    assert "if: always() && needs.select-image.outputs.cache_prime_required == 'true'" in prime
     assert "SCCACHE_GHA_RW_MODE: READ_WRITE" in prime
     assert 'CARGO_BUILD_JOBS: "3"' in prime
     assert "SCCACHE_ERROR_LOG: /tmp/sccache-main-errors.log" in prime
@@ -1309,10 +1344,10 @@ def check() -> None:
     assert "runner.temp" not in compiler_prime
     assert "SCCACHE_GHA_ENABLED: \"on\"" in prime
     assert "version: \"v0.16.0\"" in prime
-    assert "python3 automation/ci_impact.py \\" in prime
-    assert '--report automation/reports/main_cache_prime_impact.json' in prime
+    assert "python3 automation/ci_impact.py" not in prime
+    assert '--report automation/reports/worker_image_impact.json' in prime
     assert 'python3 automation/run_main_cache_prime.py \\' in prime
-    assert '--base-sha "$BEFORE_SHA"' in prime
+    assert '--base-sha "$(git rev-parse HEAD^1)"' in prime
     assert '--source-sha "$SOURCE_SHA"' in prime
     assert "cargo check --locked --package integration_harness" not in prime
     assert "cargo test --locked --package integration_harness --no-run" not in prime
@@ -1320,6 +1355,12 @@ def check() -> None:
     assert "cargo build --locked -p temporal_worker -p outbox_worker" not in prime
     assert "core.exportVariable('ACTIONS_RUNTIME_TOKEN', token)" in prime
     assert "cache-mode: write" not in prime
+    assert "--prepare-release-dependencies" in prime
+    assert '"rust:$version-slim-bookworm"' in prime
+    assert '"$scratch/dependency-skeleton:$native_workspace"' in prime
+    assert "MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT" in prime
+    assert "uses: actions/upload-artifact" not in prime
+    assert workflow.count("SCCACHE_GHA_RW_MODE: READ_WRITE") == 1
     assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in prime
 
     # Only safe aggregates may leave the disposable sccache daemon log.

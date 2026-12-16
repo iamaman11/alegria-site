@@ -18,7 +18,7 @@ from scoped_ci_artifacts import (
     install_selected, verify_role_bundle, assert_safe_combined_features,
     provider_free_combined_command, RUNTIME_COMMANDS,
     combined_effect_command, combined_historical_command, EFFECT_KIND_PACKAGES,
-    build_native_policy_client, FULL_ONLY_KINDS,
+    build_native_policy_client, FULL_ONLY_KINDS, FULL_RELEASE_COMMANDS,
 )
 
 
@@ -102,7 +102,7 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_graph_owner",
         )
         self.assertEqual(RUNTIME_COMMANDS["graph_owner"], (
-            "cargo", "build", "--locked", "-p", "temporal_graph_owner",
+            "cargo", "build", "--locked", "--release", "-p", "temporal_graph_owner",
             "--bin", "temporal_graph_owner",
         ))
         self.assertNotIn("graph_owner", planned_artifacts_for_report(
@@ -232,7 +232,7 @@ class ScopedArtifactPlanTests(unittest.TestCase):
             "temporal_semantic_pure", "one_step_request_issuer",
         ]
         command = provider_free_combined_command(packages)
-        self.assertEqual(command[:4], ["cargo", "build", "--locked", "--no-default-features"])
+        self.assertEqual(command[:5], ["cargo", "build", "--locked", "--release", "--no-default-features"])
         self.assertEqual(command[-1], "--bins")
         self.assertNotIn("--features", command)
         self.assertEqual([command[i + 1] for i, token in enumerate(command) if token == "-p"], [
@@ -280,6 +280,26 @@ class ScopedArtifactPlanTests(unittest.TestCase):
 
 
 class ScopedArtifactProducerTests(unittest.TestCase):
+    def test_full_release_compiler_and_dependency_prime_share_exact_recipes(self) -> None:
+        self.assertEqual(FULL_RELEASE_COMMANDS["v3"], RUNTIME_COMMANDS["v3"])
+        self.assertEqual(FULL_RELEASE_COMMANDS["qdrant-effects"], RUNTIME_COMMANDS["qdrant_effects"])
+        for owner, command in FULL_RELEASE_COMMANDS.items():
+            with self.subTest(owner=owner):
+                self.assertEqual(command[:4], ("cargo", "build", "--locked", "--release"))
+                self.assertEqual("--features" in command, owner in {"legacy", "native-policy"})
+        self.assertIn("temporal_starter", FULL_RELEASE_COMMANDS["legacy"])
+        self.assertNotIn("acquisition_source_issuer", FULL_RELEASE_COMMANDS["pure"])
+        self.assertIn("acquisition_source_issuer", FULL_RELEASE_COMMANDS["effect"])
+        with (patch.dict("scoped_ci_artifacts.os.environ", {"GITHUB_SHA": SOURCE_SHA}),
+              patch("scoped_ci_artifacts.assert_source_sha") as checked,
+              patch("scoped_ci_artifacts.run_cargo") as compiled):
+            self.assertEqual(main(["--full-release-build", "pure"]), 0)
+        checked.assert_called_once_with(SOURCE_SHA)
+        self.assertEqual(compiled.call_args.args[0], list(FULL_RELEASE_COMMANDS["pure"]))
+        with self.assertRaisesRegex(ValueError, "only its canonical"):
+            main(["--full-release-build", "pure", "--role", "runtime"])
+
+
     def test_policy_build_preserves_default_and_never_uses_stale_alias(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
@@ -330,6 +350,9 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                 "legacy_qdrant_parent",
             ])
             self.assertEqual(len(command_log), 3)
+            self.assertTrue(all("--release" in command for command in command_log))
+            self.assertTrue(all(call.kwargs.get("build_profile") == "release"
+                                for call in pack.call_args_list))
             self.assertIn("--no-default-features", command_log[0])
             self.assertEqual(command_log[0][-1], "--bins")
             self.assertNotIn("--features", command_log[0])
@@ -347,7 +370,7 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                   )),
                   patch("scoped_ci_artifacts.build_native_policy_client",
                         side_effect=lambda: events.append(("build_policy", None))),
-                  patch("scoped_ci_artifacts.package_ci_artifact", side_effect=lambda kind, *_:
+                  patch("scoped_ci_artifacts.package_ci_artifact", side_effect=lambda kind, *_, **__:
                         events.append(("pack", kind)))):
                 manifest = produce("runtime", source, Path(directory) / "runtime")
         self.assertEqual(len(commands), 3)
@@ -431,6 +454,7 @@ class ScopedArtifactProducerTests(unittest.TestCase):
                 install_selected(source, runtime, harness)
             install.assert_called_once()
             self.assertEqual(install.call_args.args[0], "pg_app_harness")
+            self.assertEqual(install.call_args.kwargs["expected_profile"], "dev")
             (runtime / "unselected").mkdir()
             with self.assertRaisesRegex(ValueError, "unselected kinds"):
                 verify_role_bundle("runtime", source, runtime)

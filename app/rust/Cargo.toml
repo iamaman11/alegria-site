@@ -125,3 +125,23 @@ temporalio-client = "1.1.2"
 temporalio-common = "1.1.2"
 temporalio-macros = "1.1.2"
 temporalio-workflow = "1.1.2"
+
+# One application executable profile, shared by Cargo, CI and Docker.
+# Keep the existing fast native release codegen; do not override it per job.
+[profile.release]
+opt-level = 0
+codegen-units = 256
+debug = 0
+strip = "symbols"
+incremental = false
+
+# Cargo's test/dev profiles build harnesses and developer checks, never a
+# separate deployable application. Preserve their debug assertions and
+# overflow checks; keep the existing symbol-free CI settings in one place.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

@@ -82,47 +82,82 @@ EFFECT_KIND_PACKAGES = {
 }
 RUNTIME_COMMANDS = {
     "v3": (
-        "cargo", "build", "--locked", "--no-default-features",
+        "cargo", "build", "--locked", "--release", "--no-default-features",
         "-p", "temporal_orchestrator", "-p", "temporal_pg_effects",
         "--bin", "temporal_orchestrator", "--bin", "temporal_pg_effects",
     ),
     "qdrant_effects": (
-        "cargo", "build", "--locked", "-p", "temporal_qdrant_effects",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_qdrant_effects",
         "--bin", "temporal_qdrant_effects",
     ),
     "dataforseo_effects": (
-        "cargo", "build", "--locked", "-p", "temporal_dataforseo",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_dataforseo",
         "--bin", "temporal_dataforseo",
     ),
     "editorial_provider": (
-        "cargo", "build", "--locked", "-p", "temporal_editorial_provider",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_editorial_provider",
         "--bin", "temporal_editorial_provider",
     ),
     "knowledge_vector": (
-        "cargo", "build", "--locked", "-p", "temporal_knowledge_vector",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_knowledge_vector",
         "--bin", "temporal_knowledge_vector",
     ),
     "graph_owner": (
-        "cargo", "build", "--locked", "-p", "temporal_graph_owner",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_graph_owner",
         "--bin", "temporal_graph_owner",
     ),
     "web_owner": (
-        "cargo", "build", "--locked", "-p", "temporal_web_fetch",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_web_fetch",
         "--bin", "temporal_web_fetch",
     ),
     "google_owner": (
-        "cargo", "build", "--locked", "-p", "gsc_sync",
+        "cargo", "build", "--locked", "--release", "-p", "gsc_sync",
         "--bin", "gsc_sync",
     ),
     "legacy": (
-        "cargo", "build", "--locked", "-p", "temporal_worker", "-p", "outbox_worker",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_worker", "-p", "outbox_worker",
         "--bin", "temporal_worker", "--bin", "outbox_worker",
     ),
     "legacy_qdrant_parent": (
-        "cargo", "build", "--locked", "-p", "temporal_orchestrator",
+        "cargo", "build", "--locked", "--release", "-p", "temporal_orchestrator",
         "--bin", "temporal_orchestrator",
         "--features", "legacy-qdrant-v1,legacy-workflows",
     ),
+}
+
+
+def release_bins(*packages: str) -> tuple[str, ...]:
+    return ("cargo", "build", "--locked", "--release",
+            *(token for package in packages for token in ("-p", package)), "--bins")
+
+
+# The full runtime producers and trusted dependency-cache preparation use
+# these exact same Cargo commands. This is a build recipe, not an impact
+# registry or an alternative runtime owner catalog.
+FULL_RELEASE_COMMANDS: dict[str, tuple[str, ...]] = {
+    "pure": release_bins(*(package
+                           for kind in ("acquisition_pure", "seo_steps_pure", "truth_pure", "semantic_pure")
+                           for package in PURE_KIND_PACKAGES[kind])),
+    "effect": release_bins(
+        EFFECT_KIND_PACKAGES["dataforseo_effects"], EFFECT_KIND_PACKAGES["editorial_provider"],
+        EFFECT_KIND_PACKAGES["web_owner"], EFFECT_KIND_PACKAGES["knowledge_vector"],
+        EFFECT_KIND_PACKAGES["graph_owner"], *PURE_KIND_PACKAGES["acquisition_source_issuer"],
+        *PURE_KIND_PACKAGES["one_step_request_issuer"], EFFECT_KIND_PACKAGES["google_owner"],
+    ),
+    "legacy": (
+        "cargo", "build", "--locked", "--release",
+        "-p", "temporal_worker", "-p", "outbox_worker", "-p", "temporal_orchestrator", "-p", "cli_tools",
+        "--bin", "temporal_worker", "--bin", "outbox_worker", "--bin", "temporal_orchestrator",
+        "--bin", "cli_tools", "--bin", "temporal_starter",
+        "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
+    ),
+    "v3": RUNTIME_COMMANDS["v3"],
+    "native-policy": (
+        "cargo", "build", "--locked", "--release", "--no-default-features",
+        "-p", "temporal_orchestrator", "--bin", "temporal_orchestrator",
+        "--features", "native-policy",
+    ),
+    "qdrant-effects": RUNTIME_COMMANDS["qdrant_effects"],
 }
 
 
@@ -236,7 +271,7 @@ def assert_safe_combined_features(selected_pure_packages: list[str]) -> None:
 def provider_free_combined_command(pure_packages: list[str]) -> list[str]:
     """Build generic parent and selected pure bins once without feature union."""
     assert_safe_combined_features(pure_packages)
-    command = ["cargo", "build", "--locked", "--no-default-features"]
+    command = ["cargo", "build", "--locked", "--release", "--no-default-features"]
     for package in ["temporal_orchestrator", "temporal_pg_effects", *pure_packages]:
         command.extend(("-p", package))
     command.append("--bins")
@@ -249,7 +284,7 @@ def combined_effect_command(kinds: list[str]) -> list[str]:
             or not set(kinds) <= EFFECT_KIND_PACKAGES.keys()):
         raise ValueError("combined provider build requires distinct reviewed effect kinds")
     packages = [EFFECT_KIND_PACKAGES[kind] for kind in kinds]
-    command = ["cargo", "build", "--locked"]
+    command = ["cargo", "build", "--locked", "--release"]
     for package in packages:
         manifest = tomllib.loads(
             (WORKSPACE / "services" / package / "Cargo.toml").read_text(encoding="utf-8")
@@ -266,7 +301,7 @@ def combined_effect_command(kinds: list[str]) -> list[str]:
 def combined_historical_command() -> list[str]:
     """Same feature-isolated historical build as the existing full CI job."""
     return [
-        "cargo", "build", "--locked",
+        "cargo", "build", "--locked", "--release",
         "-p", "temporal_worker", "-p", "outbox_worker", "-p", "temporal_orchestrator",
         "--bin", "temporal_worker", "--bin", "outbox_worker", "--bin", "temporal_orchestrator",
         "--features", "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows",
@@ -281,7 +316,7 @@ def scoped_harness_compile_command(package: str) -> list[str]:
     return ["cargo", "test", "-p", package, "--features", "e2e", "--lib", "--locked", "--no-run"]
 
 
-def build_native_policy_client(target: Path = TARGET) -> None:
+def build_native_policy_client(target: Path = TARGET.with_name("release")) -> None:
     """Compile the required client without contaminating the default parent.
 
     Both feature modes have the same Cargo executable name. Preserve the
@@ -299,11 +334,7 @@ def build_native_policy_client(target: Path = TARGET) -> None:
         saved = Path(directory) / default.name
         shutil.copy2(default, saved)
         try:
-            run_cargo([
-                "cargo", "build", "--locked", "--no-default-features",
-                "-p", "temporal_orchestrator", "--bin", "temporal_orchestrator",
-                "--features", "native-policy",
-            ], cwd=WORKSPACE)
+            run_cargo(list(FULL_RELEASE_COMMANDS["native-policy"]), cwd=WORKSPACE)
             if not default.is_file() or default.is_symlink() or not os.access(default, os.X_OK):
                 raise ValueError("missing compiled native policy executable")
             shutil.copy2(default, policy)
@@ -332,10 +363,10 @@ def produce(role: str, report: dict, output: Path) -> dict:
             # Pack the provider-free Temporal executable first, before a later
             # explicitly featured legacy-Qdrant parent could overwrite it.
             build_native_policy_client()
-            package_ci_artifact("v3", source_sha, output / "v3")
+            package_ci_artifact("v3", source_sha, output / "v3", build_profile="release")
             for kind in kinds:
                 if kind in PURE_KIND_PACKAGES:
-                    package_ci_artifact(kind, source_sha, output / kind)
+                    package_ci_artifact(kind, source_sha, output / kind, build_profile="release")
         effects = [kind for kind in kinds if kind in EFFECT_KIND_PACKAGES]
         combined_effects = len(effects) > 1
         combined_historical = {"legacy", "legacy_qdrant_parent"} <= set(kinds)
@@ -349,16 +380,16 @@ def produce(role: str, report: dict, output: Path) -> dict:
                 run_cargo(command, cwd=WORKSPACE)
                 if kind == "v3":
                     build_native_policy_client()
-                package_ci_artifact(kind, source_sha, output / kind)
+                package_ci_artifact(kind, source_sha, output / kind, build_profile="release")
         if combined_effects:
             command = combined_effect_command(effects)
             print("CI_SCOPED_RUNTIME_BUILD kinds=" + "+".join(effects) + " COMMAND="
                   + " ".join(command), flush=True)
             run_cargo(command, cwd=WORKSPACE)
             for kind in effects:
-                package_ci_artifact(kind, source_sha, output / kind)
+                package_ci_artifact(kind, source_sha, output / kind, build_profile="release")
         if pure_packages and not combined:
-            command = ["cargo", "build", "--locked"]
+            command = ["cargo", "build", "--locked", "--release"]
             for package in pure_packages:
                 command.extend(("-p", package))
             command.append("--bins")
@@ -366,7 +397,7 @@ def produce(role: str, report: dict, output: Path) -> dict:
             run_cargo(command, cwd=WORKSPACE)
             for kind in kinds:
                 if kind in PURE_KIND_PACKAGES:
-                    package_ci_artifact(kind, source_sha, output / kind)
+                    package_ci_artifact(kind, source_sha, output / kind, build_profile="release")
         if "legacy_qdrant_parent" in kinds:
             command = (combined_historical_command() if combined_historical
                        else list(RUNTIME_COMMANDS["legacy_qdrant_parent"]))
@@ -375,9 +406,9 @@ def produce(role: str, report: dict, output: Path) -> dict:
                   + " ".join(command), flush=True)
             run_cargo(command, cwd=WORKSPACE)
             if combined_historical:
-                package_ci_artifact("legacy", source_sha, output / "legacy")
+                package_ci_artifact("legacy", source_sha, output / "legacy", build_profile="release")
             package_ci_artifact("legacy_qdrant_parent", source_sha,
-                                output / "legacy_qdrant_parent")
+                                output / "legacy_qdrant_parent", build_profile="release")
     else:
         # Different package kinds compile once each, independent of worker
         # feature builds; shared Cargo target caches unmodified dependencies.
@@ -424,9 +455,9 @@ def install_selected(report: dict, runtime_dir: Path, harness_dir: Path) -> dict
     runtimes = verify_role_bundle("runtime", report, runtime_dir)
     harnesses = verify_role_bundle("harness", report, harness_dir)
     for kind in runtimes["kinds"]:
-        install_ci_artifact(kind, source_sha, runtime_dir / kind)
+        install_ci_artifact(kind, source_sha, runtime_dir / kind, expected_profile="release")
     for kind in harnesses["kinds"]:
-        install_ci_artifact(kind, source_sha, harness_dir / kind)
+        install_ci_artifact(kind, source_sha, harness_dir / kind, expected_profile="dev")
     print(f"CI_SCOPED_ARTIFACT_INSTALL=PASS runtime={len(runtimes['kinds'])} "
           f"harness={len(harnesses['kinds'])} suites={len(runtimes['suites'])}", flush=True)
     return {"runtime": runtimes["kinds"], "harness": harnesses["kinds"]}
@@ -434,13 +465,25 @@ def install_selected(report: dict, runtime_dir: Path, harness_dir: Path) -> dict
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--full-release-build", choices=tuple(FULL_RELEASE_COMMANDS))
     parser.add_argument("--role", choices=("runtime", "harness"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--runtime-dir", type=Path)
     parser.add_argument("--harness-dir", type=Path)
     args = parser.parse_args(argv)
+    if args.full_release_build is not None:
+        if any((args.report, args.role, args.output, args.install, args.runtime_dir, args.harness_dir)):
+            raise ValueError("full release compiler requires only its canonical build owner")
+        assert_source_sha(os.environ["GITHUB_SHA"])
+        if args.full_release_build == "native-policy":
+            build_native_policy_client()
+        else:
+            run_cargo(list(FULL_RELEASE_COMMANDS[args.full_release_build]), cwd=WORKSPACE)
+        return 0
+    if args.report is None:
+        parser.error("scoped mode requires --report")
     report = json.loads(args.report.read_text(encoding="utf-8"))
     if args.install:
         if args.role is not None or args.output is not None or not args.runtime_dir or not args.harness_dir:

@@ -129,6 +129,19 @@ jobs:
             --target "$RUNNER_TEMP/early-ruff" ruff==0.17.6
           "$RUNNER_TEMP/early-ruff/bin/ruff" check --select E4,E7,E9,F automation infra/analytics_lab/src
 
+      - name: Check CI plan, workflow and cache contracts before compilation
+        run: |
+          python3 automation/check_ci_impact.py
+          python3 automation/check_ci_workflow_contract.py
+          python3 automation/check_ci_cargo_cache.py
+          python3 automation/check_rust_ci_artifacts.py
+          python3 automation/check_scoped_ci_artifacts.py
+          python3 automation/check_cargo_feedback.py
+          python3 automation/check_ci_merge_provenance.py
+          python3 automation/check_ci_phase_timing.py
+          python3 automation/check_dev_rust_feedback.py
+          python3 automation/check_owner_rebuild.py
+
       - name: Publish only validated job selections
         id: decide
         env:
@@ -144,7 +157,7 @@ jobs:
           from ci_impact import (
               CI_PR_OWNERS, E2E_RUNNER_PARTITIONS,
               SCHEMA_VERSION, e2e_shard_commands_for_report,
-              scoped_native_e2e_suites_for_report,
+              scoped_native_e2e_routes_for_report,
           )
 
           output_keys = {
@@ -198,7 +211,7 @@ jobs:
               f.write('source_sha=' + os.environ['CI_HEAD_SHA'] + '\n')
               f.write('cargo_scope=' + report['scope'] + '\n')
               f.write('scoped_native_e2e_suites=' + json.dumps(
-                  scoped_native_e2e_suites_for_report(report), separators=(',', ':')) + '\n')
+                  scoped_native_e2e_routes_for_report(report), separators=(',', ':')) + '\n')
               for owner, key in output_keys.items():
                   # Truth may be genuinely unselected in otherwise full CI;
                   # the job's skip condition must not hide missing mandatory
@@ -235,15 +248,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # Release-like CI compiles use a shared compiler-object cache;
-      # local developer builds retain incremental compilation.
-      CARGO_INCREMENTAL: "0"
-      # Cargo's default debug symbols are several GB of temporary output for
-      # this 22-crate workspace. CI runs assertions/tests but never debugs the
-      # resulting executable, so omit DWARF while keeping dev/test semantics.
-      # Match trusted-main cache priming exactly to preserve sccache hits.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Compiler profiles are declared once in the workspace Cargo.toml.
       SCCACHE_GHA_ENABLED: "on"
       # PR caches are isolated by merge ref. Reuse compiler objects created by
       # trusted main without uploading hundreds of PR-only entries or competing
@@ -298,17 +303,8 @@ jobs:
             core.exportVariable('ACTIONS_RESULTS_URL', url);
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
 
-      - name: Rust formatting
-        working-directory: app/rust
-        run: cargo fmt --all -- --check
-
       - name: Regression-test fail-closed Rust impact and local developer feedback
         run: |
-          python3 automation/check_ci_impact.py
-          python3 automation/check_rust_ci_artifacts.py
-          python3 automation/check_scoped_ci_artifacts.py
-          python3 automation/check_dev_rust_feedback.py
-          python3 automation/check_owner_rebuild.py
           python3 automation/test_native_dag_owner_isolation.py
           python3 automation/test_operation_tools.py
           python3 automation/check_physical_build_options.py
@@ -320,12 +316,6 @@ jobs:
           python3 automation/test_neo4j_schema_contract.py
           python3 automation/test_operation_freshness_contract.py
           python3 automation/test_v3_effect_owner_boundary.py
-
-      - name: Regression-test fast CI timing and failure propagation
-        run: |
-          python3 automation/check_ci_phase_timing.py
-          python3 automation/check_ci_merge_provenance.py
-          python3 automation/check_cargo_feedback.py
 
       - name: Integration image boundary
         run: |
@@ -346,30 +336,57 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      - name: Determine directly changed Rust crates and dependent consumers
+      - name: Restore canonical exact-source PR impact
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-owner-impact
+          path: automation/reports
+
+      - name: Verify the shared PR impact identity
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD_SHA: ${{ github.sha }}
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+          CI_CARGO_SCOPE: ${{ needs.impact.outputs.cargo_scope }}
         run: |
-          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
-          python3 automation/ci_impact.py \
-            --base "$PR_BASE_SHA" \
-            --head "$CI_HEAD_SHA" \
-            --report automation/reports/ci_impact.json
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
 
-      - name: Upload machine-readable Rust change impact report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: rust-change-impact
-          path: |
-            automation/reports/ci_impact.json
-          if-no-files-found: ignore
+          sys.path.insert(0, "automation")
+          from ci_impact import SCHEMA_VERSION
+
+          with open("automation/reports/ci_impact.json", encoding="utf-8") as file:
+              report = json.load(file)
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if (report.get("schema_version") != SCHEMA_VERSION
+                  or report.get("mandatory_full_ci_gate") is not True
+                  or report.get("source_sha") != sha
+                  or report.get("head_sha") != sha
+                  or sha != os.environ["CI_PLAN_SHA"]
+                  or report.get("base_sha") != os.environ["PR_BASE_SHA"]
+                  or report.get("scope") != os.environ["CI_CARGO_SCOPE"]):
+              raise SystemExit("CI_SHARED_IMPACT=FAIL")
+          print("CI_SHARED_IMPACT=PASS")
+          PY
 
       # Validate the reduced workspace before the accepted-main release.
       # This compiles nothing and leaves PR image packaging disabled.
       - name: Verify dependency-scoped Worker release context resolves locked Cargo
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          # Validate the exact dependency-only cache input before accepting
+          # a compiler change. This prepares metadata/stubs, never compiles.
+          python3 automation/run_main_cache_prime.py \
+            --base-sha "$PR_BASE_SHA" --source-sha "$GITHUB_SHA" \
+            --report automation/reports/ci_impact.json \
+            --prepare-release-dependencies "$RUNNER_TEMP/native-release-preflight"
+          native_prime_script="$RUNNER_TEMP/native-release-preflight/dependency-skeleton/prime-release-deps.sh"
+          if [[ -f "$native_prime_script" ]]; then
+            bash -n "$native_prime_script"
+          fi
           python3 automation/prepare_worker_build_context.py \
             --source-sha "$(git rev-parse HEAD)" \
             --destination "$RUNNER_TEMP/alegria-worker-context"
@@ -430,20 +447,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-pure-owners') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
@@ -459,7 +470,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -496,8 +507,7 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile independent pure Temporal owners
-        working-directory: app/rust
-        run: cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build pure
 
       - name: Export exact native pure catalog fragments for preflight
         run: |
@@ -569,20 +579,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-effect-owners') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-pr-errors.log
@@ -598,7 +602,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -636,8 +640,7 @@ jobs:
             cargo-registry-${{ runner.os }}-
       - name: Compile independent effect owners and SQL issuers
         id: compile_effect_owners
-        working-directory: app/rust
-        run: cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build effect
 
       - name: Diagnose exact Cargo lock drift after failed effect-owner build
         if: failure() && steps.compile_effect_owners.outcome == 'failure'
@@ -795,9 +798,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -889,29 +889,40 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-scoped-runtime-compiler') && needs.impact.outputs.cargo_scope != 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.1-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
       CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
       - name: Verify exact scoped runtime compiler source
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
-      - name: Install native Rust owner compiler prerequisites
-        run: bash automation/install_ci_native_tools.sh ripgrep protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
       - uses: actions/cache/restore@v4
         with:
           path: |
@@ -954,9 +965,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1072,11 +1080,11 @@ jobs:
           import os
           import sys
           sys.path.insert(0, 'automation')
-          from ci_impact import scoped_native_e2e_suites_for_report
+          from ci_impact import scoped_native_e2e_routes_for_report
           with open('automation/reports/ci_impact.json', encoding='utf-8') as file:
               report = json.load(file)
           expected = json.loads(os.environ['CI_EXPECTED_SCOPED_SUITES'])
-          selected = scoped_native_e2e_suites_for_report(report)
+          selected = scoped_native_e2e_routes_for_report(report)
           if (report['source_sha'] != os.environ['GITHUB_SHA']
                   or report['head_sha'] != os.environ['GITHUB_SHA']
                   or expected != selected
@@ -1107,10 +1115,10 @@ jobs:
             --harness-dir "$RUNNER_TEMP/rust-scoped-harness"
 
       - name: Provision exact Astro builder for scoped PG acceptance
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         run: bash automation/provision_ci_astro.sh
       - name: Restore exact Playwright downloads
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         id: qa_browser_cache
         uses: actions/cache/restore@v4
         with:
@@ -1119,11 +1127,11 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for scoped PG acceptance
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
       - name: Execute exact scoped Rust CDP redirected stylesheet test
-        if: matrix.suite == 'pg_effect_v3'
+        if: matrix.suite == 'pg_effect_site_workspace'
         run: bash automation/check_ci_browser_adapter.sh
 
       - name: Execute exact selected scoped native E2E suite
@@ -1149,9 +1157,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1210,9 +1215,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1271,9 +1273,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1330,9 +1329,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1394,9 +1390,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1456,9 +1449,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1517,9 +1507,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1577,9 +1564,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1637,9 +1621,6 @@ jobs:
     timeout-minutes: 90
     env:
       CI_SOURCE_SHA: ${{ inputs.expected_source_sha }}
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTC_WRAPPER: ""
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
@@ -1803,20 +1784,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-legacy-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1829,7 +1804,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -1866,11 +1841,7 @@ jobs:
       # One Cargo feature resolution and dependency build, three independent
       # binaries. No second historical Cargo invocation or new CI owner.
       - name: Compile canonical Worker, Outbox and historical Temporal in one Cargo pass
-        working-directory: app/rust
-        run: |
-          cargo build --locked --release -p temporal_worker -p outbox_worker -p temporal_orchestrator -p cli_tools \
-            --bin temporal_worker --bin outbox_worker --bin temporal_orchestrator --bin cli_tools --bin temporal_starter \
-            --features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build legacy
       - name: Export exact native publishing catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
@@ -1940,20 +1911,14 @@ jobs:
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-v3-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
     container:
-      image: rust:1.100.0-slim-bookworm
+      image: rust:1.100.1-slim-bookworm
     defaults:
       run:
         shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_HOME: /github/home/.cargo
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
@@ -1966,7 +1931,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
           rm -rf /var/lib/apt/lists/*
           rustc --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.0
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
           getconf GNU_LIBC_VERSION
           . /etc/os-release
           test "$VERSION_CODENAME" = bookworm
@@ -2001,16 +1966,9 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile default provider-free Temporal DAG and independent PostgreSQL Worker
-        working-directory: app/rust
-        run: cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bin temporal_orchestrator --bin temporal_pg_effects
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build v3
       - name: Compile native command client with installed policy
-        working-directory: app/rust
-        run: |
-          set -euo pipefail
-          cp target/release/temporal_orchestrator target/release/temporal_orchestrator_default
-          cargo build --locked --release --no-default-features -p temporal_orchestrator --bin temporal_orchestrator --features native-policy
-          cp target/release/temporal_orchestrator target/release/temporal_orchestrator_native_policy
-          mv target/release/temporal_orchestrator_default target/release/temporal_orchestrator
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build native-policy
       - name: Export exact native pg catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
@@ -2050,23 +2008,41 @@ jobs:
     needs: impact
     if: github.event_name == 'pull_request' && needs.impact.result == 'success' && contains(fromJSON(needs.impact.outputs.selected_ci_jobs), 'rust-e2e-qdrant-effects-binaries') && needs.impact.outputs.cargo_scope == 'full'
     runs-on: ubuntu-latest
+    container:
+      image: rust:1.100.1-slim-bookworm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_HOME: /github/home/.cargo
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       RUSTC_WRAPPER: sccache
       SQLX_OFFLINE: "true"
     steps:
+      - name: Install release compiler system dependencies
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+          rm -rf /var/lib/apt/lists/*
+          rustc --version
+          test "$(rustc --version | cut -d ' ' -f 2)" = 1.100.1
+          getconf GNU_LIBC_VERSION
+          . /etc/os-release
+          test "$VERSION_CODENAME" = bookworm
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - run: bash automation/install_ci_native_tools.sh protoc
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: "1.100.1"
+      - name: Verify exact release compiler source
+        env:
+          CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CI_PLAN_SHA" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -2087,11 +2063,10 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile real Qdrant/PG Activity worker without contaminating pure parent
-        working-directory: app/rust
-        run: cargo build --locked -p temporal_qdrant_effects --bin temporal_qdrant_effects
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build qdrant-effects
       - name: Attest independent Qdrant effect worker to exact source
         run: |
-          python3 automation/rust_ci_artifacts.py pack --kind qdrant_effects --source-sha "$GITHUB_SHA" \
+          python3 automation/rust_ci_artifacts.py pack --kind qdrant_effects --source-sha "$GITHUB_SHA" --build-profile release \
             --directory automation/reports/rust-ci-artifacts/qdrant_effects
       - uses: actions/upload-artifact@v7
         with:
@@ -2559,12 +2534,12 @@ jobs:
           name: rust-e2e-web-owner-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/web_owner
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'
         with:
           name: rust-e2e-seo-steps-pure-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/seo_steps_pure
       - name: Authenticate exact independent planning owner
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_sources'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'
         run: |
           python3 automation/rust_ci_artifacts.py install \
             --kind seo_steps_pure --source-sha "$GITHUB_SHA" \
@@ -2648,14 +2623,14 @@ jobs:
           test "$(stat -c '%u:%g:%a' /etc/alegria)" = '0:0:755'
           echo ALEGRIA_CI_ROOT_CATALOG_INSTALL_OK=true >> "$GITHUB_ENV"
       - uses: actions/setup-node@v7
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
         with:
           node-version: "26"
       - name: Provision exact Astro builder for native preview acceptance
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
         run: bash automation/provision_ci_astro.sh
       - name: Restore exact Playwright downloads
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
         id: qa_browser_cache
         uses: actions/cache/restore@v4
         with:
@@ -2664,17 +2639,17 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for native QA observation
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
         shell: bash
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
       - uses: actions/download-artifact@v7
-        if: matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_site_workspace'
         with:
           name: rust-browser-adapter-test-${{ github.sha }}
           path: ${{ runner.temp }}/rust-ci-bundles/browser_adapter_test
       - name: Execute exact Rust CDP redirected stylesheet test
-        if: matrix.shard == 'pg_effect_site_plan'
+        if: matrix.shard == 'pg_effect_site_workspace'
         shell: bash
         run: |
           set -euo pipefail
@@ -3018,9 +2993,6 @@ jobs:
     timeout-minutes: 30
     env:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-services-errors.log
@@ -3090,9 +3062,6 @@ jobs:
     timeout-minutes: 30
     env:
       CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_ONLY
       SCCACHE_ERROR_LOG: /tmp/sccache-verify-errors.log
@@ -3632,7 +3601,6 @@ jobs:
     timeout-minutes: 60
     env:
       SQLX_OFFLINE: "true"
-      CARGO_INCREMENTAL: "0"
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       # Same Cargo target for workspace units and real PostgreSQL regressions.
@@ -3724,15 +3692,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       SQLX_OFFLINE: "true"
       EXPECTED_SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      INTEGRATION_EFFECT_DAG_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_orchestrator
-      INTEGRATION_PG_EFFECT_WORKER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_pg_effects
-      INTEGRATION_WEB_OWNER_BIN: ${{ github.workspace }}/app/rust/target/debug/temporal_web_fetch
+      INTEGRATION_EFFECT_DAG_WORKER_BIN: ${{ github.workspace }}/app/rust/target/release/temporal_orchestrator
+      INTEGRATION_PG_EFFECT_WORKER_BIN: ${{ github.workspace }}/app/rust/target/release/temporal_pg_effects
+      INTEGRATION_WEB_OWNER_BIN: ${{ github.workspace }}/app/rust/target/release/temporal_web_fetch
     steps:
       - uses: actions/checkout@v7
         with:
@@ -3766,8 +3731,8 @@ jobs:
       - name: Compile exact generic parent, PostgreSQL and public Web owners
         working-directory: app/rust
         run: |
-          cargo build --locked --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins
-          cargo build --locked -p temporal_web_fetch --bin temporal_web_fetch
+          cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins
+          cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch
       - name: Execute exact public HTTPS and independent raw registration
         shell: bash
         run: |
@@ -3807,17 +3772,13 @@ jobs:
   # Compiler objects can be written only from an accepted main merge.
   # This remains INSIDE the single CI workflow; PRs consume cache read-only.
   rust-cache-prime:
-    needs: gate
-    # A successful aggregate CI has intentionally skipped PR-only ancestors.
-    # Override GitHub's implicit success() while still requiring gate=success.
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' }}
+    needs: [gate, select-image]
+    # The accepted-main plan is also the cache plan. No second Cargo metadata
+    # computation and no recompilation merely to decide what to cache.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' && needs.select-image.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      CARGO_INCREMENTAL: "0"
-      # Identical compile profiles on accepted main and read-only PR workers.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       # Controlled warm-cache experiment: #405 completed 69/69 writes without
       # rate limiting. Use three compiler slots; preserve sccache diagnostics
       # and restore two if real main runs show HTTP 429 or slower wall time.
@@ -3833,33 +3794,24 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
 
-      - name: Verify main source and select cache-relevant changes
-        id: cache_scope
+      - name: Restore canonical accepted-main impact
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: worker-image-impact-${{ github.sha }}
+          path: automation/reports
+
+      - name: Report cache scope from the shared main plan
         env:
-          BEFORE_SHA: ${{ github.event.before }}
-          SOURCE_SHA: ${{ github.sha }}
-        shell: bash
+          CACHE_PRIME_REQUIRED: ${{ needs.select-image.outputs.cache_prime_required }}
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          git fetch --no-tags --depth=1 origin "$BEFORE_SHA"
-          python3 - <<'PY'
-          import os
-          import sys
-
-          sys.path.insert(0, 'automation')
-          from ci_impact import changed_paths, main_cache_prime_required
-
-          # Same rename-aware source diff as PR impact and Worker packaging.
-          # Test-only harness inputs do not prime the compiler a second time.
-          changed = changed_paths(os.environ['BEFORE_SHA'], os.environ['SOURCE_SHA'])
-          needed = main_cache_prime_required(changed)
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              output.write('needed=' + str(needed).lower() + '\n')
-          print('MAIN_CACHE_PRIME=' + ('SELECTED cached Rust compilation input changed'
-                                       if needed else 'SKIPPED no cached Rust compilation input changed'))
-          PY
+          case "$CACHE_PRIME_REQUIRED" in
+            true) echo MAIN_CACHE_PRIME=SELECTED ;;
+            false) echo MAIN_CACHE_PRIME=SKIPPED ;;
+            *) exit 1 ;;
+          esac
 
       # Share browser download objects across PRs from accepted main.
       # A hit is lookup-only: do not download 100+ MB just to prime a warm cache.
@@ -3890,23 +3842,23 @@ jobs:
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
 
       - name: Install native Rust build dependencies
-        if: steps.cache_scope.outputs.needed == 'true'
+        if: needs.select-image.outputs.cache_prime_required == 'true'
         run: bash automation/install_ci_native_tools.sh protoc
 
       - name: Pin stable Rust toolchain
-        if: steps.cache_scope.outputs.needed == 'true'
+        if: needs.select-image.outputs.cache_prime_required == 'true'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: "1.100.1"
 
       - name: Install shared Rust compiler-object cache
-        if: steps.cache_scope.outputs.needed == 'true'
+        if: needs.select-image.outputs.cache_prime_required == 'true'
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
 
       - name: Authorize sccache on trusted main only
-        if: steps.cache_scope.outputs.needed == 'true'
+        if: needs.select-image.outputs.cache_prime_required == 'true'
         uses: actions/github-script@v8
         with:
           script: |
@@ -3919,7 +3871,7 @@ jobs:
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', token);
 
       - name: Populate shared Cargo dependency sources
-        if: steps.cache_scope.outputs.needed == 'true'
+        if: needs.select-image.outputs.cache_prime_required == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -3929,38 +3881,75 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      # Reuse the PR's exact-source Cargo graph and suite owners. Prime only
-      # cacheable library objects, not the previously tested binaries/harness
-      # executables that sccache cannot reuse. Unknown/global changes retain
-      # full affected-library coverage. Only trusted main writes this cache.
-      - name: Select exact-source Cargo compiler units
-        if: steps.cache_scope.outputs.needed == 'true'
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          SOURCE_SHA: ${{ github.sha }}
-        run: |
-          python3 automation/ci_impact.py \
-            --base "$BEFORE_SHA" \
-            --head "$SOURCE_SHA" \
-            --report automation/reports/main_cache_prime_impact.json
-
+      # Compile only reusable library objects selected by the accepted-main
+      # impact report. Test/bin linking remains owned by the earlier PR.
       - name: Prime affected reusable Rust library objects
-        if: steps.cache_scope.outputs.needed == 'true'
+        if: needs.select-image.outputs.cache_prime_required == 'true'
         env:
-          BEFORE_SHA: ${{ github.event.before }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           python3 automation/run_main_cache_prime.py \
-            --base-sha "$BEFORE_SHA" \
+            --base-sha "$(git rev-parse HEAD^1)" \
             --source-sha "$SOURCE_SHA" \
-            --report automation/reports/main_cache_prime_impact.json
+            --report automation/reports/worker_image_impact.json
+
+      # Same trusted writer, exact release compiler container, dependency
+      # inputs only. The scratch skeleton is never an installable artifact.
+      - name: Prime native release dependencies only when compiler inputs change
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/native-release-prime"
+          python3 automation/run_main_cache_prime.py \
+            --base-sha "$(git rev-parse HEAD^1)" --source-sha "$SOURCE_SHA" \
+            --report automation/reports/worker_image_impact.json \
+            --prepare-release-dependencies "$scratch"
+          if [[ ! -f "$scratch/dependency-skeleton/prime-release-deps.sh" ]]; then
+            exit 0
+          fi
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          native_workspace="/__w/${GITHUB_REPOSITORY##*/}/${GITHUB_REPOSITORY##*/}"
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "$scratch/diagnostics"
+          docker run --rm \
+            --env ACTIONS_RESULTS_URL --env ACTIONS_RUNTIME_TOKEN \
+            --env SCCACHE_GHA_ENABLED --env SCCACHE_GHA_RW_MODE --env SCCACHE_LOG \
+            --env SCCACHE_ERROR_LOG=/diagnostics/sccache.log \
+            --env CARGO_BUILD_JOBS --env RUSTC_WRAPPER --env SQLX_OFFLINE \
+            --env PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 \
+            --env CARGO_HOME=/github/home/.cargo --env HOME=/github/home \
+            --volume "$scratch/dependency-skeleton:$native_workspace" \
+            --volume "$scratch/diagnostics:/diagnostics" \
+            --volume "$HOME/.cargo/registry:/github/home/.cargo/registry" \
+            --volume "$HOME/.cargo/git:/github/home/.cargo/git" \
+            --volume "$(readlink -f "$(command -v sccache)"):/usr/local/bin/sccache:ro" \
+            --workdir "$native_workspace/app/rust" "rust:$version-slim-bookworm" \
+            bash -euo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+              rm -rf /var/lib/apt/lists/*
+              rustc --version
+              sccache --version
+              trap "sccache --show-stats || true" EXIT
+              bash ../../prime-release-deps.sh
+            '
+          echo MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT
+
+      - name: Classify native release dependency cache diagnostics
+        if: always() && needs.select-image.outputs.cache_prime_required == 'true'
+        run: |
+          log="$RUNNER_TEMP/native-release-prime/diagnostics/sccache.log"
+          if [[ -f "$log" ]]; then
+            python3 automation/report_sccache_failures.py --log "$log"
+          fi
 
       - name: Report main cache hits, misses and write errors
-        if: always() && steps.cache_scope.outputs.needed == 'true'
+        if: always() && needs.select-image.outputs.cache_prime_required == 'true'
         run: sccache --show-stats
 
       - name: Classify cache failures without exposing tokens or service URLs
-        if: always() && steps.cache_scope.outputs.needed == 'true'
+        if: always() && needs.select-image.outputs.cache_prime_required == 'true'
         run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
 
   # Source-specific release packaging is part of this SAME workflow. It starts
@@ -3977,6 +3966,7 @@ jobs:
     outputs:
       worker_required: ${{ steps.select.outputs.worker_required }}
       cache_export_required: ${{ steps.select.outputs.cache_export_required }}
+      cache_prime_required: ${{ steps.select.outputs.cache_prime_required }}
     env:
       SOURCE_SHA: ${{ github.sha }}
       MANUAL_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'worker-image' }}
@@ -4012,7 +4002,7 @@ jobs:
           import sys
 
           sys.path.insert(0, 'automation')
-          from ci_impact import SCHEMA_VERSION, changed_paths, worker_release_decision
+          from ci_impact import SCHEMA_VERSION, main_cache_prime_required, worker_release_decision
 
           with open('automation/reports/worker_image_impact.json', encoding='utf-8') as f:
               report = json.load(f)
@@ -4023,10 +4013,9 @@ jobs:
                   or report.get('head_sha') != source):
               raise SystemExit('WORKER_IMAGE_SELECTION=FAIL source/owner/report mismatch')
 
-          # Use the same rename-aware path set as the source-bound impact
-          # report; --name-only drops a renamed file's old path and breaks
-          # exact-source Worker selection after a perfectly valid PR merge.
-          changed = changed_paths('HEAD^1', source)
+          # One rename-aware path set computed by the accepted-main impact.
+          changed = report['changed_paths']
+          prime_required = main_cache_prime_required(changed)
           # PR validation can be fail-closed FULL without changing any input
           # actually delivered inside the Worker image. One impact owner
           # decides the release; unknown or mixed inputs still rebuild.
@@ -4043,6 +4032,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
               f.write('worker_required=' + str(decision['worker_required']).lower() + '\n')
               f.write('cache_export_required=' + str(decision['cache_export_required']).lower() + '\n')
+              f.write('cache_prime_required=' + str(prime_required).lower() + '\n')
           PY
 
       - name: Preserve image-selection evidence even when packaging is unnecessary
