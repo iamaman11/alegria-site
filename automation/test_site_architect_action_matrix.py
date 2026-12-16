@@ -445,6 +445,15 @@ class ActionMatrixTests(unittest.TestCase):
             self.assertEqual(1, output["summary"]["owner_route_declared_in_structural_audit"])
             self.assertEqual(0, output["summary"]["runtime_ready"])
 
+            linked = [row for row in output["operations"] if row["structural_owner_report"]]
+            self.assertEqual(len(linked), 1)
+            row = linked[0]
+            self.assertEqual(row["structural_owner_report"], report["operations"][0])
+            self.assertEqual(row["operation"], "acquisition.classify_source_page@1")
+            self.assertEqual(row["review"]["number"], 3)
+            for key in row["review"]["actions"]:
+                self.assertTrue(set(output["target_actions"][key]["tasks"]) <= output["user_tasks"].keys())
+
     def test_duplicate_candidate_identity_rejected(self) -> None:
         manifest = copy.deepcopy(self.original)
         manifest["candidates"][1]["id"] = manifest["candidates"][0]["id"]

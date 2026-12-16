@@ -403,7 +403,7 @@ def _check_descriptor(operation: str, label: str, descriptor: object) -> None:
 
 def coverage(
     manifest: dict, audited: set[str], catalog_routes: set[str] | None = None,
-    *, source_details: dict[str, dict] | None = None,
+    *, source_details: dict[str, dict] | None = None, owner_details: dict[str, dict] | None = None,
 ) -> dict:
     declared = set(manifest["declared_rust_contracts"])
     # Keep the source boundary explicit: an unimplemented planning port cannot
@@ -414,8 +414,12 @@ def coverage(
     for row in manifest["candidates"]:
         for operation in row["operations"]:
             candidates[operation].append(row["id"])
+    review = manifest["product_review"]
     return {
         "schema_revision": 3,
+        "user_tasks": review["tasks"],
+        "target_actions": review["actions"],
+        "proposals": review["proposals"],
         "status": "planning_and_structural_evidence_only",
         "summary": {
             "proposed_actions": len(candidates),
@@ -428,7 +432,10 @@ def coverage(
             {
                 "operation": operation,
                 "candidates": sorted(candidates[operation]),
-                "review": manifest["product_review"]["contracts"][operation],
+                "review": review["contracts"][operation],
+                "structural_owner_report": (
+                    (owner_details or {}).get(operation) if operation in audited else None
+                ),
                 "rust_declaration": operation in declared,
                 "source_contract": (
                     (source_details or {}).get(operation) if operation in declared else None
@@ -494,11 +501,16 @@ def main() -> int:
     selected = {action for row in manifest["candidates"] for action in row["operations"]}
     audited: set[str] = set()
     catalog_routes: set[str] = set()
+    owner_details = {}
     if args.catalog_audit:
         try:
-            report = json.loads(args.catalog_audit.read_text(encoding="utf-8"))
+            report = json.loads(args.catalog_audit.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
             audited = audit_operations(report)
             catalog_routes = declared_catalog_routes(report)
+            owner_details = {
+                f'{row["operation"]["id"]}@{row["operation"]["revision"]}': row
+                for row in report["operations"]
+            }
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"FAIL catalog audit: {error}", file=sys.stderr)
             return 1
@@ -523,7 +535,9 @@ def main() -> int:
     # machine-readable report. Otherwise a downstream reader can accidentally
     # consume the JSON body while ignoring the non-zero process exit code.
     if args.coverage_json:
-        print(json.dumps(coverage(manifest, audited, catalog_routes, source_details=source_details), indent=2))
+        print(json.dumps(coverage(
+            manifest, audited, catalog_routes, source_details=source_details, owner_details=owner_details,
+        ), indent=2, ensure_ascii=False))
         return 0
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
