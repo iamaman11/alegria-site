@@ -24,6 +24,7 @@ BEGIN
         doc:=jsonb_build_object('edition',ed,'request',jsonb_build_object('revision',1,
             'expected_revision',0,'dictionary_revision',1,'claim',jsonb_build_object('scope',sc,
             'claim_key','same','schema_key','rates','schema_revision',1,
+            'subject','{"entity_key":"table-a","entity_type":"table"}'::jsonb,'predicate_key','width',
             'evidence',jsonb_build_object('source',source,'quote',ed->>'language'))));
         PERFORM pg_temp.edition_operation('knowledge.candidate.commit',doc);
         decision:=jsonb_build_object('edition',ed,'request',jsonb_build_object('scope',sc,
@@ -43,6 +44,19 @@ BEGIN
             RAISE EXCEPTION 'Accepted stale expert decision';
         EXCEPTION WHEN SQLSTATE 'AV005' THEN NULL;
         END;
+        -- Probe the exact owner-resolved input before the SQL-only write.
+        -- Rust evaluates the competitors in the separate native scenario.
+        result:=pg_temp.edition_operation('knowledge.verified.commit',fact,true);
+        IF ed=ch THEN
+            IF jsonb_array_length(result->'competitors') IS DISTINCT FROM 0
+            THEN RAISE EXCEPTION 'Unexpected competitor before first edition: %',result; END IF;
+        ELSE
+            IF jsonb_array_length(result->'competitors') IS DISTINCT FROM 1
+               OR result#>'{competitors,0,edition}' IS DISTINCT FROM ch
+               OR result#>>'{competitors,0,candidate,claim,claim_key}' IS DISTINCT FROM 'same'
+               OR result#>'{competitors,0,schema_matches}' IS DISTINCT FROM 'false'::jsonb
+            THEN RAISE EXCEPTION 'Same-key foreign edition omitted or schema conflated: %',result; END IF;
+        END IF;
         PERFORM pg_temp.edition_operation('knowledge.verified.commit',fact);
         PERFORM pg_temp.edition_operation('knowledge.research_question.commit',
             jsonb_build_object('edition',ed,'subject','{"kind":"candidate","claim_key":"same","revision":1}'::jsonb,

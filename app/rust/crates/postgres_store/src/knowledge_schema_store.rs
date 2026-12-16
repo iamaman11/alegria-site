@@ -14,9 +14,9 @@ use truth_domain::knowledge_candidate_store::{
     KnowledgeAdmissibilityReportV1, KnowledgeAdmissibilityRequestV1,
     KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
     KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedCandidateExpertDecisionV1,
-    RecordedKnowledgeCandidateV1, VerifiedKnowledgeBasisRefV1, VerifiedKnowledgeChangeV1,
-    VerifiedKnowledgeCommitResultV1, VerifiedKnowledgeCommitV1, VerifiedKnowledgeFindingV1,
-    VerifiedKnowledgeReceiptV1,
+    RecordedKnowledgeCandidateV1, VerifiedCompetitor, VerifiedKnowledgeBasisRefV1,
+    VerifiedKnowledgeChangeV1, VerifiedKnowledgeCommitResultV1, VerifiedKnowledgeCommitV1,
+    VerifiedKnowledgeFindingV1, VerifiedKnowledgeReceiptV1,
 };
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
@@ -1351,7 +1351,8 @@ fn evaluate_admissibility_state(
 struct VerifiedWriteState {
     receipt: Option<VerifiedKnowledgeReceiptV1>,
     admission: Option<AdmissibilityReadState>,
-    competitors: Vec<KnowledgeCandidateCommitV1>,
+    edition: Option<truth_domain::knowledge_editions::Edition>,
+    competitors: Vec<VerifiedCompetitor>,
 }
 
 pub async fn commit_verified_knowledge(
@@ -1405,6 +1406,7 @@ pub async fn commit_verified_knowledge(
             findings.extend(assess_verified_competitors(
                 schema.as_ref().ok_or(Failure::ReceiptInvalid)?,
                 candidate.as_ref().ok_or(Failure::ReceiptInvalid)?,
+                state.edition.as_ref(),
                 &state.competitors,
                 run.tenant_id,
             )?);

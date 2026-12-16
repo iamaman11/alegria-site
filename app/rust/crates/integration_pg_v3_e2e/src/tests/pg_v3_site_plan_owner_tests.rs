@@ -8620,6 +8620,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let mut local_candidate=candidate.clone();
         // Same claim and revision as the unlabelled candidate.
         local_candidate.claim.schema_revision=1;local_candidate.dictionary_revision=1;
+        let mut cross_market_candidate=local_candidate.clone();
+        cross_market_candidate.claim.value=KnowledgeValueV1::Text {value:"pine".into()};
         let mut local_decision=first_decision.clone();
         local_decision.claim_key=local_candidate.claim.claim_key.clone();
         local_decision.additional_evidence.clear();
@@ -8807,8 +8809,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("edition_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
                 edition:Some(edition.clone()),request:local_verified.clone()}).unwrap()),
             ("edition_fact_ch",BrowseKnowledge::contract(),local_search(&edition)),
-            ("edition_fact_us",BrowseKnowledge::contract(),local_search(&other_edition)),
             ("graph_editions",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
+            ("edition_competing_candidate",SaveCandidate::contract(),serde_json::to_vec(&SaveCandidateRequest{
+                edition:Some(other_edition.clone()),request:cross_market_candidate.clone()}).unwrap()),
+            ("edition_competing_expert",SaveExpertDecision::contract(),serde_json::to_vec(&SaveExpertDecisionRequest{
+                edition:other_edition.clone(),request:local_decision.clone()}).unwrap()),
+            ("edition_competing_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
+                edition:Some(other_edition.clone()),request:local_verified.clone()}).unwrap()),
+            ("edition_fact_us",BrowseKnowledge::contract(),local_search(&other_edition)),
         ] {
             let bytes=if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
@@ -8885,6 +8893,23 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     "edition_dict_ch"|"edition_dict_us"=>{
                         let row:EntityDictionaryCommitResultV1=serde_json::from_slice(payload).unwrap();
                         assert!(matches!(row,EntityDictionaryCommitResultV1::Committed{receipt} if receipt.revision==1));
+                    }
+                    "edition_competing_candidate"=>{
+                        let row:KnowledgeCandidateCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,KnowledgeCandidateCommitResultV1::Committed{receipt}
+                            if receipt.candidate==cross_market_candidate));
+                    }
+                    "edition_competing_expert"=>{
+                        let row:RecordedCandidateExpertDecisionV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.decision,local_decision);
+                    }
+                    "edition_competing_confirm"=>{
+                        let row:VerifiedKnowledgeCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,VerifiedKnowledgeCommitResultV1::Held{report,findings}
+                            if report.basis_eligible() && findings.iter().any(|finding|
+                                matches!(finding,VerifiedKnowledgeFindingV1::CompetingKnowledge{claim_key,candidate_revision:1,
+                                    comparison:truth_domain::knowledge_model::ClaimComparisonV1::SingleValueConflict}
+                                    if claim_key==&local_candidate.claim.claim_key))));
                     }
                     "edition_candidate"=>{
                         let row:KnowledgeCandidateCommitResultV1=serde_json::from_slice(payload).unwrap();
@@ -9346,7 +9371,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 |"question_open"|"question_current"|"fragment_first"|"fragment_current"
                 |"commit"|"exact"|"expert"|"history_all"|"admission_eligible"
                 |"verified_first"|"verified_current"|"search_current"
-                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence"|"edition_import_ch") {
+                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence"|"edition_import_ch"|"edition_competing_confirm") {
                 verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
                     gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
@@ -9357,10 +9382,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.knowledge_candidate_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(4,4));
+        assert_eq!(count,(5,5));
         let decisions:i64=sqlx::query_scalar("SELECT count(*) FROM kb.candidate_expert_decisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(decisions,5);
+        assert_eq!(decisions,6);
         let revisions:Vec<i64>=sqlx::query_scalar(
             "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();

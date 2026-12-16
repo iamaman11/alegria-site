@@ -5,11 +5,12 @@ use operation_protocol::{Operation, OperationContract};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::knowledge_editions::Edition;
 use crate::knowledge_entities::{assess_dictionary, EntityDictionaryV1};
 use crate::knowledge_model::{
-    assess_claim, compare_assessed_claims, key_valid, ClaimAssessmentStatusV1, ClaimAssessmentV1,
-    ClaimComparisonV1, ClaimEvidenceV1, EvidenceSectionV1, KnowledgeClaimV1, KnowledgeSchemaV1,
-    KnowledgeScopeV1,
+    assess_claim, compare_distinct_assessed_claims, key_valid, ClaimAssessmentStatusV1,
+    ClaimAssessmentV1, ClaimComparisonV1, ClaimEvidenceV1, EvidenceSectionV1, KnowledgeClaimV1,
+    KnowledgeSchemaV1, KnowledgeScopeV1,
 };
 use crate::knowledge_model::{EntityRefV1, KnowledgeValueV1};
 use crate::knowledge_schema_store::{
@@ -982,33 +983,54 @@ pub enum VerifiedKnowledgeFindingV1 {
 
 pub const MAX_VERIFIED_COMPETITORS: usize = 64;
 
+/// Private, owner-resolved competitor identity. An edition is revision
+/// metadata, not a proof of disjoint fact applicability.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedCompetitor {
+    pub edition: Option<Edition>,
+    pub candidate: KnowledgeCandidateCommitV1,
+    pub schema_matches: bool,
+}
+
 /// Competing committed claims are resolved by the durable owner, not caller
-/// inputs. Different schema revisions require explicit reconciliation.
+/// inputs. Different schema documents require explicit reconciliation.
 pub fn assess_verified_competitors(
     schema: &KnowledgeSchemaV1,
     candidate: &KnowledgeCandidateCommitV1,
-    competitors: &[KnowledgeCandidateCommitV1],
+    edition: Option<&Edition>,
+    competitors: &[VerifiedCompetitor],
     tenant: &str,
 ) -> Result<Vec<VerifiedKnowledgeFindingV1>, Failure> {
     if competitors.len() > MAX_VERIFIED_COMPETITORS {
         return Ok(vec![VerifiedKnowledgeFindingV1::TooManyCompetingClaims]);
     }
     let mut findings = Vec::new();
-    for other in competitors {
+    let mut identities = std::collections::BTreeSet::new();
+    for row in competitors {
+        let other = &row.candidate;
         if other.validate(tenant).is_err()
             || other.claim.scope != candidate.claim.scope
-            || other.claim.claim_key == candidate.claim.claim_key
+            || (other.claim.claim_key == candidate.claim.claim_key
+                && row.edition.as_ref() == edition)
             || other.claim.subject != candidate.claim.subject
             || other.claim.predicate_key != candidate.claim.predicate_key
+            || row.edition.as_ref().is_some_and(|e| e.validate().is_err())
+            || !identities.insert((
+                other.claim.claim_key.as_str(),
+                row.edition.as_ref().and_then(|e| e.market.as_deref()),
+                row.edition.as_ref().and_then(|e| e.language.as_deref()),
+            ))
         {
             return Err(Failure::ReceiptInvalid);
         }
-        let comparison = if other.claim.schema_key != candidate.claim.schema_key
+        let comparison = if !row.schema_matches
+            || other.claim.schema_key != candidate.claim.schema_key
             || other.claim.schema_revision != candidate.claim.schema_revision
         {
             ClaimComparisonV1::NeedsReview
         } else {
-            compare_assessed_claims(
+            compare_distinct_assessed_claims(
                 schema,
                 &candidate.claim,
                 ClaimAssessmentStatusV1::StructurallyValid,

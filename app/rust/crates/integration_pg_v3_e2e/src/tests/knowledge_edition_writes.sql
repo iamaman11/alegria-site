@@ -33,7 +33,7 @@ INSERT INTO pipeline.site_architect_execution_policies_v1
               'postgres.knowledge.verified.commit','postgres.knowledge.verified.search','postgres.evidence.sources.read'],
         524288,1,600);
 
-CREATE FUNCTION pg_temp.edition_operation(op TEXT,doc JSONB)
+CREATE FUNCTION pg_temp.edition_operation(op TEXT,doc JSONB,probe BOOLEAN DEFAULT false)
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE
     rid UUID:=gen_random_uuid(); parent TEXT:=gen_random_uuid()::text;
@@ -86,7 +86,8 @@ BEGIN
         WHEN 'knowledge.expert_decision.record' THEN
             answer:=pipeline.record_candidate_expert_decision_v1(rid,parent,start_bytes,payload,dispatch,'test');
         WHEN 'knowledge.verified.commit' THEN
-            answer:=pipeline.write_verified_knowledge_v1(rid,parent,start_bytes,payload,dispatch,'test',true)->'receipt';
+            answer:=pipeline.write_verified_knowledge_v1(rid,parent,start_bytes,payload,dispatch,'test',NOT probe);
+            IF NOT probe THEN answer:=answer->'receipt'; END IF;
         WHEN 'knowledge.verified.search','knowledge.research_questions.query','evidence.sources.read' THEN
             answer:=pipeline.read_knowledge_window_v2(rid,parent,start_bytes,payload,'test',op);
         END CASE;

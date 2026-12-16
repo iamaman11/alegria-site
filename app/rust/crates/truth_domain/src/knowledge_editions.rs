@@ -24,7 +24,7 @@ pub struct Edition {
     pub language: Option<String>,
 }
 impl Edition {
-    fn validate(&self) -> Result<(), Failure> {
+    pub(crate) fn validate(&self) -> Result<(), Failure> {
         if (self.market.is_none() && self.language.is_none())
             || [&self.market, &self.language]
                 .into_iter()

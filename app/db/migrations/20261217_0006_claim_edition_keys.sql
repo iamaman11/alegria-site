@@ -746,19 +746,29 @@ BEGIN
             END IF;
             -- Only latest non-revoked facts, with the same semantic identity.
             -- More than 64 competitors holds the write; never truncate to PASS.
-            SELECT coalesce(jsonb_agg(q.candidate_doc ORDER BY q.claim_key COLLATE "C",q.edition_key),'[]'::jsonb)
+            SELECT coalesce(jsonb_agg(jsonb_build_object(
+                    'edition',nullif(q.edition_key,'{}'::jsonb),'candidate',q.candidate_doc,
+                    'schema_matches',q.schema_matches)
+                    ORDER BY q.claim_key COLLATE "C",q.edition_key),'[]'::jsonb)
                 INTO v_competitors FROM (
-                    SELECT c.claim_key,c.edition_key,c.candidate_doc FROM kb.verified_knowledge_revisions_v1 k
+                    SELECT k.claim_key,k.edition_key,c.candidate_doc,
+                        coalesce(k.edition_key=k.candidate_edition_key
+                            AND s.schema_doc=v_admission#>'{basis,schema}',false) AS schema_matches
+                    FROM kb.verified_knowledge_revisions_v1 k
                     JOIN kb.knowledge_candidate_revisions_v1 c ON c.context_key=k.context_key
                         AND c.claim_key=k.claim_key AND c.edition_key=k.candidate_edition_key AND c.revision=k.candidate_revision
+                    LEFT JOIN kb.knowledge_schema_revisions_v1 s ON s.context_key=c.context_key
+                        AND s.schema_key=c.schema_key AND s.edition_key=c.schema_edition_key
+                        AND s.revision=c.schema_revision
+                    -- Only the same persisted identity is a replacement.
                     -- Edition metadata does not override semantic applicability.
-                    WHERE k.context_key=v_context AND k.claim_key<>v_claim
+                    WHERE k.context_key=v_context AND (k.claim_key,k.edition_key) IS DISTINCT FROM (v_claim,v_ed)
                       AND c.candidate_doc#>'{claim,subject}'=v_current_candidate#>'{claim,subject}'
                       AND c.candidate_doc#>'{claim,predicate_key}'=v_current_candidate#>'{claim,predicate_key}'
                       AND NOT EXISTS(SELECT 1 FROM kb.verified_knowledge_revisions_v1 newer
                           WHERE newer.context_key=k.context_key AND newer.claim_key=k.claim_key
                             AND newer.edition_key=k.edition_key AND newer.revision>k.revision)
-                    ORDER BY c.claim_key COLLATE "C",c.edition_key LIMIT 65
+                    ORDER BY k.claim_key COLLATE "C",k.edition_key LIMIT 65
                 ) q;
             IF p_write THEN
                 -- SQL fences the exact current refs; the typed owner evaluates
@@ -801,7 +811,7 @@ BEGIN
         jsonb_build_object('commit',v_row.commit_doc,'basis',v_row.basis_doc,
             'recorded_by',v_row.recorded_by,'recorded_at_utc_seconds',floor(extract(epoch FROM v_row.recorded_at))::bigint,
             'dispatch_key',v_row.dispatch_key) END,
-        'admission',v_admission,'competitors',v_competitors);
+        'admission',v_admission,'edition',nullif(v_ed,'{}'::jsonb),'competitors',v_competitors);
 END;
 $$;
 

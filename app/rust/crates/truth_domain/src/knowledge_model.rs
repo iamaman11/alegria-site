@@ -659,10 +659,25 @@ pub(crate) fn compare_assessed_claims(
     right: &KnowledgeClaimV1,
     right_status: ClaimAssessmentStatusV1,
 ) -> ClaimComparisonV1 {
+    if left.claim_key == right.claim_key {
+        return ClaimComparisonV1::InvalidInput;
+    }
+    compare_distinct_assessed_claims(schema, left, left_status, right, right_status)
+}
+
+/// The durable owner may compare independently identified editions whose
+/// local claim keys coincide. It must prove that they are distinct before
+/// calling this helper. Authored claim sets still reject duplicate keys.
+pub(crate) fn compare_distinct_assessed_claims(
+    schema: &KnowledgeSchemaV1,
+    left: &KnowledgeClaimV1,
+    left_status: ClaimAssessmentStatusV1,
+    right: &KnowledgeClaimV1,
+    right_status: ClaimAssessmentStatusV1,
+) -> ClaimComparisonV1 {
     use ClaimComparisonV1 as Comparison;
     if left_status == ClaimAssessmentStatusV1::Invalid
         || right_status == ClaimAssessmentStatusV1::Invalid
-        || left.claim_key == right.claim_key
     {
         return Comparison::InvalidInput;
     }
@@ -879,6 +894,91 @@ mod tests {
         assert_eq!(
             compare_claims(&schema, &a, &a_section, &b, &b_section, "tenant-a"),
             ClaimComparisonV1::DisjointApplicability
+        );
+    }
+
+    #[test]
+    fn persisted_competitors_compare_same_key_across_distinct_editions() {
+        use crate::knowledge_candidate_store::{
+            assess_verified_competitors, KnowledgeCandidateCommitV1, VerifiedCompetitor,
+            VerifiedKnowledgeFindingV1,
+        };
+        use crate::knowledge_editions::Edition;
+        use crate::knowledge_schema_store::KnowledgeSchemaFailureV1;
+
+        let schema = schema();
+        let (left, _) = claim("same", 1600);
+        let (mut right, _) = claim("other", 1800);
+        right.claim_key = left.claim_key.clone();
+        let request = |claim| KnowledgeCandidateCommitV1 {
+            expected_revision: 0,
+            revision: 1,
+            dictionary_revision: 1,
+            claim,
+        };
+        let de = Edition {
+            market: Some("ch".into()),
+            language: Some("de".into()),
+        };
+        let fr = Edition {
+            market: Some("ch".into()),
+            language: Some("fr".into()),
+        };
+        let mut candidate = request(left);
+        let mut row = VerifiedCompetitor {
+            edition: Some(fr),
+            candidate: request(right),
+            schema_matches: true,
+        };
+        let assess = |c: &KnowledgeCandidateCommitV1, r: &VerifiedCompetitor| {
+            assess_verified_competitors(
+                &schema,
+                c,
+                Some(&de),
+                std::slice::from_ref(r),
+                "tenant-a",
+            )
+        };
+        assert_eq!(
+            assess(&candidate, &row).unwrap(),
+            vec![VerifiedKnowledgeFindingV1::CompetingKnowledge {
+                claim_key: "same".into(),
+                candidate_revision: 1,
+                comparison: ClaimComparisonV1::SingleValueConflict,
+            }]
+        );
+        assert_eq!(
+            compare_assessed_claims(
+                &schema,
+                &candidate.claim,
+                ClaimAssessmentStatusV1::StructurallyValid,
+                &row.candidate.claim,
+                ClaimAssessmentStatusV1::StructurallyValid,
+            ),
+            ClaimComparisonV1::InvalidInput
+        );
+        row.candidate.claim.value = candidate.claim.value.clone();
+        assert!(assess(&candidate, &row).unwrap().is_empty());
+        row.schema_matches = false;
+        assert!(matches!(
+            assess(&candidate, &row).unwrap().as_slice(),
+            [VerifiedKnowledgeFindingV1::CompetingKnowledge {
+                comparison: ClaimComparisonV1::NeedsReview,
+                ..
+            }]
+        ));
+        row.schema_matches = true;
+        candidate.claim.applicability = FactApplicabilityV1::Scoped {
+            dimensions: BTreeMap::from([("variant".into(), "small".into())]),
+        };
+        row.candidate.claim.applicability = FactApplicabilityV1::Scoped {
+            dimensions: BTreeMap::from([("variant".into(), "large".into())]),
+        };
+        assert!(assess(&candidate, &row).unwrap().is_empty());
+        row.edition = Some(de.clone());
+        assert_eq!(
+            assess(&candidate, &row),
+            Err(KnowledgeSchemaFailureV1::ReceiptInvalid)
         );
     }
 
