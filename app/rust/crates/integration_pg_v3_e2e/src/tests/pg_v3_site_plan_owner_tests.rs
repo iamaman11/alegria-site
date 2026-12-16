@@ -922,16 +922,28 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0001_knowledge_editions.sql",include_str!("../../../../../db/migrations/20261217_0001_knowledge_editions.sql")),
         ("20261217_0002_knowledge_windows.sql",include_str!("../../../../../db/migrations/20261217_0002_knowledge_windows.sql")),
         ("20261217_0003_knowledge_edition_lineage.sql",include_str!("../../../../../db/migrations/20261217_0003_knowledge_edition_lineage.sql")),
+        ("20261217_0004_edition_revision_keys.sql",include_str!("../../../../../db/migrations/20261217_0004_edition_revision_keys.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
+        if name == "20261217_0004_edition_revision_keys.sql" {
+            // Exercise a populated upgrade, then apply the same migration
+            // normally to the empty database for all native scenarios.
+            let mut lineage = pg.pool.begin().await.unwrap();
+            let upgrade = migration.split_once("\nBEGIN;\n").unwrap().1
+                .trim_end().strip_suffix("COMMIT;").unwrap();
+            for statement in [
+                include_str!("knowledge_edition_lineage.sql"),
+                upgrade,
+                include_str!("knowledge_edition_writes.sql"),
+                "SET CONSTRAINTS ALL IMMEDIATE",
+            ] {
+                sqlx::raw_sql(statement).execute(&mut *lineage).await.unwrap();
+            }
+            lineage.rollback().await.unwrap();
+        }
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
-    let mut lineage = pg.pool.begin().await.unwrap();
-    sqlx::raw_sql(include_str!("knowledge_edition_lineage.sql"))
-        .execute(&mut *lineage).await.unwrap();
-    lineage.rollback().await.unwrap();
-
     // Two independent reads may be seconds apart. Only the current
     // evaluation clock can vary, and only while the source remains fresh.
     let identity_sql = "SELECT pipeline.astro_approval_identity_v1($1)";
@@ -8575,6 +8587,40 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let window=Window{scope:schema_scope.clone(),edition:None,snapshot:None,offset:0,limit:1};
         let edition=Edition{market:Some("ch".into()),language:Some("de".into())};
         let other_edition=Edition{market:Some("us".into()),language:Some("en".into())};
+        // A legacy schema at v4, dictionary at v2 and withdrawn policy
+        // at v2 already exist under these exact topic and source keys.
+        let local_schema=|ed:&Edition| serde_json::to_vec(&SaveSchemaRequest{
+            edition:Some(ed.clone()),
+            request:KnowledgeSchemaCommitRequestV1{expected_revision:0,schema:schema_v1.clone()},
+        }).unwrap();
+        let local_dict=|ed:&Edition,label:&str| serde_json::to_vec(&SaveDictionaryRequest{
+            edition:Some(ed.clone()),request:EntityDictionaryCommitRequestV1{
+                expected_revision:0,dictionary:EntityDictionaryV1{
+                    scope:schema_scope.clone(),schema_key:"warranty".into(),schema_revision:1,revision:1,
+                    entities:vec![AuthoredEntityV1{
+                        identity:candidate.claim.subject.clone(),label:label.into(),aliases:vec![],
+                    }],relations:vec![],
+                },
+            },
+        }).unwrap();
+        let local_policy=|ed:&Edition,ttl:u32| {
+            let mut request=policy.clone();
+            request.policy.freshness_ttl_days=ttl;
+            serde_json::to_vec(&SavePolicyRequest{edition:Some(ed.clone()),request}).unwrap()
+        };
+        let mut local_candidate=candidate.clone();
+        local_candidate.claim.claim_key="table-a-material-ch".into();
+        local_candidate.claim.schema_revision=1;local_candidate.dictionary_revision=1;
+        let mut local_decision=first_decision.clone();
+        local_decision.claim_key=local_candidate.claim.claim_key.clone();
+        local_decision.additional_evidence.clear();
+        let mut local_verified=verified.clone();
+        local_verified.claim_key=local_candidate.claim.claim_key.clone();
+        let local_search=|ed:&Edition|serde_json::to_vec(&ScopedKnowledgeQuery{
+            window:Window{edition:Some(ed.clone()),..window.clone()},
+            claim_key:Some(local_verified.claim_key.clone()),subject:None,predicate_key:None,
+            as_of_utc_seconds:None,include_history:false,
+        }).unwrap();
         let mut saved:Option<SnapshotRef>=None;
         let mut linked=question.clone();
         linked.question_key="check-width".into();linked.question="Is the cited width still valid?".into();
@@ -8737,6 +8783,20 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 window:Window{limit:3,..window.clone()},
                 source_key:Some(candidate.claim.evidence.source.source_key.clone()),
                 snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
+            ("edition_policy_ch",SavePolicy::contract(),local_policy(&edition,30)),
+            ("edition_policy_us",SavePolicy::contract(),local_policy(&other_edition,90)),
+            ("edition_policy_stale",SavePolicy::contract(),local_policy(&edition,30)),
+            ("edition_schema_ch",SaveSchema::contract(),local_schema(&edition)),
+            ("edition_schema_us",SaveSchema::contract(),local_schema(&other_edition)),
+            ("edition_dict_ch",SaveDictionary::contract(),local_dict(&edition,"Tisch A")),
+            ("edition_dict_us",SaveDictionary::contract(),local_dict(&other_edition,"Table A")),
+            ("edition_candidate",SaveCandidate::contract(),serde_json::to_vec(&SaveCandidateRequest{
+                edition:Some(edition.clone()),request:local_candidate.clone()}).unwrap()),
+            ("edition_expert",RecordCandidateExpertDecision::contract(),serde_json::to_vec(&local_decision).unwrap()),
+            ("edition_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
+                edition:Some(edition.clone()),request:local_verified.clone()}).unwrap()),
+            ("edition_fact_ch",BrowseKnowledge::contract(),local_search(&edition)),
+            ("edition_fact_us",BrowseKnowledge::contract(),local_search(&other_edition)),
         ] {
             let bytes=if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
@@ -8787,7 +8847,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 continue;
             }
-            if case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
+            if case=="edition_policy_stale" || case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
                 assert!(completed.is_err());
                 continue;
             }
@@ -8799,6 +8859,46 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         let ResearchQuestionCommitResultV1::Recorded{record}=serde_json::from_slice(payload).unwrap()
                             else{panic!("new question revision expected")};
                         assert_eq!(record.commit,if case=="edition_saved"{task.request.clone()}else{closed.request.clone()});
+                    }
+                    "edition_policy_ch"|"edition_policy_us"=>{
+                        let row:truth_domain::source_policy::SourcePolicyReceiptV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.recorded.policy.revision,1);
+                        assert_eq!(row.recorded.policy.freshness_ttl_days,if case=="edition_policy_ch"{30}else{90});
+                    }
+                    "edition_schema_ch"|"edition_schema_us"=>{
+                        let row:KnowledgeSchemaCommitReceiptV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.schema,schema_v1);
+                        assert_eq!(row.previous_revision,0);
+                    }
+                    "edition_dict_ch"|"edition_dict_us"=>{
+                        let row:EntityDictionaryCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,EntityDictionaryCommitResultV1::Committed{receipt} if receipt.revision==1));
+                    }
+                    "edition_candidate"=>{
+                        let row:KnowledgeCandidateCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,KnowledgeCandidateCommitResultV1::Committed{receipt}
+                            if receipt.candidate==local_candidate));
+                    }
+                    "edition_expert"=>{
+                        let row:RecordedCandidateExpertDecisionV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.decision,local_decision);
+                    }
+                    "edition_confirm"=>{
+                        let row:VerifiedKnowledgeCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,VerifiedKnowledgeCommitResultV1::Committed{receipt}
+                            if receipt.commit==local_verified && receipt.basis.is_some()));
+                    }
+                    "edition_fact_ch"|"edition_fact_us"=>{
+                        let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
+                        if case=="edition_fact_ch" {
+                            assert_eq!(page.snapshot.count,1);
+                            assert_eq!(page.rows[0].candidate.as_ref(),Some(&local_candidate));
+                            assert_eq!(page.rows[0].edition.as_ref(),Some(&edition));
+                            assert!(!page.rows[0].source_changed && !page.rows[0].policy_changed);
+                        } else {
+                            assert_eq!(page.snapshot.count,0);
+                            assert!(page.rows.is_empty());
+                        }
                     }
                     "edition_history"=>{
                         let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
@@ -9229,14 +9329,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.knowledge_candidate_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(3,3));
+        assert_eq!(count,(4,4));
         let decisions:i64=sqlx::query_scalar("SELECT count(*) FROM kb.candidate_expert_decisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(decisions,4);
+        assert_eq!(decisions,5);
         let revisions:Vec<i64>=sqlx::query_scalar(
             "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
-        assert_eq!(revisions,vec![1,2,3]);
+        assert_eq!(revisions,vec![1,1,2,3]);
         let questions:i64=sqlx::query_scalar(
             "SELECT count(*) FROM kb.research_question_revisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
