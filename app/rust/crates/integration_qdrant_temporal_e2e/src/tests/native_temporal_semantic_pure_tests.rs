@@ -82,7 +82,7 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
         spans_contract.inputs[&"input".into()]
     );
     let frozen =
-        br#"{"section_id":"fees","raw_text":"Visa fee is 80 EUR and processing takes 10 days."}"#
+        br#"{"section_id":"fees","raw_text":"Visa fee is 80 EUR and processing takes 10 days. Alder price: $249.99. Birch costs USD 310."}"#
             .to_vec();
     let make_run = |two: bool, acquisition: bool, reject: u8| {
         let scope = RunScope {
@@ -206,7 +206,7 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                             "title": if reject == 1 { "Login" } else { "Visa requirements" },
                             "raw_text": if reject == 1 { "Sign in to your account" } else { "Visa requirements and fees" }},
                         "block": {"dom_block_id": "fees", "block_role": if reject == 2 { "navigation" } else { "content_main" },
-                            "text": "Visa fee is 80 EUR and processing takes 10 days."}
+                            "text": "Visa fee is 80 EUR and processing takes 10 days. Alder price: $249.99. Birch costs USD 310."}
                     })).unwrap()
                     } else {
                         frozen.clone()
@@ -489,7 +489,9 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
         }
         let mentions = &result.artifacts[&"mentions".into()].payload;
         let typed: entity_spans::EntitySpanOutput = serde_json::from_slice(mentions).unwrap();
-        assert!(!typed.mentions.is_empty());
+        for (text, kind) in [("80 EUR", "consular_fee"), ("$249.99", "price"), ("USD 310", "price")] {
+            assert!(typed.mentions.iter().any(|m| m.raw_text == text && m.entity_type == kind));
+        }
         if let Some(previous) = &prior_mentions {
             assert_eq!(mentions, previous);
         }
