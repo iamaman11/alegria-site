@@ -189,9 +189,11 @@ impl CrawlEffectV2<'_> {
             .map_err(|_| owner_failure(Lifecycle::ResultInvalid))?;
         inventory.validate_round(&request)?;
         let root = self.checkpoint.archive_root.to_owned();
-        tokio::task::spawn_blocking(move || crawl::verify_crawl_page_evidence_v2(&root, &inventory))
-            .await
-            .map_err(|_| owner_failure(Lifecycle::ArchiveReadbackFailed))??;
+        tokio::task::spawn_blocking(move || {
+            crawl::verify_crawl_page_evidence_v2(&root, &inventory)
+        })
+        .await
+        .map_err(|_| owner_failure(Lifecycle::ArchiveReadbackFailed))??;
         let checked = &invocation.checked_dispatch;
         let (port, schema) = WebSiteCrawlV2::contract()
             .outputs
