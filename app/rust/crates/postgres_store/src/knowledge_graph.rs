@@ -1099,6 +1099,18 @@ fn merge_site_topic(site: &mut HistoryGraph, topic: HistoryGraph) -> Result<(), 
         let id = site.insert_node(node)?;
         ids.insert(old, id);
     }
+    // A dispatch identifies one historical revision. Preserve its mapping
+    // through namespacing so other topics can refer to the same receipt.
+    for (reference, local) in topic.editorial_references {
+        let target = ids.get(&local).ok_or(Failure::ReceiptInvalid)?;
+        if site
+            .editorial_references
+            .insert(reference, target.clone())
+            .is_some()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+    }
     for edge in topic.edges {
         let from = ids.get(&edge.from).ok_or(Failure::ReceiptInvalid)?;
         let to = ids.get(&edge.to).ok_or(Failure::ReceiptInvalid)?;
@@ -1122,6 +1134,9 @@ fn assemble_site_graph(
         populate_topic_graph(&mut topic.builder, &topic.scope, topic.pages, true)?;
         merge_site_topic(&mut site, topic.builder)?;
     }
+    // Resolve only within the assembled, tenant-owned site. A cross-topic
+    // locator is a candidate dependency, never proof of editorial admission.
+    resolve_editorial_knowledge_references(&mut site)?;
     let page_ids: BTreeMap<_, _> = site
         .nodes
         .keys()
@@ -1953,6 +1968,82 @@ mod inventory_tests {
         }));
         source.published.as_mut().unwrap().media_files[0].content_hash = "invalid".into();
         assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err());
+    }
+
+    #[test]
+    fn site_impact_follows_exact_references_across_topics_without_certifying_manual_use() {
+        let scope = SiteGraphScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "workshop".into(),
+        };
+        let build = |duplicate: bool| {
+            let mut topics = BTreeMap::new();
+            for key in ["ergonomics", "materials"] {
+                let mut builder = HistoryGraph::new(format!("topic|workshop|{key}"));
+                let claim = builder
+                    .add_node(
+                        GraphNodeKindV1::Knowledge,
+                        "height".into(),
+                        "1".into(),
+                        "verified_knowledge",
+                        digest(&key).unwrap(),
+                    )
+                    .unwrap();
+                let reference =
+                    EditorialKnowledgeReferenceV1::support_ref_for_dispatch(&"c".repeat(64));
+                let mut item = page(key);
+                if key == "materials" || duplicate {
+                    builder
+                        .editorial_references
+                        .insert(reference.clone(), claim);
+                }
+                if key == "ergonomics" {
+                    let revision = item.current_revision.as_mut().unwrap();
+                    revision.truth_snapshot_ref = Some("desk".into());
+                    revision.support_refs = vec![reference, "height".into()];
+                }
+                topics.insert(
+                    key.to_owned(),
+                    SiteTopic {
+                        scope: KnowledgeScopeV1 {
+                            tenant_id: scope.tenant_id.clone(),
+                            site_key: scope.site_key.clone(),
+                            topic_key: key.into(),
+                        },
+                        builder,
+                        pages: vec![item],
+                    },
+                );
+            }
+            assemble_site_graph(&scope, topics)
+        };
+        let graph = build(false).unwrap();
+        for node in graph
+            .nodes
+            .iter()
+            .filter(|n| n.id.kind == GraphNodeKindV1::Knowledge)
+        {
+            let impact = projection_contracts::graph::analyze_impact(
+                &graph,
+                &projection_contracts::graph::GraphImpactQueryV1 {
+                    changed: node.id.clone(),
+                },
+                "tenant",
+            )
+            .unwrap();
+            let affected = |path: &projection_contracts::graph::GraphImpactPathV1| {
+                path.affected.kind == GraphNodeKindV1::PageRevision
+                    && path.affected.key == "ergonomics"
+            };
+            assert!(!impact.confirmed_in_snapshot.iter().any(affected));
+            assert_eq!(
+                impact.possible_in_snapshot.iter().any(affected),
+                node.origin
+                    .artifact_key
+                    .starts_with("topic|workshop|materials|")
+            );
+        }
+        assert!(matches!(build(true), Err(Failure::ReceiptInvalid)));
     }
 
     #[test]
