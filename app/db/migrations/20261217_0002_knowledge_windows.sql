@@ -16,7 +16,19 @@ CREATE TABLE pipeline.knowledge_window_items_v2 (
 ALTER TABLE pipeline.knowledge_windows_v2 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pipeline.knowledge_window_items_v2 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON pipeline.knowledge_windows_v2,pipeline.knowledge_window_items_v2 FROM PUBLIC;
-CREATE INDEX knowledge_window_retention ON pipeline.knowledge_windows_v2(assessed_at);
+CREATE INDEX knowledge_window_retention ON pipeline.knowledge_windows_v2(tenant_id,assessed_at);
+-- Expiration discards only the temporary payload. Keep the small reference
+-- as a tombstone so retry of the original run cannot create a new snapshot.
+CREATE FUNCTION pipeline.prune_knowledge_window_items_v2(p_tenant TEXT,p_stamp BIGINT)
+RETURNS VOID LANGUAGE sql SET search_path=pg_catalog AS $
+    DELETE FROM pipeline.knowledge_window_items_v2 i USING (
+        SELECT w.id FROM pipeline.knowledge_windows_v2 w
+        WHERE w.tenant_id=p_tenant AND w.assessed_at<=p_stamp-86400
+          AND EXISTS(SELECT FROM pipeline.knowledge_window_items_v2 x WHERE x.id=w.id)
+        ORDER BY w.assessed_at,w.id LIMIT 32
+    ) expired WHERE i.id=expired.id
+$;
+REVOKE ALL ON FUNCTION pipeline.prune_knowledge_window_items_v2(TEXT,BIGINT) FROM PUBLIC;
 
 CREATE FUNCTION pipeline.read_knowledge_window_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT,p_operation TEXT)
@@ -24,7 +36,7 @@ RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET r
 DECLARE tenant TEXT:=pipeline.current_session_tenant_v1();ctx TEXT;
     req JSONB;w JSONB;sc JSONB;sel JSONB;ref JSONB;frozen pipeline.knowledge_windows_v2%ROWTYPE;
     sid UUID; first_row BIGINT; page_size INTEGER; stamp BIGINT:=floor(extract(epoch FROM statement_timestamp()))::bigint;
-    n BIGINT; checksum TEXT; items JSONB;expired BOOLEAN;
+    n BIGINT; payload_bytes BIGINT; checksum TEXT; items JSONB;expired BOOLEAN;
 BEGIN
     IF tenant IS NULL OR p_operation IS NULL OR p_operation NOT IN
         ('evidence.sources.read','knowledge.verified.search','knowledge.research_questions.query')
@@ -48,6 +60,13 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended('window|'||p_run::text||'|'||p_instance,0));
         SELECT * INTO frozen FROM pipeline.knowledge_windows_v2 WHERE run_id=p_run AND instance=p_instance;
         IF NOT FOUND THEN
+            -- Serialize allocation only for the admitted tenant. At most 32
+            -- live payloads, each limited to 10,000 rows and 16 MiB of JSON.
+            PERFORM pg_advisory_xact_lock(hashtextextended('knowledge-window-tenant|'||tenant,0));
+            PERFORM pipeline.prune_knowledge_window_items_v2(tenant,stamp);
+            IF (SELECT count(*) FROM pipeline.knowledge_windows_v2 w
+                WHERE w.tenant_id=tenant AND w.assessed_at>stamp-86400)>=32
+            THEN RAISE EXCEPTION 'Knowledge window capacity exceeded' USING ERRCODE='AV004'; END IF;
             sid:=gen_random_uuid();
             IF p_operation='evidence.sources.read' THEN
                 INSERT INTO pipeline.knowledge_window_items_v2
@@ -63,7 +82,8 @@ BEGIN
                       AND a.snapshot_key=x.item#>>'{summary,snapshot_key}'
                     ORDER BY a.recorded_at DESC,a.run_id,a.instance LIMIT 1
                 ) e ON true
-                WHERE sel#>'{window,edition}' IS NULL OR e.edition=sel#>'{window,edition}';
+                WHERE sel#>'{window,edition}' IS NULL OR e.edition=sel#>'{window,edition}'
+                ORDER BY x.ord LIMIT 10001;
             ELSIF p_operation='knowledge.research_questions.query' THEN
                 INSERT INTO pipeline.knowledge_window_items_v2
                 SELECT sid,row_number() OVER(ORDER BY q.question_key COLLATE "C",q.revision)-1,
@@ -84,7 +104,8 @@ BEGIN
                     AND ((req->>'include_history')::boolean OR NOT EXISTS(
                         SELECT FROM kb.research_question_revisions_v1 later WHERE later.context_key=ctx
                             AND later.question_key=q.question_key AND later.revision>q.revision))
-                    AND (NOT (req->>'open_only')::boolean OR q.commit_doc->>'state'='open');
+                    AND (NOT (req->>'open_only')::boolean OR q.commit_doc->>'state'='open')
+                ORDER BY q.question_key COLLATE "C",q.revision LIMIT 10001;
             ELSE
                 INSERT INTO pipeline.knowledge_window_items_v2
                 WITH versions AS (
@@ -114,11 +135,16 @@ BEGIN
                 WHERE ((req->>'include_history')::boolean OR k.latest=k.revision)
                   AND (sel#>'{window,edition}' IS NULL OR e.edition=sel#>'{window,edition}')
                   AND (sel->'subject' IS NULL OR c.candidate_doc#>'{claim,subject}'=req->'subject')
-                  AND (req->>'predicate_key' IS NULL OR c.candidate_doc#>>'{claim,predicate_key}'=req->>'predicate_key');
+                  AND (req->>'predicate_key' IS NULL OR c.candidate_doc#>>'{claim,predicate_key}'=req->>'predicate_key')
+                ORDER BY k.claim_key COLLATE "C",k.revision LIMIT 10001;
             END IF;
-            SELECT count(*),encode(public.digest(sel::text||'|'||p_operation||'|'||coalesce(
+            SELECT count(*),coalesce(sum(octet_length(item::text)),0)
+                INTO n,payload_bytes FROM pipeline.knowledge_window_items_v2 WHERE id=sid;
+            IF n>10000 OR payload_bytes>16777216
+            THEN RAISE EXCEPTION 'Knowledge window result too large; narrow selection' USING ERRCODE='AV004'; END IF;
+            SELECT encode(public.digest(sel::text||'|'||p_operation||'|'||coalesce(
                 string_agg(encode(public.digest(item::text,'sha256'),'hex'),'' ORDER BY position),''),'sha256'),'hex')
-                INTO n,checksum FROM pipeline.knowledge_window_items_v2 WHERE id=sid;
+                INTO checksum FROM pipeline.knowledge_window_items_v2 WHERE id=sid;
             ref:=jsonb_build_object('scope',sc,'snapshot_id',sid,'count',n,'sha256',checksum,'expires_at',stamp+86400);
             INSERT INTO pipeline.knowledge_windows_v2 VALUES(sid,p_run,p_instance,tenant,ctx,p_operation,sel,stamp,ref)
                 RETURNING * INTO frozen;
@@ -131,7 +157,9 @@ BEGIN
        OR frozen.selection IS DISTINCT FROM sel OR first_row>(ref->>'count')::bigint
     THEN RAISE EXCEPTION 'Unknown or altered read boundary' USING ERRCODE='AV005'; END IF;
     expired:=(ref->>'expires_at')::bigint<=stamp;
-    IF expired THEN items:='[]'::jsonb;
+    IF expired THEN
+        DELETE FROM pipeline.knowledge_window_items_v2 WHERE id=frozen.id;
+        items:='[]'::jsonb;
     ELSE
         SELECT coalesce(jsonb_agg(page.item ORDER BY page.position),'[]'::jsonb) INTO items
         FROM (SELECT i.item,i.position FROM pipeline.knowledge_window_items_v2 i
