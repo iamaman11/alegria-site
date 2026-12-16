@@ -11,8 +11,8 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
-    enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
-    OperationContract, OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
+    enforce_json_budget, AdmittedArtifactV1, ArtifactBinding, Operation, OperationContract,
+    OperationRef, OwnerInvocationV1, OwnerResultV1, OwnerValidationRequestV1,
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1,
     TemporalExecutionIdentityV4, TrustedRouteCatalog, DAG_MAX_RESULT_BYTES,
     OWNER_OPERATION_CHILD_TYPE_V1,
@@ -33,8 +33,8 @@ use url::Url;
 use uuid::Uuid;
 use web_fetch_contracts::availability::{AvailabilityFailureV1, ObserveAvailabilityV1};
 use web_fetch_contracts::operation_owner_schema_json::{
-    decode_web_request, decode_web_result_bytes, validate_web_owner_request, web_owner_schemas,
-    WebRequestV1, WebResultV1,
+    decode_web_request, decode_web_result_bytes, encode_web_owner_receipt_v1,
+    validate_web_owner_request, web_owner_schemas, WebRequestV1, WebResultV1,
 };
 use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
 use web_fetch_contracts::site_crawl::{
@@ -271,14 +271,6 @@ impl BeginResult {
     }
 }
 
-#[derive(Serialize)]
-struct Receipt<'a> {
-    dispatch_execution_key: &'a str,
-    operation: &'a OperationRef,
-    result_sha256: &'a str,
-    result_content_hash: String,
-}
-
 struct WebActivities {
     pool: PgPool,
     client: Client,
@@ -320,12 +312,12 @@ impl WebActivities {
             .into_iter()
             .next()
             .ok_or_else(|| terminal(Lifecycle::ResultInvalid))?;
-        let receipt_bytes = serde_json::to_vec(&Receipt {
-            dispatch_execution_key: &checked.execution_key,
-            operation: &checked.operation,
-            result_sha256: sha,
-            result_content_hash: owner_content_hash(&payload),
-        })
+        let receipt_bytes = encode_web_owner_receipt_v1(
+            &checked.execution_key,
+            &checked.operation,
+            sha,
+            &payload,
+        )
         .map_err(|_| terminal(Lifecycle::ReceiptInvalid))?;
         let result = OwnerResultV1 {
             dispatch_execution_key: checked.execution_key.clone(),

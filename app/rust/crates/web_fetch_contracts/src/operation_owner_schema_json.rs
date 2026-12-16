@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use operation_protocol::{
-    decode_unique_schema_json, owner_schema_json::typed_owner_schema, Operation, OperationRef,
-    OwnerSchemaErrorV3, OwnerValidationRequestV1, OwnerValidationResultV1,
+    decode_unique_schema_json, owner_content_hash, owner_schema_json::typed_owner_schema, Operation,
+    OperationRef, OwnerSchemaErrorV3, OwnerValidationRequestV1, OwnerValidationResultV1,
     PinnedOwnerOperationSchemaV3, RunScope, DAG_MAX_INPUT_BYTES,
 };
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Serialize};
 use thiserror::Error;
 
 use crate::availability::{
@@ -233,29 +233,81 @@ pub fn decode_crawl_checkpoint_v2(
     result_bytes: &[u8],
 ) -> Result<(SiteCrawlRequestV2, SiteCrawlInventoryResultV2), CrawlContinuationErrorV2> {
     let invalid = || CrawlContinuationErrorV2::InvalidPreviousResult;
-    if request_bytes.len() > DAG_MAX_INPUT_BYTES
-        || result_bytes.len() > crate::site_crawl::MAX_CRAWL_RESULT_BYTES_V2
-    {
+    if result_bytes.len() > crate::site_crawl::MAX_CRAWL_RESULT_BYTES_V2 {
         return Err(invalid());
     }
-    let request: SiteCrawlRequestV2 =
-        serde_json::from_slice(request_bytes).map_err(|_| invalid())?;
+    let request = decode_canonical_crawl_request_v2(request_bytes)?;
     let result: SiteCrawlInventoryResultV2 =
         serde_json::from_slice(result_bytes).map_err(|_| invalid())?;
+    if serde_json::to_vec(&result).ok().as_deref() != Some(result_bytes) {
+        return Err(invalid());
+    }
+    Ok((request, result))
+}
+
+fn decode_canonical_crawl_request_v2(
+    bytes: &[u8],
+) -> Result<SiteCrawlRequestV2, CrawlContinuationErrorV2> {
+    let invalid = || CrawlContinuationErrorV2::InvalidPreviousResult;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(invalid());
+    }
+    let request: SiteCrawlRequestV2 = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     CrawlFrontierV1::new(request.crawl.clone()).map_err(|_| invalid())?;
     if request
         .resume_from
         .as_ref()
         .is_some_and(|reference| !reference.is_well_formed())
+        || serde_json::to_vec(&request).ok().as_deref() != Some(bytes)
     {
         return Err(invalid());
     }
-    if serde_json::to_vec(&request).ok().as_deref() != Some(request_bytes)
-        || serde_json::to_vec(&result).ok().as_deref() != Some(result_bytes)
-    {
-        return Err(invalid());
+    Ok(request)
+}
+
+/// Candidate @2 request decoder for the native read-before-permit path.
+/// This does not register the operation or authorize a network effect.
+pub fn decode_crawl_request_v2(
+    bytes: &[u8],
+    scope: &RunScope,
+) -> Result<SiteCrawlRequestV2, WebPreflightError> {
+    let input =
+        decode_canonical_crawl_request_v2(bytes).map_err(|_| WebPreflightError::InvalidInput)?;
+    check_scope(&input.crawl.seed.tenant_id, scope)?;
+    Ok(input)
+}
+
+/// Canonical receipt of the existing native Web owner, shared by emission
+/// and exact readback. A receipt is not a substitute for SQL or History.
+#[derive(Serialize)]
+struct WebOwnerReceiptV1<'a> {
+    dispatch_execution_key: &'a str,
+    operation: &'a OperationRef,
+    result_sha256: &'a str,
+    result_content_hash: String,
+}
+
+pub fn encode_web_owner_receipt_v1(
+    dispatch_key: &str,
+    operation: &OperationRef,
+    result_sha256: &str,
+    result: &[u8],
+) -> Result<Vec<u8>, WebPreflightError> {
+    if [dispatch_key, result_sha256].into_iter().any(|hash| {
+        hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) {
+        return Err(WebPreflightError::InvalidInput);
     }
-    Ok((request, result))
+    serde_json::to_vec(&WebOwnerReceiptV1 {
+        dispatch_execution_key: dispatch_key,
+        operation,
+        result_sha256,
+        result_content_hash: owner_content_hash(result),
+    })
+    .map_err(|_| WebPreflightError::InvalidInput)
 }
 
 /// Bound the canonical result before returning it to the native owner.
@@ -600,6 +652,52 @@ mod tests {
             validate_crawl_result_size_v2(&oversized_result),
             Err(crate::site_crawl::SiteCrawlFailureV1::ResultTooLarge)
         );
+    }
+
+    #[test]
+    fn native_crawl_v2_request_requires_exact_canonical_scope() {
+        let request = SiteCrawlRequestV2 {
+            crawl: serde_json::from_value(crawl()).unwrap(),
+            resume_from: None,
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert_eq!(decode_crawl_request_v2(&bytes, &scope()), Ok(request));
+        let mut wrong_scope = scope();
+        wrong_scope.tenant_id = "other".into();
+        assert_eq!(
+            decode_crawl_request_v2(&bytes, &wrong_scope),
+            Err(WebPreflightError::TenantMismatch)
+        );
+        let mut spaced = bytes;
+        spaced.push(b' ');
+        assert_eq!(
+            decode_crawl_request_v2(&spaced, &scope()),
+            Err(WebPreflightError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn native_receipt_codec_preserves_wire_identity_and_strict_digests() {
+        let dispatch = "a".repeat(64);
+        let sha = "b".repeat(64);
+        let operation = WebSiteCrawlV2::contract().reference;
+        let result = b"result";
+        let bytes = encode_web_owner_receipt_v1(&dispatch, &operation, &sha, result).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            json!({
+                "dispatch_execution_key": dispatch,
+                "operation": {"id":"web.site.crawl","revision":2},
+                "result_sha256": sha,
+                "result_content_hash": owner_content_hash(result)
+            })
+        );
+        assert_ne!(
+            bytes,
+            encode_web_owner_receipt_v1(&dispatch, &operation, &sha, b"other").unwrap()
+        );
+        assert!(encode_web_owner_receipt_v1("not-a-hash", &operation, &sha, result).is_err());
+        assert!(encode_web_owner_receipt_v1(&dispatch, &operation, "bad", result).is_err());
     }
 
     #[test]

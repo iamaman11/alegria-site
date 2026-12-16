@@ -22,7 +22,7 @@ use postgres_store::{
     },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use source_html::raw_source_registration::prepare_raw_source_registration_v1;
 use source_pdf::registration::prepare_raw_pdf_registration_v1;
 use source_section_contracts::raw_source_registration::{
@@ -37,7 +37,7 @@ use temporalio_sdk::{
 };
 use uuid::Uuid;
 use web_fetch_contracts::operation_owner_schema_json::{
-    decode_web_request, select_web_capture_v1, SelectedWebCaptureV1,
+    decode_web_request, encode_web_owner_receipt_v1, select_web_capture_v1, SelectedWebCaptureV1,
 };
 
 pub(crate) use source_section_contracts::raw_source_registration::RAW_SOURCE_REGISTER_ID as OPERATION_ID;
@@ -164,15 +164,6 @@ struct CaptureRow {
     capture_sha256: String,
     capture_parent_sha256: String,
     capture_source_sha256: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WebReceipt {
-    dispatch_execution_key: String,
-    operation: OperationRef,
-    result_sha256: String,
-    result_content_hash: String,
 }
 
 #[derive(Serialize)]
@@ -366,16 +357,18 @@ impl RawSourceOwner {
         .fetch_one(&mut **tx)
         .await
         .map_err(sql_error)?;
-        let receipt: WebReceipt = serde_json::from_slice(&result.receipt_bytes)
-            .map_err(|_| terminal(Failure::CaptureMismatch))?;
+        let receipt_bytes = encode_web_owner_receipt_v1(
+            &input.capture_dispatch_key,
+            &checked.operation,
+            &row.capture_sha256,
+            &row.capture_result,
+        )
+        .map_err(|_| terminal(Failure::CaptureMismatch))?;
         if parent_sha != row.capture_parent_sha256
             || source_sha != row.capture_source_sha256
             || result_sha != row.capture_sha256
             || output.payload != row.capture_result
-            || receipt.operation != checked.operation
-            || receipt.dispatch_execution_key != input.capture_dispatch_key
-            || receipt.result_sha256 != row.capture_sha256
-            || receipt.result_content_hash != owner_content_hash(&row.capture_result)
+            || result.receipt_bytes != receipt_bytes
         {
             return Err(terminal(Failure::CaptureMismatch));
         }

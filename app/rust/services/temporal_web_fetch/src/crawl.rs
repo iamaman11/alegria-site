@@ -308,7 +308,7 @@ pub struct VerifiedPreviousCrawlV2 {
 /// The native owner must load committed_result from its restricted receipt
 /// read for the same tenant AND context, and attest those exact Histories.
 /// No caller-supplied DTO is a substitute for ObservedCompletedOwnerV1.
-pub fn verify_previous_crawl_v2(
+pub(crate) fn verify_previous_crawl_v2(
     root: &Path,
     reference: &CrawlContinuationRefV2,
     observed: &ObservedCompletedOwnerV1,
@@ -338,7 +338,7 @@ pub fn verify_previous_crawl_v2(
 
 // Structural comparison only: never substitutes for the attested History or
 // independently scoped immutable SQL receipt required by the public verifier.
-fn checkpoint_input_v2<'a>(
+pub(crate) fn checkpoint_input_v2<'a>(
     reference: &CrawlContinuationRefV2,
     invocation: &'a OwnerInvocationV1,
     result: &OwnerResultV1,
@@ -372,6 +372,24 @@ fn checkpoint_input_v2<'a>(
     Ok(input)
 }
 
+impl VerifiedPreviousCrawlV2 {
+    /// Check that the requested next round is within the same continuation
+    /// scope and actually has work left, before the owner can request a permit.
+    pub(crate) fn frontier_for(
+        &self,
+        request: &SiteCrawlRequestV2,
+    ) -> Result<CrawlFrontierV1, CrawlContinuationErrorV2> {
+        if request.resume_from.as_ref() != Some(&self.reference) {
+            return Err(CrawlContinuationErrorV2::InvalidPreviousResult);
+        }
+        CrawlFrontierV1::continue_inventory(
+            request.crawl.clone(),
+            &self.request.crawl,
+            &self.result.inventory,
+        )
+    }
+}
+
 /// Continue only with a newly authorized round and the verified previous
 /// committed result. All captures use the same guarded frontier loop.
 pub fn continue_admitted_site_inventory_v2(
@@ -380,18 +398,11 @@ pub fn continue_admitted_site_inventory_v2(
     operator: &OperatorSiteCrawlPolicyV1,
     root: &Path,
 ) -> Result<SiteCrawlInventoryResultV2, SiteCrawlFailureV2> {
-    if request.resume_from.as_ref() != Some(&previous.reference) {
-        return Err(CrawlContinuationErrorV2::InvalidPreviousResult.into());
-    }
+    let frontier = previous.frontier_for(&request)?;
     operator
         .authorize(&request.crawl)
         .map_err(SiteCrawlFailureV1::from)?;
     let tenant = request.crawl.seed.tenant_id.clone();
-    let frontier = CrawlFrontierV1::continue_inventory(
-        request.crawl.clone(),
-        &previous.request.crawl,
-        &previous.result.inventory,
-    )?;
     let batch = capture_with_frontier(frontier, tenant, operator, true)?;
     let result = persist_inventory_batch(root, batch, request.resume_from.clone())?;
     result.validate_round(&request)?;
