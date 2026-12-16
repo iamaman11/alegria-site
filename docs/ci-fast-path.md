@@ -51,27 +51,34 @@ separate. Windows installs signed exact-source images without local builds.
 
 Rust is pinned to 1.100.1 in the root `rust-toolchain.toml`, and the native
 runtime producers and Docker builders use the same official
-`rust:1.100.1-slim-bookworm` image. Scoped and full PR native runtime
+`rust:1.100.1-slim-trixie` image. Scoped and full PR native runtime
 executables use the single application release profile in
 `app/rust/Cargo.toml`; the test/dev settings also live there rather than in
 job-local environment overrides. The Cargo test harness is not a second
 deployable application profile. Separate feature graphs remain deliberate
 runtime ownership boundaries, not alternate compiler versions.
-Debian Bookworm preserves the native runtime glibc ABI.
+Debian Trixie preserves the native runtime glibc ABI.
 
 The existing browser cache is keyed by the Playwright package and provisioning
 script; a hit in main is lookup-only. Cargo source caches and sccache objects
 are independent from Buildx runtime/compiler layers. The trusted main cache
-primer only warms selected reusable library objects after relevant changes,
-not the linked test and release binaries. A root toolchain update also
-requires priming. The same trusted writer prepares release dependency
-objects in the official Debian compiler image only for changed Cargo
-manifests, lockfile, toolchain or compiler recipe. It uses the existing
+primer only warms selected reusable library and release dependency objects
+when Cargo manifests, lockfile, toolchain or compiler recipe change.
+Ordinary Rust source changes, tests and cache diagnostics do not schedule
+another compilation on main. The linked test and release binaries are never
+primed. The same trusted writer prepares the release objects in the official
+Debian compiler image. It uses the existing
 dependency skeleton and exactly the commands shared with the full PR
 runtime compilers; the scratch tree contains no application implementation
-or installable artifact. Routine Rust body changes never trigger this
-additional dependency preparation. Cache hits and write diagnostics must
-still be measured on the next PR. Keep PR compiler cache access read-only:
+or installable artifact. Routine Rust body changes never trigger either compiler warm-up phase.
+Cache hits and write diagnostics must still be measured on the next PR. The trusted writer explicitly proves a tiny
+Rust library write and readback in each compiler environment before expensive
+priming. It forwards the same GitHub cache service environment into Trixie
+and reports the actual daemon snapshot before it exits. A failed or degraded
+writer is not accepted as a successful cache population. Each Cargo graph checks the actual writer
+before another graph is started; there are no retry sleeps or ignored
+provider errors. The trusted writer uses two compiler slots, pending a
+measured rate-limit-free run. Keep PR compiler cache access read-only:
 past write-pressure experiments made the critical path slower.
 Do not use a whole target-directory cache.
 
@@ -82,6 +89,32 @@ passed 49 jobs with 14 explicit skips before the new shared-plan change.
 Its longest independent jobs were Effect Owners (331s), Verify (299s),
 V3 Binaries (291s) and PostgreSQL Site Plan (283s). In #2416, pure/effect
 release sccache hit rates were 0%; the site-plan test itself took 260.72s.
+[CI #2432](https://github.com/iamaman11/alegria-site/actions/runs/49690848337)
+passed 50 jobs with 14 explicit skips in 588s; Effect Owners took 332s,
+Legacy Binaries 330s and the longest PG shard 195s after splitting.
+[Main #2433](https://github.com/iamaman11/alegria-site/actions/runs/49692487789)
+packaged the full release in 189s, but its cache prime spent 1680s with 1567
+native cache write errors. The host/container daemon counters were mixed in
+the old diagnostic; neither compilation success nor zero counters prove reuse.
+[Main #2442](https://github.com/iamaman11/alegria-site/actions/runs/49705342138)
+proved two actual cache write/readback probes, but the subsequent nine dev
+and six release graphs took 625s and 492s. They wrote 1196 and 1125 objects
+and reported 413 and 240 write errors (652 HTTP 429s in total). The prime
+failed correctly; the package passed in 230s with cold Trixie Buildx layers.
+This is evidence to eliminate ordinary source-triggered priming, reduce
+writer pressure, and stop at the first degraded graph, not to retry an
+expensive full warm-up after every merge.
+[CI #2443](https://github.com/iamaman11/alegria-site/actions/runs/49708623206)
+passed 50 jobs, 14 conditional skips, no failures, in 602s measured job span.
+Real independent Rust cache reuse: Temporal harness 49.6%, Qdrant Temporal
+48.8%, V3 31.4%, Effect Owners 27.5%, Workspace Services 21.5%, Verify 16.1%.
+Verify (324s) and PG Site Plan (219s) remained the critical path. Site Plan
+spent 20s provisioning Chromium but executes only invalid-input publication
+refusals (including browser observation), not successful browser activity.
+Keep the actual Publishing owner and Astro prerequisites; provision the
+protected Chromium browser only for CMS Planning and Site Workspace in full
+and scoped physical acceptance. Keep the existing browser/CDP, sandbox,
+egress and physical Astro proofs in their executing shards.
 The 180s target is not yet demonstrated. Do not equate faster packaging,
 offline contract tests, or reduced job count with an end-to-end timing proof.
 Observe actual selected PR compiler/E2E critical paths and accepted-main
@@ -123,3 +156,19 @@ runs or use CI as a site-state store.
 - The `cf` CLI is still in a release-candidate cycle, and its `v1` Build Output
   differs from the current deployment artifact. Do not silently replace the
   pinned beta with an incompatible prerelease during a fast CI optimization.
+
+### Compiler OS consolidation
+
+The hosted Linux runner is pinned to Ubuntu 26.04; independent Rust release,
+E2E harness, service and scoped test compiler jobs run in the same official
+Rust 1.100.1 Debian 13 Trixie container. All first-party release/runtime
+Dockerfiles use Trixie; the Node publishing runtime uses the matching Trixie
+base. Mixed architecture/verify jobs run source policies on the host but execute
+Cargo in the same Trixie image via the one CI container launcher. Both main
+cache-prime phases use that launcher and the same absolute source path as the
+PR compilers. The write token is exported with GitHub's actual cache mode from
+the authenticated action; no shell step infers write authorization. Explicit
+manual comprehensive and public Web acceptance still need separate review of
+physical infrastructure access. Compiler-only physical studies use the same
+Trixie image and retain cold/warm isolation and exact source provenance. No ABI compatibility claim or warm-cache timing is accepted
+before the exact PR and package checks.

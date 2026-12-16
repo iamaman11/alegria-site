@@ -43,11 +43,7 @@ mod tests {
             binary.display()
         );
         eprintln!("CI_WORKER_BINARY_SOURCE kind=outbox origin=prebuilt");
-        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("Rust workspace root")
-            .to_path_buf();
+        let workspace_root = env_overrides::rust_workspace_root();
         let mut command = Command::new(binary);
         command
             .current_dir(workspace_root)

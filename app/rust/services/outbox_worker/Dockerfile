@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim-bookworm AS builder
+FROM rust:1.100.1-slim-trixie AS builder
 
 WORKDIR /app
 
@@ -17,7 +17,7 @@ RUN cargo build --release --locked \
     --manifest-path /app/app/rust/Cargo.toml \
     -p outbox_worker
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

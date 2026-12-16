@@ -19,6 +19,24 @@ use super::operator_v4::{fetch_exact_history, first_started_payload};
 
 const MAX_GOVERNANCE_SECONDS: u32 = 3_600;
 
+// Security fixtures need genuinely private ancestors. A container's checkout
+// mount can belong to the outer runner; production checks must reject it.
+// Create test-only inputs below a separately provisioned private root instead.
+#[cfg(all(test, unix))]
+pub(super) fn private_operator_test_dir(prefix: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let parent = env::var_os("ALEGRIA_TEST_PRIVATE_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| env::current_dir().expect("test working directory"));
+    let path = parent.join(format!("{prefix}-{}", Uuid::new_v4()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .expect("create isolated private operator test directory");
+    path
+}
+
 pub(super) fn read_private_operator_file(path: &Path, purpose: &str) -> Result<Vec<u8>> {
     ensure!(path.is_absolute(), "{purpose} path must be absolute");
     ensure!(
@@ -920,11 +938,7 @@ mod tests {
             },
         };
 
-        let dir = env::current_dir()
-            .unwrap()
-            .join(format!(".ci-private-openat-{}", Uuid::new_v4()));
-        fs::create_dir(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = private_operator_test_dir(".ci-private-openat");
         let nested = dir.join("owned");
         fs::create_dir(&nested).unwrap();
         fs::set_permissions(&nested, fs::Permissions::from_mode(0o700)).unwrap();

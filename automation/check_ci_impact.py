@@ -19,7 +19,7 @@ from ci_impact import (
     WORKER_E2E_PREPARE, analyze, changed_paths,
     affected_crates_for_lock_change, declared_workspace_owners, parsed_lock_graph,
     e2e_shard_commands_for_report,
-    main_cache_prime_required, native_release_dependency_prime_required,
+    main_cache_prime_required,
     scoped_native_e2e_suites_for_report, scoped_native_e2e_routes_for_report,
     suite_commands_by_ci_job, suite_commands_for_report, suite_environment_for_report,
     truth_fixture_ids_for_paths,
@@ -1268,26 +1268,32 @@ class ImpactFixtures(unittest.TestCase):
         self.assertIn("architecture-and-rust", mixed["selected_ci_jobs"])
         self.assertTrue(worker_release_decision(mixed, [path, source], manual=False)["worker_required"])
 
-    def test_main_cache_prime_uses_rename_aware_rust_source_paths(self) -> None:
+    def test_main_cache_prime_uses_rename_aware_dependency_inputs_only(self) -> None:
         old = "app/rust/crates/truth_domain/src/old.rs"
         new = "docs/renamed.md"
         with patch("subprocess.check_output", return_value=f"R100\0{old}\0{new}\0".encode()):
             renamed = changed_paths("OLD", "NEW", root=self.root)
-        self.assertTrue(main_cache_prime_required(renamed))
+        self.assertFalse(main_cache_prime_required(renamed))
+        manifest = "app/rust/crates/truth_domain/Cargo.toml"
+        with patch("subprocess.check_output", return_value=f"R100\0{manifest}\0{new}\0".encode()):
+            renamed_manifest = changed_paths("OLD", "NEW", root=self.root)
+        self.assertTrue(main_cache_prime_required(renamed_manifest))
         self.assertTrue(main_cache_prime_required(["app/rust/Cargo.lock"]))
         self.assertTrue(main_cache_prime_required(["rust-toolchain.toml"]))
         self.assertFalse(main_cache_prime_required([".github/workflows/ci.yml"]))
-        self.assertTrue(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
+        self.assertFalse(main_cache_prime_required(["automation/run_main_cache_prime.py"]))
+        self.assertFalse(main_cache_prime_required(["automation/report_sccache_failures.py"]))
+        self.assertTrue(main_cache_prime_required(["automation/run_ci_rust_container.sh"]))
         self.assertFalse(main_cache_prime_required(["infra/cloudflare/seo-static/package.json"]))
         self.assertFalse(main_cache_prime_required(["app/rust/crates/integration_harness/src/tests/foo.rs"]))
         pg_test = "app/rust/crates/integration_pg_v3_e2e/src/tests/pg_v3_site_plan_owner_tests.rs"
         self.assertFalse(main_cache_prime_required([pg_test]))
-        self.assertTrue(main_cache_prime_required([pg_test, old]))
+        self.assertFalse(main_cache_prime_required([pg_test, old]))
         self.assertTrue(main_cache_prime_required(["app/rust/crates/integration_pg_v3_e2e/Cargo.toml"]))
         self.assertFalse(main_cache_prime_required(["app/rust/services/temporal/Dockerfile"]))
         self.assertFalse(main_cache_prime_required([TRUTH_FIXTURE_PREFIX + "source.html"]))
-        self.assertTrue(main_cache_prime_required(["app/rust/crates/integration_harness/src/lib.rs"]))
-        self.assertTrue(main_cache_prime_required([
+        self.assertFalse(main_cache_prime_required(["app/rust/crates/integration_harness/src/lib.rs"]))
+        self.assertFalse(main_cache_prime_required([
             "app/rust/crates/integration_harness/src/tests/foo.rs", old,
         ]))
         with self.assertRaises(ValueError):
@@ -1295,14 +1301,14 @@ class ImpactFixtures(unittest.TestCase):
 
     def test_native_release_prime_is_dependency_only_and_uses_exact_affected_graphs(self) -> None:
         for path in ("app/rust/Cargo.toml", "app/rust/Cargo.lock", "rust-toolchain.toml",
-                     "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py"):
+                     "automation/scoped_ci_artifacts.py", "automation/run_ci_rust_container.sh"):
             with self.subTest(path=path):
-                self.assertTrue(native_release_dependency_prime_required([path]))
                 self.assertTrue(main_cache_prime_required([path]))
         for path in ("app/rust/crates/http_client/src/lib.rs", ".github/workflows/ci.yml",
+                     "automation/run_main_cache_prime.py", "automation/report_sccache_failures.py",
                      "infra/cloudflare/seo-static/package.json",
                      "app/rust/crates/integration_pg_v3_e2e/src/tests/fixture.rs"):
-            self.assertFalse(native_release_dependency_prime_required([path]))
+            self.assertFalse(main_cache_prime_required([path]))
         self.assertEqual(release_dependency_commands_for_report(
             self.impact("app/rust/crates/http_client/src/lib.rs")), [])
         self.assertEqual(release_dependency_commands_for_report(

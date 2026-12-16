@@ -13,7 +13,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Iterable
@@ -162,19 +164,96 @@ def format_summary(report: dict[str, object]) -> str:
     )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--log", type=Path, required=True)
-    args = parser.parse_args()
-    # Reading native JSON stats costs milliseconds and allows us to distinguish
-    # 40 HTTP 429 events from 1055 successful writes, instead of reporting a
-    # meaningless PASS from a nonempty debug log. Never print raw subprocess
-    # stderr or daemon lines: both can contain backend URLs/runtime metadata.
+def read_native_stats() -> dict[str, object]:
     result = subprocess.run(
         ["sccache", "--show-stats", "--stats-format=json"],
         capture_output=True, text=True, check=True,
     )
-    raw_stats = json.loads(result.stdout)
+    raw = json.loads(result.stdout)
+    if not isinstance(raw, dict):
+        raise ValueError("invalid native sccache JSON output")
+    return raw
+
+
+def counters(raw: dict[str, object]) -> tuple[int, int, int]:
+    stats = raw.get("stats", raw)
+    if not isinstance(stats, dict):
+        raise ValueError("invalid sccache statistics")
+    return (nonnegative_counter(stats, "cache_writes"),
+            nonnegative_counter(stats, "cache_write_errors"),
+            rust_counter(stats, "cache_hits"))
+
+
+def require_writer_probe(before: dict[str, object], written: dict[str, object],
+                         read: dict[str, object]) -> None:
+    initial, first, second = map(counters, (before, written, read))
+    if first[0] <= initial[0] or first[1] != initial[1]:
+        raise ValueError("SCCACHE_WRITER_PROBE=FAIL no successful error-free cache write")
+    if second[2] <= first[2] or second[1] != first[1]:
+        raise ValueError("SCCACHE_WRITER_PROBE=FAIL no successful Rust cache readback")
+
+
+def probe_writer() -> None:
+    if os.environ.get("SCCACHE_GHA_RW_MODE") != "READ_WRITE":
+        raise ValueError("SCCACHE_WRITER_PROBE=FAIL writer mode required")
+    # One unique tiny library; remove only its own target directory between
+    # identical builds, so the second compilation must read the backend.
+    # This proves the live daemon, not merely the declared environment.
+    with tempfile.TemporaryDirectory(prefix="alegria-cache-probe-") as directory:
+        root = Path(directory)
+        (root / "src").mkdir()
+        (root / "Cargo.toml").write_text(
+            '[package]\nname = "alegria_ci_cache_probe"\nversion = "0.0.0"\nedition = "2024"\n'
+            '[workspace]\n[profile.dev]\ndebug = 0\nincremental = false\n',
+            encoding="utf-8",
+        )
+        # The unique input prevents an existing probe entry from hiding a
+        # broken writer; its two invocations use identical source and paths.
+        identity = root.name
+        (root / "src/lib.rs").write_text(
+            f'pub fn probe() -> &\'static str {{ "{identity}" }}\n', encoding="utf-8",
+        )
+        env = dict(os.environ, RUSTC_WRAPPER="sccache", CARGO_TARGET_DIR=str(root / "target"))
+
+        def cargo(*args: str) -> None:
+            result = subprocess.run(["cargo", *args], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError("SCCACHE_WRITER_PROBE=FAIL tiny Cargo library did not compile")
+
+        cargo("generate-lockfile", "--offline")
+        before = read_native_stats()
+        cargo("build", "--locked", "--offline", "--lib")
+        written = read_native_stats()
+        shutil.rmtree(root / "target")
+        cargo("build", "--locked", "--offline", "--lib")
+        read = read_native_stats()
+        require_writer_probe(before, written, read)
+    print("SCCACHE_WRITER_PROBE=PASS write_and_readback", flush=True)
+
+
+def require_writer_report(report: dict[str, object]) -> None:
+    if (report["cache_mode"] != "READ_WRITE" or report["health"] != "OK"
+            or not report["log_available"] or not report["cache_writes"]
+            or not report["rust_cache_hits"]):
+        raise ValueError("SCCACHE_WRITER=FAIL actual cache population not proven")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--stats", type=Path, help="snapshot from the same compiler daemon")
+    parser.add_argument("--probe", action="store_true", help="prove a write and readback before priming")
+    parser.add_argument("--require-writer", action="store_true", help="fail a trusted prime with degraded or missing evidence")
+    args = parser.parse_args()
+    if args.probe:
+        probe_writer()
+        return
+    # Reading native JSON stats costs milliseconds and allows us to distinguish
+    # 40 HTTP 429 events from 1055 successful writes, instead of reporting a
+    # meaningless PASS from a nonempty debug log. Never print raw subprocess
+    # stderr or daemon lines: both can contain backend URLs/runtime metadata.
+    raw_stats = json.loads(args.stats.read_text(encoding="utf-8")) if args.stats else read_native_stats()
     if not isinstance(raw_stats, dict):
         raise ValueError("invalid native sccache JSON output")
     # The PR runner reports the reviewed source head; trusted main uses its
@@ -188,6 +267,8 @@ def main() -> None:
     print("SCCACHE_WRITE_DIAGNOSTIC=" + json.dumps(report, sort_keys=True))
     print("SCCACHE_CACHE_STATUS=" + str(report["health"]))
     print("SCCACHE_CACHE_SUMMARY=" + format_summary(report))
+    if args.require_writer:
+        require_writer_report(report)
 
 
 if __name__ == "__main__":
