@@ -214,7 +214,7 @@ fn product_matrix_joins_exact_revisions_and_keeps_proposals_out_of_execution() {
     let registry = catalog();
     let mut tools = describe_tools(&registry).unwrap();
     let mut extension = tools[0].clone();
-    extension.operation.revision += 1;
+    extension.operation.revision = 99;
     tools.push(extension.clone());
 
     let matrix = operation_matrix(&tools).unwrap();
@@ -282,7 +282,7 @@ fn product_matrix_joins_exact_revisions_and_keeps_proposals_out_of_execution() {
 fn registered_tools_are_discoverable_and_never_claim_a_live_provider() {
     let mut registry = catalog();
     let catalog_before = describe_tools(&registry).unwrap();
-    assert_eq!(catalog_before.len(), 5);
+    assert_eq!(catalog_before.len(), 7);
     assert!(catalog_before
         .iter()
         .all(|tool| tool.readiness == "pure_plan_only"));
@@ -320,7 +320,7 @@ fn registered_tools_are_discoverable_and_never_claim_a_live_provider() {
         )
         .unwrap();
     let catalog_after = describe_tools(&registry).unwrap();
-    assert_eq!(catalog_after.len(), 6);
+    assert_eq!(catalog_after.len(), 8);
     assert!(catalog_after.iter().any(|tool| {
         tool.operation == op("future.search_demand") && tool.readiness == "requires_owner_admission"
     }));

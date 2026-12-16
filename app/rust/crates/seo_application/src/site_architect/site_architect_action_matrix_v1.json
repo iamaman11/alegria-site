@@ -1185,6 +1185,27 @@
       "operations": [
         "semantic.canonicalize_mentions@2"
       ]
+    },
+    {
+      "id": "ACQ-E04-1",
+      "decision": "KEEP",
+      "operations": [
+        "acquisition.document.section@1"
+      ]
+    },
+    {
+      "id": "ACQ-E08-1",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.source_versions.compare@2"
+      ]
+    },
+    {
+      "id": "ACQ-E09-1",
+      "decision": "KEEP",
+      "operations": [
+        "acquisition.pdf.parse@2"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1364,7 +1385,10 @@
     "knowledge.conflicts.classify@2": "app/rust/crates/truth_domain/src/knowledge_review.rs",
     "truth.adjudicate@2": "app/rust/crates/truth_domain/src/knowledge_review.rs",
     "semantic.entity_spans@2": "app/rust/crates/seo_domain/src/extraction/contextual.rs",
-    "semantic.canonicalize_mentions@2": "app/rust/crates/seo_domain/src/extraction/contextual.rs"
+    "semantic.canonicalize_mentions@2": "app/rust/crates/seo_domain/src/extraction/contextual.rs",
+    "acquisition.document.section@1": "app/rust/crates/acquisition/src/document.rs",
+    "evidence.source_versions.compare@2": "app/rust/crates/acquisition/src/document.rs",
+    "acquisition.pdf.parse@2": "app/rust/crates/acquisition/src/document.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
@@ -1861,7 +1885,7 @@
             "ports": {
               "input": "HtmlOrTextSnapshot",
               "output": "DocumentSections",
-              "failure": "SectionFailure"
+              "failure": "Infallible"
             }
           },
           "semantic.entity_spans@2": {
@@ -2068,7 +2092,7 @@
             "ports": {
               "input": "VersionedSourcePair",
               "output": "SourceChangeAssessment",
-              "failure": "SourceDiffFailure"
+              "failure": "Infallible"
             }
           }
         },
@@ -2104,9 +2128,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "PdfSnapshot",
+              "input": "PdfSnapshotV1",
               "output": "AnchoredPdfSections",
-              "failure": "PdfParseFailure"
+              "failure": "PdfParseFailureV1"
             }
           }
         },

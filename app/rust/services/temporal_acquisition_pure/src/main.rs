@@ -1164,7 +1164,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 7);
+        assert_eq!(entries.len(), 10);
         for operation in [
             ClassifySourcePage::contract().reference,
             EvaluateDomBlocks::contract().reference,
@@ -1173,11 +1173,16 @@ mod tests {
             SectionText::contract().reference,
             ParsePdf::contract().reference,
             CompareSourceVersions::contract().reference,
+            acquisition::document::SectionDocument::contract().reference,
+            acquisition::document::ParseAnchored::contract().reference,
+            acquisition::document::CompareEvidence::contract().reference,
         ] {
             let contract = contract(&operation).unwrap();
             let entry = entries
                 .iter()
-                .find(|entry| entry["contract"]["reference"]["id"] == operation.id.as_str())
+                .find(|entry| {
+                    entry["contract"]["reference"] == serde_json::to_value(&operation).unwrap()
+                })
                 .unwrap();
             assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
             assert_eq!(entry["route"]["build_id"], build_id.as_str());
