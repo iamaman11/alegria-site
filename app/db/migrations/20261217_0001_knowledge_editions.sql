@@ -55,6 +55,11 @@ BEGIN
             IF NOT EXISTS(SELECT 1 FROM kb.knowledge_candidate_revisions_v1 c
                WHERE c.context_key=p_context AND c.claim_key=s->>'claim_key' AND c.revision=(s->>'revision')::bigint)
             THEN RAISE EXCEPTION 'Unknown review candidate' USING ERRCODE='AV005'; END IF;
+            IF EXISTS(SELECT FROM pipeline.knowledge_candidate_receipts_v1 r
+                JOIN pipeline.knowledge_editions_v2 m USING(run_id,instance)
+                WHERE r.context_key=p_context AND r.claim_key=s->>'claim_key'
+                  AND r.revision=(s->>'revision')::bigint AND m.edition IS DISTINCT FROM e)
+            THEN RAISE EXCEPTION 'Review candidate edition mismatch' USING ERRCODE='AV005'; END IF;
         ELSIF s->>'kind'='fragment' THEN
             v_material:=pipeline.resolve_knowledge_source_section_v1(p_context,v_tenant,d#>'{request,scope}',s->'source');
             IF NOT (coalesce(jsonb_typeof(v_material->'captured')='object',false)
@@ -480,6 +485,12 @@ BEGIN
         SELECT coalesce(max(revision),0) INTO v_current FROM kb.knowledge_candidate_revisions_v1
             WHERE context_key=v_context AND claim_key=v_claim_key;
         IF v_current<>v_expected THEN RAISE EXCEPTION 'Candidate revision conflict' USING ERRCODE='AV005'; END IF;
+        IF EXISTS(SELECT FROM pipeline.knowledge_candidate_receipts_v1 r
+            JOIN pipeline.knowledge_editions_v2 m USING(run_id,instance)
+            WHERE r.context_key=v_context AND r.claim_key=v_claim_key
+              AND r.revision=v_expected
+              AND m.edition IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition')
+        THEN RAISE EXCEPTION 'Candidate edition changed; use a distinct claim identity' USING ERRCODE='AV005'; END IF;
     END IF;
     v_basis:=pipeline.resolve_knowledge_candidate_basis_v1(v_context,v_tenant,v_req);
     IF p_write AND v_old.run_id IS NULL THEN
@@ -566,6 +577,10 @@ BEGIN
             WHERE context_key=v_context AND claim_key=v_claim ORDER BY revision DESC LIMIT 1;
         IF coalesce(v_previous.revision,0)<>v_expected
         THEN RAISE EXCEPTION 'Verified knowledge revision conflict' USING ERRCODE='AV005'; END IF;
+        IF EXISTS(SELECT FROM pipeline.knowledge_editions_v2 m
+            WHERE m.run_id=v_previous.run_id AND m.instance=v_previous.instance
+              AND m.edition IS DISTINCT FROM convert_from(p_input,'UTF8')::jsonb->'edition')
+        THEN RAISE EXCEPTION 'Verified edition changed; use a distinct claim identity' USING ERRCODE='AV005'; END IF;
         IF v_kind='revoke' THEN
             IF v_previous.candidate_revision IS NULL
             THEN RAISE EXCEPTION 'No confirmed knowledge to revoke' USING ERRCODE='AV005'; END IF;
