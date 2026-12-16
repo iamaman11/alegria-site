@@ -1532,7 +1532,27 @@
         "intent": "SiteIdentitySpec → SiteSnapshot",
         "effect": "W",
         "acceptance": "Создать сайт с аудиторией, задачей посетителя, языками и рынками. Пример другой тематики проходит тот же контракт.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "site.project.create@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "site.create",
+            "sources": [
+              "site.project.commit@1"
+            ],
+            "readback": [
+              "S03",
+              "S04"
+            ],
+            "ports": {
+              "input": "SiteIdentitySpec",
+              "output": "SiteSnapshot",
+              "failure": "SiteCreateFailure"
+            }
+          }
+        }
       },
       "S02": {
         "name": "Изменить параметры сайта",
@@ -1543,7 +1563,43 @@
         "intent": "SiteRef + ExpectedRevision + SiteSettingsPatch → SiteSnapshot",
         "effect": "W",
         "acceptance": "Изменить цель или рынок с проверкой ожидаемой ревизии. Уже собранные наблюдения сохраняют исходный контекст.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "site.project.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "site.edit",
+            "sources": [
+              "site.project.commit@1"
+            ],
+            "readback": [
+              "S04"
+            ],
+            "ports": {
+              "input": "SiteSettingsPatch",
+              "output": "SiteSnapshot",
+              "failure": "SiteChangeFailure"
+            }
+          },
+          "site.topic.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "topic.edit",
+            "sources": [
+              "site.topic.commit@1"
+            ],
+            "readback": [
+              "L04"
+            ],
+            "ports": {
+              "input": "TopicRevisionPatch",
+              "output": "SiteTopicRevision",
+              "failure": "TopicChangeFailure"
+            }
+          }
+        }
       },
       "S03": {
         "name": "Найти сайты",
@@ -1554,7 +1610,19 @@
         "intent": "SiteFilter + Cursor → Page<SiteSummary>",
         "effect": "R",
         "acceptance": "Найти разрешённый сайт из нового сеанса. Два одноимённых сайта различаются по устойчивому ID.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "site.project.list@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "site.list",
+            "sources": [
+              "site.project.list@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "S04": {
         "name": "Прочитать обзор состояния сайта",
@@ -1567,7 +1635,24 @@
         "intent": "SiteRef + OverviewView + Cursor → SiteOverview",
         "effect": "R",
         "acceptance": "По одному site ID получить текущий выпуск, ожидающие решения, проблемы и ссылки на точные предметные представления.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "site.state.read@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "site.read",
+            "sources": [
+              "site.state.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "SiteOverviewQuery",
+              "output": "SiteOverview",
+              "failure": "SiteReadFailure"
+            }
+          }
+        }
       },
       "E01": {
         "name": "Получить публичный ресурс",
@@ -1579,7 +1664,29 @@
         "intent": "PublicResourceRequest → ResourceSnapshot",
         "effect": "M",
         "acceptance": "Получить конкретную версию ресурса. Различать недоступность, перенаправление и успешное пустое содержимое.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "web.public_page.fetch@1": {
+            "mode": "retain",
+            "owner": "web.public_fetch.owner",
+            "effect": "M",
+            "authority": "web.fetch",
+            "sources": [
+              "web.public_page.fetch@1"
+            ],
+            "readback": []
+          },
+          "web.public_pdf.fetch@1": {
+            "mode": "retain",
+            "owner": "web.public_fetch.owner",
+            "effect": "M",
+            "authority": "web.fetch_pdf",
+            "sources": [
+              "web.public_pdf.fetch@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "E02": {
         "name": "Обойти сайт",
@@ -1592,7 +1699,24 @@
         "intent": "CrawlSpec → CrawlInventory",
         "effect": "M",
         "acceptance": "Вернуть охваченные URL и причины пропусков. Повторный обход позволяет увидеть изменившиеся страницы.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "web.site.crawl@2": {
+            "mode": "revise",
+            "owner": "web.public_fetch.owner",
+            "effect": "M",
+            "authority": "web.crawl",
+            "sources": [
+              "web.site.crawl@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "BoundedCrawlRequest",
+              "output": "CrawlInventory",
+              "failure": "CrawlFailure"
+            }
+          }
+        }
       },
       "E03": {
         "name": "Импортировать предоставленный материал",
@@ -1604,7 +1728,28 @@
         "intent": "AuthorizedArtifactRef + DeclaredOrigin → ResourceSnapshot",
         "effect": "W",
         "acceptance": "Импортировать авторский материал с происхождением и разрешением. Импорт вопросов клиентов сохраняет пометку об их происхождении.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "evidence.authored_source.import@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "source.import",
+            "sources": [
+              "evidence.authored_source.import@1",
+              "evidence.supplied_pdf.import@1",
+              "evidence.supplied_office.import@1"
+            ],
+            "readback": [
+              "E06"
+            ],
+            "ports": {
+              "input": "AuthorizedSourceImport",
+              "output": "SourceImportReceipt",
+              "failure": "SourceImportFailure"
+            }
+          }
+        }
       },
       "E04": {
         "name": "Разобрать HTML или текст",
@@ -1616,7 +1761,45 @@
         "intent": "HtmlOrTextSnapshot → DocumentSections",
         "effect": "P",
         "acceptance": "Сохранить привязку разделов HTML/текста и заголовков к исходному снимку.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "acquisition.document.section@1": {
+            "mode": "revise",
+            "owner": "acquisition",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "acquisition.html.section@1",
+              "acquisition.text.section@1",
+              "acquisition.classify_source_page@1",
+              "acquisition.evaluate_dom_blocks@1",
+              "semantic.layer_route@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "HtmlOrTextSnapshot",
+              "output": "DocumentSections",
+              "failure": "SectionFailure"
+            }
+          },
+          "semantic.entity_spans@2": {
+            "mode": "revise",
+            "owner": "semantic_extraction",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "semantic.entity_spans@1",
+              "semantic.operational_entities@1",
+              "semantic.commercial_signals@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "SectionWithOffsets",
+              "output": "ContextualSpans",
+              "failure": "SpanFailure"
+            }
+          }
+        }
       },
       "E05": {
         "name": "Сохранить источник и наблюдение",
@@ -1629,7 +1812,21 @@
         "intent": "SourceIdentity + Snapshot + DocumentSections → SourceVersionRef",
         "effect": "W",
         "acceptance": "Сохранить снимок и точные фрагменты. Повтор того же импорта даёт прослеживаемую ссылку.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "evidence.raw_source.register@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "source.register",
+            "sources": [
+              "evidence.raw_source.register@1"
+            ],
+            "readback": [
+              "E06"
+            ]
+          }
+        }
       },
       "E06": {
         "name": "Найти/прочитать источники и фрагменты",
@@ -1643,7 +1840,54 @@
         "intent": "SourceQuery + Cursor → Page<SourceEvidenceView>",
         "effect": "R",
         "acceptance": "По ссылке из утверждения восстановить цитату, контекст, версию и дату исходного материала.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "evidence.sources.read@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "source.read",
+            "sources": [
+              "evidence.sources.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "SourceEvidenceQuery",
+              "output": "SourceEvidencePage",
+              "failure": "EvidenceReadFailure"
+            }
+          },
+          "knowledge.evidence.query@1": {
+            "mode": "retain",
+            "owner": "postgres_truth",
+            "effect": "R",
+            "authority": "source.read",
+            "sources": [
+              "knowledge.evidence.query@1"
+            ],
+            "readback": []
+          },
+          "evidence.source_policy.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "source.policy.read",
+            "sources": [
+              "evidence.source_policy.read@1"
+            ],
+            "readback": []
+          },
+          "knowledge.source_fragment_decision.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "source.review.read",
+            "sources": [
+              "knowledge.source_fragment_decision.read@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "E07": {
         "name": "Установить политику доверия источника",
@@ -1655,7 +1899,38 @@
         "intent": "SourceRef + ExpectedPolicyRevision + SourcePolicy → PolicyRevision",
         "effect": "W",
         "acceptance": "Закрепить политику доверия и её ревизию. Изменение политики доступно для повторной оценки зависимых знаний.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "evidence.source_policy.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "source.policy.edit",
+            "sources": [
+              "evidence.source_policy.commit@1"
+            ],
+            "readback": [
+              "E06"
+            ],
+            "ports": {
+              "input": "SourcePolicyPatch",
+              "output": "SourcePolicyRevision",
+              "failure": "PolicyFailure"
+            }
+          },
+          "knowledge.source_fragment_decision.record@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "source.fragment.review",
+            "sources": [
+              "knowledge.source_fragment_decision.record@1"
+            ],
+            "readback": [
+              "E06"
+            ]
+          }
+        }
       },
       "E08": {
         "name": "Сравнить версии источника",
@@ -1667,7 +1942,24 @@
         "intent": "SourceVersionSnapshot + CurrentResourceSnapshot → SourceChangeAssessment",
         "effect": "P",
         "acceptance": "Выдать изменённые фрагменты и ссылки на обе версии для проверки последствий. Отдельный исход для недоступного источника.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "evidence.source_versions.compare@2": {
+            "mode": "revise",
+            "owner": "acquisition",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "evidence.source_versions.compare@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "VersionedSourcePair",
+              "output": "SourceChangeAssessment",
+              "failure": "SourceDiffFailure"
+            }
+          }
+        }
       },
       "E09": {
         "name": "Разобрать PDF",
@@ -1679,7 +1971,24 @@
         "intent": "PdfSnapshot → DocumentSections",
         "effect": "P",
         "acceptance": "Сохранить страницу и координаты цитаты из PDF. Отметить недоступный для извлечения текст и частичный результат.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "acquisition.pdf.parse@2": {
+            "mode": "revise",
+            "owner": "acquisition",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "acquisition.pdf.parse@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PdfSnapshot",
+              "output": "AnchoredPdfSections",
+              "failure": "PdfParseFailure"
+            }
+          }
+        }
       },
       "K01": {
         "name": "Проверить предметную схему",
@@ -1690,7 +1999,19 @@
         "intent": "KnowledgeSchemaSpec → SchemaAssessment",
         "effect": "P",
         "acceptance": "Проверить пользовательские типы, единицы, применимость и допустимую кратность на двух тематиках.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.schema.validate@1": {
+            "mode": "retain",
+            "owner": "truth_domain",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "knowledge.schema.validate@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "K02": {
         "name": "Сохранить предметную схему",
@@ -1702,7 +2023,26 @@
         "intent": "KnowledgeSchemaSpec + ExpectedRevision → KnowledgeSchemaRevision",
         "effect": "W",
         "acceptance": "Записать версию схемы и вернуть точную ссылку. Конфликт ревизий имеет явный исход.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.schema.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "knowledge.schema.edit",
+            "sources": [
+              "knowledge.schema.commit@1"
+            ],
+            "readback": [
+              "K03"
+            ],
+            "ports": {
+              "input": "SchemaCommit",
+              "output": "KnowledgeSchemaRevision",
+              "failure": "KnowledgeSchemaFailure"
+            }
+          }
+        }
       },
       "K03": {
         "name": "Прочитать схему и найти сущности",
@@ -1715,7 +2055,45 @@
         "intent": "SchemaEntityQuery + Cursor → Page<SchemaEntityView>",
         "effect": "R",
         "acceptance": "Прочитать указанную версию и разрешить идентичность сущности. Неоднозначные псевдонимы видны автору.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.schema.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.schema.read",
+            "sources": [
+              "knowledge.schema.read@1"
+            ],
+            "readback": []
+          },
+          "knowledge.entities.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.entities.read",
+            "sources": [
+              "knowledge.entities.read@1"
+            ],
+            "readback": []
+          },
+          "semantic.canonicalize_mentions@2": {
+            "mode": "revise",
+            "owner": "semantic_extraction",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "semantic.canonicalize_mentions@1",
+              "knowledge.canonical_enrich@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "MentionAndCandidates",
+              "output": "EntityAlternatives",
+              "failure": "IdentityFailure"
+            }
+          }
+        }
       },
       "K04": {
         "name": "Проверить авторские утверждения",
@@ -1727,7 +2105,36 @@
         "intent": "ClaimSet + Schema + EvidenceBundle → ClaimValidationReport",
         "effect": "P",
         "acceptance": "Проверить кандидата с точной цитатой. Отразить раздельно валидность структуры и достаточность доказательств.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.claims.validate@1": {
+            "mode": "retain",
+            "owner": "truth_domain",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "knowledge.claims.validate@1",
+              "truth.candidate.validate@1"
+            ],
+            "readback": []
+          },
+          "truth.triples.build@2": {
+            "mode": "revise",
+            "owner": "truth_domain",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "truth.triples.build@1",
+              "seo_steps.extract_procedural_rules@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AuthoredFieldMapping",
+              "output": "ClaimSet",
+              "failure": "ClaimTransformFailure"
+            }
+          }
+        }
       },
       "K05": {
         "name": "Записать кандидаты знаний",
@@ -1739,7 +2146,26 @@
         "intent": "AuthoredClaimBatch + Scope + ExpectedRevision → CandidateSetRef",
         "effect": "W",
         "acceptance": "Записать кандидата с неизменяемыми ссылками на версии схемы, сущности и источника.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.candidate.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "knowledge.propose",
+            "sources": [
+              "knowledge.candidate.commit@1"
+            ],
+            "readback": [
+              "K12"
+            ],
+            "ports": {
+              "input": "CandidateBatch",
+              "output": "CandidateSetRef",
+              "failure": "CandidateStoreFailure"
+            }
+          }
+        }
       },
       "K06": {
         "name": "Оценить полноту знаний",
@@ -1752,7 +2178,25 @@
         "intent": "ExpectedCoverage + ObservedClaims + Evidence → CoverageReport",
         "effect": "P",
         "acceptance": "Вернуть пропуски относительно названной политики покрытия и её версии.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.coverage.assess@2": {
+            "mode": "revise",
+            "owner": "truth_domain",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "knowledge.coverage.assess@1",
+              "truth.judge_completeness@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "CoverageSnapshot",
+              "output": "CoverageReport",
+              "failure": "CoverageFailure"
+            }
+          }
+        }
       },
       "K07": {
         "name": "Найти и классифицировать противоречия",
@@ -1765,7 +2209,26 @@
         "intent": "ComparableClaimSet + Schema + ApplicabilityPolicy → ConflictSet",
         "effect": "P",
         "acceptance": "Различать конфликт, допустимые варианты, разные периоды/условия и нехватку данных.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.conflicts.classify@2": {
+            "mode": "revise",
+            "owner": "truth_domain",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "knowledge.conflicts.classify@1",
+              "truth.detect_contradictions@1",
+              "truth.conflicts.resolve@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ComparableClaimSnapshot",
+              "output": "ConflictSet",
+              "failure": "ConflictFailure"
+            }
+          }
+        }
       },
       "K08": {
         "name": "Запросить предметную проверку",
@@ -1777,7 +2240,27 @@
         "intent": "ReviewSubject (ClaimRef / SourceSectionRef) + Reason → ReviewTaskRef",
         "effect": "W",
         "acceptance": "Открыть проверку конкретного кандидата либо фрагмента с причиной. Повторные запросы распознаются.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.research_question.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "knowledge.request_review",
+            "sources": [
+              "knowledge.research_question.commit@1",
+              "truth.review.request@1"
+            ],
+            "readback": [
+              "K13"
+            ],
+            "ports": {
+              "input": "ReviewSubjectRequest",
+              "output": "ReviewTaskRef",
+              "failure": "ReviewTaskFailure"
+            }
+          }
+        }
       },
       "K09": {
         "name": "Зафиксировать решение проверяющего",
@@ -1788,7 +2271,22 @@
         "intent": "ReviewTaskRef + ExpectedSubjectRevision + HumanDecision → ReviewReceipt",
         "effect": "W",
         "acceptance": "Связать решение эксперта с идентичностью и рассмотренной версией. Устаревший предмет возвращается на проверку.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.expert_decision.record@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "knowledge.expert_decide",
+            "sources": [
+              "knowledge.expert_decision.record@1",
+              "truth.review.submit@1"
+            ],
+            "readback": [
+              "K13"
+            ]
+          }
+        }
       },
       "K10": {
         "name": "Оценить допустимость знания",
@@ -1800,7 +2298,34 @@
         "intent": "CandidateSet + Validation/Conflict/Evidence/Policy context → AdjudicationReport",
         "effect": "P",
         "acceptance": "Объяснить применённую политику допуска и основания для удержания спорного факта.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "truth.adjudicate@2": {
+            "mode": "revise",
+            "owner": "truth_domain",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "truth.adjudicate@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AdjudicationContext",
+              "output": "AdjudicationReport",
+              "failure": "AdjudicationFailure"
+            }
+          },
+          "knowledge.admissibility.assess@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.admissibility.read",
+            "sources": [
+              "knowledge.admissibility.assess@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "K11": {
         "name": "Сохранить авторитетное знание",
@@ -1812,7 +2337,27 @@
         "intent": "AdjudicationReport + CandidateRevisionFence → KnowledgeRevision",
         "effect": "W",
         "acceptance": "Перепроверить версии при записи подтверждения, замены или отзыва. Вернуть ссылку для анализа затронутых материалов.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.verified.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "knowledge.verify",
+            "sources": [
+              "knowledge.verified.commit@1",
+              "truth.verified.commit@1"
+            ],
+            "readback": [
+              "K12"
+            ],
+            "ports": {
+              "input": "VerifiedCommitRequest",
+              "output": "KnowledgeRevision",
+              "failure": "VerificationFailure"
+            }
+          }
+        }
       },
       "K12": {
         "name": "Найти/прочитать знания",
@@ -1827,7 +2372,45 @@
         "intent": "KnowledgeQuery + AsOf + Cursor → Page<ClaimEvidenceView>",
         "effect": "R",
         "acceptance": "Восстановить знание на дату, применимость, статус и доказательства, включая заменённую версию.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.candidate.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.candidates.read",
+            "sources": [
+              "knowledge.candidate.read@1"
+            ],
+            "readback": []
+          },
+          "knowledge.verified.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.verified.read",
+            "sources": [
+              "knowledge.verified.read@1"
+            ],
+            "readback": []
+          },
+          "knowledge.verified.search@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.verified.read",
+            "sources": [
+              "knowledge.verified.search@1",
+              "knowledge.verified_rules.load@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ScopedKnowledgeQuery",
+              "output": "ClaimEvidencePage",
+              "failure": "KnowledgeSearchFailure"
+            }
+          }
+        }
       },
       "K13": {
         "name": "Прочитать задачи и решения проверки",
@@ -1839,7 +2422,34 @@
         "intent": "ReviewQuery + Cursor → Page<ReviewState>",
         "effect": "R",
         "acceptance": "Из нового сеанса найти открытые проверки и историю решения по конкретному факту.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.expert_decisions.query@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.decisions.read",
+            "sources": [
+              "knowledge.expert_decisions.query@1"
+            ],
+            "readback": []
+          },
+          "knowledge.research_questions.query@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.questions.read",
+            "sources": [
+              "knowledge.research_questions.query@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ReviewTaskQuery",
+              "output": "ReviewStatePage",
+              "failure": "ReviewQueryFailure"
+            }
+          }
+        }
       },
       "K14": {
         "name": "Сохранить сущности и связи словаря",
@@ -1852,7 +2462,26 @@
         "intent": "EntityChangeSet + SchemaRevision + ExpectedEntityRevision → EntityRevision",
         "effect": "W",
         "acceptance": "Сохранить словарь сущностей и связей сайта с устойчивыми ID. Общее ядро работает и при другой схеме.",
-        "stage": 2
+        "stage": 2,
+        "operations": {
+          "knowledge.entities.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "knowledge.dictionary.edit",
+            "sources": [
+              "knowledge.entities.commit@1"
+            ],
+            "readback": [
+              "K03"
+            ],
+            "ports": {
+              "input": "EntityChangeSet",
+              "output": "EntityRevision",
+              "failure": "EntityChangeFailure"
+            }
+          }
+        }
       },
       "R01": {
         "name": "Получить идеи поисковых запросов",
@@ -1864,7 +2493,32 @@
         "intent": "SeedSet + MarketLocale + Limits → KeywordIdeaObservation",
         "effect": "M",
         "acceptance": "Поддержать раздельные типизированные режимы: идеи по исходным фразам и наблюдаемые органические запросы конкурента по домену/точному URL. Вернуть источник, цель запроса, рынок, язык, дату, стоимость, охват и продолжение выборки. Авторские идеи помечать отдельно.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "dataforseo.keyword_ideas.discover@1": {
+            "mode": "retain",
+            "owner": "dataforseo",
+            "effect": "M",
+            "authority": "dataforseo.ideas.budget",
+            "sources": [
+              "dataforseo.keyword_ideas.discover@1"
+            ],
+            "readback": []
+          },
+          "dataforseo.ranked_keywords.query@1": {
+            "mode": "add",
+            "owner": "dataforseo",
+            "effect": "M",
+            "authority": "dataforseo.ranked_keywords.budget",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "DomainOrExactUrlQuery",
+              "output": "RankedKeywordPage",
+              "failure": "RankedKeywordFailure"
+            }
+          }
+        }
       },
       "R02": {
         "name": "Получить метрики запросов",
@@ -1877,7 +2531,19 @@
         "intent": "KeywordSet + MarketLocale + MetricWindow → KeywordMetricObservation",
         "effect": "M",
         "acceptance": "Вернуть оценки по периоду, месячную сезонность и отсутствующие данные. Различать рекламную конкуренцию и видимость в органической выдаче.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "dataforseo.keyword_metrics.query@1": {
+            "mode": "retain",
+            "owner": "dataforseo",
+            "effect": "M",
+            "authority": "dataforseo.metrics.budget",
+            "sources": [
+              "dataforseo.keyword_metrics.query@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "R03": {
         "name": "Наблюдать поисковую выдачу",
@@ -1890,7 +2556,20 @@
         "intent": "SerpQuerySpec → SerpObservation",
         "effect": "M",
         "acceptance": "Сохранить снимок выдачи с запросом, местом поиска, языком, устройством и датой. Ссылки на реальные конкурирующие страницы доступны R04.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "dataforseo.google_organic.search@2": {
+            "mode": "retain",
+            "owner": "dataforseo",
+            "effect": "M",
+            "authority": "dataforseo.serp.budget",
+            "sources": [
+              "dataforseo.google_organic.search@2",
+              "semantic.seo_signals@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "R04": {
         "name": "Исследовать пересечение спроса/выдачи",
@@ -1902,7 +2581,67 @@
         "intent": "QueryObservations + Page/TopicRefs → DemandOverlapReport",
         "effect": "P",
         "acceptance": "Объяснить объединение и разделение по пересечению выдачи и покрытию страниц. Выявить запросы конкурентов без страницы на собственном сайте, сохранить основание и частичность выборки.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "dataforseo.competitor_domains.discover@2": {
+            "mode": "revise",
+            "owner": "dataforseo",
+            "effect": "M",
+            "authority": "dataforseo.competitors.budget",
+            "sources": [
+              "dataforseo.competitor_domains.discover@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "MarketCompetitorQuery",
+              "output": "CompetitorPage",
+              "failure": "CompetitorFailure"
+            }
+          },
+          "dataforseo.backlinks_summary.read@2": {
+            "mode": "revise",
+            "owner": "dataforseo",
+            "effect": "M",
+            "authority": "dataforseo.backlinks.budget",
+            "sources": [
+              "dataforseo.backlinks_summary.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "BacklinkQuery",
+              "output": "BacklinkPage",
+              "failure": "BacklinkFailure"
+            }
+          },
+          "seo_steps.normalize_serp_queries@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "seo_steps.normalize_serp_queries@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "RawSearchQuerySet",
+              "output": "NormalizedQuerySet",
+              "failure": "NormalizationFailure"
+            }
+          },
+          "seo.demand.overlap@1": {
+            "mode": "add",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "QueryPageEvidence",
+              "output": "DemandOverlapReport",
+              "failure": "DemandOverlapFailure"
+            }
+          }
+        }
       },
       "R05": {
         "name": "Рассчитать приоритет возможностей",
@@ -1914,7 +2653,24 @@
         "intent": "DemandEvidence + AuthoredScoringPolicy → RankedOpportunities",
         "effect": "P",
         "acceptance": "Вернуть приоритет и факторы по заданной политике, включая полезность, возможность подтвердить ответ и стоимость поддержки. Отложенная тема сохраняет основание через L03.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "seo_steps.build_seo_opportunities@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "seo_steps.build_seo_opportunities@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AuthoredOpportunityPolicyAndEvidence",
+              "output": "RankedOpportunities",
+              "failure": "OpportunityFailure"
+            }
+          }
+        }
       },
       "V02": {
         "name": "Найти семантически близкие материалы",
@@ -1930,7 +2686,98 @@
         "intent": "SemanticQuery + CompatibleIndexRef + ScopeFilter + TopK → RankedSemanticHits",
         "effect": "M",
         "acceptance": "Выдать подходящие фрагменты и активы с точными ссылками, областью поиска и свежестью индекса.",
-        "stage": 3
+        "stage": 3,
+        "operations": {
+          "knowledge.vector_candidates.search@2": {
+            "mode": "revise",
+            "owner": "knowledge_vector",
+            "effect": "M",
+            "authority": "vector.dictionary.query",
+            "sources": [
+              "knowledge.vector_candidates.search@1",
+              "knowledge.canonical_enrich@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "EntitySearchRequest",
+              "output": "EntityCandidates",
+              "failure": "EntitySearchFailure"
+            }
+          },
+          "knowledge.source_vectors.search@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "R",
+            "authority": "vector.read",
+            "sources": [
+              "knowledge.source_vectors.search@1"
+            ],
+            "readback": []
+          },
+          "knowledge.source_vectors.index@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "W",
+            "authority": "vector.reindex",
+            "sources": [
+              "knowledge.source_vectors.index@1"
+            ],
+            "readback": [
+              "V02"
+            ]
+          },
+          "knowledge.source_text.search@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "R",
+            "authority": "vector.text.read",
+            "sources": [
+              "knowledge.source_text.search@1"
+            ],
+            "readback": []
+          },
+          "knowledge.source_vectors.discover@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "R",
+            "authority": "vector.feedback.read",
+            "sources": [
+              "knowledge.source_vectors.discover@1"
+            ],
+            "readback": []
+          },
+          "knowledge.multimodal.search@2": {
+            "mode": "revise",
+            "owner": "knowledge_vector",
+            "effect": "R",
+            "authority": "vector.media.read",
+            "sources": [
+              "knowledge.multimodal.search@1",
+              "knowledge.multimodal.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "MediaVectorQuery",
+              "output": "RankedMediaHits",
+              "failure": "MediaVectorFailure"
+            }
+          },
+          "evidence.sources.review_search@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "source.review.read",
+            "sources": [
+              "evidence.sources.review_search@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "EvidenceReviewQuery",
+              "output": "ReviewSearchPage",
+              "failure": "ReviewSearchFailure"
+            }
+          }
+        }
       },
       "V03": {
         "name": "Повторно ранжировать результаты",
@@ -1943,7 +2790,20 @@
         "intent": "Query + EvidenceCandidateSet + RerankProfile → RerankedHits",
         "effect": "M",
         "acceptance": "Переранжировать тот же набор кандидатов с сохранением идентификаторов и стоимости.",
-        "stage": 3
+        "stage": 3,
+        "operations": {
+          "knowledge.rerank@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "M",
+            "authority": "voyage.rerank.budget",
+            "sources": [
+              "knowledge.rerank@1",
+              "evidence.sources.prepare_rerank@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "V04": {
         "name": "Сгруппировать сходные объекты",
@@ -1956,7 +2816,25 @@
         "intent": "PeerEmbeddingSet + ClusterPolicy → ClusterReport",
         "effect": "P",
         "acceptance": "Вернуть устойчиво адресуемую версию результата группировки, члены, параметры и неклассифицированные запросы. Редактор может принять, разделить или объединить группы через план.",
-        "stage": 3
+        "stage": 3,
+        "operations": {
+          "knowledge.peers.cluster@1": {
+            "mode": "split",
+            "owner": "semantic_extraction",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "knowledge.vector_similarity.analyze@1",
+              "semantic.editorial_topics@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PeerVectorsAndPolicy",
+              "output": "ClusterReport",
+              "failure": "ClusterFailure"
+            }
+          }
+        }
       },
       "V05": {
         "name": "Найти смысловые дубликаты",
@@ -1968,7 +2846,44 @@
         "intent": "PeerEmbeddingSet + SimilarityThreshold + CandidatePairLimits → SimilarityPairs",
         "effect": "P",
         "acceptance": "Выдать пары предполагаемых смысловых дублей с основанием. Отдельные страницы с различным намерением могут сосуществовать.",
-        "stage": 3
+        "stage": 3,
+        "operations": {
+          "knowledge.vector_similarity.analyze@1": {
+            "mode": "retain",
+            "owner": "semantic_extraction",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "knowledge.vector_similarity.analyze@1"
+            ],
+            "readback": []
+          },
+          "knowledge.source_vectors.analyze@2": {
+            "mode": "revise",
+            "owner": "knowledge_vector",
+            "effect": "R",
+            "authority": "vector.similarity.read",
+            "sources": [
+              "knowledge.source_vectors.analyze@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "CorpusPairQuery",
+              "output": "SimilarityPairs",
+              "failure": "CorpusAnalysisFailure"
+            }
+          },
+          "knowledge.semantic_analysis.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.analysis.read",
+            "sources": [
+              "knowledge.semantic_analysis.read@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "V06": {
         "name": "Рассчитать embeddings для анализа",
@@ -1981,7 +2896,32 @@
         "intent": "TypedCorpus (Text / ContextualSections / Multimodal) + EmbeddingProfile → EmbeddingSet",
         "effect": "M",
         "acceptance": "Выдать векторы с идентичностью входа, моделью, размерностью и совместимостью пространства. Проверить многоязычную пару.",
-        "stage": 3
+        "stage": 3,
+        "operations": {
+          "knowledge.embeddings.compute@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "M",
+            "authority": "voyage.text.budget",
+            "sources": [
+              "knowledge.embeddings.compute@1",
+              "evidence.sources.prepare_embeddings@1",
+              "knowledge.embeddings.read@1"
+            ],
+            "readback": []
+          },
+          "knowledge.multimodal.compute@1": {
+            "mode": "retain",
+            "owner": "knowledge_vector",
+            "effect": "M",
+            "authority": "voyage.media.budget",
+            "sources": [
+              "knowledge.multimodal.compute@1",
+              "knowledge.multimodal.read@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "G02": {
         "name": "Исследовать соседство и маршруты",
@@ -1996,7 +2936,52 @@
         "intent": "GraphRef + TypedTraversalSpec → GraphNeighborhoodOrPaths",
         "effect": "R",
         "acceptance": "Выдать ограниченный обход и типизированный снимок зависимостей для G06 с site/revision, направлением рёбер, покрытием и признаком усечения.",
-        "stage": 4
+        "stage": 4,
+        "operations": {
+          "graph.knowledge_history.prepare@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "knowledge.history.read",
+            "sources": [
+              "graph.knowledge_history.prepare@1"
+            ],
+            "readback": []
+          },
+          "graph.site.prepare@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "site.graph.read",
+            "sources": [
+              "graph.site.prepare@1",
+              "graph.page_inventory.prepare@1",
+              "graph.topic.prepare@1",
+              "graph.projection.materialize@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "SiteGraphQuery",
+              "output": "SiteGraphSnapshot",
+              "failure": "GraphSnapshotFailure"
+            }
+          },
+          "graph.neighborhood.read@2": {
+            "mode": "revise",
+            "owner": "graph_neo4j",
+            "effect": "R",
+            "authority": "graph.traverse",
+            "sources": [
+              "graph.neighborhood.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ScopedTraversalQuery",
+              "output": "NeighborhoodOrDependencies",
+              "failure": "GraphQueryFailure"
+            }
+          }
+        }
       },
       "G03": {
         "name": "Оценить значимость узлов",
@@ -2008,7 +2993,19 @@
         "intent": "GraphRef + CentralitySpec → NodeScores",
         "effect": "R",
         "acceptance": "Показать значимость с параметрами и областью проекции. На контрольном графе объяснимо изменение при добавлении связи.",
-        "stage": 4
+        "stage": 4,
+        "operations": {
+          "graph.pagerank.analyze@1": {
+            "mode": "retain",
+            "owner": "graph_neo4j",
+            "effect": "R",
+            "authority": "graph.analytics",
+            "sources": [
+              "graph.pagerank.analyze@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "G04": {
         "name": "Найти компоненты/сообщества",
@@ -2021,7 +3018,19 @@
         "intent": "GraphRef + CommunitySpec → NodePartition",
         "effect": "R",
         "acceptance": "Вернуть компоненты/сообщества и принадлежность узлов для указанной проекции.",
-        "stage": 4
+        "stage": 4,
+        "operations": {
+          "graph.communities.analyze@1": {
+            "mode": "retain",
+            "owner": "graph_neo4j",
+            "effect": "R",
+            "authority": "graph.analytics",
+            "sources": [
+              "graph.communities.analyze@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "G05": {
         "name": "Найти структурно похожие узлы",
@@ -2033,7 +3042,19 @@
         "intent": "GraphRef + NodeSimilaritySpec → SimilarNodePairs",
         "effect": "R",
         "acceptance": "Выдать структурно похожие пары с отношениями и метрикой, сохраняя различие объектов.",
-        "stage": 4
+        "stage": 4,
+        "operations": {
+          "graph.similarity.analyze@1": {
+            "mode": "retain",
+            "owner": "graph_neo4j",
+            "effect": "R",
+            "authority": "graph.analytics",
+            "sources": [
+              "graph.similarity.analyze@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "G06": {
         "name": "Оценить последствия изменения",
@@ -2049,7 +3070,40 @@
         "intent": "ChangeSet + DependencySnapshot → ImpactReport",
         "effect": "P",
         "acceptance": "Из точного снимка вычислить подтверждённые зависимости и границы покрытия. Косвенные смысловые совпадения доступны отдельным списком.",
-        "stage": 4
+        "stage": 4,
+        "operations": {
+          "publishing.rebuild_impact.detect@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "publishing.rebuild_impact.detect@1",
+              "graph.impact.analyze@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ChangeAndDependencySnapshot",
+              "output": "ImpactReport",
+              "failure": "ImpactFailure"
+            }
+          },
+          "graph.revisions.compare@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "graph.history.read",
+            "sources": [
+              "graph.revisions.compare@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "GraphRevisionPair",
+              "output": "GraphRevisionDiff",
+              "failure": "GraphDiffFailure"
+            }
+          }
+        }
       },
       "G07": {
         "name": "Предложить связи между страницами",
@@ -2062,7 +3116,26 @@
         "intent": "PageGraph + TopicEvidence + LinkPolicy → LinkProposals",
         "effect": "P",
         "acceptance": "Предложить ссылки и причину. Одобренная связь становится частью версии плана через L03.",
-        "stage": 4
+        "stage": 4,
+        "operations": {
+          "planning.links.recommend@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "planning.links.recommend@1",
+              "graph.links.discover@1",
+              "semantic.editorial_topics@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "GraphAndEvidenceWithLinkPolicy",
+              "output": "LinkProposals",
+              "failure": "LinkPolicyFailure"
+            }
+          }
+        }
       },
       "L01": {
         "name": "Проверить авторский план сайта",
@@ -2076,7 +3149,25 @@
         "intent": "SitePlanSpec + CurrentState → PlanAssessment",
         "effect": "P",
         "acceptance": "Проверить авторскую структуру, включая URL, локали и явные конфликты назначений поисковой группы. Допускать страницы, созданные по редакционной задаче.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "planning.site_plan.author@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "planning.site_plan.author@1",
+              "planning.ia.build@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AuthoredPlanAndInventory",
+              "output": "PlanAssessment",
+              "failure": "PlanValidationFailure"
+            }
+          }
+        }
       },
       "L02": {
         "name": "Сопоставить новый и текущий план",
@@ -2090,7 +3181,19 @@
         "intent": "CurrentPlan + DesiredPlan → PlanChangeSet",
         "effect": "P",
         "acceptance": "Вернуть изменения страниц и назначений, включая разделение/объединение групп, перенос URL, альтернативу и снятие с публикации.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "planning.site_reconcile@1": {
+            "mode": "retain",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "planning.site_reconcile@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "L03": {
         "name": "Сохранить план сайта",
@@ -2104,7 +3207,43 @@
         "intent": "AuthorizedPlanChangeSet + ExpectedPlanRevision → SitePlanRevision",
         "effect": "W",
         "acceptance": "Сохранить решение «группа → задача → существующая/новая страница либо отложить» с рынком, основанием и ссылками на наблюдения. Сохранять редакционную ревизию решения.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "planning.site_plan.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "plan.commit",
+            "sources": [
+              "planning.site_plan.commit@1"
+            ],
+            "readback": [
+              "L04"
+            ],
+            "ports": {
+              "input": "AuthorizedPlanChangeSet",
+              "output": "SitePlanRevision",
+              "failure": "PlanCommitFailure"
+            }
+          },
+          "planning.page_route.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "plan.routes.edit",
+            "sources": [
+              "planning.page_route.commit@1"
+            ],
+            "readback": [
+              "L04"
+            ],
+            "ports": {
+              "input": "RouteChangeWithFence",
+              "output": "PageRouteRevision",
+              "failure": "RouteFailure"
+            }
+          }
+        }
       },
       "L04": {
         "name": "Прочитать архитектуру сайта",
@@ -2120,7 +3259,59 @@
         "intent": "SiteRef + PlanRevision + PlanView + Cursor → PlanViewPage",
         "effect": "R",
         "acceptance": "Из нового сеанса прочитать решение, его основание, историю и группы без назначенных страниц.",
-        "stage": 5
+        "stage": 5,
+        "operations": {
+          "planning.page_route.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "plan.routes.read",
+            "sources": [
+              "planning.page_route.read@1"
+            ],
+            "readback": []
+          },
+          "planning.site_inventory.read@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "plan.inventory.read",
+            "sources": [
+              "planning.site_inventory.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ScopedSnapshotCursor",
+              "output": "InventorySnapshotPage",
+              "failure": "InventoryFailure"
+            }
+          },
+          "planning.site_plan.read@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "plan.read",
+            "sources": [
+              "planning.site_plan.read@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PlanViewQuery",
+              "output": "PlanViewPage",
+              "failure": "PlanReadFailure"
+            }
+          },
+          "site.topic.list@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "topic.read",
+            "sources": [
+              "site.topic.list@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "C01": {
         "name": "Проверить структуру содержания",
@@ -2132,7 +3323,29 @@
         "intent": "AuthoredPageDocument + ContentSchema + ReferenceInventory → ContentAssessment",
         "effect": "P",
         "acceptance": "Проверить структуру материала, язык, тип блока и ссылки на знания. Поддержать авторский опыт и проверяемые утверждения в одной статье.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "editorial.content_contract.validate@1": {
+            "mode": "retain",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "editorial.content_contract.validate@1"
+            ],
+            "readback": []
+          },
+          "editorial.page_admissibility.check@1": {
+            "mode": "retain",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "editorial.page_admissibility.check@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "C02": {
         "name": "Сохранить авторскую редакцию",
@@ -2145,7 +3358,28 @@
         "intent": "PageRef + AuthoredPageDocument + ExpectedRevision → PageRevisionRef",
         "effect": "W",
         "acceptance": "Сохранить авторскую редакцию с указанием авторства, ссылок на доказательства и локализованного варианта при наличии.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "cms.content.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "cms.edit",
+            "sources": [
+              "cms.content.commit@1",
+              "editorial.draft.submit_manual@1",
+              "editorial.draft.normalize@1"
+            ],
+            "readback": [
+              "C03"
+            ],
+            "ports": {
+              "input": "AuthoredPagePatch",
+              "output": "PageRevisionRef",
+              "failure": "PageCommitFailure"
+            }
+          }
+        }
       },
       "C03": {
         "name": "Прочитать страницы и редакции",
@@ -2159,7 +3393,50 @@
         "intent": "PageRevisionQuery + Cursor → Page<PageDocumentView>",
         "effect": "R",
         "acceptance": "Выдать редакцию, ID согласования, состояние и связанную версию оригинала. Из нового сеанса найти материал на проверке.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "cms.content.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "cms.read",
+            "sources": [
+              "cms.content.read@1"
+            ],
+            "readback": []
+          },
+          "cms.content.history@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "cms.history.read",
+            "sources": [
+              "cms.content.history@1"
+            ],
+            "readback": []
+          },
+          "cms.content.review_history@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "cms.review.read",
+            "sources": [
+              "cms.content.review_history@1"
+            ],
+            "readback": []
+          },
+          "cms.content.approved@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "cms.approved.read",
+            "sources": [
+              "cms.content.approved@1",
+              "cms.approved_revision.select@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "C04": {
         "name": "Сравнить редакции",
@@ -2172,7 +3449,24 @@
         "intent": "TwoPageRevisionSnapshots → ContentDiff",
         "effect": "P",
         "acceptance": "Показать изменения конкретных блоков и утверждений, включая отставание перевода после изменения оригинала.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "cms.content.compare@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "cms.content.compare@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PageSnapshotPair",
+              "output": "ContentDiff",
+              "failure": "ContentDiffFailure"
+            }
+          }
+        }
       },
       "C05": {
         "name": "Запросить согласование редакции",
@@ -2184,7 +3478,27 @@
         "intent": "PageRevisionRef + AssessmentRefs → EditorialReviewRequest",
         "effect": "W",
         "acceptance": "Передать на проверку точную версию и замечания. Выборка открытых задач должна быть доступна через связанное чтение.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "cms.content.request_review@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "cms.request_review",
+            "sources": [
+              "cms.content.review@1",
+              "cms.review.request@1"
+            ],
+            "readback": [
+              "C03"
+            ],
+            "ports": {
+              "input": "RevisionAssessmentRefs",
+              "output": "EditorialReviewRequest",
+              "failure": "EditorialRequestFailure"
+            }
+          }
+        }
       },
       "C06": {
         "name": "Зафиксировать редакционное решение",
@@ -2197,7 +3511,28 @@
         "intent": "EditorialReviewRef + ExpectedRevision + AuthorizedDecision → EditorialDecisionReceipt",
         "effect": "W",
         "acceptance": "Зафиксировать решение по конкретной версии и причины возврата. Редакционное согласование и разрешение выпуска имеют разных адресатов.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "cms.content.review@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "cms.decide",
+            "sources": [
+              "cms.content.review@1",
+              "cms.review.decision.check@1",
+              "cms.review.decision.commit@1"
+            ],
+            "readback": [
+              "C03"
+            ],
+            "ports": {
+              "input": "AuthorizedEditorialDecision",
+              "output": "EditorialDecisionReceipt",
+              "failure": "EditorialDecisionFailure"
+            }
+          }
+        }
       },
       "C07": {
         "name": "Получить предложенный черновик от разрешённого поставщика",
@@ -2208,7 +3543,24 @@
         "intent": "AuthoredBrief + EvidenceRefs + ProviderBudget → SuggestedPageDocument",
         "effect": "M",
         "acceptance": "Вернуть необязательный предложенный черновик с источниками. Автор может сохранить собственный текст через C02.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "editorial.draft.suggest@1": {
+            "mode": "expose",
+            "owner": "editorial_provider",
+            "effect": "M",
+            "authority": "editorial.suggest.budget",
+            "sources": [
+              "editorial.draft.generate@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AuthorizedDraftBrief",
+              "output": "SuggestedPageDocument",
+              "failure": "DraftSuggestionFailure"
+            }
+          }
+        }
       },
       "D01": {
         "name": "Проверить дизайн-систему",
@@ -2219,7 +3571,19 @@
         "intent": "DesignSpec + ComponentContracts → DesignAssessment",
         "effect": "P",
         "acceptance": "Проверить спецификацию шаблонов и компонентов со стабильными типизированными входами, включая компонент для практической задачи посетителя.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "design.site_spec.validate@2": {
+            "mode": "retain",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "design.site_spec.validate@2"
+            ],
+            "readback": []
+          }
+        }
       },
       "D02": {
         "name": "Сохранить дизайн и назначения",
@@ -2232,7 +3596,26 @@
         "intent": "DesignChangeSet + ExpectedRevision → DesignRevision",
         "effect": "W",
         "acceptance": "Сохранить назначения шаблонов и компонентов по странице/локали с версией.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "design.site_spec.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "design.edit",
+            "sources": [
+              "design.site_spec.commit@1"
+            ],
+            "readback": [
+              "D03"
+            ],
+            "ports": {
+              "input": "DesignAssignmentPatch",
+              "output": "DesignRevision",
+              "failure": "DesignCommitFailure"
+            }
+          }
+        }
       },
       "D03": {
         "name": "Прочитать дизайн и назначения",
@@ -2245,7 +3628,29 @@
         "intent": "DesignQuery + Cursor → Page<DesignView>",
         "effect": "R",
         "acceptance": "Из нового сеанса восстановить, какой шаблон и какие параметры действуют для данной страницы.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "design.site_spec.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "design.read",
+            "sources": [
+              "design.site_spec.read@1"
+            ],
+            "readback": []
+          },
+          "design.site_spec.history@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "design.history.read",
+            "sources": [
+              "design.site_spec.history@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "D04": {
         "name": "Исследовать медиафайл",
@@ -2256,7 +3661,19 @@
         "intent": "AssetArtifactRef → AssetInspection",
         "effect": "P",
         "acceptance": "Проверить содержимое и технические свойства файла, включая неподдерживаемый формат.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "media.asset.inspect@2": {
+            "mode": "retain",
+            "owner": "publication_runtime",
+            "effect": "R",
+            "authority": "media.inspect",
+            "sources": [
+              "media.asset.inspect@2"
+            ],
+            "readback": []
+          }
+        }
       },
       "D05": {
         "name": "Сохранить медиафайл",
@@ -2267,7 +3684,38 @@
         "intent": "AuthorizedAssetRef + AssetInspection + Metadata → AssetVersionRef",
         "effect": "W",
         "acceptance": "Сохранить происхождение, доступные права и ограничения использования ресурса. Неизвестный статус прав явно доступен владельцу выпуска.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "media.library.commit@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "media.register",
+            "sources": [
+              "media.library.commit@1"
+            ],
+            "readback": [
+              "D07"
+            ],
+            "ports": {
+              "input": "AuthorizedMediaRegistration",
+              "output": "AssetVersionRef",
+              "failure": "AssetRegistrationFailure"
+            }
+          },
+          "media.asset.materialize@2": {
+            "mode": "retain",
+            "owner": "publication_runtime",
+            "effect": "W",
+            "authority": "media.materialize",
+            "sources": [
+              "media.asset.materialize@2"
+            ],
+            "readback": [
+              "D07"
+            ]
+          }
+        }
       },
       "D06": {
         "name": "Подготовить варианты медиа",
@@ -2279,7 +3727,26 @@
         "intent": "AssetVersionRef + TransformSpec → AssetVariantManifest",
         "effect": "W",
         "acceptance": "Выпустить разрешённые варианты с привязкой к исходнику и условиям использования.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "media.asset.rendition@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "W",
+            "authority": "media.transform",
+            "sources": [
+              "media.asset.rendition@1"
+            ],
+            "readback": [
+              "D07"
+            ],
+            "ports": {
+              "input": "VariantRequest",
+              "output": "AssetVariantManifest",
+              "failure": "VariantFailure"
+            }
+          }
+        }
       },
       "D07": {
         "name": "Найти/прочитать медиа и использование",
@@ -2292,7 +3759,49 @@
         "intent": "AssetQuery + Cursor → Page<AssetUsageView>",
         "effect": "R",
         "acceptance": "Найти все известные размещения версии медиа и варианты для замены или вывода из использования.",
-        "stage": 7
+        "stage": 7,
+        "operations": {
+          "media.library.read@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "media.read",
+            "sources": [
+              "media.library.read@1"
+            ],
+            "readback": []
+          },
+          "media.library.list@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "media.read",
+            "sources": [
+              "media.library.list@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "MediaLibraryFilter",
+              "output": "AssetPage",
+              "failure": "MediaQueryFailure"
+            }
+          },
+          "media.library.usage@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "media.usage.read",
+            "sources": [
+              "media.library.usage@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AssetVersionQuery",
+              "output": "AssetUsagePage",
+              "failure": "AssetUsageFailure"
+            }
+          }
+        }
       },
       "P01": {
         "name": "Прочитать/проверить среду публикации",
@@ -2306,7 +3815,34 @@
         "effect": "M",
         "acceptance": "Проверить соответствие среды, сайта, домена и аккаунта.",
         "stage": 8,
-        "gap": true
+        "operations": {
+          "publishing.target.observe@1": {
+            "mode": "add",
+            "owner": "publication_runtime",
+            "effect": "M",
+            "authority": "target.inspect",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "AuthorizedTargetRef",
+              "output": "TargetObservation",
+              "failure": "TargetObservationFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "missing",
+          "decision": "Автор выбирает цель. Локальная настройка содержит только привязку, а для выпуска требуется независимое наблюдение фактических аккаунта, зоны, домена, маршрута, TLS и лимитов с временем и полнотой. Разрешение только на чтение.",
+          "negative": "Совпадение имени Worker при другой зоне, неполных правах или устаревшем наблюдении не подтверждает готовность. Никаких изменений среды.",
+          "evidence": [
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#parse_astro_destinations",
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#require_native_static_destination"
+          ],
+          "uses": [
+            "S04"
+          ]
+        }
       },
       "P02": {
         "name": "Подготовить изменение инфраструктуры сайта",
@@ -2318,7 +3854,33 @@
         "effect": "P",
         "acceptance": "Представить проверяемый перечень изменений среды с конкретными ресурсами.",
         "stage": 8,
-        "gap": true
+        "operations": {
+          "publishing.target.plan@1": {
+            "mode": "add",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "DesiredTargetAndObservation",
+              "output": "TargetChangePlan",
+              "failure": "TargetPlanningFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "missing",
+          "decision": "Сравнить авторское описание с зафиксированной версией среды, показать добавления, удаления, стоимость и последствия. Сохранить хеш плана и исходной версии. Чистый расчёт можно повторить без ключа Cloudflare.",
+          "negative": "Одинаковые состояния дают пустую разницу. Конфликт чужого маршрута показан отдельно. Нельзя записать настройки, выпустить сайт или выдать согласование.",
+          "evidence": [
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#parse_astro_destinations"
+          ],
+          "uses": [
+            "P01"
+          ]
+        }
       },
       "P03": {
         "name": "Применить разрешённое изменение инфраструктуры",
@@ -2331,7 +3893,39 @@
         "effect": "X",
         "acceptance": "Применить ровно согласованный набор и прочитать фактическое состояние при частичном результате.",
         "stage": 8,
-        "gap": true
+        "operations": {
+          "publishing.target.apply@1": {
+            "mode": "add",
+            "owner": "publication_runtime",
+            "effect": "X",
+            "authority": "target.apply",
+            "sources": [],
+            "readback": [
+              "P01",
+              "P12"
+            ],
+            "ports": {
+              "input": "ApprovedTargetChangeWithFence",
+              "output": "TargetChangeReceipt",
+              "failure": "TargetMutationFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "missing",
+          "decision": "Изменение инфраструктуры имеет собственные полномочия и не входит в доставку файлов. Исполнить только подписанный план для точного аккаунта и версии, затем сверить ресурсы. Вернуть квитанцию по каждому ресурсу.",
+          "negative": "Подмена хеша, устаревшая версия или разрешение лишь на доставку блокируют запись. При частичном результате прочитать среду и сверить журнал до любого повтора.",
+          "evidence": [
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#deploy_cloudflare_static_release_mode",
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#require_cloudflare_publication_backend"
+          ],
+          "uses": [
+            "P01",
+            "P02",
+            "P12"
+          ]
+        }
       },
       "P04": {
         "name": "Получить точный снимок сайта для сборки",
@@ -2344,7 +3938,25 @@
         "intent": "SiteRevisionSet + BuildProfile → BuildSnapshot",
         "effect": "R",
         "acceptance": "Закрепить версии страниц, локалей, шаблонов, медиа, маршрутов и зависимостей одного кандидата.",
-        "stage": 8
+        "stage": 8,
+        "operations": {
+          "publishing.snapshot.read@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "publishing.snapshot.read",
+            "sources": [
+              "publishing.preview.build@1",
+              "publishing.release.prepare@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "SiteRevisionSelection",
+              "output": "BuildSnapshot",
+              "failure": "SnapshotReadFailure"
+            }
+          }
+        }
       },
       "P05": {
         "name": "Собрать сайт Astro",
@@ -2358,7 +3970,27 @@
         "intent": "BuildSnapshot + PinnedAstroVersion → BuildArtifact",
         "effect": "W",
         "acceptance": "Собрать Astro-артефакт с назначенными компонентами, редиректами и подключёнными разрешёнными событиями аналитики, если они настроены.",
-        "stage": 8
+        "stage": 8,
+        "operations": {
+          "publishing.astro.build@1": {
+            "mode": "split",
+            "owner": "publication_runtime",
+            "effect": "W",
+            "authority": "publishing.build",
+            "sources": [
+              "publishing.preview.build@1",
+              "publishing.release.prepare@1"
+            ],
+            "readback": [
+              "P12"
+            ],
+            "ports": {
+              "input": "PinnedBuildRequest",
+              "output": "BuildArtifact",
+              "failure": "BuildFailure"
+            }
+          }
+        }
       },
       "P06": {
         "name": "Предоставить закрытый предпросмотр",
@@ -2369,7 +4001,27 @@
         "intent": "BuildArtifactRef + PreviewPolicy → PreviewRef",
         "effect": "W",
         "acceptance": "Открыть закрытый предпросмотр того же артефакта на телефоне и настольном устройстве.",
-        "stage": 8
+        "stage": 8,
+        "operations": {
+          "publishing.preview.read@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "W",
+            "authority": "publishing.preview",
+            "sources": [
+              "publishing.preview.read@1",
+              "publishing.preview.validate@1"
+            ],
+            "readback": [
+              "P12"
+            ],
+            "ports": {
+              "input": "PrivatePreviewRequest",
+              "output": "PreviewRef",
+              "failure": "PreviewFailure"
+            }
+          }
+        }
       },
       "P07": {
         "name": "Проверить и зарегистрировать допуск релиза",
@@ -2381,7 +4033,26 @@
         "intent": "BuildArtifactRef + AssessmentRefs + TargetRef + ReleaseApprovalRef → ReleaseAdmissionReceipt",
         "effect": "W",
         "acceptance": "Зарегистрировать допуск точного артефакта по актуальному решению P08 и политикам, включая права на публикуемые медиа.",
-        "stage": 8
+        "stage": 8,
+        "operations": {
+          "publishing.release.check_astro@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "W",
+            "authority": "publishing.admit",
+            "sources": [
+              "publishing.release.check_astro@1"
+            ],
+            "readback": [
+              "P12"
+            ],
+            "ports": {
+              "input": "ReleaseAdmissionRequest",
+              "output": "ReleaseAdmissionReceipt",
+              "failure": "AdmissionFailure"
+            }
+          }
+        }
       },
       "P08": {
         "name": "Зафиксировать решение о публикации",
@@ -2394,7 +4065,40 @@
         "effect": "W",
         "acceptance": "Привязать решение человека к кандидату и среде. Изменение кандидата требует решения по новой версии.",
         "stage": 8,
-        "gap": true
+        "operations": {
+          "publishing.release.decide@1": {
+            "mode": "add",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "publishing.decide",
+            "sources": [],
+            "readback": [
+              "P12"
+            ],
+            "ports": {
+              "input": "AuthorizedReleaseDecision",
+              "output": "ReleaseApprovalReceipt",
+              "failure": "ReleaseDecisionFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "missing",
+          "decision": "Редакционное решение по странице и проверка допуска не выражают волю человека выпустить конкретный манифест в определённую среду. Записать одобрение, отказ или отзыв с субъектом, основанием и ожидаемой версией решения.",
+          "negative": "Согласованная страница не разрешает выпуск. После смены хеша, домена, среды или отзыва решение непригодно. Технический допуск не может сам себе выдать разрешение.",
+          "evidence": [
+            "app/rust/crates/infrastructure/src/adapters/astro_build_adapter.rs#current_approval_state",
+            "app/rust/crates/infrastructure/src/adapters/astro_build_adapter.rs#check_prepared_release",
+            "app/rust/crates/editorial_core/src/cms_content.rs#CmsContentReviewActionV1"
+          ],
+          "uses": [
+            "P01",
+            "P05",
+            "P06",
+            "P12"
+          ]
+        }
       },
       "P09": {
         "name": "Доставить релиз",
@@ -2407,7 +4111,26 @@
         "intent": "AdmittedReleaseRef + TargetRef + IdempotencyKey → DeliveryReceipt",
         "effect": "X",
         "acceptance": "Доставить допущенный артефакт. При потере ответа сохранить ID исходной попытки для сверки.",
-        "stage": 8
+        "stage": 8,
+        "operations": {
+          "publishing.release.deliver_astro@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "X",
+            "authority": "publishing.deliver",
+            "sources": [
+              "publishing.release.deliver_astro@1"
+            ],
+            "readback": [
+              "P12"
+            ],
+            "ports": {
+              "input": "AdmittedDeliveryRequest",
+              "output": "DeliveryReceipt",
+              "failure": "DeliveryFailure"
+            }
+          }
+        }
       },
       "P10": {
         "name": "Независимо проверить опубликованный релиз",
@@ -2420,7 +4143,24 @@
         "intent": "ExpectedReleaseManifest + PublicTarget → PublicVerificationReport",
         "effect": "M",
         "acceptance": "Прочитать публичную версию независимо, проверить изменённые URL, перенаправления, снятые страницы и ресурсы.",
-        "stage": 8
+        "stage": 8,
+        "operations": {
+          "publishing.release.verify_astro@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "M",
+            "authority": "publishing.observe",
+            "sources": [
+              "publishing.release.verify_astro@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ManifestAndTarget",
+              "output": "PublicVerificationReport",
+              "failure": "PublicVerificationFailure"
+            }
+          }
+        }
       },
       "P11": {
         "name": "Зафиксировать подтверждённую публикацию",
@@ -2434,7 +4174,41 @@
         "effect": "W",
         "acceptance": "Зафиксировать опубликованную версию только по согласованным результатам доставки и публичной проверки.",
         "stage": 8,
-        "gap": true
+        "operations": {
+          "publishing.release.finalize@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "publishing.finalize",
+            "sources": [
+              "publishing.release.verify_astro@1"
+            ],
+            "readback": [
+              "P12"
+            ],
+            "ports": {
+              "input": "VerifiedDeliveryWithFence",
+              "output": "PublishedReleaseState",
+              "failure": "FinalizationFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "coupled",
+          "decision": "№167 сейчас выполняет публичную проверку и завершение в одной транзакции. P10 возвращает независимое проверяемое свидетельство. P11 отдельно сверяет исходную доставку, допуск, хеш, цель, свежесть, полноту и ожидаемого предшественника. Только затем атомарно фиксирует версию, историю, фактические ссылки и outbox.",
+          "negative": "Отклонить поддельное или частичное свидетельство, неизвестный исход доставки и гонку выпусков. Повтор того же подтверждения не меняет указатель второй раз и не дублирует outbox.",
+          "evidence": [
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#verify_admitted_astro_release",
+            "app/rust/crates/postgres_store/src/cms_publication.rs#finalize_astro_site_in_tx"
+          ],
+          "uses": [
+            "P07",
+            "P09",
+            "P10",
+            "P12"
+          ]
+        }
       },
       "P12": {
         "name": "Прочитать релизы и незавершённые эффекты",
@@ -2449,7 +4223,34 @@
         "effect": "R",
         "acceptance": "По исходному ID восстановить историю и незавершённый выпуск, продолжить сверку без повторной доставки.",
         "stage": 8,
-        "gap": true
+        "operations": {
+          "publishing.release.query@1": {
+            "mode": "add",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "publishing.history.read",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "ReleaseQuery",
+              "output": "ReleaseStatePage",
+              "failure": "ReleaseReadFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "missing",
+          "decision": "Нужен предметный список релизов, решений и незавершённых эффектов по сайту, среде и исходному ID после смены сеанса. История одного запуска и внутреннее восстановление журнала его не заменяют. Возвращать разрешённый следующий шаг и курсор согласованной версии.",
+          "negative": "Таймаут доставки остаётся unknown. Чтение не вызывает восстановление, повторную доставку, публичную проверку или финализацию. Курсор чужого сайта отклоняется.",
+          "evidence": [
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#recover_astro_site_journal",
+            "app/rust/crates/infrastructure/src/adapters/sqlx_seo_cms_adapter/publication_release.rs#read_pending_publication"
+          ],
+          "uses": [
+            "S04"
+          ]
+        }
       },
       "Q01": {
         "name": "Проверить техническое состояние артефакта или сайта",
@@ -2463,7 +4264,24 @@
         "intent": "AuditTarget (ArtifactRef / CrawlSnapshot) + TechnicalPolicy → TechnicalFindings",
         "effect": "P",
         "acceptance": "Проверить фактические URL, ссылки, canonical, hreflang, карту сайта и индексируемость, включая снятые и перенесённые страницы.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "quality.technical.audit@3": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "quality.technical.audit@2"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "SnapshotAndTechnicalPolicy",
+              "output": "TechnicalFindings",
+              "failure": "TechnicalAuditFailure"
+            }
+          }
+        }
       },
       "Q02": {
         "name": "Наблюдать реальный рендер в браузере",
@@ -2475,7 +4293,39 @@
         "intent": "AuthorizedPreviewOrPublicURL + BrowserObservationProfile → BrowserEvidence",
         "effect": "M",
         "acceptance": "Наблюдать в браузере назначенный компонент и разрешённое событие целевого действия. Результат содержит артефакт, устройство и ограничения измерения.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "quality.browser.observe@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "M",
+            "authority": "browser.public.observe",
+            "sources": [
+              "quality.browser.observe@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PublicJourneyRequest",
+              "output": "BrowserEvidence",
+              "failure": "BrowserObservationFailure"
+            }
+          },
+          "quality.browser.observe_private@2": {
+            "mode": "revise",
+            "owner": "publication_runtime",
+            "effect": "M",
+            "authority": "browser.preview.observe",
+            "sources": [
+              "quality.browser.observe_private@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PrivateJourneyRequest",
+              "output": "BrowserEvidence",
+              "failure": "BrowserObservationFailure"
+            }
+          }
+        }
       },
       "Q03": {
         "name": "Проверить визуальное и браузерное качество",
@@ -2487,7 +4337,24 @@
         "intent": "BrowserEvidence + Design/AccessibilityPolicy → BrowserFindings",
         "effect": "P",
         "acceptance": "Проверить доступность и возможность выполнить задачу на мобильном экране и с клавиатуры.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "quality.browser.assess@1": {
+            "mode": "expose",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "quality.browser.audit@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "BrowserEvidenceAndPolicy",
+              "output": "BrowserFindings",
+              "failure": "BrowserAnalysisFailure"
+            }
+          }
+        }
       },
       "Q04": {
         "name": "Проверить фактическую опору и актуальность контента",
@@ -2501,7 +4368,25 @@
         "intent": "PageDocument + ClaimEvidenceState + Policy → ContentQualityFindings",
         "effect": "P",
         "acceptance": "Привязать замечание к блоку, версии знания и источнику. Политика материала различает проверяемый факт, личный опыт и редакционное мнение.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "editorial.draft_quality.validate@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "editorial.draft_quality.validate@1",
+              "editorial.draft.assemble@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "PageWithClaimEvidence",
+              "output": "ContentQualityFindings",
+              "failure": "ContentAuditFailure"
+            }
+          }
+        }
       },
       "Q05": {
         "name": "Сравнить качество двух состояний",
@@ -2515,7 +4400,37 @@
         "effect": "P",
         "acceptance": "Сравнить конкретные замечания повторной проверки с исходными по стабильному ключу и области покрытия. Пропущенная проверка оставляет исход неизвестным.",
         "stage": 9,
-        "gap": true
+        "operations": {
+          "quality.findings.compare@1": {
+            "mode": "add",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "ComparableAuditsAndPolicy",
+              "output": "QualityDelta",
+              "failure": "AuditComparisonFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "missing",
+          "decision": "Пользователь выбирает две версии и область. Сопоставлять конкретные замечания по правилу, стабильной странице, локали и элементу. Разделить новые, сохранившиеся, исправленные и непроверенные. M11 сравнивает числовые ряды. Равное число ошибок не означает равный состав.",
+          "negative": "Два отчёта с одной разной ошибкой дают одно исправление и одно новое замечание. При потере охвата либо несовместимости правил не засчитывать исправление. Сохранение наблюдения только через M09.",
+          "evidence": [
+            "app/rust/crates/seo_steps/src/monitoring_series.rs#CompareMonitoringSeries",
+            "app/rust/crates/seo_steps/src/quality_audit.rs#technical_audit_parses_structure_and_does_not_invent_http_evidence"
+          ],
+          "uses": [
+            "Q01",
+            "Q03",
+            "Q04",
+            "M10"
+          ]
+        }
       },
       "Q06": {
         "name": "Удалить явно определённые персональные данные из материала",
@@ -2527,7 +4442,19 @@
         "intent": "TextArtifact + RedactionPolicy → RedactionReport",
         "effect": "P",
         "acceptance": "Создать производную версию материала по политике редактирования персональных данных, сохранив происхождение и ограничения результата.",
-        "stage": 6
+        "stage": 6,
+        "operations": {
+          "editorial.pii.redact@1": {
+            "mode": "retain",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "editorial.pii.redact@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "M01": {
         "name": "Получить данные Search Console",
@@ -2539,7 +4466,25 @@
         "intent": "GscPerformanceQuery → SearchPerformanceObservation",
         "effect": "M",
         "acceptance": "Вернуть наблюдаемые пары запрос–страница по рынку, устройству и периоду с охватом. Сопоставлять их с решением L03.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.search_console.performance.query@2": {
+            "mode": "revise",
+            "owner": "google",
+            "effect": "M",
+            "authority": "google.search_console.read",
+            "sources": [
+              "google.search_console.performance.query@1",
+              "monitoring.projection.search_console@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "DimensionedPerformanceQuery",
+              "output": "SearchPerformanceRows",
+              "failure": "PerformanceQueryFailure"
+            }
+          }
+        }
       },
       "M02": {
         "name": "Проверить URL в Google",
@@ -2551,7 +4496,19 @@
         "intent": "GscInspectionQuery → IndexInspectionObservation",
         "effect": "M",
         "acceptance": "Получить наблюдаемое состояние конкретного URL в индексе и дату проверки.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.search_console.url_inspection.inspect@1": {
+            "mode": "retain",
+            "owner": "google",
+            "effect": "M",
+            "authority": "google.inspection.read",
+            "sources": [
+              "google.search_console.url_inspection.inspect@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "M03": {
         "name": "Прочитать состояние sitemap",
@@ -2563,7 +4520,19 @@
         "intent": "GscSitemapQuery → SitemapObservation",
         "effect": "M",
         "acceptance": "Прочитать состояние конкретной sitemap и ошибки по выбранному свойству.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.search_console.sitemaps.list@1": {
+            "mode": "retain",
+            "owner": "google",
+            "effect": "M",
+            "authority": "google.sitemaps.read",
+            "sources": [
+              "google.search_console.sitemaps.list@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "M04": {
         "name": "Отправить sitemap",
@@ -2575,7 +4544,21 @@
         "intent": "AuthorizedSitemapSubmission → SubmissionReceipt",
         "effect": "X",
         "acceptance": "Подтвердить разрешённую отправку sitemap и результат поставщика.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.search_console.sitemap.submit@1": {
+            "mode": "retain",
+            "owner": "google",
+            "effect": "X",
+            "authority": "google.sitemaps.submit",
+            "sources": [
+              "google.search_console.sitemap.submit@1"
+            ],
+            "readback": [
+              "M03"
+            ]
+          }
+        }
       },
       "M05": {
         "name": "Получить данные посещаемости",
@@ -2586,7 +4569,25 @@
         "intent": "AnalyticsReportSpec → AnalyticsObservation",
         "effect": "M",
         "acceptance": "Прочитать разрешённые события цели посетителя для подходящего свойства и периода. Различать отсутствие настройки, отсутствие данных и измеренный ноль.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.analytics_data.report.query@2": {
+            "mode": "revise",
+            "owner": "google",
+            "effect": "M",
+            "authority": "google.analytics.read",
+            "sources": [
+              "google.analytics_data.report.query@1",
+              "monitoring.projection.analytics@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "AnalyticsDimensionsQuery",
+              "output": "AnalyticsRows",
+              "failure": "AnalyticsQueryFailure"
+            }
+          }
+        }
       },
       "M06": {
         "name": "Измерить производительность страницы",
@@ -2598,7 +4599,20 @@
         "intent": "PageSpeedAuditSpec → LabPerformanceObservation",
         "effect": "M",
         "acceptance": "Измерить лабораторную производительность по URL и профилю устройства.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.pagespeed.audit@1": {
+            "mode": "retain",
+            "owner": "google",
+            "effect": "M",
+            "authority": "google.pagespeed.read",
+            "sources": [
+              "google.pagespeed.audit@1",
+              "monitoring.projection.page_speed@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "M07": {
         "name": "Получить полевые метрики скорости",
@@ -2609,7 +4623,20 @@
         "intent": "CruxQuerySpec → FieldPerformanceObservation",
         "effect": "M",
         "acceptance": "Отдельно прочитать полевые показатели с окном, уровнем URL/домена и достаточностью данных.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "google.crux.metrics.query@1": {
+            "mode": "retain",
+            "owner": "google",
+            "effect": "M",
+            "authority": "google.crux.read",
+            "sources": [
+              "google.crux.metrics.query@1",
+              "monitoring.projection.crux@1"
+            ],
+            "readback": []
+          }
+        }
       },
       "M08": {
         "name": "Проверить доступность сайта",
@@ -2621,7 +4648,20 @@
         "intent": "AvailabilityProbeSpec → AvailabilityObservation",
         "effect": "M",
         "acceptance": "Сохранить результат проверки доступности конкретной цели со временем и стадией сбоя.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "monitoring.availability.observe@2": {
+            "mode": "retain",
+            "owner": "web.public_fetch.owner",
+            "effect": "M",
+            "authority": "web.probe",
+            "sources": [
+              "monitoring.availability.observe@2",
+              "monitoring.projection.http_probe@2"
+            ],
+            "readback": []
+          }
+        }
       },
       "M09": {
         "name": "Сохранить наблюдения",
@@ -2634,7 +4674,66 @@
         "intent": "TypedObservationBatch + Scope + Provenance → ObservationReceipt",
         "effect": "W",
         "acceptance": "Сохранить наблюдения исследования и качества по закрытым типам с датой, источником, охватом и ссылкой на релиз при наличии.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "seo.serp_snapshot.persist@2": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "monitoring.serp.persist",
+            "sources": [
+              "seo.serp_snapshot.persist@2"
+            ],
+            "readback": [
+              "M10"
+            ]
+          },
+          "monitoring.projection.dataforseo_receipt@1": {
+            "mode": "retain",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "monitoring.receipt.read",
+            "sources": [
+              "monitoring.projection.dataforseo_receipt@1",
+              "monitoring.projection.dataforseo_rank@2",
+              "monitoring.projection.dataforseo_ideas@1",
+              "monitoring.projection.dataforseo_metrics@1"
+            ],
+            "readback": []
+          },
+          "monitoring.observations.persist@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "monitoring.persist",
+            "sources": [
+              "monitoring.observations.persist@1"
+            ],
+            "readback": [
+              "M10"
+            ],
+            "ports": {
+              "input": "TypedObservationBatch",
+              "output": "ObservationReceipt",
+              "failure": "ObservationWriteFailure"
+            }
+          },
+          "monitoring.crawl_log.import@1": {
+            "mode": "add",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "monitoring.logs.import",
+            "sources": [],
+            "readback": [
+              "M10"
+            ],
+            "ports": {
+              "input": "AuthorizedCrawlLogRef",
+              "output": "CrawlObservationReceipt",
+              "failure": "LogImportFailure"
+            }
+          }
+        }
       },
       "M10": {
         "name": "Получить историю наблюдений",
@@ -2647,7 +4746,39 @@
         "intent": "TypedObservationQuery + Cursor → ObservationPage",
         "effect": "R",
         "acceptance": "Вернуть историю исходных и повторных наблюдений в новом сеансе с фильтрами, пагинацией и ссылками на доказательства.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "monitoring.revision.resolve@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "monitoring.lineage.read",
+            "sources": [
+              "monitoring.revision.resolve@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "MeasurementWindowQuery",
+              "output": "ReleaseIntervalPage",
+              "failure": "IntervalFailure"
+            }
+          },
+          "monitoring.observations.query@2": {
+            "mode": "revise",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "monitoring.read",
+            "sources": [
+              "monitoring.observations.query@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "ObservationQuery",
+              "output": "ObservationPage",
+              "failure": "ObservationReadFailure"
+            }
+          }
+        }
       },
       "M11": {
         "name": "Сравнить измерения",
@@ -2659,7 +4790,34 @@
         "intent": "ComparableObservationSets + ComparisonSpec → MetricComparison",
         "effect": "P",
         "acceptance": "Сравнить сопоставимые периоды и группы до/после решения. Учитывать смену URL, сезонность и неполный охват.",
-        "stage": 9
+        "stage": 9,
+        "operations": {
+          "monitoring.series.compare@1": {
+            "mode": "retain",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "monitoring.series.compare@1"
+            ],
+            "readback": []
+          },
+          "monitoring.series.compare_pages@2": {
+            "mode": "revise",
+            "owner": "seo_steps",
+            "effect": "P",
+            "authority": "pure",
+            "sources": [
+              "monitoring.series.compare_pages@1"
+            ],
+            "readback": [],
+            "ports": {
+              "input": "CohortsAndObservationPages",
+              "output": "CohortComparison",
+              "failure": "CohortComparisonFailure"
+            }
+          }
+        }
       },
       "M12": {
         "name": "Настроить регулярное наблюдение",
@@ -2672,7 +4830,39 @@
         "effect": "W",
         "acceptance": "Настроить ограниченное расписание наблюдений с бюджетом и областью сайта. Приостановка и возобновление проверяются отдельно.",
         "stage": 9,
-        "gap": true
+        "operations": {
+          "monitoring.schedule.change@1": {
+            "mode": "expose",
+            "owner": "temporal_schedule",
+            "effect": "W",
+            "authority": "monitoring.schedule.manage",
+            "sources": [],
+            "readback": [
+              "M13"
+            ],
+            "ports": {
+              "input": "AuthorizedObservationScheduleChange",
+              "output": "ScheduleState",
+              "failure": "ScheduleMutationFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "control_plane",
+          "decision": "Использовать существующий Temporal Schedule с подписанным определением. Владелец предметной команды проверяет версию, права, зону, бюджет периода и список разрешённых наблюдений. Создание, корректировка, пауза, возобновление и удаление имеют единый журнал с разными проверками. При каждом срабатывании заново проверять полномочия и доступный остаток.",
+          "negative": "Отклонить публикацию внутри расписания, превышение лимита и устаревшую версию. После потери ответа сверить по исходному ID. Пауза не отменяет завершённые измерения, удаление сохраняет историю. Не создавать второй таймер.",
+          "evidence": [
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#create",
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#update_timing",
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#pause",
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#resume",
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#attest_firing"
+          ],
+          "uses": [
+            "M13"
+          ]
+        }
       },
       "M13": {
         "name": "Прочитать расписания наблюдений",
@@ -2685,7 +4875,35 @@
         "effect": "R",
         "acceptance": "Показать фактическое расписание, последний/следующий запуск и ссылку на результат или причину пропуска.",
         "stage": 9,
-        "gap": true
+        "operations": {
+          "monitoring.schedule.query@1": {
+            "mode": "expose",
+            "owner": "temporal_schedule",
+            "effect": "R",
+            "authority": "monitoring.schedule.read",
+            "sources": [],
+            "readback": [],
+            "ports": {
+              "input": "ScheduleQuery",
+              "output": "ScheduleViewPage",
+              "failure": "ScheduleReadFailure"
+            }
+          }
+        },
+        "gap": true,
+        "resolution": {
+          "basis": "control_plane",
+          "decision": "Расширить существующее чтение по ID до разрешённого списка сайта без права изменения. Сопоставить определение с реальным состоянием Temporal, вернуть последний и следующий запуск, пропуски, остаток бюджета, ссылку на результат и курсор.",
+          "negative": "Если Temporal недоступен, конфигурация не доказывает активность. Запрос от читателя не устанавливает расписание и не запускает сбор метрик. Исключить чужой сайт и секреты.",
+          "evidence": [
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#observe",
+            "app/rust/services/temporal_orchestrator/src/native_schedule.rs#ScheduleObservation"
+          ],
+          "uses": [
+            "S04",
+            "M10"
+          ]
+        }
       }
     },
     "baseline": {
@@ -5295,7 +7513,7 @@
           "L04",
           "P04"
         ],
-        "scope": "Зафиксировать версию чтения, область, счётчики, продолжение и срок действия. Отдельное открытие снимка нужно, если он живёт дольше одного запроса и повторно используется.",
+        "scope": "Первое чтение L04 возвращает повторно используемый ключ снимка и срок действия. Открытие без чтения не даёт нового результата.",
         "change": "extend"
       },
       "A2": {
@@ -5306,7 +7524,7 @@
           "P12",
           "M13"
         ],
-        "scope": "Расширить обзор ссылками на версии, незавершённые действия и доступные продолжения. Проверить без памяти чата.",
+        "scope": "Обзор S04 соединяет ссылки на актуальные версии. Подробности читаются отдельно с правами соответствующего объекта.",
         "change": "extend"
       },
       "A3": {
@@ -5316,9 +7534,12 @@
           "L03",
           "L04",
           "K13",
-          "C06"
+          "C06",
+          "K09",
+          "S04",
+          "C03"
         ],
-        "scope": "Сначала добавить причины, альтернативы и ссылки в предметные решения. Для сквозного решения по нескольким объектам проверить необходимость отдельной записи и чтения.",
+        "scope": "Причины принадлежат версиям S02, L03, C06 и K09. Общий идентификатор решения связывает изменения. Чтение через S04, L04, C03 и K13.",
         "change": "extend"
       },
       "A4": {
@@ -5332,7 +7553,7 @@
           "C03",
           "C04"
         ],
-        "scope": "Общая предварительная разница, ожидаемые версии и итог на элемент. Отделить атомарную группу от независимой массовой партии.",
+        "scope": "Общий идентификатор правки, разница и результаты по элементам в L02, L03 и C02. Между владельцами фиксировать совместимые ревизии без обещания распределённой транзакции.",
         "change": "extend"
       },
       "A5": {
@@ -5344,7 +7565,7 @@
           "K07",
           "K12"
         ],
-        "scope": "Сравнивать и между порциями. Учитывать варианты, периоды и единицы. Воспроизвести конфликт 1-й и 65-й строк.",
+        "scope": "K06 и K07 принимают адресуемые полные наборы, сообщают сравнимые и пропущенные части. Нельзя склеивать локальные выводы об отсутствии конфликтов.",
         "change": "extend"
       },
       "A6": {
@@ -5354,7 +7575,7 @@
           "Q04",
           "P04"
         ],
-        "scope": "Разделить пересмотр смысла, техническую пересборку и непроверенную часть. Сверить с CMS и фактическим выпуском.",
+        "scope": "G06 считает последствия из точного снимка G02. Сверить с P04. При неполноте исключить отрицательное заключение.",
         "change": "extend"
       },
       "A7": {
@@ -5363,7 +7584,7 @@
           "G02",
           "G06"
         ],
-        "scope": "Внутри владельца проекции. Сначала измерить действующую передачу по ссылке. Гарантия неизменной ревизии для читателя.",
+        "scope": "Передача и проверка частей принадлежат владельцу графа. Снаружи видна одна версия со счётчиками и признаком полноты.",
         "change": "internal"
       },
       "A8": {
@@ -5374,7 +7595,7 @@
           "P06",
           "P07"
         ],
-        "scope": "Внутри сборки. Один согласованный набор, полная проверка ссылок, единый манифест и восстановление с границы подтверждённой работы.",
+        "scope": "Владельцу P05 поручить части и контроль итогового манифеста. Повторная сборка не меняет полномочия доставки.",
         "change": "internal"
       },
       "A9": {
@@ -5384,9 +7605,10 @@
           "Q01",
           "P10",
           "P11",
-          "P12"
+          "P12",
+          "G02"
         ],
-        "scope": "Открыть проверяемый результат существующего извлечения ссылок. Проверить маршрут, якорь, редиректы и статус конечного адреса.",
+        "scope": "P10 даёт фактические маршруты, P11 запоминает проверенные связи, P12 и G02 возвращают историю для Q01.",
         "change": "extend"
       },
       "A10": {
@@ -5397,9 +7619,10 @@
           "P09",
           "P10",
           "P11",
-          "P12"
+          "P12",
+          "P04"
         ],
-        "scope": "Повторный разрешённый выпуск выбранной бизнес-версии с новой проверкой прав. Сначала сверить неизвестный исход прежней доставки. Откат приложения исключён.",
+        "scope": "Выбор прежнего состояния через P12 и P04 с новым решением и обычным выпуском. Никакого отдельного обхода допуска.",
         "change": "extend"
       },
       "A11": {
@@ -5411,7 +7634,7 @@
           "L04",
           "D02"
         ],
-        "scope": "Деревья меню с областью и версиями независимо от пути URL. Отдельная запись нужна при собственном жизненном цикле меню.",
+        "scope": "Меню является версионируемым поддеревом плана с отдельным порядком и метками. L03 принимает правку только меню без изменения URL.",
         "change": "extend"
       },
       "A12": {
@@ -5420,9 +7643,10 @@
           "G07",
           "L03",
           "C02",
-          "P06"
+          "P06",
+          "Q01"
         ],
-        "scope": "Дать фрагмент, цель и варианты. Автор выбирает анкор, приложение проверяет присутствие в реальном HTML.",
+        "scope": "G07 возвращает контекст и варианты. Автор записывает ссылку через C02 или L03, Q01 проверяет вывод.",
         "change": "extend"
       },
       "A13": {
@@ -5436,7 +7660,7 @@
           "D03",
           "Q05"
         ],
-        "scope": "Предпросмотр выборки, явные исключения и сохранение индивидуальных изменений.",
+        "scope": "Ограниченная выборка и исключения входят в C02 и D02. Показать назначение до записи, затем сравнить с контрольными страницами.",
         "change": "extend"
       },
       "A14": {
@@ -5446,7 +7670,7 @@
           "Q03",
           "M05"
         ],
-        "scope": "Проверить выразимость в браузерном сценарии с тестовым получателем. Отдельное разрешение при внешнем эффекте.",
+        "scope": "Q02 воспроизводит утверждённые шаги в браузере с тестовым получателем. Q03 проверяет свидетельство. Реальные внешние заявки в этот контракт не входят.",
         "change": "extend"
       },
       "B1": {
@@ -5456,7 +7680,7 @@
           "M09",
           "M10"
         ],
-        "scope": "Сохранять измерения и полноту по ключам. Отдельная долговечная выборка при невозможности выразить многомерные строки одним рядом.",
+        "scope": "M01 сохраняет размерность в результате, M09 и M10 записывают и возвращают строки без преждевременного свёртывания.",
         "change": "extend"
       },
       "B2": {
@@ -5466,7 +7690,7 @@
           "M10",
           "M11"
         ],
-        "scope": "Привязка интервала к нескольким редакциям, переходам и задержке обхода.",
+        "scope": "M10 разрешает интервалы редакций по истории P12. Смешанные окна помечаются до сравнения.",
         "change": "extend"
       },
       "B3": {
@@ -5476,7 +7700,7 @@
           "L04",
           "M11"
         ],
-        "scope": "Сопоставлять намерение с фактическими URL, долями и сменой лидера. Отделять полезное покрытие разных задач.",
+        "scope": "Чистая операция seo.demand.overlap внутри R04 отделяет пересечение страниц и смену лидера от решения об объединении.",
         "change": "extend"
       },
       "B4": {
@@ -5487,7 +7711,7 @@
           "M02",
           "M03"
         ],
-        "scope": "Свести ожидаемый индекс, sitemap, обход, canonical и данные поисковика. Отдельный статус для непроверенного.",
+        "scope": "Q01 сопоставляет снимки ожидаемого и наблюдаемого индекса по представленным свидетельствам M02 и M03. Самостоятельно в Google не обращается.",
         "change": "extend"
       },
       "B5": {
@@ -5497,7 +7721,7 @@
           "M09",
           "M10"
         ],
-        "scope": "Новый источник при наличии разрешённых журналов. Отличить нашего краулера от подтверждённого робота. Проверить права и границы хранения.",
+        "scope": "Отдельный импорт журнала в M09 нужен для происхождения, очистки персональных данных и покрытия. Ограничить разрешённым файлом, отличить подтверждённого робота от заявления User-Agent.",
         "change": "new_source"
       },
       "B6": {
@@ -5513,7 +7737,7 @@
           "L03",
           "L04"
         ],
-        "scope": "Уже требуется авторское решение «группа → задача → URL или отложить». Проверить запись, последующее чтение и устойчивость при смене маршрута.",
+        "scope": "Назначение или отсрочка с причиной принадлежит L03. При смене URL L04 сохраняет связь с идентичностью страницы.",
         "change": "extend"
       },
       "B7": {
@@ -5522,7 +7746,7 @@
           "R05",
           "M11"
         ],
-        "scope": "Диапазон по явным допущениям автора, исходные данные, неопределённость, отсутствие двойного счёта.",
+        "scope": "R05 возвращает сценарии по допущениям автора и границы неопределённости. Проверять по M11.",
         "change": "extend"
       },
       "B8": {
@@ -5533,7 +7757,7 @@
           "Q04",
           "Q05"
         ],
-        "scope": "Сравнение разных URL по фактам, предложению и действиям посетителя, отдельно от сравнения двух редакций одной страницы.",
+        "scope": "C04 принимает два снимка разных страниц с явным режимом сравнения. Семантические кандидаты V05 выбираются независимо.",
         "change": "extend"
       },
       "B9": {
@@ -5543,7 +7767,7 @@
           "K08",
           "Q04"
         ],
-        "scope": "Различить отсутствующее знание, спорный факт и потерю при отображении.",
+        "scope": "K06 оценивает полноту относительно требований автора, Q04 выделяет потерю при отображении и устаревание источника.",
         "change": "extend"
       },
       "B10": {
@@ -5552,7 +7776,7 @@
           "M11",
           "Q05"
         ],
-        "scope": "Явное назначение групп и периодов до изменения, расчёт с контролем сопоставимости. № 89 сравнивает порции наблюдений, этого недостаточно.",
+        "scope": "M11 выделяет отдельное сравнение групп по заранее заданным назначениям с проверкой загрязнения контроля и сопоставимости окон.",
         "change": "extend"
       },
       "B11": {
@@ -5562,11 +7786,13 @@
           "L03",
           "M11",
           "M12",
-          "M13"
+          "M13",
+          "L04"
         ],
-        "scope": "Связать гипотезу, правку, контрольный замер и решение автора. Оценить самостоятельность длительной задачи отдельно от предметного вопроса K08.",
+        "scope": "Гипотеза, контроль, сроки и решение принадлежат версии плана L03. Обзор S04 показывает незавершённое, M11 даёт расчёт. Отдельная система управления задачами не требуется.",
         "change": "extend"
       }
-    }
+    },
+    "final_count": 140
   }
 }

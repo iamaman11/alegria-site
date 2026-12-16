@@ -1544,7 +1544,8 @@ mod site_architect_mcp_tests {
                 assert!(variants[1]["properties"]["proposed_ports"].is_object());
             }
             if name == "site_architect_tools" {
-                for key in ["selection", "targets", "tasks", "related_contracts", "proposals", "execution"] {
+                for key in ["selection", "targets", "tasks", "related_contracts", "proposals", "execution",
+                            "final_count", "final_operations", "resolution"] {
                     assert!(variants[1]["properties"][key].is_object(), "{key}");
                 }
             }
@@ -2008,6 +2009,17 @@ mod site_architect_mcp_tests {
         assert!(extraction["proposals"]["A5"].is_object());
         let missing = read("P11");
         assert_eq!(missing["targets"]["P11"]["gap"], true);
+        assert_eq!(missing["resolution"]["basis"], "coupled");
+        let commit = &missing["final_operations"]["publishing.release.finalize@1"];
+        assert_eq!(commit["owner"], "postgres_store");
+        assert_eq!(commit["effect"], "W");
+        assert_eq!(commit["readback"], json!(["P12"]));
+        assert_eq!(commit["sources"], json!(["publishing.release.verify_astro@1"]));
+        assert_eq!(missing["final_count"], 140);
+        assert_eq!(read("M12")["resolution"]["basis"], "control_plane");
+        assert_eq!(read("Q05")["final_operations"]["quality.findings.compare@1"]["effect"], "P");
+        assert!(task["final_operations"].as_object().unwrap().is_empty());
+        assert!(task["targets"]["S01"].get("operations").is_none());
         assert!(missing["related_contracts"].as_array().unwrap().is_empty());
         assert_eq!(read("P10")["related_contracts"][0]["operation"]["id"],
                    "publishing.release.verify_astro");

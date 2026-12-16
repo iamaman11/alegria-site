@@ -16,7 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import audit_operation_inventory as ledger
-from site_architect_product_review import unique_object, validate_review
+from site_architect_product_review import unique_object, validate_review, verify_retained_interfaces
 
 ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
@@ -419,6 +419,7 @@ def coverage(
         "schema_revision": 3,
         "user_tasks": review["tasks"],
         "target_actions": review["actions"],
+        "final_count": review["final_count"],
         "proposals": review["proposals"],
         "status": "planning_and_structural_evidence_only",
         "summary": {
@@ -518,6 +519,12 @@ def main() -> int:
     if args.require_complete_v3 and incomplete:
         print(f"FAIL missing Rust declaration or structural V3 evidence: {', '.join(sorted(incomplete))}", file=sys.stderr)
         return 1
+    if args.require_complete_v3:
+        try:
+            verify_retained_interfaces(manifest["product_review"], owner_details, ROOT)
+        except ValueError as error:
+            print(f"FAIL retained interfaces: {error}", file=sys.stderr)
+            return 1
     required = set(args.require_v3_for) | set(args.require_route_for)
     unknown = required - selected
     if unknown:
@@ -542,7 +549,8 @@ def main() -> int:
     print(
         "SITE_ARCHITECT_ACTION_MATRIX PASS "
         f"{len(manifest['candidates'])} candidates; "
-        f"{len(selected)} proposed unique actions, {len(declared)} source-declared "
+        f"{manifest['product_review']['final_count']} final target operations; "
+        f"{len(selected)} inventory entries, {len(declared)} source-declared "
         f"contracts, {len(selected - declared)} proposed-only, 22 legacy phases "
         f"({len(RESOLVED_LEGACY_PHASES)} source-reviewed dispositions, 0 unresolved legacy phases); 0 readiness claims"
     )

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 pub(super) struct Review {
+    final_count: usize,
     tasks: BTreeMap<String, Task>,
     actions: BTreeMap<String, Target>,
     contracts: BTreeMap<String, Assessment>,
@@ -30,6 +31,44 @@ pub struct Target {
     acceptance: String,
     #[serde(default)]
     gap: bool,
+    // These are expanded only for an individual action, never in the task list.
+    #[serde(skip_serializing)]
+    operations: BTreeMap<String, TargetOperation>,
+    #[serde(skip_serializing)]
+    resolution: Option<Resolution>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+struct Resolution {
+    basis: String,
+    decision: String,
+    negative: String,
+    evidence: Vec<String>,
+    uses: Vec<String>,
+}
+
+/// Planned names describe a future owner interface. For a retained revision
+/// use the installed owner's actual schemas instead of copying them here.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+struct TargetPorts {
+    input: String,
+    output: String,
+    failure: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
+struct TargetOperation {
+    mode: String,
+    owner: String,
+    effect: String,
+    authority: String,
+    sources: Vec<String>,
+    readback: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ports: Option<TargetPorts>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +107,9 @@ pub struct RelatedContract {
 pub struct ProductGuide {
     status: &'static str,
     selection: String,
+    final_count: usize,
+    final_operations: BTreeMap<&'static str, &'static TargetOperation>,
+    resolution: Option<&'static Resolution>,
     tasks: BTreeMap<&'static str, &'static Task>,
     targets: BTreeMap<&'static str, &'static Target>,
     related_contracts: Vec<RelatedContract>,
@@ -86,6 +128,9 @@ pub fn product_guide(
     let mut result = ProductGuide {
         status: "product_review_only",
         selection: selection.to_owned(),
+        final_count: review.final_count,
+        final_operations: BTreeMap::new(),
+        resolution: None,
         tasks: BTreeMap::new(),
         targets: BTreeMap::new(),
         related_contracts: Vec::new(),
@@ -108,6 +153,10 @@ pub fn product_guide(
             "Select one target code in guide. Targets are design goals, not operation IDs.";
     } else if let Some((id, target)) = review.actions.get_key_value(selection) {
         result.targets.insert(id, target);
+        result.resolution = target.resolution.as_ref();
+        for (reference, spec) in &target.operations {
+            result.final_operations.insert(reference, spec);
+        }
         for (key, assessment) in &review.contracts {
             if !assessment.actions.contains(id) {
                 continue;
@@ -127,9 +176,9 @@ pub fn product_guide(
             }
         }
         result.next_action = if result.related_contracts.is_empty() {
-            "No direct contract mapped. Do not substitute another operation or assume readiness."
+            "Design only. No direct contract in this inventory. Do not substitute related operations or infer readiness."
         } else {
-            "Review the author's decision and required checks. Inspect the exact operation and its actual permissions before use. Related contracts are not interchangeable."
+            "Final operations describe the target design. Inspect the exact installed revision and permissions before use. Related contracts are not interchangeable."
         };
     } else {
         return Err(MatrixError::UnknownSelection);
