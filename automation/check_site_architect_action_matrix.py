@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import audit_operation_inventory as ledger
+from site_architect_product_review import unique_object, validate_review
 
 ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
@@ -27,7 +28,7 @@ MATRIX_FIELDS = {
     "revision", "authority", "source_matrix", "purpose", "candidate_readiness",
     "candidates", "declared_rust_contracts", "proposed_ports",
     "shared_operation_ids", "legacy_phase_mapping", "legacy_phase_dispositions",
-    "open_source_gaps",
+    "open_source_gaps", "product_review",
 }
 RESOLVED_LEGACY_PHASES = {
     "load_verified_support_bundle": (["KN-02c"], "reuse_proposed_action", "knowledge.verified_rules.load@1"),
@@ -326,6 +327,7 @@ def validate(
     elif any(not any(marker in gap for gap in gaps) for marker in PENDING_INVENTORY_GAPS):
         errors.append("pending external provider inventory gap disappeared without source review")
 
+    errors.extend(validate_review(manifest.get("product_review"), set(referenced), root))
     return errors
 
 
@@ -426,6 +428,7 @@ def coverage(
             {
                 "operation": operation,
                 "candidates": sorted(candidates[operation]),
+                "review": manifest["product_review"]["contracts"][operation],
                 "rust_declaration": operation in declared,
                 "source_contract": (
                     (source_details or {}).get(operation) if operation in declared else None
@@ -474,7 +477,11 @@ def main() -> int:
         parser.error("--require-complete-v3, --require-v3-for and --require-route-for require --catalog-audit")
     source_rows, source_errors = ledger.candidates()
     phases, phase_errors = ledger.legacy_phases()
-    manifest = json.loads(MATRIX.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(MATRIX.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    except ValueError as exc:
+        print(f"FAIL invalid action matrix: {exc}", file=sys.stderr)
+        return 1
     source_details: dict[str, dict] = {}
     errors = source_errors + phase_errors + validate(
         manifest, source_rows, phases, source_details=source_details,

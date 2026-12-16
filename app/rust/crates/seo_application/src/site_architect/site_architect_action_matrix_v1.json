@@ -1430,5 +1430,4143 @@
   "open_source_gaps": [
     "Review public PDF download and file import acceptance: public capture, authored text, supplied PDF and DOCX/XLSX now have declared source routes; native exact-build and installed external-provider evidence still required.",
     "Expand provider inventory by actual useful SEO actions, not by declaring the existing 52 code candidates deployable."
-  ]
+  ],
+  "product_review": {
+    "tasks": {
+      "U01": {
+        "name": "Начать новый сайт и задать его назначение",
+        "outcome": "Stable project/site identity; редактируемое назначение/аудитория/локали; отсутствие обязательного SERP или тематического контекста"
+      },
+      "U02": {
+        "name": "Вернуться в новом сеансе к существующему сайту",
+        "outcome": "Каталог сайтов и полное читаемое состояние: структура, редакции, дизайн, медиа, знания, deployment, история и проблемы; paginated scoped reads"
+      },
+      "U03": {
+        "name": "Исследовать спрос и конкурентов",
+        "outcome": "Actual source observations, keyword metrics, SERP, competitor pages; границы выборки и времени; данные для самостоятельной стратегии"
+      },
+      "U04": {
+        "name": "Изучить неизвестную тематику",
+        "outcome": "Доступные источники, crawl/import HTML/PDF/предоставленного файла, provenance; извлечённый материал с точными координатами; явные ошибки"
+      },
+      "U05": {
+        "name": "Создать собственную систему знаний",
+        "outcome": "Authored typed schema/concepts/claims, exact source grounding, scope/validity; durable candidate identities and review"
+      },
+      "U06": {
+        "name": "Проверить, дополнить и актуализировать знания",
+        "outcome": "Contradictions/completeness/authority/freshness, explicit uncertainty, adjudication/verified state; не придуманные факты; история и affected dependencies"
+      },
+      "U07": {
+        "name": "Найти релевантную информацию без совпадения слов",
+        "outcome": "Typed scoped search across sources/knowledge/pages/demand/assets, general/contextualized/multimodal Voyage, Qdrant retrieval + rerank; exact references, model/index/score provenance"
+      },
+      "U08": {
+        "name": "Исследовать связи и структуру",
+        "outcome": "Scoped graph neighborhoods/paths/dependencies, actual links vs recommendations, PageRank/WCC/community/similarity/centrality as useful analyses; bounded results, freshness and algorithm parameters"
+      },
+      "U09": {
+        "name": "Спроектировать сайт без заранее заданного шаблона тематики",
+        "outcome": "Author-defined page plan, hierarchy, topic coverage, navigation, canonical URLs and relations, проверка конфликтов/циклов, scoped atomic commit, exact state read"
+      },
+      "U10": {
+        "name": "Создать или изменить содержимое страницы",
+        "outcome": "Author-defined typed blocks + claim references, metadata and media placement; versioned revision read/write, no mandatory external LLM"
+      },
+      "U11": {
+        "name": "Создать и изменить визуальный стиль",
+        "outcome": "Versioned design tokens/layout/template/components and typed assignments; responsive preview actually applies design; content remains independent"
+      },
+      "U12": {
+        "name": "Управлять визуальными ресурсами",
+        "outcome": "Import/read/inspect/transform versioned assets, dimensions/format/hash/alt/usage, build inclusion, no invented image facts"
+      },
+      "U13": {
+        "name": "Проверить результат до публикации",
+        "outcome": "Exact candidate, Astro build/preview, static and browser findings, accessibility/SEO/performance/source support; evidence per finding, block reasons, approval bound to exact revision"
+      },
+      "U14": {
+        "name": "Опубликовать новый сайт или конкретные изменения",
+        "outcome": "Immutable approved release manifest, authorized Cloudflare deployment, independent public readback before authoritative publication state, unknown effect reconciliation"
+      },
+      "U15": {
+        "name": "Поддерживать действующий сайт",
+        "outcome": "Detect stale sources, broken links, availability, crawl/index issues, technical/visual regressions; actionable findings and exact affected page/revision references"
+      },
+      "U16": {
+        "name": "Измерить эффект изменений",
+        "outcome": "GSC/GA4/PageSpeed/CrUX/DataForSEO and availability observations, comparable periods/units/coverage; no false attribution; link to release and changed revisions"
+      },
+      "U17": {
+        "name": "Устранить дублирование и SEO конкуренцию",
+        "outcome": "Semantic duplicate candidates, actual query/page overlap, graph relations, authored plan of merge/redirect/retire; independent validation and approval, no automatic destructive merge"
+      },
+      "U18": {
+        "name": "Развить многоязычный и многосайтовый проект",
+        "outcome": "Locale-specific page/metadata and hreflang, shared knowledge only by explicit scope/grant, isolated identity/releases/resources; no accidental cross-site writes"
+      },
+      "U19": {
+        "name": "Выполнить массовое изменение безопасно",
+        "outcome": "Typed batch of independent changes with preview of impact, bounded execution, per-item results, revision conflicts and idempotency; composition through existing Temporal, not new bulk executor"
+      },
+      "U20": {
+        "name": "Понять сбой и продолжить с правильной точки",
+        "outcome": "Exact operation/version/owner/input/result/history/receipt, typed refusal/unavailable/no-data/unknown, evidence and permitted next action; no hidden retry/substitution"
+      },
+      "U21": {
+        "name": "Поддерживать публикацию при изменениях источника, шаблона или ресурса",
+        "outcome": "Revision-aware dependency impact, actual vs suspected dependencies, selective rebuild plan; не обязателен полный rebuild или полный SEO workflow"
+      },
+      "U22": {
+        "name": "Удалить/вывести из обращения устаревший материал или раздел",
+        "outcome": "Explicit proposed retirement with inbound link/redirect impact, preserved history, approval and actual public readback; no physical destructive write as side effect of search"
+      }
+    },
+    "actions": {
+      "S01": {
+        "name": "Создать сайт",
+        "tasks": [
+          "U01",
+          "U18"
+        ],
+        "intent": "SiteIdentitySpec → SiteSnapshot",
+        "effect": "W",
+        "acceptance": "Создать сайт с аудиторией, задачей посетителя, языками и рынками. Пример другой тематики проходит тот же контракт.",
+        "stage": 5
+      },
+      "S02": {
+        "name": "Изменить параметры сайта",
+        "tasks": [
+          "U01",
+          "U18"
+        ],
+        "intent": "SiteRef + ExpectedRevision + SiteSettingsPatch → SiteSnapshot",
+        "effect": "W",
+        "acceptance": "Изменить цель или рынок с проверкой ожидаемой ревизии. Уже собранные наблюдения сохраняют исходный контекст.",
+        "stage": 5
+      },
+      "S03": {
+        "name": "Найти сайты",
+        "tasks": [
+          "U02",
+          "U18"
+        ],
+        "intent": "SiteFilter + Cursor → Page<SiteSummary>",
+        "effect": "R",
+        "acceptance": "Найти разрешённый сайт из нового сеанса. Два одноимённых сайта различаются по устойчивому ID.",
+        "stage": 5
+      },
+      "S04": {
+        "name": "Прочитать обзор состояния сайта",
+        "tasks": [
+          "U02",
+          "U15",
+          "U18",
+          "U20"
+        ],
+        "intent": "SiteRef + OverviewView + Cursor → SiteOverview",
+        "effect": "R",
+        "acceptance": "По одному site ID получить текущий выпуск, ожидающие решения, проблемы и ссылки на точные предметные представления.",
+        "stage": 5
+      },
+      "E01": {
+        "name": "Получить публичный ресурс",
+        "tasks": [
+          "U04",
+          "U03",
+          "U15"
+        ],
+        "intent": "PublicResourceRequest → ResourceSnapshot",
+        "effect": "M",
+        "acceptance": "Получить конкретную версию ресурса. Различать недоступность, перенаправление и успешное пустое содержимое.",
+        "stage": 2
+      },
+      "E02": {
+        "name": "Обойти сайт",
+        "tasks": [
+          "U03",
+          "U04",
+          "U15",
+          "U17"
+        ],
+        "intent": "CrawlSpec → CrawlInventory",
+        "effect": "M",
+        "acceptance": "Вернуть охваченные URL и причины пропусков. Повторный обход позволяет увидеть изменившиеся страницы.",
+        "stage": 2
+      },
+      "E03": {
+        "name": "Импортировать предоставленный материал",
+        "tasks": [
+          "U04",
+          "U05",
+          "U12"
+        ],
+        "intent": "AuthorizedArtifactRef + DeclaredOrigin → ResourceSnapshot",
+        "effect": "W",
+        "acceptance": "Импортировать авторский материал с происхождением и разрешением. Импорт вопросов клиентов сохраняет пометку об их происхождении.",
+        "stage": 2
+      },
+      "E04": {
+        "name": "Разобрать HTML или текст",
+        "tasks": [
+          "U04",
+          "U05",
+          "U07"
+        ],
+        "intent": "HtmlOrTextSnapshot → DocumentSections",
+        "effect": "P",
+        "acceptance": "Сохранить привязку разделов HTML/текста и заголовков к исходному снимку.",
+        "stage": 2
+      },
+      "E05": {
+        "name": "Сохранить источник и наблюдение",
+        "tasks": [
+          "U04",
+          "U05",
+          "U06",
+          "U21"
+        ],
+        "intent": "SourceIdentity + Snapshot + DocumentSections → SourceVersionRef",
+        "effect": "W",
+        "acceptance": "Сохранить снимок и точные фрагменты. Повтор того же импорта даёт прослеживаемую ссылку.",
+        "stage": 2
+      },
+      "E06": {
+        "name": "Найти/прочитать источники и фрагменты",
+        "tasks": [
+          "U02",
+          "U04",
+          "U05",
+          "U06",
+          "U07"
+        ],
+        "intent": "SourceQuery + Cursor → Page<SourceEvidenceView>",
+        "effect": "R",
+        "acceptance": "По ссылке из утверждения восстановить цитату, контекст, версию и дату исходного материала.",
+        "stage": 2
+      },
+      "E07": {
+        "name": "Установить политику доверия источника",
+        "tasks": [
+          "U05",
+          "U06",
+          "U21"
+        ],
+        "intent": "SourceRef + ExpectedPolicyRevision + SourcePolicy → PolicyRevision",
+        "effect": "W",
+        "acceptance": "Закрепить политику доверия и её ревизию. Изменение политики доступно для повторной оценки зависимых знаний.",
+        "stage": 2
+      },
+      "E08": {
+        "name": "Сравнить версии источника",
+        "tasks": [
+          "U06",
+          "U15",
+          "U21"
+        ],
+        "intent": "SourceVersionSnapshot + CurrentResourceSnapshot → SourceChangeAssessment",
+        "effect": "P",
+        "acceptance": "Выдать изменённые фрагменты и ссылки на обе версии для проверки последствий. Отдельный исход для недоступного источника.",
+        "stage": 2
+      },
+      "E09": {
+        "name": "Разобрать PDF",
+        "tasks": [
+          "U04",
+          "U05",
+          "U07"
+        ],
+        "intent": "PdfSnapshot → DocumentSections",
+        "effect": "P",
+        "acceptance": "Сохранить страницу и координаты цитаты из PDF. Отметить недоступный для извлечения текст и частичный результат.",
+        "stage": 2
+      },
+      "K01": {
+        "name": "Проверить предметную схему",
+        "tasks": [
+          "U05",
+          "U06"
+        ],
+        "intent": "KnowledgeSchemaSpec → SchemaAssessment",
+        "effect": "P",
+        "acceptance": "Проверить пользовательские типы, единицы, применимость и допустимую кратность на двух тематиках.",
+        "stage": 2
+      },
+      "K02": {
+        "name": "Сохранить предметную схему",
+        "tasks": [
+          "U05",
+          "U06",
+          "U18"
+        ],
+        "intent": "KnowledgeSchemaSpec + ExpectedRevision → KnowledgeSchemaRevision",
+        "effect": "W",
+        "acceptance": "Записать версию схемы и вернуть точную ссылку. Конфликт ревизий имеет явный исход.",
+        "stage": 2
+      },
+      "K03": {
+        "name": "Прочитать схему и найти сущности",
+        "tasks": [
+          "U02",
+          "U05",
+          "U06",
+          "U07"
+        ],
+        "intent": "SchemaEntityQuery + Cursor → Page<SchemaEntityView>",
+        "effect": "R",
+        "acceptance": "Прочитать указанную версию и разрешить идентичность сущности. Неоднозначные псевдонимы видны автору.",
+        "stage": 2
+      },
+      "K04": {
+        "name": "Проверить авторские утверждения",
+        "tasks": [
+          "U05",
+          "U06",
+          "U13"
+        ],
+        "intent": "ClaimSet + Schema + EvidenceBundle → ClaimValidationReport",
+        "effect": "P",
+        "acceptance": "Проверить кандидата с точной цитатой. Отразить раздельно валидность структуры и достаточность доказательств.",
+        "stage": 2
+      },
+      "K05": {
+        "name": "Записать кандидаты знаний",
+        "tasks": [
+          "U05",
+          "U06",
+          "U21"
+        ],
+        "intent": "AuthoredClaimBatch + Scope + ExpectedRevision → CandidateSetRef",
+        "effect": "W",
+        "acceptance": "Записать кандидата с неизменяемыми ссылками на версии схемы, сущности и источника.",
+        "stage": 2
+      },
+      "K06": {
+        "name": "Оценить полноту знаний",
+        "tasks": [
+          "U05",
+          "U06",
+          "U13",
+          "U15"
+        ],
+        "intent": "ExpectedCoverage + ObservedClaims + Evidence → CoverageReport",
+        "effect": "P",
+        "acceptance": "Вернуть пропуски относительно названной политики покрытия и её версии.",
+        "stage": 2
+      },
+      "K07": {
+        "name": "Найти и классифицировать противоречия",
+        "tasks": [
+          "U05",
+          "U06",
+          "U13",
+          "U15"
+        ],
+        "intent": "ComparableClaimSet + Schema + ApplicabilityPolicy → ConflictSet",
+        "effect": "P",
+        "acceptance": "Различать конфликт, допустимые варианты, разные периоды/условия и нехватку данных.",
+        "stage": 2
+      },
+      "K08": {
+        "name": "Запросить предметную проверку",
+        "tasks": [
+          "U05",
+          "U06",
+          "U20"
+        ],
+        "intent": "ReviewSubject (ClaimRef / SourceSectionRef) + Reason → ReviewTaskRef",
+        "effect": "W",
+        "acceptance": "Открыть проверку конкретного кандидата либо фрагмента с причиной. Повторные запросы распознаются.",
+        "stage": 2
+      },
+      "K09": {
+        "name": "Зафиксировать решение проверяющего",
+        "tasks": [
+          "U05",
+          "U06"
+        ],
+        "intent": "ReviewTaskRef + ExpectedSubjectRevision + HumanDecision → ReviewReceipt",
+        "effect": "W",
+        "acceptance": "Связать решение эксперта с идентичностью и рассмотренной версией. Устаревший предмет возвращается на проверку.",
+        "stage": 2
+      },
+      "K10": {
+        "name": "Оценить допустимость знания",
+        "tasks": [
+          "U05",
+          "U06",
+          "U13"
+        ],
+        "intent": "CandidateSet + Validation/Conflict/Evidence/Policy context → AdjudicationReport",
+        "effect": "P",
+        "acceptance": "Объяснить применённую политику допуска и основания для удержания спорного факта.",
+        "stage": 2
+      },
+      "K11": {
+        "name": "Сохранить авторитетное знание",
+        "tasks": [
+          "U05",
+          "U06",
+          "U21"
+        ],
+        "intent": "AdjudicationReport + CandidateRevisionFence → KnowledgeRevision",
+        "effect": "W",
+        "acceptance": "Перепроверить версии при записи подтверждения, замены или отзыва. Вернуть ссылку для анализа затронутых материалов.",
+        "stage": 2
+      },
+      "K12": {
+        "name": "Найти/прочитать знания",
+        "tasks": [
+          "U02",
+          "U05",
+          "U06",
+          "U07",
+          "U13",
+          "U21"
+        ],
+        "intent": "KnowledgeQuery + AsOf + Cursor → Page<ClaimEvidenceView>",
+        "effect": "R",
+        "acceptance": "Восстановить знание на дату, применимость, статус и доказательства, включая заменённую версию.",
+        "stage": 2
+      },
+      "K13": {
+        "name": "Прочитать задачи и решения проверки",
+        "tasks": [
+          "U02",
+          "U06",
+          "U20"
+        ],
+        "intent": "ReviewQuery + Cursor → Page<ReviewState>",
+        "effect": "R",
+        "acceptance": "Из нового сеанса найти открытые проверки и историю решения по конкретному факту.",
+        "stage": 2
+      },
+      "K14": {
+        "name": "Сохранить сущности и связи словаря",
+        "tasks": [
+          "U05",
+          "U06",
+          "U07",
+          "U18"
+        ],
+        "intent": "EntityChangeSet + SchemaRevision + ExpectedEntityRevision → EntityRevision",
+        "effect": "W",
+        "acceptance": "Сохранить словарь сущностей и связей сайта с устойчивыми ID. Общее ядро работает и при другой схеме.",
+        "stage": 2
+      },
+      "R01": {
+        "name": "Получить идеи поисковых запросов",
+        "tasks": [
+          "U03",
+          "U09",
+          "U17"
+        ],
+        "intent": "SeedSet + MarketLocale + Limits → KeywordIdeaObservation",
+        "effect": "M",
+        "acceptance": "Поддержать раздельные типизированные режимы: идеи по исходным фразам и наблюдаемые органические запросы конкурента по домену/точному URL. Вернуть источник, цель запроса, рынок, язык, дату, стоимость, охват и продолжение выборки. Авторские идеи помечать отдельно.",
+        "stage": 9
+      },
+      "R02": {
+        "name": "Получить метрики запросов",
+        "tasks": [
+          "U03",
+          "U09",
+          "U16",
+          "U17"
+        ],
+        "intent": "KeywordSet + MarketLocale + MetricWindow → KeywordMetricObservation",
+        "effect": "M",
+        "acceptance": "Вернуть оценки по периоду, месячную сезонность и отсутствующие данные. Различать рекламную конкуренцию и видимость в органической выдаче.",
+        "stage": 9
+      },
+      "R03": {
+        "name": "Наблюдать поисковую выдачу",
+        "tasks": [
+          "U03",
+          "U15",
+          "U16",
+          "U17"
+        ],
+        "intent": "SerpQuerySpec → SerpObservation",
+        "effect": "M",
+        "acceptance": "Сохранить снимок выдачи с запросом, местом поиска, языком, устройством и датой. Ссылки на реальные конкурирующие страницы доступны R04.",
+        "stage": 9
+      },
+      "R04": {
+        "name": "Исследовать пересечение спроса/выдачи",
+        "tasks": [
+          "U03",
+          "U09",
+          "U17"
+        ],
+        "intent": "QueryObservations + Page/TopicRefs → DemandOverlapReport",
+        "effect": "P",
+        "acceptance": "Объяснить объединение и разделение по пересечению выдачи и покрытию страниц. Выявить запросы конкурентов без страницы на собственном сайте, сохранить основание и частичность выборки.",
+        "stage": 9
+      },
+      "R05": {
+        "name": "Рассчитать приоритет возможностей",
+        "tasks": [
+          "U03",
+          "U09",
+          "U16"
+        ],
+        "intent": "DemandEvidence + AuthoredScoringPolicy → RankedOpportunities",
+        "effect": "P",
+        "acceptance": "Вернуть приоритет и факторы по заданной политике, включая полезность, возможность подтвердить ответ и стоимость поддержки. Отложенная тема сохраняет основание через L03.",
+        "stage": 9
+      },
+      "V02": {
+        "name": "Найти семантически близкие материалы",
+        "tasks": [
+          "U03",
+          "U04",
+          "U05",
+          "U07",
+          "U10",
+          "U12",
+          "U17"
+        ],
+        "intent": "SemanticQuery + CompatibleIndexRef + ScopeFilter + TopK → RankedSemanticHits",
+        "effect": "M",
+        "acceptance": "Выдать подходящие фрагменты и активы с точными ссылками, областью поиска и свежестью индекса.",
+        "stage": 3
+      },
+      "V03": {
+        "name": "Повторно ранжировать результаты",
+        "tasks": [
+          "U03",
+          "U05",
+          "U07",
+          "U10"
+        ],
+        "intent": "Query + EvidenceCandidateSet + RerankProfile → RerankedHits",
+        "effect": "M",
+        "acceptance": "Переранжировать тот же набор кандидатов с сохранением идентификаторов и стоимости.",
+        "stage": 3
+      },
+      "V04": {
+        "name": "Сгруппировать сходные объекты",
+        "tasks": [
+          "U03",
+          "U07",
+          "U09",
+          "U17"
+        ],
+        "intent": "PeerEmbeddingSet + ClusterPolicy → ClusterReport",
+        "effect": "P",
+        "acceptance": "Вернуть устойчиво адресуемую версию результата группировки, члены, параметры и неклассифицированные запросы. Редактор может принять, разделить или объединить группы через план.",
+        "stage": 3
+      },
+      "V05": {
+        "name": "Найти смысловые дубликаты",
+        "tasks": [
+          "U07",
+          "U15",
+          "U17"
+        ],
+        "intent": "PeerEmbeddingSet + SimilarityThreshold + CandidatePairLimits → SimilarityPairs",
+        "effect": "P",
+        "acceptance": "Выдать пары предполагаемых смысловых дублей с основанием. Отдельные страницы с различным намерением могут сосуществовать.",
+        "stage": 3
+      },
+      "V06": {
+        "name": "Рассчитать embeddings для анализа",
+        "tasks": [
+          "U03",
+          "U07",
+          "U08",
+          "U17"
+        ],
+        "intent": "TypedCorpus (Text / ContextualSections / Multimodal) + EmbeddingProfile → EmbeddingSet",
+        "effect": "M",
+        "acceptance": "Выдать векторы с идентичностью входа, моделью, размерностью и совместимостью пространства. Проверить многоязычную пару.",
+        "stage": 3
+      },
+      "G02": {
+        "name": "Исследовать соседство и маршруты",
+        "tasks": [
+          "U02",
+          "U08",
+          "U09",
+          "U15",
+          "U17",
+          "U21"
+        ],
+        "intent": "GraphRef + TypedTraversalSpec → GraphNeighborhoodOrPaths",
+        "effect": "R",
+        "acceptance": "Выдать ограниченный обход и типизированный снимок зависимостей для G06 с site/revision, направлением рёбер, покрытием и признаком усечения.",
+        "stage": 4
+      },
+      "G03": {
+        "name": "Оценить значимость узлов",
+        "tasks": [
+          "U08",
+          "U09",
+          "U15"
+        ],
+        "intent": "GraphRef + CentralitySpec → NodeScores",
+        "effect": "R",
+        "acceptance": "Показать значимость с параметрами и областью проекции. На контрольном графе объяснимо изменение при добавлении связи.",
+        "stage": 4
+      },
+      "G04": {
+        "name": "Найти компоненты/сообщества",
+        "tasks": [
+          "U08",
+          "U09",
+          "U15",
+          "U17"
+        ],
+        "intent": "GraphRef + CommunitySpec → NodePartition",
+        "effect": "R",
+        "acceptance": "Вернуть компоненты/сообщества и принадлежность узлов для указанной проекции.",
+        "stage": 4
+      },
+      "G05": {
+        "name": "Найти структурно похожие узлы",
+        "tasks": [
+          "U08",
+          "U09",
+          "U17"
+        ],
+        "intent": "GraphRef + NodeSimilaritySpec → SimilarNodePairs",
+        "effect": "R",
+        "acceptance": "Выдать структурно похожие пары с отношениями и метрикой, сохраняя различие объектов.",
+        "stage": 4
+      },
+      "G06": {
+        "name": "Оценить последствия изменения",
+        "tasks": [
+          "U06",
+          "U08",
+          "U11",
+          "U15",
+          "U19",
+          "U21",
+          "U22"
+        ],
+        "intent": "ChangeSet + DependencySnapshot → ImpactReport",
+        "effect": "P",
+        "acceptance": "Из точного снимка вычислить подтверждённые зависимости и границы покрытия. Косвенные смысловые совпадения доступны отдельным списком.",
+        "stage": 4
+      },
+      "G07": {
+        "name": "Предложить связи между страницами",
+        "tasks": [
+          "U08",
+          "U09",
+          "U17",
+          "U21"
+        ],
+        "intent": "PageGraph + TopicEvidence + LinkPolicy → LinkProposals",
+        "effect": "P",
+        "acceptance": "Предложить ссылки и причину. Одобренная связь становится частью версии плана через L03.",
+        "stage": 4
+      },
+      "L01": {
+        "name": "Проверить авторский план сайта",
+        "tasks": [
+          "U09",
+          "U13",
+          "U18",
+          "U19",
+          "U22"
+        ],
+        "intent": "SitePlanSpec + CurrentState → PlanAssessment",
+        "effect": "P",
+        "acceptance": "Проверить авторскую структуру, включая URL, локали и явные конфликты назначений поисковой группы. Допускать страницы, созданные по редакционной задаче.",
+        "stage": 5
+      },
+      "L02": {
+        "name": "Сопоставить новый и текущий план",
+        "tasks": [
+          "U09",
+          "U17",
+          "U18",
+          "U19",
+          "U22"
+        ],
+        "intent": "CurrentPlan + DesiredPlan → PlanChangeSet",
+        "effect": "P",
+        "acceptance": "Вернуть изменения страниц и назначений, включая разделение/объединение групп, перенос URL, альтернативу и снятие с публикации.",
+        "stage": 5
+      },
+      "L03": {
+        "name": "Сохранить план сайта",
+        "tasks": [
+          "U09",
+          "U17",
+          "U18",
+          "U19",
+          "U22"
+        ],
+        "intent": "AuthorizedPlanChangeSet + ExpectedPlanRevision → SitePlanRevision",
+        "effect": "W",
+        "acceptance": "Сохранить решение «группа → задача → существующая/новая страница либо отложить» с рынком, основанием и ссылками на наблюдения. Сохранять редакционную ревизию решения.",
+        "stage": 5
+      },
+      "L04": {
+        "name": "Прочитать архитектуру сайта",
+        "tasks": [
+          "U02",
+          "U08",
+          "U09",
+          "U17",
+          "U18",
+          "U21",
+          "U22"
+        ],
+        "intent": "SiteRef + PlanRevision + PlanView + Cursor → PlanViewPage",
+        "effect": "R",
+        "acceptance": "Из нового сеанса прочитать решение, его основание, историю и группы без назначенных страниц.",
+        "stage": 5
+      },
+      "C01": {
+        "name": "Проверить структуру содержания",
+        "tasks": [
+          "U10",
+          "U13",
+          "U18"
+        ],
+        "intent": "AuthoredPageDocument + ContentSchema + ReferenceInventory → ContentAssessment",
+        "effect": "P",
+        "acceptance": "Проверить структуру материала, язык, тип блока и ссылки на знания. Поддержать авторский опыт и проверяемые утверждения в одной статье.",
+        "stage": 6
+      },
+      "C02": {
+        "name": "Сохранить авторскую редакцию",
+        "tasks": [
+          "U10",
+          "U18",
+          "U19",
+          "U21"
+        ],
+        "intent": "PageRef + AuthoredPageDocument + ExpectedRevision → PageRevisionRef",
+        "effect": "W",
+        "acceptance": "Сохранить авторскую редакцию с указанием авторства, ссылок на доказательства и локализованного варианта при наличии.",
+        "stage": 6
+      },
+      "C03": {
+        "name": "Прочитать страницы и редакции",
+        "tasks": [
+          "U02",
+          "U10",
+          "U17",
+          "U18",
+          "U21"
+        ],
+        "intent": "PageRevisionQuery + Cursor → Page<PageDocumentView>",
+        "effect": "R",
+        "acceptance": "Выдать редакцию, ID согласования, состояние и связанную версию оригинала. Из нового сеанса найти материал на проверке.",
+        "stage": 6
+      },
+      "C04": {
+        "name": "Сравнить редакции",
+        "tasks": [
+          "U10",
+          "U16",
+          "U19",
+          "U21"
+        ],
+        "intent": "TwoPageRevisionSnapshots → ContentDiff",
+        "effect": "P",
+        "acceptance": "Показать изменения конкретных блоков и утверждений, включая отставание перевода после изменения оригинала.",
+        "stage": 6
+      },
+      "C05": {
+        "name": "Запросить согласование редакции",
+        "tasks": [
+          "U10",
+          "U13",
+          "U20"
+        ],
+        "intent": "PageRevisionRef + AssessmentRefs → EditorialReviewRequest",
+        "effect": "W",
+        "acceptance": "Передать на проверку точную версию и замечания. Выборка открытых задач должна быть доступна через связанное чтение.",
+        "stage": 6
+      },
+      "C06": {
+        "name": "Зафиксировать редакционное решение",
+        "tasks": [
+          "U10",
+          "U13",
+          "U14",
+          "U22"
+        ],
+        "intent": "EditorialReviewRef + ExpectedRevision + AuthorizedDecision → EditorialDecisionReceipt",
+        "effect": "W",
+        "acceptance": "Зафиксировать решение по конкретной версии и причины возврата. Редакционное согласование и разрешение выпуска имеют разных адресатов.",
+        "stage": 6
+      },
+      "C07": {
+        "name": "Получить предложенный черновик от разрешённого поставщика",
+        "tasks": [
+          "U10",
+          "U13"
+        ],
+        "intent": "AuthoredBrief + EvidenceRefs + ProviderBudget → SuggestedPageDocument",
+        "effect": "M",
+        "acceptance": "Вернуть необязательный предложенный черновик с источниками. Автор может сохранить собственный текст через C02.",
+        "stage": 6
+      },
+      "D01": {
+        "name": "Проверить дизайн-систему",
+        "tasks": [
+          "U11",
+          "U13"
+        ],
+        "intent": "DesignSpec + ComponentContracts → DesignAssessment",
+        "effect": "P",
+        "acceptance": "Проверить спецификацию шаблонов и компонентов со стабильными типизированными входами, включая компонент для практической задачи посетителя.",
+        "stage": 7
+      },
+      "D02": {
+        "name": "Сохранить дизайн и назначения",
+        "tasks": [
+          "U11",
+          "U18",
+          "U19",
+          "U21"
+        ],
+        "intent": "DesignChangeSet + ExpectedRevision → DesignRevision",
+        "effect": "W",
+        "acceptance": "Сохранить назначения шаблонов и компонентов по странице/локали с версией.",
+        "stage": 7
+      },
+      "D03": {
+        "name": "Прочитать дизайн и назначения",
+        "tasks": [
+          "U02",
+          "U11",
+          "U18",
+          "U21"
+        ],
+        "intent": "DesignQuery + Cursor → Page<DesignView>",
+        "effect": "R",
+        "acceptance": "Из нового сеанса восстановить, какой шаблон и какие параметры действуют для данной страницы.",
+        "stage": 7
+      },
+      "D04": {
+        "name": "Исследовать медиафайл",
+        "tasks": [
+          "U12",
+          "U13"
+        ],
+        "intent": "AssetArtifactRef → AssetInspection",
+        "effect": "P",
+        "acceptance": "Проверить содержимое и технические свойства файла, включая неподдерживаемый формат.",
+        "stage": 7
+      },
+      "D05": {
+        "name": "Сохранить медиафайл",
+        "tasks": [
+          "U12",
+          "U21"
+        ],
+        "intent": "AuthorizedAssetRef + AssetInspection + Metadata → AssetVersionRef",
+        "effect": "W",
+        "acceptance": "Сохранить происхождение, доступные права и ограничения использования ресурса. Неизвестный статус прав явно доступен владельцу выпуска.",
+        "stage": 7
+      },
+      "D06": {
+        "name": "Подготовить варианты медиа",
+        "tasks": [
+          "U11",
+          "U12",
+          "U13"
+        ],
+        "intent": "AssetVersionRef + TransformSpec → AssetVariantManifest",
+        "effect": "W",
+        "acceptance": "Выпустить разрешённые варианты с привязкой к исходнику и условиям использования.",
+        "stage": 7
+      },
+      "D07": {
+        "name": "Найти/прочитать медиа и использование",
+        "tasks": [
+          "U02",
+          "U12",
+          "U15",
+          "U21"
+        ],
+        "intent": "AssetQuery + Cursor → Page<AssetUsageView>",
+        "effect": "R",
+        "acceptance": "Найти все известные размещения версии медиа и варианты для замены или вывода из использования.",
+        "stage": 7
+      },
+      "P01": {
+        "name": "Прочитать/проверить среду публикации",
+        "tasks": [
+          "U02",
+          "U14",
+          "U18",
+          "U20"
+        ],
+        "intent": "AuthorizedTargetRef → TargetObservation",
+        "effect": "M",
+        "acceptance": "Проверить соответствие среды, сайта, домена и аккаунта.",
+        "stage": 8,
+        "gap": true
+      },
+      "P02": {
+        "name": "Подготовить изменение инфраструктуры сайта",
+        "tasks": [
+          "U14",
+          "U18"
+        ],
+        "intent": "DesiredTargetSpec + TargetObservation → TargetChangePlan",
+        "effect": "P",
+        "acceptance": "Представить проверяемый перечень изменений среды с конкретными ресурсами.",
+        "stage": 8,
+        "gap": true
+      },
+      "P03": {
+        "name": "Применить разрешённое изменение инфраструктуры",
+        "tasks": [
+          "U14",
+          "U18",
+          "U20"
+        ],
+        "intent": "ApprovedTargetChangePlan + RevisionFence → TargetChangeReceipt",
+        "effect": "X",
+        "acceptance": "Применить ровно согласованный набор и прочитать фактическое состояние при частичном результате.",
+        "stage": 8,
+        "gap": true
+      },
+      "P04": {
+        "name": "Получить точный снимок сайта для сборки",
+        "tasks": [
+          "U13",
+          "U14",
+          "U19",
+          "U21"
+        ],
+        "intent": "SiteRevisionSet + BuildProfile → BuildSnapshot",
+        "effect": "R",
+        "acceptance": "Закрепить версии страниц, локалей, шаблонов, медиа, маршрутов и зависимостей одного кандидата.",
+        "stage": 8
+      },
+      "P05": {
+        "name": "Собрать сайт Astro",
+        "tasks": [
+          "U11",
+          "U12",
+          "U13",
+          "U14",
+          "U21"
+        ],
+        "intent": "BuildSnapshot + PinnedAstroVersion → BuildArtifact",
+        "effect": "W",
+        "acceptance": "Собрать Astro-артефакт с назначенными компонентами, редиректами и подключёнными разрешёнными событиями аналитики, если они настроены.",
+        "stage": 8
+      },
+      "P06": {
+        "name": "Предоставить закрытый предпросмотр",
+        "tasks": [
+          "U11",
+          "U13"
+        ],
+        "intent": "BuildArtifactRef + PreviewPolicy → PreviewRef",
+        "effect": "W",
+        "acceptance": "Открыть закрытый предпросмотр того же артефакта на телефоне и настольном устройстве.",
+        "stage": 8
+      },
+      "P07": {
+        "name": "Проверить и зарегистрировать допуск релиза",
+        "tasks": [
+          "U13",
+          "U14",
+          "U22"
+        ],
+        "intent": "BuildArtifactRef + AssessmentRefs + TargetRef + ReleaseApprovalRef → ReleaseAdmissionReceipt",
+        "effect": "W",
+        "acceptance": "Зарегистрировать допуск точного артефакта по актуальному решению P08 и политикам, включая права на публикуемые медиа.",
+        "stage": 8
+      },
+      "P08": {
+        "name": "Зафиксировать решение о публикации",
+        "tasks": [
+          "U13",
+          "U14",
+          "U22"
+        ],
+        "intent": "ReleaseCandidateRef + AuthorizedDecision + ExpectedRevision → ReleaseApprovalReceipt",
+        "effect": "W",
+        "acceptance": "Привязать решение человека к кандидату и среде. Изменение кандидата требует решения по новой версии.",
+        "stage": 8,
+        "gap": true
+      },
+      "P09": {
+        "name": "Доставить релиз",
+        "tasks": [
+          "U14",
+          "U18",
+          "U20",
+          "U22"
+        ],
+        "intent": "AdmittedReleaseRef + TargetRef + IdempotencyKey → DeliveryReceipt",
+        "effect": "X",
+        "acceptance": "Доставить допущенный артефакт. При потере ответа сохранить ID исходной попытки для сверки.",
+        "stage": 8
+      },
+      "P10": {
+        "name": "Независимо проверить опубликованный релиз",
+        "tasks": [
+          "U14",
+          "U15",
+          "U20",
+          "U22"
+        ],
+        "intent": "ExpectedReleaseManifest + PublicTarget → PublicVerificationReport",
+        "effect": "M",
+        "acceptance": "Прочитать публичную версию независимо, проверить изменённые URL, перенаправления, снятые страницы и ресурсы.",
+        "stage": 8
+      },
+      "P11": {
+        "name": "Зафиксировать подтверждённую публикацию",
+        "tasks": [
+          "U14",
+          "U20",
+          "U21",
+          "U22"
+        ],
+        "intent": "DeliveryReceipt + PublicVerificationReport + RevisionFence → PublishedReleaseState",
+        "effect": "W",
+        "acceptance": "Зафиксировать опубликованную версию только по согласованным результатам доставки и публичной проверки.",
+        "stage": 8,
+        "gap": true
+      },
+      "P12": {
+        "name": "Прочитать релизы и незавершённые эффекты",
+        "tasks": [
+          "U02",
+          "U14",
+          "U15",
+          "U20",
+          "U21"
+        ],
+        "intent": "ReleaseQuery + Cursor → Page<ReleaseState>",
+        "effect": "R",
+        "acceptance": "По исходному ID восстановить историю и незавершённый выпуск, продолжить сверку без повторной доставки.",
+        "stage": 8,
+        "gap": true
+      },
+      "Q01": {
+        "name": "Проверить техническое состояние артефакта или сайта",
+        "tasks": [
+          "U13",
+          "U15",
+          "U17",
+          "U18",
+          "U22"
+        ],
+        "intent": "AuditTarget (ArtifactRef / CrawlSnapshot) + TechnicalPolicy → TechnicalFindings",
+        "effect": "P",
+        "acceptance": "Проверить фактические URL, ссылки, canonical, hreflang, карту сайта и индексируемость, включая снятые и перенесённые страницы.",
+        "stage": 9
+      },
+      "Q02": {
+        "name": "Наблюдать реальный рендер в браузере",
+        "tasks": [
+          "U11",
+          "U13",
+          "U15"
+        ],
+        "intent": "AuthorizedPreviewOrPublicURL + BrowserObservationProfile → BrowserEvidence",
+        "effect": "M",
+        "acceptance": "Наблюдать в браузере назначенный компонент и разрешённое событие целевого действия. Результат содержит артефакт, устройство и ограничения измерения.",
+        "stage": 9
+      },
+      "Q03": {
+        "name": "Проверить визуальное и браузерное качество",
+        "tasks": [
+          "U11",
+          "U13",
+          "U15"
+        ],
+        "intent": "BrowserEvidence + Design/AccessibilityPolicy → BrowserFindings",
+        "effect": "P",
+        "acceptance": "Проверить доступность и возможность выполнить задачу на мобильном экране и с клавиатуры.",
+        "stage": 9
+      },
+      "Q04": {
+        "name": "Проверить фактическую опору и актуальность контента",
+        "tasks": [
+          "U06",
+          "U10",
+          "U13",
+          "U15",
+          "U21"
+        ],
+        "intent": "PageDocument + ClaimEvidenceState + Policy → ContentQualityFindings",
+        "effect": "P",
+        "acceptance": "Привязать замечание к блоку, версии знания и источнику. Политика материала различает проверяемый факт, личный опыт и редакционное мнение.",
+        "stage": 9
+      },
+      "Q05": {
+        "name": "Сравнить качество двух состояний",
+        "tasks": [
+          "U13",
+          "U15",
+          "U16",
+          "U21"
+        ],
+        "intent": "ComparableAuditReports + BaselinePolicy → QualityDelta",
+        "effect": "P",
+        "acceptance": "Сравнить конкретные замечания повторной проверки с исходными по стабильному ключу и области покрытия. Пропущенная проверка оставляет исход неизвестным.",
+        "stage": 9,
+        "gap": true
+      },
+      "Q06": {
+        "name": "Удалить явно определённые персональные данные из материала",
+        "tasks": [
+          "U04",
+          "U10",
+          "U13"
+        ],
+        "intent": "TextArtifact + RedactionPolicy → RedactionReport",
+        "effect": "P",
+        "acceptance": "Создать производную версию материала по политике редактирования персональных данных, сохранив происхождение и ограничения результата.",
+        "stage": 6
+      },
+      "M01": {
+        "name": "Получить данные Search Console",
+        "tasks": [
+          "U15",
+          "U16",
+          "U17"
+        ],
+        "intent": "GscPerformanceQuery → SearchPerformanceObservation",
+        "effect": "M",
+        "acceptance": "Вернуть наблюдаемые пары запрос–страница по рынку, устройству и периоду с охватом. Сопоставлять их с решением L03.",
+        "stage": 9
+      },
+      "M02": {
+        "name": "Проверить URL в Google",
+        "tasks": [
+          "U15",
+          "U16",
+          "U22"
+        ],
+        "intent": "GscInspectionQuery → IndexInspectionObservation",
+        "effect": "M",
+        "acceptance": "Получить наблюдаемое состояние конкретного URL в индексе и дату проверки.",
+        "stage": 9
+      },
+      "M03": {
+        "name": "Прочитать состояние sitemap",
+        "tasks": [
+          "U15",
+          "U16",
+          "U22"
+        ],
+        "intent": "GscSitemapQuery → SitemapObservation",
+        "effect": "M",
+        "acceptance": "Прочитать состояние конкретной sitemap и ошибки по выбранному свойству.",
+        "stage": 9
+      },
+      "M04": {
+        "name": "Отправить sitemap",
+        "tasks": [
+          "U14",
+          "U15",
+          "U22"
+        ],
+        "intent": "AuthorizedSitemapSubmission → SubmissionReceipt",
+        "effect": "X",
+        "acceptance": "Подтвердить разрешённую отправку sitemap и результат поставщика.",
+        "stage": 9
+      },
+      "M05": {
+        "name": "Получить данные посещаемости",
+        "tasks": [
+          "U15",
+          "U16"
+        ],
+        "intent": "AnalyticsReportSpec → AnalyticsObservation",
+        "effect": "M",
+        "acceptance": "Прочитать разрешённые события цели посетителя для подходящего свойства и периода. Различать отсутствие настройки, отсутствие данных и измеренный ноль.",
+        "stage": 9
+      },
+      "M06": {
+        "name": "Измерить производительность страницы",
+        "tasks": [
+          "U13",
+          "U15",
+          "U16"
+        ],
+        "intent": "PageSpeedAuditSpec → LabPerformanceObservation",
+        "effect": "M",
+        "acceptance": "Измерить лабораторную производительность по URL и профилю устройства.",
+        "stage": 9
+      },
+      "M07": {
+        "name": "Получить полевые метрики скорости",
+        "tasks": [
+          "U15",
+          "U16"
+        ],
+        "intent": "CruxQuerySpec → FieldPerformanceObservation",
+        "effect": "M",
+        "acceptance": "Отдельно прочитать полевые показатели с окном, уровнем URL/домена и достаточностью данных.",
+        "stage": 9
+      },
+      "M08": {
+        "name": "Проверить доступность сайта",
+        "tasks": [
+          "U15",
+          "U16",
+          "U20"
+        ],
+        "intent": "AvailabilityProbeSpec → AvailabilityObservation",
+        "effect": "M",
+        "acceptance": "Сохранить результат проверки доступности конкретной цели со временем и стадией сбоя.",
+        "stage": 9
+      },
+      "M09": {
+        "name": "Сохранить наблюдения",
+        "tasks": [
+          "U03",
+          "U15",
+          "U16",
+          "U21"
+        ],
+        "intent": "TypedObservationBatch + Scope + Provenance → ObservationReceipt",
+        "effect": "W",
+        "acceptance": "Сохранить наблюдения исследования и качества по закрытым типам с датой, источником, охватом и ссылкой на релиз при наличии.",
+        "stage": 9
+      },
+      "M10": {
+        "name": "Получить историю наблюдений",
+        "tasks": [
+          "U02",
+          "U15",
+          "U16",
+          "U17"
+        ],
+        "intent": "TypedObservationQuery + Cursor → ObservationPage",
+        "effect": "R",
+        "acceptance": "Вернуть историю исходных и повторных наблюдений в новом сеансе с фильтрами, пагинацией и ссылками на доказательства.",
+        "stage": 9
+      },
+      "M11": {
+        "name": "Сравнить измерения",
+        "tasks": [
+          "U16",
+          "U17",
+          "U21"
+        ],
+        "intent": "ComparableObservationSets + ComparisonSpec → MetricComparison",
+        "effect": "P",
+        "acceptance": "Сравнить сопоставимые периоды и группы до/после решения. Учитывать смену URL, сезонность и неполный охват.",
+        "stage": 9
+      },
+      "M12": {
+        "name": "Настроить регулярное наблюдение",
+        "tasks": [
+          "U15",
+          "U16",
+          "U20"
+        ],
+        "intent": "ObservationScheduleChange + AuthorizedBudget + ExpectedRevision → ScheduleState",
+        "effect": "W",
+        "acceptance": "Настроить ограниченное расписание наблюдений с бюджетом и областью сайта. Приостановка и возобновление проверяются отдельно.",
+        "stage": 9,
+        "gap": true
+      },
+      "M13": {
+        "name": "Прочитать расписания наблюдений",
+        "tasks": [
+          "U02",
+          "U15",
+          "U20"
+        ],
+        "intent": "ScheduleQuery + Cursor → ScheduleViewPage",
+        "effect": "R",
+        "acceptance": "Показать фактическое расписание, последний/следующий запуск и ссылку на результат или причину пропуска.",
+        "stage": 9,
+        "gap": true
+      }
+    },
+    "baseline": {
+      "acquisition.classify_source_page@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "E04",
+          "E02"
+        ],
+        "reason": "Page-purpose heuristic not independent evidence; optional structural observation, never admission/authority.",
+        "related": [
+          "acquisition.classify_source_page@1"
+        ]
+      },
+      "acquisition.evaluate_dom_blocks@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "E04"
+        ],
+        "reason": "Structural DOM processing internal to extraction; scores not truth/relevance guarantees.",
+        "related": [
+          "acquisition.evaluate_dom_blocks@1"
+        ]
+      },
+      "acquisition.html.section@1": {
+        "decision": "REVISE",
+        "actions": [
+          "E04"
+        ],
+        "reason": "Preserve HTML parser and anchors; generic structure/links/tables without thematic dictionary.",
+        "related": [
+          "acquisition.html.section@1"
+        ]
+      },
+      "acquisition.pdf.parse@1": {
+        "decision": "KEEP",
+        "actions": [
+          "E09"
+        ],
+        "reason": "Independent PDF parser useful; preserve limits and explicit unsupported image-only; common output semantics.",
+        "related": [
+          "acquisition.pdf.parse@1"
+        ]
+      },
+      "web.public_page.fetch@1": {
+        "decision": "REVISE",
+        "actions": [
+          "E01"
+        ],
+        "reason": "Actual authorized HTTPS archive; support public HTML/PDF resource types without fake content.",
+        "related": [
+          "web.public_page.fetch@1"
+        ]
+      },
+      "web.site.crawl@1": {
+        "decision": "REVISE",
+        "actions": [
+          "E02"
+        ],
+        "reason": "Retain bounded traversal/archive; explicit coverage/partial outcomes and generic resource scope.",
+        "related": [
+          "web.site.crawl@1"
+        ]
+      },
+      "evidence.raw_source.register@1": {
+        "decision": "REVISE",
+        "actions": [
+          "E05"
+        ],
+        "reason": "Existing attested HTML registration; extend authored imports/PDF typed origin, preserve exact provenance and transaction.",
+        "related": [
+          "evidence.raw_source.register@1"
+        ]
+      },
+      "semantic.layer_route@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "E04",
+          "K04"
+        ],
+        "reason": "Fixed lexical layer routing no independent universal value; no required pre-chain, optional limited diagnostics.",
+        "related": [
+          "semantic.layer_route@1"
+        ]
+      },
+      "semantic.entity_spans@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "E04",
+          "K04"
+        ],
+        "reason": "Lexical span suggestions only; exact source anchors and authored evidence validation preserve utility; do not extend generic NER by dictionaries.",
+        "related": [
+          "semantic.entity_spans@1"
+        ]
+      },
+      "semantic.canonicalize_mentions@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K03",
+          "K04",
+          "V02"
+        ],
+        "reason": "Exact alias lookup and reviewed suggestions, not automatic mapping; retain unresolved/ambiguous explicit.",
+        "related": [
+          "semantic.canonicalize_mentions@1"
+        ]
+      },
+      "knowledge.vector_candidates.search@1": {
+        "decision": "REVISE",
+        "actions": [
+          "V02",
+          "V03"
+        ],
+        "reason": "Real metered Voyage/Qdrant retrieval; expand beyond canonical identity and distinguish independent rerank, preserve actual receipts.",
+        "related": [
+          "knowledge.vector_candidates.search@1"
+        ]
+      },
+      "seo_steps.extract_procedural_rules@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "K04",
+          "K06"
+        ],
+        "reason": "Narrow explicit procedural grammar retained only as optional bounded evidence aid if useful; no mandatory extraction or public visa-only action.",
+        "related": [
+          "seo_steps.extract_procedural_rules@1"
+        ]
+      },
+      "semantic.operational_entities@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "K04"
+        ],
+        "reason": "Word markers do not extract schedules; authored typed claims with evidence, no invented operational facts.",
+        "related": [
+          "semantic.operational_entities@1"
+        ]
+      },
+      "semantic.editorial_topics@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "V04",
+          "G07"
+        ],
+        "reason": "Lexical topic hints optional, actual semantic clusters and authored plan replace fixed labels.",
+        "related": [
+          "semantic.editorial_topics@1"
+        ]
+      },
+      "semantic.seo_signals@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "R03",
+          "R04"
+        ],
+        "reason": "Keywords in text are not observed ranking; optional source annotations only.",
+        "related": [
+          "semantic.seo_signals@1"
+        ]
+      },
+      "semantic.commercial_signals@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "E04",
+          "K04"
+        ],
+        "reason": "Price/service words not amounts or commercial facts; no separate public heuristic.",
+        "related": [
+          "semantic.commercial_signals@1"
+        ]
+      },
+      "truth.triples.build@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K04",
+          "K05"
+        ],
+        "reason": "Exact identity/source/span typed assertion construction retained in validation and durable author commit.",
+        "related": [
+          "truth.triples.build@1"
+        ]
+      },
+      "truth.judge_completeness@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K06"
+        ],
+        "reason": "Expected coverage and actual claims/scope/units instead of token count/visa checklist; retain diagnostic uncertainty.",
+        "related": [
+          "truth.judge_completeness@1"
+        ]
+      },
+      "truth.detect_contradictions@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K07"
+        ],
+        "reason": "Typed scope/validity/units and cardinality-aware comparison; potential vs actual.",
+        "related": [
+          "truth.detect_contradictions@1"
+        ]
+      },
+      "truth.conflicts.resolve@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K07",
+          "K10"
+        ],
+        "reason": "Retain explicit applicability and conditional resolution, no winner by string/score; adjudication separate authority.",
+        "related": [
+          "truth.conflicts.resolve@1"
+        ]
+      },
+      "truth.candidate.validate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K04"
+        ],
+        "reason": "Generic schema and exact evidence checks; caller-supplied limitation explicit.",
+        "related": [
+          "truth.candidate.validate@1"
+        ]
+      },
+      "truth.adjudicate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K10"
+        ],
+        "reason": "Generic conditional admissibility preserving current governance invariants.",
+        "related": [
+          "truth.adjudicate@1"
+        ]
+      },
+      "truth.verified.commit@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K11"
+        ],
+        "reason": "Preserve transactional rederive/authority/veto/outbox/receipt; generic identities and scopes.",
+        "related": [
+          "truth.verified.commit@1"
+        ]
+      },
+      "truth.review.request@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K08"
+        ],
+        "reason": "Extend exact candidate identity to typed source-section subject, no fictional claim.",
+        "related": [
+          "truth.review.request@1"
+        ]
+      },
+      "truth.review.submit@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K09"
+        ],
+        "reason": "Preserve authenticated vote/current revision/digest, support closed review subjects.",
+        "related": [
+          "truth.review.submit@1"
+        ]
+      },
+      "knowledge.canonical_enrich@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K03",
+          "K14",
+          "V02",
+          "V03"
+        ],
+        "reason": "Exact alias lookup and authored identity changes, optional vector suggestions; remove heuristic auto-map authority.",
+        "related": [
+          "knowledge.canonical_enrich@1"
+        ]
+      },
+      "knowledge.verified_rules.load@1": {
+        "decision": "REVISE",
+        "actions": [
+          "K12"
+        ],
+        "reason": "Generic claims with typed values, applicability and as-of; preserve exclusions/review/freshness.",
+        "related": [
+          "knowledge.verified_rules.load@1"
+        ]
+      },
+      "dataforseo.google_organic.search@1": {
+        "decision": "KEEP",
+        "actions": [
+          "R03"
+        ],
+        "reason": "Actual scoped paid SERP observation and request/budget/receipt.",
+        "related": [
+          "dataforseo.google_organic.search@2"
+        ]
+      },
+      "seo.serp_snapshot.persist@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "M09"
+        ],
+        "reason": "Typed attested SERP observation variant preserves separate History/receipt and paid source proof, never caller-asserted authenticity.",
+        "related": [
+          "seo.serp_snapshot.persist@2"
+        ]
+      },
+      "seo_steps.normalize_serp_queries@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "R04",
+          "R05"
+        ],
+        "reason": "Unicode normalization/dedup internal; do not treat lexical intent/reliability as measured facts.",
+        "related": [
+          "seo_steps.normalize_serp_queries@1"
+        ]
+      },
+      "seo_steps.build_seo_opportunities@1": {
+        "decision": "REVISE",
+        "actions": [
+          "R05"
+        ],
+        "reason": "Explicit authored scoring policy, actual metrics and explained missing/weights; no implicit visa intent.",
+        "related": [
+          "seo_steps.build_seo_opportunities@1"
+        ]
+      },
+      "planning.ia.build@1": {
+        "decision": "REVISE",
+        "actions": [
+          "L01"
+        ],
+        "reason": "Authored arbitrary plan validation replacing mandatory visa/keyword blueprint; retain unique paths/tree checks.",
+        "related": [
+          "planning.ia.build@1"
+        ]
+      },
+      "planning.links.recommend@1": {
+        "decision": "REVISE",
+        "actions": [
+          "G07"
+        ],
+        "reason": "Independent link proposals for supplied graph/topics; no automatic mutation, explain scoring.",
+        "related": [
+          "planning.links.recommend@1"
+        ]
+      },
+      "planning.site_reconcile@1": {
+        "decision": "REVISE",
+        "actions": [
+          "L02"
+        ],
+        "reason": "Stable identity diff with locale/route/retirement/redirects and existing state preservation.",
+        "related": [
+          "planning.site_reconcile@1"
+        ]
+      },
+      "planning.site_plan.commit@1": {
+        "decision": "REVISE",
+        "actions": [
+          "L03"
+        ],
+        "reason": "Scoped atomic author plan write with revision checks and link/navigation integrity; no forced IA chain.",
+        "related": [
+          "planning.site_plan.commit@1"
+        ]
+      },
+      "editorial.draft.assemble@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "C07",
+          "C02"
+        ],
+        "reason": "Useful support/brief assembly internal to optional generation or authoring assistance; no mandatory template chain.",
+        "related": [
+          "editorial.draft.assemble@1"
+        ]
+      },
+      "editorial.draft.generate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "C07"
+        ],
+        "reason": "Optional actual metered provider draft proposal, no mandatory LLM/visa roles; preserve provider admission.",
+        "related": [
+          "editorial.draft.generate@1"
+        ]
+      },
+      "editorial.draft.submit_manual@1": {
+        "decision": "REVISE",
+        "actions": [
+          "C02"
+        ],
+        "reason": "Direct authored typed document/revision without issued external generation task; preserve auth and durable receipt.",
+        "related": [
+          "editorial.draft.submit_manual@1"
+        ]
+      },
+      "editorial.draft.normalize@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "C01",
+          "C02"
+        ],
+        "reason": "Deterministic normalization/identity computation internal; no distinct user effect, no silent content changes.",
+        "related": [
+          "editorial.draft.normalize@1"
+        ]
+      },
+      "editorial.content_contract.validate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "C01"
+        ],
+        "reason": "Generic typed block and structural validation.",
+        "related": [
+          "editorial.content_contract.validate@1"
+        ]
+      },
+      "editorial.draft_quality.validate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "Q04"
+        ],
+        "reason": "Factual support and explicit currentness/coverage policy; not generic creative score.",
+        "related": [
+          "editorial.draft_quality.validate@1"
+        ]
+      },
+      "editorial.pii.redact@1": {
+        "decision": "KEEP",
+        "actions": [
+          "Q06"
+        ],
+        "reason": "Useful bounded explicit sanitization, preserve no-anonymity guarantee and scope.",
+        "related": [
+          "editorial.pii.redact@1"
+        ]
+      },
+      "editorial.page_admissibility.check@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "C01",
+          "Q04",
+          "C05",
+          "P07"
+        ],
+        "reason": "Structural/factual assessments separate; actual review and release gate recheck exact evidence; preserve fail-closed eligibility.",
+        "related": [
+          "editorial.page_admissibility.check@1"
+        ]
+      },
+      "cms.review.request@1": {
+        "decision": "REVISE",
+        "actions": [
+          "C05"
+        ],
+        "reason": "Generic exact revision review request, no visa structure; preserve authority.",
+        "related": [
+          "cms.review.request@1"
+        ]
+      },
+      "cms.review.decision.check@1": {
+        "decision": "INTERNAL",
+        "actions": [
+          "C06"
+        ],
+        "reason": "Pure verification of decision fields remains in actual authenticated commit; no duplicate public preflight, ValidateOnly remains.",
+        "related": [
+          "cms.review.decision.check@1"
+        ]
+      },
+      "cms.review.decision.commit@1": {
+        "decision": "REVISE",
+        "actions": [
+          "C06"
+        ],
+        "reason": "Exact generic revision decision/withdrawal, authenticated actor, concurrency.",
+        "related": [
+          "cms.review.decision.commit@1"
+        ]
+      },
+      "cms.approved_revision.select@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "C03",
+          "P04",
+          "P07"
+        ],
+        "reason": "Exact approved view and snapshot selection, authoritative current approval check retained in owners; no fabricated approval.",
+        "related": [
+          "cms.approved_revision.select@1"
+        ]
+      },
+      "publishing.render_candidate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "P05"
+        ],
+        "reason": "Replace hardcoded Rust HTML with pinned Astro build from exact typed snapshot, draft preview allowed.",
+        "related": [
+          "publishing.preview.build@1"
+        ]
+      },
+      "publishing.artifact.materialize@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "P05"
+        ],
+        "reason": "One immutable build artifact with byte/hash readback; retain materialization integrity internally, no duplicate render.",
+        "related": [
+          "publishing.preview.build@1"
+        ]
+      },
+      "publishing.preview.validate@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "Q01",
+          "Q03",
+          "P07"
+        ],
+        "reason": "Static DOM checks in technical audit, actual browser checks independent, release admission verifies exact reports.",
+        "related": [
+          "publishing.preview.validate@1"
+        ]
+      },
+      "publishing.release.check@1": {
+        "decision": "REVISE",
+        "actions": [
+          "P07"
+        ],
+        "reason": "Retain durable scoped admission, distinct human decision P08 and current recheck.",
+        "related": [
+          "publishing.release.check_astro@1"
+        ]
+      },
+      "publishing.release.deliver@1": {
+        "decision": "REVISE",
+        "actions": [
+          "P09"
+        ],
+        "reason": "Actual Cloudflare delivery of approved Astro artifact; preserve journal/unknown, separate public verification.",
+        "related": [
+          "publishing.release.deliver_astro@1"
+        ]
+      },
+      "publishing.release.verify@1": {
+        "decision": "REVISE",
+        "actions": [
+          "P10",
+          "P11"
+        ],
+        "reason": "Separate independent public readback from authoritative published pointer commit; preserve exact receipt and transactional finalization.",
+        "related": [
+          "publishing.release.verify_astro@1"
+        ]
+      },
+      "publishing.release.rollback@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "P04",
+          "P07",
+          "P08",
+          "P09",
+          "P10",
+          "P11"
+        ],
+        "reason": "No application rollback or silent fallback. Explicit previous business revision selected and newly approved/delivered/readback through same release path; retain audit and permissions.",
+        "related": [
+          "publishing.release.prepare@1",
+          "publishing.release.check_astro@1",
+          "publishing.release.deliver_astro@1",
+          "publishing.release.verify_astro@1"
+        ]
+      },
+      "publishing.rebuild_impact.detect@1": {
+        "decision": "REVISE",
+        "actions": [
+          "G06"
+        ],
+        "reason": "Generic typed dependency impact with actual/partial coverage, not only caller keys.",
+        "related": [
+          "publishing.rebuild_impact.detect@1"
+        ]
+      },
+      "dataforseo.keyword_ideas.discover@1": {
+        "decision": "KEEP",
+        "actions": [
+          "R01"
+        ],
+        "reason": "Actual scoped provider observation, no automatic relevance assertion.",
+        "related": [
+          "dataforseo.keyword_ideas.discover@1"
+        ]
+      },
+      "dataforseo.keyword_metrics.query@1": {
+        "decision": "KEEP",
+        "actions": [
+          "R02"
+        ],
+        "reason": "Typed market/period/metrics, missing vs zero, paid budget.",
+        "related": [
+          "dataforseo.keyword_metrics.query@1"
+        ]
+      },
+      "design.site_spec.validate@1": {
+        "decision": "REVISE",
+        "actions": [
+          "D01"
+        ],
+        "reason": "Expand tokens/layout/components/props/breakpoints; actually consume spec in Astro.",
+        "related": [
+          "design.site_spec.validate@2"
+        ]
+      },
+      "media.asset.inspect@1": {
+        "decision": "KEEP",
+        "actions": [
+          "D04"
+        ],
+        "reason": "Independent bounded metadata inspection; retain exact coverage limitations, no invented decode/licence.",
+        "related": [
+          "media.asset.inspect@2"
+        ]
+      },
+      "media.asset.materialize@1": {
+        "decision": "REVISE",
+        "actions": [
+          "D05"
+        ],
+        "reason": "Immutable private bytes plus authorized site asset metadata/version and provenance.",
+        "related": [
+          "media.asset.materialize@2"
+        ]
+      },
+      "quality.technical.audit@1": {
+        "decision": "REVISE",
+        "actions": [
+          "Q01"
+        ],
+        "reason": "Generic artifact/crawl scoped actual findings incl routes/hreflang/sitemap/structured data; no fabricated network results.",
+        "related": [
+          "quality.technical.audit@2"
+        ]
+      },
+      "quality.browser.observe@1": {
+        "decision": "KEEP",
+        "actions": [
+          "Q02"
+        ],
+        "reason": "Actual sandboxed browser observation, exact viewport/browser/target and bounds.",
+        "related": [
+          "quality.browser.observe@1"
+        ]
+      },
+      "quality.browser.audit@1": {
+        "decision": "REVISE",
+        "actions": [
+          "Q03"
+        ],
+        "reason": "Actual rendering/accessibility/layout findings with evidence and explicit coverage.",
+        "related": [
+          "quality.browser.audit@1"
+        ]
+      },
+      "google.search_console.performance.query@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M01"
+        ],
+        "reason": "Actual provider observations, dimension/date/coverage checks.",
+        "related": [
+          "google.search_console.performance.query@1"
+        ]
+      },
+      "google.search_console.url_inspection.inspect@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M02"
+        ],
+        "reason": "Actual Google index observation, not live page or index promise.",
+        "related": [
+          "google.search_console.url_inspection.inspect@1"
+        ]
+      },
+      "google.search_console.sitemaps.list@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M03"
+        ],
+        "reason": "Scoped sitemap state observation.",
+        "related": [
+          "google.search_console.sitemaps.list@1"
+        ]
+      },
+      "google.search_console.sitemap.submit@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M04"
+        ],
+        "reason": "Separate authorized external submission, not indexation.",
+        "related": [
+          "google.search_console.sitemap.submit@1"
+        ]
+      },
+      "google.analytics_data.report.query@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M05"
+        ],
+        "reason": "Actual typed GA4 observation, sampling/thresholding as applicable.",
+        "related": [
+          "google.analytics_data.report.query@1"
+        ]
+      },
+      "google.pagespeed.audit@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M06"
+        ],
+        "reason": "Lab audit, actual requested/final URL and version/time.",
+        "related": [
+          "google.pagespeed.audit@1"
+        ]
+      },
+      "google.crux.metrics.query@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M07"
+        ],
+        "reason": "Field metrics, actual collection window/no-data.",
+        "related": [
+          "google.crux.metrics.query@1"
+        ]
+      },
+      "monitoring.availability.observe@1": {
+        "decision": "KEEP",
+        "actions": [
+          "M08"
+        ],
+        "reason": "Actual bounded HTTPS observation; not uptime or complete performance.",
+        "related": [
+          "monitoring.availability.observe@2"
+        ]
+      },
+      "monitoring.observations.persist@1": {
+        "decision": "REVISE",
+        "actions": [
+          "M09"
+        ],
+        "reason": "Extend typed variants, actual provider lineage vs caller observation, preserve idempotent writes.",
+        "related": [
+          "monitoring.observations.persist@1"
+        ]
+      },
+      "monitoring.observations.query@1": {
+        "decision": "REVISE",
+        "actions": [
+          "M10"
+        ],
+        "reason": "Typed complete observations/coverage/target/revision filters, consistent bounded pagination.",
+        "related": [
+          "monitoring.observations.query@1"
+        ]
+      },
+      "monitoring.series.compare@1": {
+        "decision": "REVISE",
+        "actions": [
+          "M11"
+        ],
+        "reason": "Explicit metric aggregation/units/time/coverage compatibility, no causal claim.",
+        "related": [
+          "monitoring.series.compare@1"
+        ]
+      },
+      "site.state.read@1": {
+        "decision": "REVISE",
+        "actions": [
+          "S04"
+        ],
+        "reason": "Generic stable site identity, overview plus refs; detailed domain reads independent.",
+        "related": [
+          "site.state.read@1"
+        ]
+      },
+      "knowledge.evidence.query@1": {
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "E06",
+          "K12"
+        ],
+        "reason": "Preserve scoped raw evidence and knowledge record read semantics in distinct target types; no authority by read.",
+        "related": [
+          "knowledge.evidence.query@1"
+        ]
+      }
+    },
+    "contracts": {
+      "dataforseo.keyword_ideas.discover@1": {
+        "number": 1,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "R01"
+        ],
+        "user": "Я выбираю рынки и исходные запросы. Идеи поставщика расширяют выборку за пределы моей терминологии.",
+        "check": "Сохранять источник, язык, регион и стоимость. При повторе запроса уметь использовать предыдущий ответ без повторной оплаты."
+      },
+      "dataforseo.keyword_metrics.query@1": {
+        "number": 2,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "R02"
+        ],
+        "user": "Я сравниваю спрос, сезонность и ценность направления для бизнеса.",
+        "check": "Вернуть ряд по каждому ключу, период, регион и признак отсутствия данных. Проверить различие между нулём и пропуском."
+      },
+      "acquisition.classify_source_page@1": {
+        "number": 3,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E04",
+          "E02"
+        ],
+        "user": "Я выбираю пригодность страницы для конкретного исследования. Корзина полезна при изучении покупки, хотя слаба как источник статьи.",
+        "check": "Возвращать причины классификации и предлагать способы разбора. Позволить выбрать другой разбор в пределах прав доступа."
+      },
+      "acquisition.evaluate_dom_blocks@1": {
+        "number": 4,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E04"
+        ],
+        "user": "Для карточки мне нужны характеристики, иногда они скрыты во вкладках и таблицах.",
+        "check": "Сохранить порядок, роль и адрес блока в исходном DOM. Дать восстановить ошибочно отфильтрованный фрагмент."
+      },
+      "acquisition.html.section@1": {
+        "number": 5,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E04"
+        ],
+        "user": "Я связываю цитату с разделом документа и проверяю соседние оговорки.",
+        "check": "Возвращать иерархию заголовков и устойчивую привязку к снимку. Проверить одинаковые подзаголовки в разных разделах."
+      },
+      "acquisition.pdf.parse@1": {
+        "number": 6,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E09"
+        ],
+        "user": "Я интерпретирую таблицы, подписи и сноски поставщика.",
+        "check": "Указать страницу, порядок чтения, потерянные структуры и качество извлечения. Скан без текста должен возвращать явный пробел."
+      },
+      "web.site.crawl@1": {
+        "number": 7,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E02"
+        ],
+        "user": "Я задаю охват и решаю, что исследовать после обхода.",
+        "check": "Добавить продолжение с сохранённой очередью, причину остановки и сверку с sitemap и CMS. При обрыве на лимите не объявлять сайт обследованным."
+      },
+      "semantic.layer_route@1": {
+        "number": 8,
+        "stage": 2,
+        "decision": "INTERNAL",
+        "actions": [
+          "E04",
+          "K04"
+        ],
+        "user": "Выбор слоя по словам навязывает способ чтения. Один абзац может описывать цену, исключение и инструкцию.",
+        "check": "Оставить подсказку для экономии вычислений. Отключение маршрутизации должно сохранять мне доступ ко всем фрагментам."
+      },
+      "semantic.entity_spans@1": {
+        "number": 9,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E04",
+          "K04"
+        ],
+        "user": "Мне нужны точные упоминания, включая единицы и отрицание. Я определяю, какой объект они описывают.",
+        "check": "Вернуть смещения, исходное написание, соседнюю фразу и ссылку на версию. Повтор одной суммы в разных офертах должен оставаться различимым."
+      },
+      "semantic.canonicalize_mentions@1": {
+        "number": 10,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K03",
+          "K04",
+          "V02"
+        ],
+        "user": "Я выбираю каноническую сущность или оставляю значение нерешённым.",
+        "check": "Выдать несколько вариантов с основаниями и возможностью отказа. Убрать безусловное превращение любого срока в processing_time. Проверить примерку 14 дней, возврат средств через 10 дней и приостановку доставки на 3 дня в одном тексте."
+      },
+      "seo_steps.extract_procedural_rules@1": {
+        "number": 11,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K04",
+          "K06"
+        ],
+        "user": "Я формулирую условие, исключение, действие и область применимости.",
+        "check": "Разрешить авторское правило с точной цитатой и произвольной схемой. Старый детектор использовать как подсказку. Проверить фразу «паспорт не требуется»."
+      },
+      "semantic.operational_entities@1": {
+        "number": 12,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K04"
+        ],
+        "user": "Отдельный словарь расписаний и приёмов плохо переносится на доставку, гарантию и доступность услуг.",
+        "check": "Объединить обнаружение упоминаний с № 9 и описывать типы через № 103–105. Сохранить возможность отметить закрытие офиса.",
+        "successors": [
+          "semantic.entity_spans@1"
+        ]
+      },
+      "semantic.editorial_topics@1": {
+        "number": 13,
+        "stage": 2,
+        "decision": "INTERNAL",
+        "actions": [
+          "V04",
+          "G07"
+        ],
+        "user": "Темы статей я выбираю по задачам аудитории, источникам и пробелам сайта.",
+        "check": "Словарный список можно оставить как необязательную подсказку при чтении. Пустой результат не должен исключать материал из исследования."
+      },
+      "semantic.seo_signals@1": {
+        "number": 14,
+        "stage": 2,
+        "decision": "INTERNAL",
+        "actions": [
+          "R03",
+          "R04"
+        ],
+        "user": "Упоминание SEO в тексте не измеряет техническое качество URL.",
+        "check": "Перенести текстовые признаки в факультативное извлечение. Состояние HTML проверять через № 78, видимость через № 81 и 82."
+      },
+      "semantic.commercial_signals@1": {
+        "number": 15,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "E04",
+          "K04"
+        ],
+        "user": "Я различаю цену самого товара, ремонт и упоминание чужой цены.",
+        "check": "Вернуть коммерческие признаки вместе с № 9, включая контекст. Проверить, что «цена ремонта 500 ₽» не становится ценой стола.",
+        "successors": [
+          "semantic.entity_spans@1"
+        ]
+      },
+      "truth.judge_completeness@1": {
+        "number": 16,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K06"
+        ],
+        "user": "Я определяю, какие сведения должны сохраниться. Совпадение всех чисел совместимо с перестановкой цен двух товаров.",
+        "check": "Показывать пропуски и лишние значения по объекту, единице и месту в источнике. Проверить перестановку двух сумм при неизменном наборе чисел."
+      },
+      "truth.detect_contradictions@1": {
+        "number": 17,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K07"
+        ],
+        "user": "Два материала могут быть разными вариантами одной модели.",
+        "check": "Связать грубый поиск противоречий с № 108. Сохранить быстрый предварительный отчёт, блокировку основывать на заданной кратности и пересечении областей.",
+        "successors": [
+          "knowledge.conflicts.classify@1"
+        ]
+      },
+      "dataforseo.google_organic.search@2": {
+        "number": 18,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "R03"
+        ],
+        "user": "Я изучаю, какие виды страниц действительно ранжируются по запросу.",
+        "check": "Хранить снимок результатов, позиции, регион, язык, глубину, время и стоимость. При сравнении разных устройств показывать различия параметров."
+      },
+      "web.public_page.fetch@1": {
+        "number": 19,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E01"
+        ],
+        "user": "Мне нужен воспроизводимый первоисточник для проверки факта и понимания страницы.",
+        "check": "Сохранять исходный и конечный URL, время, статус, хеш и условия получения. Убедиться, что редирект не теряет происхождение."
+      },
+      "web.public_pdf.fetch@1": {
+        "number": 20,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E01"
+        ],
+        "user": "Загрузка PDF по адресу и разбор байтов в № 6 решают разные задачи.",
+        "check": "Сохранить контроль типа, размера, разрешений и подлинности байтов. HTML вместо PDF должен быть обнаружен до разбора."
+      },
+      "seo_steps.normalize_serp_queries@1": {
+        "number": 21,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "R04",
+          "R05"
+        ],
+        "user": "Я определяю намерение по запросу и составу выдачи. Нормализация текста полезна независимо от этого решения.",
+        "check": "Отделить исходную строку, нормализованную форму и предварительную гипотезу. Дать задать несколько намерений или неизвестное. Балл по длине не выдавать за измеренную вероятность."
+      },
+      "seo_steps.build_seo_opportunities@1": {
+        "number": 22,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "R05"
+        ],
+        "user": "Я решаю, какие запросы обслуживаются общей страницей и где нужен новый материал.",
+        "check": "Добавить основание объединения, пересечение URL выдачи и существующие страницы. Позволить разделить или объединить группы с сохранением причин."
+      },
+      "planning.ia.build@1": {
+        "number": 23,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "L01"
+        ],
+        "user": "Я проектирую типы страниц и выбираю между созданием, улучшением, фильтром и отказом от индексации.",
+        "check": "Показывать альтернативы с последствиями. Различать отсутствие проверки каннибализации и проверку без находок. Семь запросов не должны обязывать к семи URL."
+      },
+      "planning.site_plan.author@1": {
+        "number": 24,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "L01",
+          "L03"
+        ],
+        "user": "Это основной инструмент авторства. Я задаю собственную структуру, включая страницы без поискового запроса.",
+        "check": "Принимать согласованный набор изменений нескольких тем, показывать предварительную разницу, конфликт адресов и потерю входящих связей."
+      },
+      "planning.links.recommend@1": {
+        "number": 25,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "G07"
+        ],
+        "user": "Я выбираю уместность перехода в конкретном абзаце и его анкор.",
+        "check": "Разделить обязательную навигацию и редакционные рекомендации. Показать причины, существующие ссылки, язык и достижимость цели. Учитывать мой отказ при повторном расчёте."
+      },
+      "truth.candidate.validate@1": {
+        "number": 26,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K04"
+        ],
+        "user": "Мне нужна одна проверка связи утверждения с доказательством для предметных правил и универсальных фактов.",
+        "check": "Объединить входной сценарий с № 106. Для старого формата сохранить проверку цитаты и смещений. Одна изменённая буква должна выявляться.",
+        "successors": [
+          "knowledge.claims.validate@1"
+        ]
+      },
+      "truth.triples.build@1": {
+        "number": 27,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K04",
+          "K05"
+        ],
+        "user": "Я задаю субъект, свойство, значение и контекст. Автоматическая сборка полезна для больших партий известных фактов.",
+        "check": "Принимать авторские связи со ссылками на фрагменты, сохранять единицы, отрицание, время и отклонённые строки. Проверить два варианта изделия."
+      },
+      "truth.conflicts.resolve@1": {
+        "number": 28,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K07",
+          "K10"
+        ],
+        "user": "Мне важно знать, почему пара значений совместима или спорна. Выбор достоверного источника требует отдельного решения.",
+        "check": "Дать единый разбор пары и набора через № 108. Сохранить объяснение взаимоисключающих условий и обе ссылки на доказательства.",
+        "successors": [
+          "knowledge.conflicts.classify@1"
+        ]
+      },
+      "truth.adjudicate@1": {
+        "number": 29,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K10"
+        ],
+        "user": "Я оцениваю спорные утверждения и решаю, что передать эксперту. Автоматический выбор победителя по рангу источника опасен.",
+        "check": "Показывать влияние политики, давности, зависимых перепечаток и пробелов. Не допускать продвижения в подтверждённые знания одним вычисленным баллом."
+      },
+      "editorial.pii.redact@1": {
+        "number": 30,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "Q06"
+        ],
+        "user": "Снижение риска утечки при работе с письмами и выгрузками. Я решаю, какие фрагменты вообще нужны в исследовании.",
+        "check": "Маскировать до передачи текста внешнему исполнителю. Отмечать покрытие. Проверить телефон, email и нетипичное написание адреса без возврата оригинала в журнал."
+      },
+      "editorial.content_contract.validate@1": {
+        "number": 31,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C01"
+        ],
+        "user": "Я формулирую обязательные блоки по назначению страницы. Система проверяет их наличие.",
+        "check": "Для страницы сравнения удалить блок различий и получить точное нарушение. Пустая роль и отсутствие роли должны различаться."
+      },
+      "editorial.draft_quality.validate@1": {
+        "number": 32,
+        "stage": 6,
+        "decision": "REVISE",
+        "actions": [
+          "Q04"
+        ],
+        "user": "Я оцениваю полезность, ясность и полноту ответа читателю. Формальная проверка выявляет конкретные риски.",
+        "check": "Показывать неподкреплённые фразы с адресами блоков. Добавить проверку повторов по соседним URL. Текст с тем же заголовком и другим смыслом проверять отдельно."
+      },
+      "editorial.page_admissibility.check@1": {
+        "number": 33,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C01",
+          "Q04",
+          "C05",
+          "P07"
+        ],
+        "user": "Мне требуется сводка формальных препятствий перед передачей редактору.",
+        "check": "Проверять совпадение версии страницы, сведений об источниках и отчётов. После правки тела заставить пересчитать устаревшие проверки."
+      },
+      "editorial.draft.assemble@1": {
+        "number": 34,
+        "stage": 6,
+        "decision": "REVISE",
+        "actions": [
+          "C07",
+          "C02"
+        ],
+        "user": "Я выбираю тезисы и порядок изложения. Полезна подготовка доступных мне доказательств по каждому блоку.",
+        "check": "Вернуть выбранные и исключённые основания с причинами и лимитом объёма. Разрешить альтернативный порядок и авторские блоки без потери ссылок."
+      },
+      "editorial.draft.normalize@1": {
+        "number": 35,
+        "stage": 6,
+        "decision": "INTERNAL",
+        "actions": [
+          "C01",
+          "C02"
+        ],
+        "user": "Нормализация представления нужна при любом способе создания текста. Отдельный ручной вызов удлиняет работу.",
+        "check": "Включить в предварительную проверку № 37 и 57. Показывать изменения, хеш и потери форматирования. Повторная нормализация должна быть стабильной."
+      },
+      "editorial.draft.generate@1": {
+        "number": 36,
+        "stage": 6,
+        "decision": "INTERNAL",
+        "actions": [
+          "C07"
+        ],
+        "user": "В режиме ChatGPT дополнительный поставщик для каждого черновика добавляет расход и повторное изложение контекста.",
+        "check": "Оставить как явно выбираемую пакетную услугу с бюджетом и происхождением. Проверить завершение авторского сценария при полностью отключённом провайдере."
+      },
+      "editorial.draft.submit_manual@1": {
+        "number": 37,
+        "stage": 6,
+        "decision": "REVISE",
+        "actions": [
+          "C02"
+        ],
+        "user": "Мне нужен прямой ввод собственного материала без имитации ответа другого генератора.",
+        "check": "Поддержать авторский черновик с привязкой к заданию, версии брифа и источникам. Отдельно различать импорт ответа провайдера и собственный текст."
+      },
+      "evidence.raw_source.register@1": {
+        "number": 38,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E05"
+        ],
+        "user": "Важно удостовериться, что источник действительно получен и пригоден для ссылки в будущем.",
+        "check": "Связать регистрацию с подтверждённой загрузкой № 19 или 20. Подмена хеша или вымышленная история получения должны останавливать запись."
+      },
+      "truth.verified.commit@1": {
+        "number": 39,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K11"
+        ],
+        "user": "Второй путь подтверждения правил создаёт риск разных действующих версий одного знания.",
+        "check": "Показать единое подтверждение рядом с № 123. До миграции сверить вытесненные правила, исключения и область действия. Исторический результат должен остаться читаемым.",
+        "successors": [
+          "knowledge.verified.commit@1"
+        ]
+      },
+      "truth.review.request@1": {
+        "number": 40,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K08"
+        ],
+        "user": "Я ставлю узкий вопрос эксперту, когда имеющихся данных недостаточно для решения.",
+        "check": "Дать указать спор, альтернативы, ссылки и затрагиваемые страницы. Связать с № 126. Отличать запрос нового исследования от проверки уже собранного факта."
+      },
+      "truth.review.submit@1": {
+        "number": 41,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K09"
+        ],
+        "user": "Мне нужен единый способ получить решение уполномоченного рецензента по конкретному кандидату.",
+        "check": "Связать с № 120 и сохранить обязательность задания там, где она установлена. Голос по старой версии нельзя зачесть новой.",
+        "successors": [
+          "knowledge.expert_decision.record@1"
+        ]
+      },
+      "knowledge.vector_candidates.search@1": {
+        "number": 42,
+        "stage": 3,
+        "decision": "REVISE",
+        "actions": [
+          "V02",
+          "V03"
+        ],
+        "user": "Мне нужны кандидаты на отождествление терминов. Поиск по словарю отличается от поиска цитат в № 132.",
+        "check": "Вернуть варианты, идентификаторы сущностей, версию словаря, модель и альтернативы. Проверить два разных товара с одинаковым названием."
+      },
+      "knowledge.canonical_enrich@1": {
+        "number": 43,
+        "stage": 3,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "K03",
+          "K14",
+          "V02",
+          "V03"
+        ],
+        "user": "Обогащение списка вариантов отдельно от № 10 заставляет вручную соединять две версии соответствий.",
+        "check": "Показывать результаты точного и векторного поиска в едином списке. Дать отклонить все и сохранить выбор. Высокое сходство не должно объединять сущности.",
+        "successors": [
+          "semantic.canonicalize_mentions@1",
+          "knowledge.vector_candidates.search@1"
+        ]
+      },
+      "knowledge.verified_rules.load@1": {
+        "number": 44,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K12"
+        ],
+        "user": "Мне необходимы действующие правила для любой ниши. Жёсткие поля страны, визы и профиля заявителя ограничивают универсальность.",
+        "check": "Сделать предметные измерения данными схемы и связать выборку с № 125. Проверить рынок, вариант, канал продаж, дату и причины исключения."
+      },
+      "knowledge.evidence.query@1": {
+        "number": 45,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E06",
+          "K12"
+        ],
+        "user": "Мне нужен адресный доступ к основаниям утверждения. Текстовый поиск № 141 не доказывает, какое основание уже использовано.",
+        "check": "Пройти от факта до точного фрагмента, версии и решения. При чтении следующей порции исключить смешение контекстов."
+      },
+      "site.state.read@1": {
+        "number": 46,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "S04"
+        ],
+        "user": "С начала новой сессии хочу понять состояние проекта и незаконченные действия. Повторный перечень страниц дублирует № 51.",
+        "check": "Сделать краткую сводку версий плана, CMS, графа и выпуска, открытых задач и доступных действий. Дать ссылки на детальное чтение с датами наблюдения."
+      },
+      "planning.site_reconcile@1": {
+        "number": 47,
+        "stage": 5,
+        "decision": "KEEP",
+        "actions": [
+          "L02"
+        ],
+        "user": "Я сравниваю предложенную структуру с текущей, включая предложения из других инструментов.",
+        "check": "Сохранить самостоятельное сравнение внешнего дерева, показать добавления, переносы, сирот и выбывшие страницы. Повтор без правок должен давать пустую разницу."
+      },
+      "seo.serp_snapshot.persist@2": {
+        "number": 48,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M09"
+        ],
+        "user": "Мне нужно восстановить выдачу на дату решения без нового платного запроса.",
+        "check": "Привязать снимок к точному ответу № 18. Проверить повторное сохранение и невозможность принять локальную имитацию за оплаченную выдачу."
+      },
+      "planning.page_route.commit@1": {
+        "number": 49,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "L03"
+        ],
+        "user": "Я определяю, какой URL переносить, объединять или выводить из обращения.",
+        "check": "Показать пакет старых и новых адресов, редиректы, canonical, входящие ссылки и конфликт резерва. При цикле или занятом пути остановить весь связанный перенос."
+      },
+      "planning.page_route.read@1": {
+        "number": 50,
+        "stage": 5,
+        "decision": "KEEP",
+        "actions": [
+          "L04"
+        ],
+        "user": "Я сверяю фактический публичный адрес с намерением редактора.",
+        "check": "Отдельно возвращать действующий маршрут, план, версию и отсутствие публикации. Отмена ещё не выпущенного переноса сохраняет прежний URL."
+      },
+      "planning.site_inventory.read@1": {
+        "number": 51,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "L04",
+          "S04"
+        ],
+        "user": "Мне нужен полный инвентарь сайта для решения о новой странице и проверки адресов во всех темах.",
+        "check": "Дать курсор одной фиксированной версии, счётчик, фильтры и признак завершённости. Изменить сайт между чтениями и проверить отсутствие пропусков и дублей."
+      },
+      "planning.site_plan.read@1": {
+        "number": 52,
+        "stage": 5,
+        "decision": "KEEP",
+        "actions": [
+          "L04"
+        ],
+        "user": "Редактирование требует дерева, ссылок и опубликованных ключей конкретной темы. Плоской выдачи № 51 недостаточно.",
+        "check": "Привязать ответ к версии инвентаря. Различать пустую доступную тему, отсутствующую и недоступную в пределах политики раскрытия."
+      },
+      "planning.site_plan.commit@1": {
+        "number": 53,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "L03"
+        ],
+        "user": "Я выбираю согласованный набор изменений. Для общего меню перенос может затрагивать несколько тем.",
+        "check": "Проверять версии всех затронутых планов перед записью. При конкурирующей правке не оставить половину ссылок и вернуть точный конфликт для повторного расчёта."
+      },
+      "cms.review.request@1": {
+        "number": 54,
+        "stage": 6,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "C05"
+        ],
+        "user": "Отдельный выбор между двумя видами отправки в редактуру создаёт риск проверки чужой версии.",
+        "check": "Объединить точку входа с № 60, различая тип объекта. Переход от кандидата к редакции должен требовать доказуемого соответствия тела.",
+        "successors": [
+          "cms.content.review@1"
+        ]
+      },
+      "cms.review.decision.check@1": {
+        "number": 55,
+        "stage": 6,
+        "decision": "INTERNAL",
+        "actions": [
+          "C06"
+        ],
+        "user": "Предварительная проверка решения полезна в форме согласования. Два ручных вызова повышают риск устаревания.",
+        "check": "Оставить проверку доступной в режиме предварительного просмотра и обязательной при записи. После смены роли старое разрешение недействительно."
+      },
+      "cms.review.decision.commit@1": {
+        "number": 56,
+        "stage": 6,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "C06"
+        ],
+        "user": "Я хочу видеть единое решение по проверяемому материалу с указанием его версии.",
+        "check": "Связать с № 60, сохранить ключ запроса и полномочия. Повтор одного решения не добавляет голос, конфликтующее решение видно в истории.",
+        "successors": [
+          "cms.content.review@1"
+        ]
+      },
+      "cms.content.commit@1": {
+        "number": 57,
+        "stage": 6,
+        "decision": "REVISE",
+        "actions": [
+          "C02"
+        ],
+        "user": "Мне нужен прямой авторский ввод и массовая правка повторяемого элемента в выбранных страницах.",
+        "check": "Принимать изменения блоков с базовой версией, доказательствами и объяснением. Показать выборочную разницу и точно выделить конфликтующие строки партии."
+      },
+      "cms.content.read@1": {
+        "number": 58,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C03"
+        ],
+        "user": "Я должен отличать черновик от текста, доступного посетителю.",
+        "check": "Вернуть выбранную версию и её связь с последней авторской, старой и наблюдавшейся публичной версиями. Проверить случай правки после выпуска."
+      },
+      "cms.content.history@1": {
+        "number": 59,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C03"
+        ],
+        "user": "Я восстанавливаю ход работы и выбираю базу для сравнения или восстановления.",
+        "check": "Сохранить компактную постраничную историю с причинами и авторами. Восстановление создаёт новую ревизию, предыдущая остаётся доступной."
+      },
+      "cms.content.review@1": {
+        "number": 60,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C05",
+          "C06"
+        ],
+        "user": "Нужна единая команда согласования конкретной редакции, включая возврат на доработку.",
+        "check": "Привязать решение к хешу и последовательности событий. Провести сценарий с разными автором и рецензентом, запретить самосогласование при соответствующей политике."
+      },
+      "cms.content.compare@1": {
+        "number": 61,
+        "stage": 6,
+        "decision": "REVISE",
+        "actions": [
+          "C04"
+        ],
+        "user": "Я различаю косметическую правку, смену факта и изменение маршрута ссылки.",
+        "check": "Помимо заголовка и текста показывать изменения оснований, адресатов, медиа и структурированных данных. Выявить смену источника при неизменном тексте."
+      },
+      "cms.content.review_history@1": {
+        "number": 62,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C03",
+          "C06"
+        ],
+        "user": "Мне требуется объяснить, кто и почему разрешил или отозвал выпуск. История тела № 59 этого не заменяет.",
+        "check": "Показать последовательность решений по версии с основаниями и полномочиями. Восстановить статус на дату выпуска."
+      },
+      "cms.content.approved@1": {
+        "number": 63,
+        "stage": 6,
+        "decision": "KEEP",
+        "actions": [
+          "C03"
+        ],
+        "user": "Перед выпуском нужно прочитать именно одобренную версию и актуальность связанных знаний.",
+        "check": "Выдать подтверждение решения и сведения об отзыве или замене оснований. Проверить изменение факта между согласованием и подготовкой релиза."
+      },
+      "cms.approved_revision.select@1": {
+        "number": 64,
+        "stage": 6,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "C03",
+          "P04",
+          "P07"
+        ],
+        "user": "Выбор одобренного материала пересекается с № 63. Здесь исходные данные предоставлены вызывающим.",
+        "check": "Использовать как внутреннюю проверку старой пары «решение и тело». Запретить подмену текущего решения из CMS ранее переданной парой.",
+        "successors": [
+          "cms.content.approved@1"
+        ]
+      },
+      "publishing.preview.validate@1": {
+        "number": 65,
+        "stage": 8,
+        "decision": "INTERNAL",
+        "actions": [
+          "Q01",
+          "Q03",
+          "P07"
+        ],
+        "user": "Проверка целостности кандидата нужна при каждом предпросмотре.",
+        "check": "Включить её в № 162–163 с отдельной диагностикой. При смене хеша указать проблемный объект до чтения HTML."
+      },
+      "publishing.rebuild_impact.detect@1": {
+        "number": 66,
+        "stage": 4,
+        "decision": "REVISE",
+        "actions": [
+          "G06"
+        ],
+        "user": "Я решаю, где необходима редакторская проверка, а где достаточно пересборки.",
+        "check": "Сверять переданный список с графом, CMS и манифестом. Исключить заведомо используемую страницу из входа и ожидать отчёт о неполноте, а не безопасный пустой ответ."
+      },
+      "design.site_spec.validate@2": {
+        "number": 67,
+        "stage": 7,
+        "decision": "KEEP",
+        "actions": [
+          "D01"
+        ],
+        "user": "Я выбираю визуальную систему и варианты компонентов. Формальные ошибки важны до сохранения.",
+        "check": "Проверять ссылки на шрифты, сетку, шаблоны и поддерживаемые параметры. Фактический результат проверять по № 168 на типовых страницах."
+      },
+      "design.site_spec.commit@1": {
+        "number": 68,
+        "stage": 7,
+        "decision": "REVISE",
+        "actions": [
+          "D02"
+        ],
+        "user": "Я хочу оценить последствия замены шрифта и общего шаблона заранее.",
+        "check": "Показывать затронутые типы страниц и набор репрезентативных предпросмотров по локалям. Сохранять по ожидаемой версии и поддерживать возврат через новую редакцию."
+      },
+      "design.site_spec.read@1": {
+        "number": 69,
+        "stage": 7,
+        "decision": "KEEP",
+        "actions": [
+          "D03"
+        ],
+        "user": "Чтобы воспроизвести внешний вид, мне нужна версия оформления конкретного выпуска.",
+        "check": "Читать выбранную и текущую версии раздельно. Обновить оформление и убедиться, что старый снимок восстанавливается."
+      },
+      "design.site_spec.history@1": {
+        "number": 70,
+        "stage": 7,
+        "decision": "KEEP",
+        "actions": [
+          "D03"
+        ],
+        "user": "Я выясняю, какая смена оформления вызвала ухудшение мобильного вида.",
+        "check": "Сохранять причины и хронологию, связывать версии с релизами. Проверить навигацию по истории после очередной правки."
+      },
+      "media.library.commit@1": {
+        "number": 71,
+        "stage": 7,
+        "decision": "REVISE",
+        "actions": [
+          "D05"
+        ],
+        "user": "Я выбираю изображение и условия использования. Право на публикацию определяется владельцем и документами.",
+        "check": "Учитывать территорию, срок и ограничения прав. Показывать истекающие лицензии вместе с затронутыми через № 74 страницами."
+      },
+      "media.library.read@1": {
+        "number": 72,
+        "stage": 7,
+        "decision": "KEEP",
+        "actions": [
+          "D07"
+        ],
+        "user": "Для редакции нужен конкретный оригинал или вариант, а не первый объект с похожим названием.",
+        "check": "Проверить соответствие ключа, версии, хеша и прав. Замена файла не должна менять уже сформированный снимок."
+      },
+      "media.library.list@1": {
+        "number": 73,
+        "stage": 7,
+        "decision": "REVISE",
+        "actions": [
+          "D07"
+        ],
+        "user": "Я отбираю изображения из большой библиотеки для заданного блока и рынка.",
+        "check": "Дать поиск по правам, назначению, размерам и использованию. Сочетать с № 138. Сохранить стабильную выдачу при пополнении библиотеки."
+      },
+      "media.library.usage@1": {
+        "number": 74,
+        "stage": 7,
+        "decision": "REVISE",
+        "actions": [
+          "D07"
+        ],
+        "user": "Я оцениваю радиус замены медиа до правки.",
+        "check": "Различать прямые ссылки, шаблон, CSS, производные варианты, черновики и публичные версии. Сравнить с реально загруженными ресурсами."
+      },
+      "media.asset.inspect@2": {
+        "number": 75,
+        "stage": 7,
+        "decision": "KEEP",
+        "actions": [
+          "D04"
+        ],
+        "user": "До импорта мне нужны формат, размеры и вес без обязательной записи.",
+        "check": "Определять тип по содержимому. Проверить подменённое расширение, повреждение и ориентацию оригинала."
+      },
+      "media.asset.materialize@2": {
+        "number": 76,
+        "stage": 7,
+        "decision": "KEEP",
+        "actions": [
+          "D05"
+        ],
+        "user": "Осмотр файла и долговечное сохранение имеют разные последствия.",
+        "check": "Дедуплицировать одинаковые байты при сохранении отдельных прав и происхождения. Повторная загрузка не должна создавать лишнюю копию."
+      },
+      "media.asset.rendition@1": {
+        "number": 77,
+        "stage": 7,
+        "decision": "REVISE",
+        "actions": [
+          "D06"
+        ],
+        "user": "Я задаю роль изображения и допустимое кадрирование. Система готовит варианты для устройств.",
+        "check": "Принимать набор целевых размеров, фокус кадра и бюджет веса. Проверить читаемость схемы на телефоне, отсутствие увеличения маленького оригинала и стабильность размеров страницы."
+      },
+      "quality.technical.audit@2": {
+        "number": 78,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "Q01"
+        ],
+        "user": "Мне нужен перечень технических дефектов по URL и шаблону. Одна страница не выявит цепь канонических адресов или невзаимные hreflang.",
+        "check": "Связать одиночную диагностику с обходом и манифестом. Проверить дубли заголовков, циклы canonical и отсутствующую обратную ссылку между языковыми версиями."
+      },
+      "quality.browser.audit@1": {
+        "number": 79,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "Q03"
+        ],
+        "user": "Для каждого наблюдения нужна интерпретация измеримых нарушений на основе единых правил.",
+        "check": "Включить оценку в представления № 80 и 168. Сохранить перерасчёт по старому снимку. Неизвестная ширина документа не доказывает отсутствие переполнения."
+      },
+      "quality.browser.observe@1": {
+        "number": 80,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "Q02"
+        ],
+        "user": "Я выбираю репрезентативные шаблоны, размеры окна и важные действия посетителя.",
+        "check": "Для публичного адреса сохранять фактический URL, геометрию, ошибки ресурсов и время. Предусмотреть воспроизводимый сценарий меню, поиска и формы с тестовым получателем."
+      },
+      "google.search_console.performance.query@1": {
+        "number": 81,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M01"
+        ],
+        "user": "Я ищу запросы с потерей кликов, упущенным спросом и конкуренцией собственных URL.",
+        "check": "Дать продолжение отчёта по дате, запросу, URL, стране и устройству. Сохранять ограничения выдачи, неполные даты и разницу между суммой строк и итогом сервиса."
+      },
+      "google.search_console.url_inspection.inspect@1": {
+        "number": 82,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M02"
+        ],
+        "user": "Я проверяю, какой URL поисковик считает главным и почему конкретная страница не попала в индекс.",
+        "check": "Сопоставить заявленный и выбранный canonical, дату обхода и версию страницы. Не переносить результат одной проверки на все URL раздела."
+      },
+      "google.search_console.sitemaps.list@1": {
+        "number": 83,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M03"
+        ],
+        "user": "Мне важно узнать, какие карты поисковик действительно видел.",
+        "check": "Показать последнюю обработку, ошибки, дочерние карты и расхождения с выпущенным манифестом. Проверить устаревшую карту после переноса раздела."
+      },
+      "google.search_console.sitemap.submit@1": {
+        "number": 84,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M04"
+        ],
+        "user": "Отправка карты полезна как отдельное действие с явным разрешением.",
+        "check": "Проверять принадлежность ресурса и выпущенный файл. Сохранить подтверждение отправки отдельно от состояния обработки и индексации."
+      },
+      "google.analytics_data.report.query@1": {
+        "number": 85,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M05"
+        ],
+        "user": "Я оцениваю вклад посадочных страниц в целевые действия, включая качество заявок.",
+        "check": "Добавить согласованное сопоставление маршрутов, событий и версий целей. Пронести семплирование, пороги, валюту и часовой пояс. Проверить переход от старого URL."
+      },
+      "google.pagespeed.audit@1": {
+        "number": 86,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M06"
+        ],
+        "user": "Лабораторный отчёт нужен для поиска конкретного ресурса или компонента, замедляющего загрузку.",
+        "check": "Сохранять версию Lighthouse, стратегию и конечный URL. Для нестабильной страницы сравнить несколько запусков при одних условиях."
+      },
+      "google.crux.metrics.query@1": {
+        "number": 87,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M07"
+        ],
+        "user": "Полевые данные помогают понять опыт посетителей за длительное окно.",
+        "check": "Различать URL и весь домен, форму устройства, процентиль и даты. Недостаток данных по странице не превращать в её хороший балл."
+      },
+      "monitoring.series.compare@1": {
+        "number": 88,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M11"
+        ],
+        "user": "Мне полезен быстрый расчёт по двум собственным рядам до сохранения данных.",
+        "check": "Возвращать абсолютное и относительное изменение, число точек и основание. При нулевой базе не выдавать вымышленный процент роста."
+      },
+      "monitoring.series.compare_pages@1": {
+        "number": 89,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M11"
+        ],
+        "user": "Мне нужно сопоставить полные сохранённые ряды без ручной склейки на стороне модели.",
+        "check": "Поддержать серверную выборку всего интервала через несколько порций с контролем разрывов. Отдельно отмечать пересмотр оценки одного месяца и смену периода."
+      },
+      "monitoring.projection.http_probe@2": {
+        "number": 90,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "M08"
+        ],
+        "user": "Для доступности я выбираю URL и показатель. Вручную преобразовывать ответ № 100 нет причины.",
+        "check": "Считать в составе измерения. 503, тайм-аут и невыданное разрешение должны оставаться тремя разными состояниями."
+      },
+      "monitoring.projection.page_speed@1": {
+        "number": 91,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "M06"
+        ],
+        "user": "Я выбираю лабораторную метрику из № 86. Технический перенос числа должен быть автоматическим.",
+        "check": "Сохранить версию, масштаб и стратегию. Проверить различие между оценкой 0 и отсутствующей категорией."
+      },
+      "monitoring.projection.crux@1": {
+        "number": 92,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "M07"
+        ],
+        "user": "Для полевых метрик важно не потерять период и охват № 87.",
+        "check": "При переносе p75 сохранить устройство, URL или домен и окно наблюдения. Два пересекающихся окна не считать независимыми периодами."
+      },
+      "monitoring.projection.search_console@1": {
+        "number": 93,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M01",
+          "M09"
+        ],
+        "user": "Одного сводного показателя недостаточно, чтобы объяснить смену посадочных страниц по одному запросу.",
+        "check": "Поддержать группированные строки № 81 с явными ключами, уровнем агрегации и полнотой. На двух URL одного запроса сохранить обе строки без двойного учёта."
+      },
+      "monitoring.projection.analytics@1": {
+        "number": 94,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M05",
+          "M09"
+        ],
+        "user": "Нужна аналитика по посадочной странице и целевому событию, сопоставимая с поисковым отчётом.",
+        "check": "Переносить измерения и ограничения № 85. Проверить разные валюты и разницу между пользователями, сеансами и событиями. Не суммировать уникальных пользователей по строкам."
+      },
+      "monitoring.projection.dataforseo_receipt@1": {
+        "number": 95,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M09"
+        ],
+        "user": "Я могу проверить другую гипотезу по сохранённой квитанции без обращения к платному API.",
+        "check": "Указать доступные метрики и происхождение. Повторить расчёт по историческому источнику, исключив смешение рынков и дополнительные расходы."
+      },
+      "monitoring.projection.dataforseo_rank@2": {
+        "number": 96,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "R03"
+        ],
+        "user": "Меня интересует видимость выбранного домена или URL в конкретном срезе № 18.",
+        "check": "Показать позицию, глубину и совпавший URL. Отсутствие в первых десяти означает только выход за наблюдаемую глубину."
+      },
+      "monitoring.projection.dataforseo_ideas@1": {
+        "number": 97,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "R01"
+        ],
+        "user": "Количество найденных идей описывает объём исследования. Для решения о новой странице нужны сами запросы и их спрос.",
+        "check": "Преобразовывать вместе с № 1. Различать количество до и после удаления повторов, сохранять ссылку на исходные идеи."
+      },
+      "monitoring.projection.dataforseo_metrics@1": {
+        "number": 98,
+        "stage": 9,
+        "decision": "INTERNAL",
+        "actions": [
+          "R02"
+        ],
+        "user": "Мне нужен ряд частот, одно и то же преобразование не стоит выбирать для каждого ключа.",
+        "check": "Применять к № 2 автоматически. Различать пересмотр за один месяц, другой регион и действительно новый период."
+      },
+      "monitoring.revision.resolve@1": {
+        "number": 99,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M10"
+        ],
+        "user": "Нужна связь результата с тем, что видел посетитель и успел обойти поисковик.",
+        "check": "Для отчётного интервала вернуть все пересекающиеся релизы, дату публикации, доступность данных об обходе и неоднозначность. Не приписывать весь месяц последней версии."
+      },
+      "monitoring.availability.observe@2": {
+        "number": 100,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M08"
+        ],
+        "user": "Мне нужна лёгкая проверка доступности без загрузки полного документа и запуска браузера.",
+        "check": "Сохранять статус, конечный адрес, цепь переходов и время. При 200 с подозрительным содержимым направить на отдельную проверку через № 19 и 78."
+      },
+      "monitoring.observations.persist@1": {
+        "number": 101,
+        "stage": 9,
+        "decision": "KEEP",
+        "actions": [
+          "M09"
+        ],
+        "user": "Долговечные наблюдения нужны для продолжения работы из другой сессии.",
+        "check": "Сохранить идентичность источника и версию измерения. Повторный импорт той же квитанции не создаёт вторую точку, пересмотр провайдера остаётся видимым."
+      },
+      "monitoring.observations.query@1": {
+        "number": 102,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "M10"
+        ],
+        "user": "Я выбираю когорту страниц, период и сегменты. По одному ряду на вызов трудно исследовать большой каталог.",
+        "check": "Дать пакетную выборку по разделу и типу страницы, полноту покрытия и ссылку на исходные точки. Проверить одинаковые метки времени и пропущенные дни."
+      },
+      "knowledge.schema.validate@1": {
+        "number": 103,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K01"
+        ],
+        "user": "Я задаю сущности, единицы, свойства и допустимые сочетания новой ниши без изменения Rust.",
+        "check": "Выявлять неизвестные типы, неоднозначную кратность и несовместимые единицы. Ввести мебель, учебные курсы и сервисный центр одной версией приложения."
+      },
+      "knowledge.schema.commit@1": {
+        "number": 104,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K02"
+        ],
+        "user": "Я изменяю схему после появления вариантов товара и хочу оценить цену миграции.",
+        "check": "До записи показать затронутые утверждения, шаблоны и страницы, несовместимые значения и способ возврата. Проверить переход от одного материала к составу изделия."
+      },
+      "knowledge.schema.read@1": {
+        "number": 105,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K03"
+        ],
+        "user": "Мне нужно интерпретировать утверждения по той схеме, по которой они создавались.",
+        "check": "Читать выбранную и последнюю версию. После переименования свойства исторический факт должен остаться объяснимым."
+      },
+      "knowledge.claims.validate@1": {
+        "number": 106,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K04"
+        ],
+        "user": "Я создаю утверждения. Программа проверяет типы, принадлежность, границы цитаты и целостность набора.",
+        "check": "Дать точные ошибки каждой строки. Отдельно проверять правдоподобно звучащую цитату о другом объекте и не выдавать структурную корректность за истинность."
+      },
+      "knowledge.coverage.assess@1": {
+        "number": 107,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K06"
+        ],
+        "user": "Я определяю, что должен узнать посетитель для принятия решения. В опыте с Birch пропуск виден только по заданному мной требованию.",
+        "check": "Сохранять набор требований по типу страницы и применять по всей выборке. Различать отсутствие, спорность, неприменимость и неохваченную часть."
+      },
+      "knowledge.conflicts.classify@1": {
+        "number": 108,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K07"
+        ],
+        "user": "Я решаю спор по источникам и условиям. Для этого нужны все несовместимые пары, включая разные партии.",
+        "check": "Добавить расчёт по сохранённой выборке с покрытием и ссылками на пары. Конфликт строк 1 и 65 при 63 посторонних утверждениях должен давать ровно один конфликт при любом разбиении."
+      },
+      "knowledge.entities.commit@1": {
+        "number": 109,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K14"
+        ],
+        "user": "Я решаю, являются ли два имени одной сущностью, разными моделями или переводами.",
+        "check": "Поддержать предварительное слияние и разделение, переназначение ссылок и сохранение старых идентификаторов. Проверить одноимённые товары разных производителей."
+      },
+      "knowledge.entities.read@1": {
+        "number": 110,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K03"
+        ],
+        "user": "До создания сущности мне нужно найти существующую запись и её вариант в нужной версии словаря.",
+        "check": "Показывать область, устойчивый ключ и альтернативы. Точное совпадение имени в чужом проекте не должно раскрывать запись."
+      },
+      "evidence.source_versions.compare@1": {
+        "number": 111,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E08"
+        ],
+        "user": "Я интерпретирую, изменился ли смысл правила, цены или исключения.",
+        "check": "Различить сдвиг раздела, смену парсера, изменение байтов и недоступность источника. Передать конкретные затронутые фрагменты в анализ зависимостей."
+      },
+      "acquisition.text.section@1": {
+        "number": 112,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "E04"
+        ],
+        "user": "Самостоятельная нарезка простого текста дублирует этап ввода авторского источника.",
+        "check": "Предлагать предварительный разбор в № 113 и общий просмотр с № 5 и 6. Проверить одинаковые границы при просмотре и сохранении.",
+        "successors": [
+          "acquisition.html.section@1",
+          "evidence.authored_source.import@1"
+        ]
+      },
+      "evidence.authored_source.import@1": {
+        "number": 113,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E03"
+        ],
+        "user": "Мне нужен способ принять первичную информацию от владельца с указанием автора и разрешённого использования.",
+        "check": "Сохранить происхождение и дату. Отличать сообщение владельца, мой пересказ и независимо подтверждённый факт."
+      },
+      "evidence.supplied_pdf.import@1": {
+        "number": 114,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "E03"
+        ],
+        "user": "Для загруженного PDF и офисного документа одна задача пользователя. Загрузка из сети в № 20 имеет другие условия.",
+        "check": "Общий импорт с № 171 и отдельными парсерами. Сверить хеш оригинала, право использования, страницу и полноту извлечения.",
+        "successors": [
+          "evidence.authored_source.import@1"
+        ]
+      },
+      "evidence.sources.read@1": {
+        "number": 115,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E06"
+        ],
+        "user": "Я проверяю соседние фразы, сноски и точную цитату. Уже доступны снимки, разделы и история наблюдений.",
+        "check": "Добавить ограниченную выборку контекста вокруг нескольких цитат с единым бюджетом текста. Не обрезать оговорку молча и не смешивать версии."
+      },
+      "evidence.source_policy.commit@1": {
+        "number": 116,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "E07"
+        ],
+        "user": "Владелец задаёт правила использования источника, я предлагаю область доверия. Рейтинг доверия не заменяет право публикации.",
+        "check": "До изменения политики показать утверждения и страницы, которые потеряют основание. При отзыве исключить новое использование даже из закешированной подборки."
+      },
+      "evidence.source_policy.read@1": {
+        "number": 117,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E07"
+        ],
+        "user": "Мне нужна причина допуска источника именно в момент выпуска.",
+        "check": "Показать применявшуюся тогда и текущую политику с областью и версией. Не переписывать прошлое после изменения условий."
+      },
+      "knowledge.candidate.commit@1": {
+        "number": 118,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K05"
+        ],
+        "user": "Я передаю кандидатов с точными основаниями, включая разные конфигурации товара.",
+        "check": "Добавить проверяемый пакет по версии словаря, построчные итоги и повтор только отклонённых записей. Не допускать тихой перезаписи при одновременной правке."
+      },
+      "knowledge.candidate.read@1": {
+        "number": 119,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K12"
+        ],
+        "user": "Мне нужно восстановить точный кандидат, который видел эксперт.",
+        "check": "Читать конкретную версию, фрагмент и ссылки на сведения о схеме. Исправленная позднее цитата не должна менять предмет старого решения."
+      },
+      "knowledge.expert_decision.record@1": {
+        "number": 120,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K09"
+        ],
+        "user": "Отдельное решение эксперта ценно для ответственных утверждений. Я подготавливаю вопрос и основания в пределах роли.",
+        "check": "Проверять полномочия, версию кандидата и дополнительные доказательства. Старая подпись не применяется к изменившемуся свойству."
+      },
+      "knowledge.expert_decisions.query@1": {
+        "number": 121,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K13"
+        ],
+        "user": "Я выясняю, кто оценивал утверждение, на какие источники опирался и почему решение изменилось.",
+        "check": "Различать историю и действующий вывод. Проверить два несогласных решения, пагинацию и последующее урегулирование."
+      },
+      "knowledge.admissibility.assess@1": {
+        "number": 122,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K10"
+        ],
+        "user": "Перед подтверждением мне нужно узнать, какие формальные основания устарели и что исправить.",
+        "check": "Пересчитывать по текущим версиям политики и решения. Изменение политики между оценкой и записью должно быть замечено при № 123."
+      },
+      "knowledge.verified.commit@1": {
+        "number": 123,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K11"
+        ],
+        "user": "Подтверждение, замена и отзыв факта должны позволять управлять последствиями для сайта.",
+        "check": "Связать запись с очередью обязательной проверки зависимых редакций и статусом обработки. При повторе не создавать дубли задач. Сохранить историю отмены."
+      },
+      "knowledge.verified.read@1": {
+        "number": 124,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "K12"
+        ],
+        "user": "Мне нужна точная версия знания для объяснения, что было написано и на каком основании.",
+        "check": "Сохранить режимы текущего, точного и исторического чтения. После отзыва показать прежнюю редакцию без права использовать её как актуальную."
+      },
+      "knowledge.verified.search@1": {
+        "number": 125,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K12"
+        ],
+        "user": "Я собираю знания для раздела и проверяю полноту каталога. Четыре подробных записи на запрос затрудняют массовую работу.",
+        "check": "Добавить компактную проекцию ключей и статусов, фильтр по набору субъектов и выборочную загрузку деталей. Проверить 10 000 товаров без переноса полного корпуса в чат."
+      },
+      "knowledge.research_question.commit@1": {
+        "number": 126,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K08"
+        ],
+        "user": "Я превращаю пробел в исследовательский вопрос с явным критерием ответа.",
+        "check": "Дополнить текст и статус ссылками на требование, фрагменты, затронутые адреса и ответ. При устаревании источника предложить повторное открытие вопроса."
+      },
+      "knowledge.research_questions.query@1": {
+        "number": 127,
+        "stage": 2,
+        "decision": "REVISE",
+        "actions": [
+          "K13"
+        ],
+        "user": "Мне нужна очередь наиболее полезных исследований для конкретного проекта.",
+        "check": "Дать фильтры по разделу, давности, блокировке выпуска и числу затронутых страниц. Показывать исходные показатели и позволить мне менять порядок."
+      },
+      "knowledge.source_fragment_decision.record@1": {
+        "number": 128,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E07"
+        ],
+        "user": "Я могу оценить релевантность или допустимость фрагмента до формулирования утверждения. Это другая задача, чем № 120.",
+        "check": "Привязать решение к точным байтам и версии. При принятии фрагмента не подтверждать автоматически все извлечённые из него факты."
+      },
+      "knowledge.source_fragment_decision.read@1": {
+        "number": 129,
+        "stage": 2,
+        "decision": "KEEP",
+        "actions": [
+          "E06"
+        ],
+        "user": "Мне важно повторно увидеть основание отклонения фрагмента вместо повторного исследования.",
+        "check": "Показать точную историческую оценку рядом с источником и обозначить, если текст в новой версии другой."
+      },
+      "knowledge.vector_similarity.analyze@1": {
+        "number": 130,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V04",
+          "V05"
+        ],
+        "user": "Я сравниваю небольшой отобранный набор с известными векторами без повторного обращения к поставщику.",
+        "check": "Сохранить воспроизводимый порог и пары. Проверить A≈B, B≈C, A≠C, чтобы цепочка близости не склеивала все три объекта."
+      },
+      "knowledge.embeddings.compute@1": {
+        "number": 131,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V06"
+        ],
+        "user": "Мне нужна отдельная управляемая операция расходования бюджета на представления текста.",
+        "check": "Перед расчётом показать число изменившихся фрагментов, профиль и оценку затрат. Повторно использовать результат только при совпадении текста, режима и модели."
+      },
+      "knowledge.source_vectors.search@1": {
+        "number": 132,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V02"
+        ],
+        "user": "Я ищу смысловые соответствия с известным вектором. Это полезно, когда слова в запросе и источнике различны.",
+        "check": "Показывать область индекса, актуальность и тип оценки. На размеченном наборе измерить долю верных находок среди первых десяти по языкам."
+      },
+      "evidence.sources.prepare_embeddings@1": {
+        "number": 133,
+        "stage": 3,
+        "decision": "INTERNAL",
+        "actions": [
+          "V06"
+        ],
+        "user": "Ручная подготовка списка фрагментов для одного вычислителя не является отдельным редакционным выбором.",
+        "check": "Сформировать вход № 131 из выбранного корпуса, дать предварительный отчёт о пропусках, порядке, разбиении и цене. Сохранить привязку к исходной цитате."
+      },
+      "knowledge.source_vectors.index@1": {
+        "number": 134,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V02"
+        ],
+        "user": "Перестройка индекса имеет самостоятельную эксплуатационную ценность после смены модели или корпуса.",
+        "check": "Показывать количество добавленных, пропущенных и устаревших объектов. Повтор не меняет число точек. Одинаковый текст разных документов сохраняет обе ссылки."
+      },
+      "knowledge.embeddings.read@1": {
+        "number": 135,
+        "stage": 3,
+        "decision": "INTERNAL",
+        "actions": [
+          "V06"
+        ],
+        "user": "Сотни чисел по каждому фрагменту расходуют контекст без пользы для обычного решения.",
+        "check": "Передавать ссылку на вектор в № 130 и 132. Оставить диагностическое чтение по полномочиям и проверять несовместимость профилей до сравнения."
+      },
+      "knowledge.multimodal.compute@1": {
+        "number": 136,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V06"
+        ],
+        "user": "Поиск изображения по тексту и сопоставление инструкции с иллюстрацией требуют отдельного представления.",
+        "check": "Фиксировать версию изображения, подпись, модель и стоимость. Проверить изменение только подписи, переиспользование предыдущего результата и чужую библиотеку."
+      },
+      "knowledge.multimodal.read@1": {
+        "number": 137,
+        "stage": 3,
+        "decision": "INTERNAL",
+        "actions": [
+          "V06"
+        ],
+        "user": "Просмотр сырого мультимодального вектора редко помогает выбрать изображение.",
+        "check": "По умолчанию показывать объект, превью, профиль и происхождение. Сырой массив читать внутри № 138 или по диагностическому запросу."
+      },
+      "knowledge.multimodal.search@1": {
+        "number": 138,
+        "stage": 3,
+        "decision": "REVISE",
+        "actions": [
+          "V02"
+        ],
+        "user": "Я решаю, подходит ли фотография для конкретного товара и контекста.",
+        "check": "Добавить связь с правами и использованием № 71–74, исключить недоступные материалы. Проверить две почти одинаковые модели с разной комплектацией."
+      },
+      "knowledge.rerank@1": {
+        "number": 139,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V03"
+        ],
+        "user": "Мне полезно уточнять порядок кандидатов отдельно, когда ценность точности оправдывает стоимость.",
+        "check": "Сохранить ранги до и после, модель и расходы. На контрольных вопросах измерить, поднялся ли правильный источник, включая запросы с отрицанием."
+      },
+      "evidence.sources.prepare_rerank@1": {
+        "number": 140,
+        "stage": 3,
+        "decision": "INTERNAL",
+        "actions": [
+          "V03"
+        ],
+        "user": "Подготовку упорядоченных фрагментов для № 139 можно автоматизировать после моего выбора корпуса.",
+        "check": "Показывать обрезанные участки и отсутствующие источники. Проверить случай, когда исключение из правила находится в конце длинного раздела."
+      },
+      "knowledge.source_text.search@1": {
+        "number": 141,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V02"
+        ],
+        "user": "Поиск по словам нужен независимо от векторного, особенно для артикулов, кодов и редких обозначений.",
+        "check": "Поддержать проверяемое совпадение исходной строки наряду с лексическим поиском. Сравнить AB-12 и AB-120, показать фрагмент и позицию."
+      },
+      "evidence.sources.review_search@1": {
+        "number": 142,
+        "stage": 3,
+        "decision": "REVISE",
+        "actions": [
+          "V02"
+        ],
+        "user": "Я хочу проверить, почему результат поиска допустим к цитированию и что ещё осталось за пределами выборки.",
+        "check": "Объединить просмотр результатов, оснований отбраковки, контекста и продолжения. Удалённое или изменённое основание не должно подтверждать старую цитату."
+      },
+      "knowledge.source_vectors.discover@1": {
+        "number": 143,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V02"
+        ],
+        "user": "Я могу показать положительные и отрицательные примеры, когда трудно сформулировать запрос словами.",
+        "check": "Исключить сами примеры и сравнить с обычным поиском на независимой разметке. Проверить, ушли ли нежелательные совпадения без потери полезных."
+      },
+      "knowledge.source_vectors.analyze@1": {
+        "number": 144,
+        "stage": 3,
+        "decision": "REVISE",
+        "actions": [
+          "V04",
+          "V05"
+        ],
+        "user": "Я исследую повторы и пробелы в большом корпусе. Полная малая матрица остаётся эталоном точности.",
+        "check": "Для большого набора отбирать ближайшие пары, затем перепроверять. Отмечать приближённость, размер выборки и полноту на контрольных поднаборах."
+      },
+      "knowledge.semantic_analysis.read@1": {
+        "number": 145,
+        "stage": 3,
+        "decision": "KEEP",
+        "actions": [
+          "V04",
+          "V05"
+        ],
+        "user": "Мне нужно продолжить незавершённый анализ или сопоставить результаты разных версий корпуса.",
+        "check": "Возвращать прогресс, границы выборки и список недостающих частей. После замены индекса историческая выборка должна оставаться воспроизводимой."
+      },
+      "graph.knowledge_history.prepare@1": {
+        "number": 146,
+        "stage": 4,
+        "decision": "KEEP",
+        "actions": [
+          "G02",
+          "G06"
+        ],
+        "user": "При отзыве источника я отдельно изучаю историю утверждений, кандидатов и решений.",
+        "check": "Явно показывать состав графа. Проверить цепь от цитаты до решения, не выводить отсутствие зависимых страниц из этой проекции."
+      },
+      "graph.projection.materialize@1": {
+        "number": 147,
+        "stage": 4,
+        "decision": "INTERNAL",
+        "actions": [
+          "G02"
+        ],
+        "user": "Техническая загрузка в Neo4j не должна требовать ручного выбора после каждого запроса анализа.",
+        "check": "Разрешать использование подходящей уже загруженной версии, проверять хеш и охват. Отдельная команда нужна оператору для диагностики и восстановления."
+      },
+      "graph.neighborhood.read@1": {
+        "number": 148,
+        "stage": 4,
+        "decision": "REVISE",
+        "actions": [
+          "G02"
+        ],
+        "user": "Я исследую соседей узла и выбираю следующее направление обхода.",
+        "check": "Кроме пределов глубины, узлов и рёбер дать продолжение неизменного среза и объяснение усечения. Проверить хаб с тысячами входящих ссылок."
+      },
+      "graph.pagerank.analyze@1": {
+        "number": 149,
+        "stage": 4,
+        "decision": "KEEP",
+        "actions": [
+          "G03"
+        ],
+        "user": "Я сопоставляю внутреннее распределение ссылок с ценностью разделов. Это внутренний показатель графа.",
+        "check": "Сохранять параметры, направление, включение шаблонных и планируемых связей. Сравнить результат с меню и без меню. Не трактовать его как позицию Google."
+      },
+      "graph.communities.analyze@1": {
+        "number": 150,
+        "stage": 4,
+        "decision": "KEEP",
+        "actions": [
+          "G04"
+        ],
+        "user": "Я изучаю изолированные группы страниц и разделы, которые фактически связаны между собой.",
+        "check": "Указать алгоритм, выбор рёбер и параметры. Сверить компоненты WCC с достижимостью от главной по направлению ссылок, затем проверить устойчивость сообществ."
+      },
+      "graph.similarity.analyze@1": {
+        "number": 151,
+        "stage": 4,
+        "decision": "KEEP",
+        "actions": [
+          "G05"
+        ],
+        "user": "Сходное графовое окружение помогает найти похожие роли страниц даже при разном тексте.",
+        "check": "Показывать общих соседей и типы связей. Пересчитать без сквозной навигации. Не объединять страницы автоматически по одному коэффициенту."
+      },
+      "graph.impact.analyze@1": {
+        "number": 152,
+        "stage": 4,
+        "decision": "REVISE",
+        "actions": [
+          "G06"
+        ],
+        "user": "Мне нужен список реальных URL и оснований для пересмотра после замены факта, шаблона или источника.",
+        "check": "Показывать подтверждённые и возможные пути, границы охвата и пропущенные источники связей. Сверить с независимым перечнем использований в CMS и HTML."
+      },
+      "graph.page_inventory.prepare@1": {
+        "number": 153,
+        "stage": 4,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "G02"
+        ],
+        "user": "Для анализа страниц без фактов полезна облегчённая проекция. Четвёртая команда подготовки графа усложняет выбор.",
+        "check": "Предложить режим «только страницы» в общем выборе проекции № 155–156. Отделить планируемые ссылки от наблюдаемых и не загружать ненужную историю знаний.",
+        "successors": [
+          "graph.site.prepare@1"
+        ]
+      },
+      "graph.links.discover@1": {
+        "number": 154,
+        "stage": 4,
+        "decision": "REVISE",
+        "actions": [
+          "G07"
+        ],
+        "user": "Я выбираю полезный переход и анкор. В прошлой серии исключена имеющаяся ссылка, положительная рекомендация не показана.",
+        "check": "Сравнить с № 25 по одному источнику. Дать отсутствующую связь, путь, основания и статус проверки. Различать отсутствие кандидатов и неизвестность существующих ссылок."
+      },
+      "graph.topic.prepare@1": {
+        "number": 155,
+        "stage": 4,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "G02"
+        ],
+        "user": "Масштаб одной темы нужен для быстрой работы. Отдельный способ выбора графа по каждой области избыточен.",
+        "check": "Объединить выбор области с № 156. Сохранить меньшую стоимость, независимые права и указатели на внешние для темы зависимости.",
+        "successors": [
+          "graph.site.prepare@1"
+        ]
+      },
+      "graph.site.prepare@1": {
+        "number": 156,
+        "stage": 4,
+        "decision": "REVISE",
+        "actions": [
+          "G02"
+        ],
+        "user": "Я исследую общий граф большого сайта и переходы между темами.",
+        "check": "Показать перечень охваченных тем, версии инвентаря и долю страниц с доказательствами. Использовать имеющиеся ссылки на снимки и проверить восстановление после сбоя загрузки части."
+      },
+      "graph.revisions.compare@1": {
+        "number": 157,
+        "stage": 4,
+        "decision": "REVISE",
+        "actions": [
+          "G06"
+        ],
+        "user": "По разнице графов я выбираю, какие страницы потеряли доступность, основания или важные связи.",
+        "check": "Группировать изменения по URL и причинам. Смена редакции без изменения пути и исчезновение маршрута должны давать разные задачи. Проверить повтор одинакового снимка."
+      },
+      "site.project.commit@1": {
+        "number": 158,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "S01",
+          "S02"
+        ],
+        "user": "Я описываю цель сайта, рынки, аудитории, ограничения и способ измерить результат. Одной регистрации идентичности проекта мало.",
+        "check": "Связать проект с версионируемым заданием и критериями успеха. Смена цели должна быть видна в следующей сессии и не переписывать старые эксперименты."
+      },
+      "site.project.list@1": {
+        "number": 159,
+        "stage": 5,
+        "decision": "KEEP",
+        "actions": [
+          "S03"
+        ],
+        "user": "Я выбираю проект и должен исключить случайную работу в одноимённом чужом пространстве.",
+        "check": "Показывать доступные проекты, устойчивые ключи и редакции. Проверить пагинацию, переименование и отзыв доступа."
+      },
+      "site.topic.commit@1": {
+        "number": 160,
+        "stage": 5,
+        "decision": "REVISE",
+        "actions": [
+          "S02",
+          "L03"
+        ],
+        "user": "Я определяю границы темы и её роль в общем сайте. Тема, раздел меню и отдельный проект могут различаться.",
+        "check": "Поддержать перенос ответственности за страницы между темами с просмотром последствий для ключей, знаний, URL и прав."
+      },
+      "site.topic.list@1": {
+        "number": 161,
+        "stage": 5,
+        "decision": "KEEP",
+        "actions": [
+          "S04",
+          "L04"
+        ],
+        "user": "Я сверяю структуру проекта перед многотематической работой.",
+        "check": "Дать полный перечень зарегистрированных тем по версии, включая пустые. Для каждой показать наличие плана и возможность чтения без раскрытия закрытого содержимого."
+      },
+      "publishing.preview.build@1": {
+        "number": 162,
+        "stage": 8,
+        "decision": "REVISE",
+        "actions": [
+          "P04",
+          "P05"
+        ],
+        "user": "Я хочу проверить одну правку, тип страницы, раздел или сайт целиком до выпуска.",
+        "check": "Поддержать сборку по ссылке на зафиксированный набор редакций и частям. На 513 страницах проверить переход через границу частей и совпадение общей навигации."
+      },
+      "publishing.preview.read@1": {
+        "number": 163,
+        "stage": 8,
+        "decision": "REVISE",
+        "actions": [
+          "P06"
+        ],
+        "user": "Мне нужен точный HTML для расследования и компактные данные для сравнения тысяч страниц.",
+        "check": "Сохранить чтение по байтам. Добавить пакетный разбор выбранных элементов по хешу сборки. Сверить canonical, заголовок, ссылки и метаданные с полным HTML."
+      },
+      "publishing.release.prepare@1": {
+        "number": 164,
+        "stage": 8,
+        "decision": "REVISE",
+        "actions": [
+          "P04"
+        ],
+        "user": "Я фиксирую состав выпуска и проверяю, что сохранены все не затронутые правкой страницы.",
+        "check": "Собирать один манифест по частям, связывать его с решением и предыдущим релизом. Отсутствие одной части или отзыв согласования должны остановить выпуск."
+      },
+      "publishing.release.check_astro@1": {
+        "number": 165,
+        "stage": 8,
+        "decision": "REVISE",
+        "actions": [
+          "P07"
+        ],
+        "user": "Допуск к выпуску должен учитывать целостность всего сайта, а мне нужен отдельный список редакционных рисков.",
+        "check": "Сверять sitemap, robots, canonical, перелинковку, изменения адресов и ресурсы. Разделить технические ошибки и предупреждения об однотипных страницах из № 78."
+      },
+      "publishing.release.deliver_astro@1": {
+        "number": 166,
+        "stage": 8,
+        "decision": "REVISE",
+        "actions": [
+          "P09"
+        ],
+        "user": "Выпуск является отдельным разрешаемым действием. Для крупного сайта критична предсказуемость после сбоя.",
+        "check": "Загружать недостающие файлы, переключать целый проверенный набор. Потеря подтверждения требует сверки с хостингом до повтора. Проверить возврат к предыдущему манифесту."
+      },
+      "publishing.release.verify_astro@1": {
+        "number": 167,
+        "stage": 8,
+        "decision": "REVISE",
+        "actions": [
+          "P10"
+        ],
+        "user": "Нужно знать, что реально выдаётся посетителям после активации и какие проблемы требуют вмешательства.",
+        "check": "Сопоставить публичные ответы с манифестом, старыми путями, заголовками и содержимым. Различать полный контроль и выборку. Не отмечать непроверенные адреса как успешные."
+      },
+      "quality.browser.observe_private@1": {
+        "number": 168,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "Q02"
+        ],
+        "user": "Я сравниваю новую сборку с прежней до появления её в поиске. Права и источник отличаются от № 80.",
+        "check": "Запускать набор размеров экрана и локалей, сохранять измерения и визуальную разницу на тех же блоках. Изоляция предпросмотра должна сохраняться."
+      },
+      "dataforseo.competitor_domains.discover@1": {
+        "number": 169,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "R04"
+        ],
+        "user": "Я отличаю прямого коммерческого конкурента от маркетплейса, СМИ или справочника в той же выдаче.",
+        "check": "Дать пересечение по запросам, сегментам и типам страниц с отсылкой к № 18. Для нового домена без позиций поддержать исследование от набора запросов."
+      },
+      "dataforseo.backlinks_summary.read@1": {
+        "number": 170,
+        "stage": 9,
+        "decision": "REVISE",
+        "actions": [
+          "R04"
+        ],
+        "user": "Я оцениваю, какие материалы конкурентов заслужили ссылки и можно ли создать более полезный ресурс.",
+        "check": "Сохранить сводку и добавить переход к доказуемым примерам источников, целевых страниц, дат и статусов. Один рейтинг домена не определяет стратегию."
+      },
+      "evidence.supplied_office.import@1": {
+        "number": 171,
+        "stage": 2,
+        "decision": "CONSOLIDATE",
+        "actions": [
+          "E03"
+        ],
+        "user": "Для автора импорт прайса XLSX или регламента DOCX начинается так же, как № 114. Специфика находится в разборе.",
+        "check": "Дать общий выбор файла и прав с отдельной проверкой форматов. Сохранить лист, строку, заголовок, единицу и ссылку на ячейку. Сверить повторный импорт после перестановки столбцов.",
+        "successors": [
+          "evidence.authored_source.import@1"
+        ]
+      }
+    },
+    "proposals": {
+      "A1": {
+        "name": "Согласованный инвентарь",
+        "actions": [
+          "S04",
+          "L04",
+          "P04"
+        ],
+        "scope": "Зафиксировать версию чтения, область, счётчики, продолжение и срок действия. Отдельное открытие снимка нужно, если он живёт дольше одного запроса и повторно используется.",
+        "change": "extend"
+      },
+      "A2": {
+        "name": "Новый сеанс",
+        "actions": [
+          "S03",
+          "S04",
+          "P12",
+          "M13"
+        ],
+        "scope": "Расширить обзор ссылками на версии, незавершённые действия и доступные продолжения. Проверить без памяти чата.",
+        "change": "extend"
+      },
+      "A3": {
+        "name": "Основания решений",
+        "actions": [
+          "S02",
+          "L03",
+          "L04",
+          "K13",
+          "C06"
+        ],
+        "scope": "Сначала добавить причины, альтернативы и ссылки в предметные решения. Для сквозного решения по нескольким объектам проверить необходимость отдельной записи и чтения.",
+        "change": "extend"
+      },
+      "A4": {
+        "name": "Связанный набор правок",
+        "actions": [
+          "L01",
+          "L02",
+          "L03",
+          "L04",
+          "C02",
+          "C03",
+          "C04"
+        ],
+        "scope": "Общая предварительная разница, ожидаемые версии и итог на элемент. Отделить атомарную группу от независимой массовой партии.",
+        "change": "extend"
+      },
+      "A5": {
+        "name": "Полнота знаний",
+        "actions": [
+          "K04",
+          "K05",
+          "K06",
+          "K07",
+          "K12"
+        ],
+        "scope": "Сравнивать и между порциями. Учитывать варианты, периоды и единицы. Воспроизвести конфликт 1-й и 65-й строк.",
+        "change": "extend"
+      },
+      "A6": {
+        "name": "Область изменений",
+        "actions": [
+          "G06",
+          "Q04",
+          "P04"
+        ],
+        "scope": "Разделить пересмотр смысла, техническую пересборку и непроверенную часть. Сверить с CMS и фактическим выпуском.",
+        "change": "extend"
+      },
+      "A7": {
+        "name": "Части графа",
+        "actions": [
+          "G02",
+          "G06"
+        ],
+        "scope": "Внутри владельца проекции. Сначала измерить действующую передачу по ссылке. Гарантия неизменной ревизии для читателя.",
+        "change": "internal"
+      },
+      "A8": {
+        "name": "Части сборки",
+        "actions": [
+          "P04",
+          "P05",
+          "P06",
+          "P07"
+        ],
+        "scope": "Внутри сборки. Один согласованный набор, полная проверка ссылок, единый манифест и восстановление с границы подтверждённой работы.",
+        "change": "internal"
+      },
+      "A9": {
+        "name": "Фактические переходы",
+        "actions": [
+          "G07",
+          "Q01",
+          "P10",
+          "P11",
+          "P12"
+        ],
+        "scope": "Открыть проверяемый результат существующего извлечения ссылок. Проверить маршрут, якорь, редиректы и статус конечного адреса.",
+        "change": "extend"
+      },
+      "A10": {
+        "name": "Возврат выпуска",
+        "actions": [
+          "P07",
+          "P08",
+          "P09",
+          "P10",
+          "P11",
+          "P12"
+        ],
+        "scope": "Повторный разрешённый выпуск выбранной бизнес-версии с новой проверкой прав. Сначала сверить неизвестный исход прежней доставки. Откат приложения исключён.",
+        "change": "extend"
+      },
+      "A11": {
+        "name": "Управление навигацией",
+        "actions": [
+          "L01",
+          "L02",
+          "L03",
+          "L04",
+          "D02"
+        ],
+        "scope": "Деревья меню с областью и версиями независимо от пути URL. Отдельная запись нужна при собственном жизненном цикле меню.",
+        "change": "extend"
+      },
+      "A12": {
+        "name": "Контекст ссылки",
+        "actions": [
+          "G07",
+          "L03",
+          "C02",
+          "P06"
+        ],
+        "scope": "Дать фрагмент, цель и варианты. Автор выбирает анкор, приложение проверяет присутствие в реальном HTML.",
+        "change": "extend"
+      },
+      "A13": {
+        "name": "Правка компонентов",
+        "actions": [
+          "C02",
+          "C03",
+          "C04",
+          "D01",
+          "D02",
+          "D03",
+          "Q05"
+        ],
+        "scope": "Предпросмотр выборки, явные исключения и сохранение индивидуальных изменений.",
+        "change": "extend"
+      },
+      "A14": {
+        "name": "Путь посетителя",
+        "actions": [
+          "Q02",
+          "Q03",
+          "M05"
+        ],
+        "scope": "Проверить выразимость в браузерном сценарии с тестовым получателем. Отдельное разрешение при внешнем эффекте.",
+        "change": "extend"
+      },
+      "B1": {
+        "name": "Строки Search Console",
+        "actions": [
+          "M01",
+          "M09",
+          "M10"
+        ],
+        "scope": "Сохранять измерения и полноту по ключам. Отдельная долговечная выборка при невозможности выразить многомерные строки одним рядом.",
+        "change": "extend"
+      },
+      "B2": {
+        "name": "Период и редакции",
+        "actions": [
+          "P12",
+          "M10",
+          "M11"
+        ],
+        "scope": "Привязка интервала к нескольким редакциям, переходам и задержке обхода.",
+        "change": "extend"
+      },
+      "B3": {
+        "name": "Конкуренция своих URL",
+        "actions": [
+          "R04",
+          "L04",
+          "M11"
+        ],
+        "scope": "Сопоставлять намерение с фактическими URL, долями и сменой лидера. Отделять полезное покрытие разных задач.",
+        "change": "extend"
+      },
+      "B4": {
+        "name": "Индексируемость",
+        "actions": [
+          "E02",
+          "Q01",
+          "M02",
+          "M03"
+        ],
+        "scope": "Свести ожидаемый индекс, sitemap, обход, canonical и данные поисковика. Отдельный статус для непроверенного.",
+        "change": "extend"
+      },
+      "B5": {
+        "name": "Обход роботами",
+        "actions": [
+          "E02",
+          "M09",
+          "M10"
+        ],
+        "scope": "Новый источник при наличии разрешённых журналов. Отличить нашего краулера от подтверждённого робота. Проверить права и границы хранения.",
+        "change": "new_source"
+      },
+      "B6": {
+        "name": "Назначение запросов",
+        "actions": [
+          "R01",
+          "R02",
+          "R03",
+          "R04",
+          "R05",
+          "L01",
+          "L02",
+          "L03",
+          "L04"
+        ],
+        "scope": "Уже требуется авторское решение «группа → задача → URL или отложить». Проверить запись, последующее чтение и устойчивость при смене маршрута.",
+        "change": "extend"
+      },
+      "B7": {
+        "name": "Потенциал",
+        "actions": [
+          "R05",
+          "M11"
+        ],
+        "scope": "Диапазон по явным допущениям автора, исходные данные, неопределённость, отсутствие двойного счёта.",
+        "change": "extend"
+      },
+      "B8": {
+        "name": "Различия страниц",
+        "actions": [
+          "V05",
+          "C04",
+          "Q04",
+          "Q05"
+        ],
+        "scope": "Сравнение разных URL по фактам, предложению и действиям посетителя, отдельно от сравнения двух редакций одной страницы.",
+        "change": "extend"
+      },
+      "B9": {
+        "name": "Пробелы",
+        "actions": [
+          "K06",
+          "K08",
+          "Q04"
+        ],
+        "scope": "Различить отсутствующее знание, спорный факт и потерю при отображении.",
+        "change": "extend"
+      },
+      "B10": {
+        "name": "Контрольные группы",
+        "actions": [
+          "M11",
+          "Q05"
+        ],
+        "scope": "Явное назначение групп и периодов до изменения, расчёт с контролем сопоставимости. № 89 сравнивает порции наблюдений, этого недостаточно.",
+        "change": "extend"
+      },
+      "B11": {
+        "name": "Цикл улучшений",
+        "actions": [
+          "S04",
+          "L03",
+          "M11",
+          "M12",
+          "M13"
+        ],
+        "scope": "Связать гипотезу, правку, контрольный замер и решение автора. Оценить самостоятельность длительной задачи отдельно от предметного вопроса K08.",
+        "change": "extend"
+      }
+    }
+  }
 }

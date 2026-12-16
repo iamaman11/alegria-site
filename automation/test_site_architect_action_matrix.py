@@ -191,6 +191,48 @@ class ActionMatrixTests(unittest.TestCase):
         self.assertTrue(all("independent_runtime_admission_and_execution_receipt" in row["missing_evidence"]
                             for row in rows.values()))
 
+    def test_scoped_product_review_matches_research_and_current_contracts(self) -> None:
+        # Snapshot of the cited research, not a quota for future runtime IDs.
+        from collections import Counter
+        review = self.original["product_review"]
+        self.assertEqual(76, len(review["baseline"]))
+        self.assertEqual({f"U{i:02}" for i in range(1, 23)}, set(review["tasks"]))
+        self.assertEqual(92, len(review["actions"]))
+        self.assertEqual({f"A{i}" for i in range(1, 15)} | {f"B{i}" for i in range(1, 12)},
+                         set(review["proposals"]))
+        contracts = review["contracts"]
+        self.assertEqual(set(range(1, 172)), {item["number"] for item in contracts.values()})
+        self.assertEqual(Counter(KEEP=63, REVISE=73, CONSOLIDATE=16, INTERNAL=19),
+                         Counter(item["decision"] for item in contracts.values()))
+        self.assertEqual({"P01", "P02", "P03", "P08", "P11", "P12", "Q05", "M12", "M13"},
+                         {k for k, action in review["actions"].items() if action.get("gap")})
+        self.assertEqual(["P10"], contracts["publishing.release.verify_astro@1"]["actions"])
+        self.assertEqual(["C07"], contracts["editorial.draft.generate@1"]["actions"])
+        self.assertEqual("INTERNAL", contracts["editorial.draft.generate@1"]["decision"])
+
+    def test_review_cannot_claim_readiness_or_lose_lineage(self) -> None:
+        from site_architect_product_review import validate_review, unique_object
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            json.loads('{"stage": 2, "stage": 3}', object_pairs_hook=unique_object)
+        original = self.original["product_review"]
+        for group, key, field, value in [
+            ("actions", "P11", "gap", False),
+            ("actions", "P10", "gap", True),
+            ("actions", "S01", "tasks", ["U99"]),
+            ("actions", "S01", "effect", "approved"),
+            ("contracts", "semantic.entity_spans@1", "number", 8),
+            ("contracts", "semantic.entity_spans@1", "ready", True),
+            ("contracts", "semantic.entity_spans@1", "check", ""),
+            ("contracts", "truth.verified.commit@1", "successors", ["truth.verified.commit@1"]),
+            ("contracts", "truth.verified.commit@1", "successors", ["knowledge.verified.commit@99"]),
+            ("proposals", "A8", "actions", ["P99"]),
+            ("baseline", "publishing.release.verify@1", "related", ["publishing.release.verify@1"]),
+        ]:
+            with self.subTest(key=key, field=field):
+                review = copy.deepcopy(original)
+                review[group][key][field] = value
+                self.assertTrue(validate_review(review, set(original["contracts"]), ROOT))
+
     def test_exact_source_dto_evidence_is_derived_for_all_55_actions(self) -> None:
         details: dict[str, dict] = {}
         self.assertEqual([], validate(self.original, self.source_rows, self.phases,
