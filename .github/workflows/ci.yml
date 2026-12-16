@@ -1151,7 +1151,7 @@ jobs:
         if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
         run: bash automation/provision_ci_astro.sh
       - name: Restore exact Playwright downloads
-        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_workspace'
         id: qa_browser_cache
         uses: actions/cache/restore@v4
         with:
@@ -1160,7 +1160,7 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for scoped PG acceptance
-        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'
+        if: matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_workspace'
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh
       - name: Execute exact scoped Rust CDP redirected stylesheet test
@@ -2808,7 +2808,7 @@ jobs:
         if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
         run: bash automation/provision_ci_astro.sh
       - name: Restore exact Playwright downloads
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_workspace'
         id: qa_browser_cache
         uses: actions/cache/restore@v4
         with:
@@ -2817,7 +2817,7 @@ jobs:
             ${{ runner.temp }}/qa-playwright-npm/_cacache
           key: qa-playwright-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/cloudflare/seo-static/package.json', 'automation/provision_ci_browser.sh') }}
       - name: Provision exact Playwright browser for native QA observation
-        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'
+        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_workspace'
         shell: bash
         timeout-minutes: 5
         run: bash automation/provision_ci_browser.sh

@@ -1056,7 +1056,8 @@ def check() -> None:
     assert 'ALEGRIA_ASTRO_ENTRYPOINT=$GITHUB_WORKSPACE/infra/cloudflare/seo-static/astro/build.mjs' in astro_install
     assert pg_runner.index(astro_node) < pg_runner.index(astro_step) < pg_runner.index(browser_step)
     assert pg_runner.count("if: matrix.shard") == 8
-    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'\n") == 4
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'\n") == 2
+    assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_workspace'\n") == 2
     assert pg_runner.count("if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace' || matrix.shard == 'pg_effect_sources'\n") == 2
     assert pg_runner.count("if: matrix.shard == 'pg_effect_site_workspace'\n") == 2
     redirect_step = "      - name: Execute exact Rust CDP redirected stylesheet test\n"
@@ -1078,13 +1079,16 @@ def check() -> None:
         condition = (
             "matrix.suite == 'pg_effect_site_workspace'"
             if script.endswith("check_ci_browser_adapter.sh")
+            else "matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_workspace'"
+            if script.endswith("provision_ci_browser.sh")
             else "matrix.suite == 'pg_effect_cms_planning' || matrix.suite == 'pg_effect_site_plan' || matrix.suite == 'pg_effect_site_workspace'"
         )
         assert "if: " + condition in step
         assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
-    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_plan' || matrix.shard == 'pg_effect_site_workspace'" in browser_provision
+    assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_workspace'" in browser_provision
+    assert "pg_effect_site_plan" not in browser_provision
     assert "run: bash automation/provision_ci_browser.sh" in browser_provision
     browser_provision = (ROOT / "automation/provision_ci_browser.sh").read_text(encoding="utf-8")
     assert 'devDependencies["playwright-core"]' in browser_provision
@@ -1116,11 +1120,17 @@ def check() -> None:
         provision = job.index("name: Provision exact Playwright browser")
         assert restore < provision
         restore_step = job[restore:provision]
+        axis = "shard" if job is pg_runner else "suite"
+        browser_condition = f"if: matrix.{axis} == 'pg_effect_cms_planning' || matrix.{axis} == 'pg_effect_site_workspace'"
+        assert browser_condition in restore_step
+        assert "pg_effect_site_plan" not in restore_step
         assert "uses: actions/cache/restore@v4" in restore_step
         assert "qa-chromium" in restore_step and "qa-playwright-npm/_cacache" in restore_step
         assert browser_cache_key in restore_step
         assert "restore-keys:" not in restore_step
         provision_step = job[provision:].split("\n      - ", 1)[0]
+        assert browser_condition in provision_step
+        assert "pg_effect_site_plan" not in provision_step
         assert "timeout-minutes: 5" in provision_step
         assert "--downloads-only" not in provision_step
         assert "Save verified Playwright downloads" not in job
