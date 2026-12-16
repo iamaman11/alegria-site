@@ -685,7 +685,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             selection_bytes=serde_json::to_vec(&serde_json::json!({
                 "scope":{"tenant_id":tenant,"context_key":context},"selection":selection})).unwrap();
             parent_dto["plan"]["allowed_effects"]=serde_json::json!([effect,projection_effect]);
-            parent_dto["plan"]["nodes"][0]["outputs"]=serde_json::json!({(output_port):"evidence"});
+            parent_dto["plan"]["nodes"][0]["outputs"]=serde_json::json!({(*output_port):"evidence"});
             parent_dto["plan"]["nodes"].as_array_mut().unwrap().push(serde_json::json!({
                 "instance":"project","operation":projection_op,
                 "inputs":{"selection":{"source":"external","artifact":"selection"},
@@ -780,7 +780,7 @@ async fn dataforseo_paid_owner_v2_requires_one_use_budget_and_never_reposts_unkn
             };
             let receipt=serde_json::to_vec(&serde_json::json!({
                 "dispatch_execution_key":dispatch,
-                "outputs":{(output_port):{"schema":{"id":output_schema,"revision":output_rev},
+                "outputs":{(*output_port):{"schema":{"id":output_schema,"revision":output_rev},
                     "scope":scope,"provenance":"ci:sql-only","payload":normalized}},
                 "receipt_bytes":normalized})).unwrap();
             (response,normalized,receipt)
