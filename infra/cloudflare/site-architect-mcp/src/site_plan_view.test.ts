@@ -85,7 +85,7 @@ function sitePreview(site = "workshop", producer = "planning.site_inventory.read
   output.schema.id = "planning.site_inventory.page";
   output.source = {...output.source, port:"output", step:"inventory"};
   const scope = {site_key:site,topic_key:"ergonomics"};
-  setText(read,{site_key:site, observed_at:"2026-12-01", next_after:"private-cursor", pages:[
+  setText(read,{site_key:site, observed_at:"2026-12-01", next_after:"e", pages:[
     {scope, page_key:"c", url_path:"/new", lifecycle:"published", body:"private-content"},
     {scope, page_key:"d", url_path:"/height/", lifecycle:"published"},
     {scope, page_key:"e", url_path:"/obsolete/", lifecycle:"blocked"},
@@ -113,4 +113,44 @@ test("site preview flags equivalent paths in another topic and checks links on o
 test("site preview rejects inventory from another site or producer", () => {
   assert.equal(sitePreview("elsewhere").status,"unavailable");
   assert.equal(sitePreview("workshop","planning.site_plan.read").status,"unavailable");
+});
+
+test("site preview finds a collision and link on later inventory pages, including other markets of one topic", () => {
+  const author = example();
+  const set = (response:ReturnType<typeof example>, value:unknown) => {
+    const item=response.result.outputs[0]!;
+    item.json_text=JSON.stringify(value);
+    item.byte_length=new TextEncoder().encode(item.json_text).length;
+  };
+  const plan=JSON.parse(author.result.outputs[0]!.json_text);
+  const scope={site_key:"shop",topic_key:"desks",market:"us",locale:"en"};
+  plan.source.current.scope=scope;
+  set(author,plan);
+  const inventory=(step:string, key:string, url_path:string, topic_key:string, more:boolean) => {
+    const reply=example();
+    const item=reply.result.outputs[0]!;
+    item.operation.id="planning.site_inventory.read";
+    item.schema.id="planning.site_inventory.page";
+    item.source={...item.source,step,port:"output"};
+    set(reply,{site_key:"shop",observed_at:"2026-12-01",next_after:more?key:null,
+      pages:[{scope:{...scope,topic_key,market:"gb"},page_key:key,url_path,lifecycle:"planned"}]});
+    return nativeResponseSchema.parse(reply);
+  };
+  const first=inventory("first","c","/old/","chairs",true);
+  const second=inventory("second","d","/new/","desks",true);
+  const third=inventory("third","e","/chair/","chairs",false);
+  const selection={request_id,step:"first",additional_pages:[{request_id,step:"second"},{request_id,step:"third"}],
+    links:[{from_page_key:"a",to_page_key:"e"}]};
+  const check=(additional:typeof first[])=>previewRun(nativeResponseSchema.parse(author),"author",
+    {selection,reply:first,additional});
+  const result=check([second,third]).result!.site_inventory as ReturnType<typeof import("./site_inventory_view.ts").compareInventory>;
+  assert.equal(result.coverage,"observed_pages_only");
+  assert.equal(result.rows_checked,3);
+  assert.equal(result.has_more,false);
+  assert.equal(result.conflicts[0]?.occupied_by,"d");
+  assert.equal(result.links[0]?.status,"candidate");
+  assert.equal(check([second]).status,"unavailable");
+  assert.equal(check([third,second]).status,"unavailable");
+  assert.equal(check([inventory("second","c","/bad/","chairs",true),third]).status,"unavailable");
+  assert.equal(check([inventory("second","d","/new/","desks",false),third]).status,"unavailable");
 });
