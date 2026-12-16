@@ -38,6 +38,7 @@ class Document(HTMLParser):
         self.in_title = False
         self.title = ""
         self.in_main = False
+        self.has_main = False
         self.excluded_depth = 0
         self.copy_parts: list[str] = []
         self.descriptions: list[str] = []
@@ -46,6 +47,7 @@ class Document(HTMLParser):
         values = {key: value or "" for key, value in attrs}
         if tag == "main":
             self.in_main = True
+            self.has_main = True
         if tag in EXCLUDED:
             self.excluded_depth += 1
         if tag == "meta" and values.get("name", "").lower() == "description":
@@ -153,6 +155,10 @@ def audit(root: Path, origin: str) -> dict:
         copy = normalized(" ".join(page.copy_parts))
         if copy:
             copies[re.sub(r"\d+", "#", copy)].append(route)
+        elif page.has_main:
+            warnings["empty_main_text"].append(route)
+        else:
+            warnings["missing_main"].append(route)
         title = normalized(page.title)
         if title:
             titles[title].append(route)
@@ -211,7 +217,7 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--origin", required=True)
     parser.add_argument("--fail-on-warnings", action="store_true",
-                        help="Also fail on description issues or repeated main copy")
+                        help="Also fail on description issues or absent or repeated main copy")
     args = parser.parse_args()
     result = audit(args.directory, args.origin)
     print(json.dumps(result, ensure_ascii=False, indent=2))

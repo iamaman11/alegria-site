@@ -91,7 +91,17 @@ class ReleaseAuditTests(unittest.TestCase):
         self.page("/b", '<meta name="description" content="О  СТОЛАХ"><main>Берёза 120</main>')
         self.sitemap("/", "/a", "/b")
         warnings = audit(self.root, ORIGIN)["warnings"]
-        self.assertEqual(warnings, {"missing_description": ["/"], "duplicate_description": [["/a", "/b"]]})
+        self.assertEqual(warnings, {"missing_main": ["/"], "missing_description": ["/"], "duplicate_description": [["/a", "/b"]]})
+
+    def test_heading_and_menu_alone_do_not_count_as_substantive_text(self):
+        self.page("/", '<main><a href="/model">Desk</a></main>')
+        self.page("/model", '<meta name="description" content="Desk details">'
+                  '<main><h1>Desk</h1><nav>Models</nav><script>hidden</script></main>')
+        self.sitemap("/", "/model")
+        report = audit(self.root, ORIGIN)
+        self.assertEqual(report["reachable"], 2)
+        self.assertEqual(report["problems"], {})
+        self.assertEqual(report["warnings"]["empty_main_text"], ["/model"])
 
     def test_private_and_symlinked_candidates_are_rejected(self):
         self.page("/", "")
