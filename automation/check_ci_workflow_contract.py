@@ -1089,6 +1089,15 @@ def check() -> None:
         )
         assert "if: " + condition in step
         assert scoped_e2e.index("run: bash " + script) < scoped_e2e.index("name: Execute exact selected scoped native E2E suite")
+    # A same-repository opt-in must execute in either physical CI partition.
+    # No public access in unrelated suites, ordinary PRs or fork PRs.
+    for job, axis in ((pg_runner, "shard"), (scoped_e2e, "suite")):
+        browser_opt_in = next(line.strip() for line in job.splitlines()
+                              if line.strip().startswith("ALEGRIA_CI_PUBLIC_BROWSER_ACCEPTANCE:"))
+        assert "github.event.pull_request.head.repo.full_name == github.repository" in browser_opt_in
+        assert "github.event.pull_request.base.ref == 'main'" in browser_opt_in
+        assert "contains(github.event.pull_request.labels.*.name, 'public-browser-acceptance')" in browser_opt_in
+        assert f"matrix.{axis} == 'pg_effect_cms_planning'" in browser_opt_in
     assert pg_runner.index(browser_step) < pg_runner.index(redirect_step)
     assert pg_runner.index(redirect_step) < pg_runner.index("name: Execute exact selected PG V3 effect and pure-DAG shard")
     assert "        if: matrix.shard == 'pg_effect_cms_planning' || matrix.shard == 'pg_effect_site_workspace'" in browser_provision
