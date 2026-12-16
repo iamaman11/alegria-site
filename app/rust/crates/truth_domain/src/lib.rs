@@ -9,6 +9,7 @@ pub mod evidence;
 pub mod fact_verifier;
 pub mod hitl_decision;
 pub mod knowledge_candidate_store;
+pub mod knowledge_editions;
 pub mod knowledge_entities;
 pub mod knowledge_model;
 pub mod knowledge_operations;

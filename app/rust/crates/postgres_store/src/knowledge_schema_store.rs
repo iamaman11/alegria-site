@@ -384,7 +384,7 @@ pub async fn import_authored_source(
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum CatalogRow {
+pub(super) enum CatalogRow {
     Authored {
         summary: AuthoredSourceSummaryV1,
         policy: Option<RecordedSourcePolicyV1>,
@@ -407,7 +407,7 @@ enum CatalogRow {
 }
 
 impl CatalogRow {
-    fn summary(
+    pub(super) fn summary(
         &self,
         scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
         tenant: &str,

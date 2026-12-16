@@ -72,7 +72,29 @@ use super::super::site_design_owner::{
     ReadSiteDesign,
 };
 
+use truth_domain::knowledge_editions::*;
 knowledge_operations! {
+    ImportMaterial: Writer => transaction(KnowledgeSchemaOwner::import_material),
+        "pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)";
+    SaveSchema: Writer => transaction(KnowledgeSchemaOwner::save_schema),
+        "pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)";
+    SaveDictionary: Writer => keyed(save_dictionary),
+        "pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    SavePolicy: Writer => keyed(save_policy),
+        "pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)";
+    SaveCandidate: Writer => keyed(save_candidate),
+        "pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    SaveQuestion: Writer => keyed(save_question),
+        "pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)";
+    SaveVerified: Writer => keyed(save_verified),
+        "pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)";
+    BrowseEvidence: Reader => read(postgres_store::knowledge_windows::browse_evidence),
+        "pipeline.read_knowledge_window_v2(uuid,text,bytea,bytea,text,text)";
+    BrowseKnowledge: Reader => read(postgres_store::knowledge_windows::browse_knowledge),
+        "pipeline.read_knowledge_window_v2(uuid,text,bytea,bytea,text,text)";
+    BrowseQuestions: Reader => read(postgres_store::knowledge_windows::browse_questions),
+        "pipeline.read_knowledge_window_v2(uuid,text,bytea,bytea,text,text)";
+
 
     // Media
     CommitMediaLibrary: Writer => keyed(commit_media),
@@ -218,4 +240,45 @@ impl Registration {
         }
         Ok(request)
     }
+}
+
+async fn save_dictionary(
+    pool: &PgPool,
+    input: &SaveDictionaryRequest,
+    run: KnowledgeSchemaRun<'_>,
+    key: &str,
+) -> Result<<SaveDictionary as Operation>::Output, Failure> {
+    commit_dictionary(pool, &input.request, run, key).await
+}
+async fn save_policy(
+    pool: &PgPool,
+    input: &SavePolicyRequest,
+    run: KnowledgeSchemaRun<'_>,
+    key: &str,
+) -> Result<<SavePolicy as Operation>::Output, Failure> {
+    commit_source_policy(pool, &input.request, run, key).await
+}
+async fn save_candidate(
+    pool: &PgPool,
+    input: &SaveCandidateRequest,
+    run: KnowledgeSchemaRun<'_>,
+    key: &str,
+) -> Result<<SaveCandidate as Operation>::Output, Failure> {
+    commit_candidate(pool, &input.request, run, key).await
+}
+async fn save_question(
+    pool: &PgPool,
+    input: &SaveQuestionRequest,
+    run: KnowledgeSchemaRun<'_>,
+    key: &str,
+) -> Result<<SaveQuestion as Operation>::Output, Failure> {
+    commit_research_question(pool, &input.request, run, key).await
+}
+async fn save_verified(
+    pool: &PgPool,
+    input: &SaveVerifiedRequest,
+    run: KnowledgeSchemaRun<'_>,
+    key: &str,
+) -> Result<<SaveVerified as Operation>::Output, Failure> {
+    commit_verified_knowledge(pool, &input.request, run, key).await
 }

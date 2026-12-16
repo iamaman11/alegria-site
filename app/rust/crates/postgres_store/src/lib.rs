@@ -8,6 +8,7 @@ pub mod cms_evidence;
 pub mod cms_publication;
 pub mod knowledge_graph;
 pub mod knowledge_schema_store;
+pub mod knowledge_windows;
 pub mod monitoring_observations;
 pub mod planning_navigation;
 pub mod planning_projection;

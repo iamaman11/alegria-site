@@ -285,7 +285,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         expected_media!("list","list_request","page",MediaLibraryListV1,MediaLibraryPageV1),
         expected_media!("usage","usage_request","usage_page",MediaUsageRequestV1,MediaUsagePageV1),
     ];
-    let knowledge_contracts=[CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+    use truth_domain::knowledge_editions::*;
+    let knowledge_contracts=[
+        SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
+        CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
@@ -296,7 +299,27 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let failure=descriptor::<KnowledgeSchemaFailureV1>(
             &ArtifactSchema {id:"knowledge.schema_store.failure".into(),revision:1}, WireRole::SerializeFailure
         ).unwrap();
-        let schema=if contract.reference==CommitSiteTopic::contract().reference {
+        let schema=if contract.reference==SaveSchema::contract().reference {
+            owner_schema::<SaveSchema>(failure).unwrap()
+        } else if contract.reference==SaveDictionary::contract().reference {
+            owner_schema::<SaveDictionary>(failure).unwrap()
+        } else if contract.reference==ImportMaterial::contract().reference {
+            owner_schema::<ImportMaterial>(failure).unwrap()
+        } else if contract.reference==SavePolicy::contract().reference {
+            owner_schema::<SavePolicy>(failure).unwrap()
+        } else if contract.reference==SaveCandidate::contract().reference {
+            owner_schema::<SaveCandidate>(failure).unwrap()
+        } else if contract.reference==SaveQuestion::contract().reference {
+            owner_schema::<SaveQuestion>(failure).unwrap()
+        } else if contract.reference==SaveVerified::contract().reference {
+            owner_schema::<SaveVerified>(failure).unwrap()
+        } else if contract.reference==BrowseEvidence::contract().reference {
+            owner_schema::<BrowseEvidence>(failure).unwrap()
+        } else if contract.reference==BrowseKnowledge::contract().reference {
+            owner_schema::<BrowseKnowledge>(failure).unwrap()
+        } else if contract.reference==BrowseQuestions::contract().reference {
+            owner_schema::<BrowseQuestions>(failure).unwrap()
+        } else if contract.reference==CommitSiteTopic::contract().reference {
             owner_schema::<CommitSiteTopic>(failure).unwrap()
         } else if contract.reference==ListSiteTopics::contract().reference {
             owner_schema::<ListSiteTopics>(failure).unwrap()
@@ -896,6 +919,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261215_0002_astro_approval_identity.sql",include_str!("../../../../../db/migrations/20261215_0002_astro_approval_identity.sql")),
         ("20261216_0001_authored_graph_evidence.sql",include_str!("../../../../../db/migrations/20261216_0001_authored_graph_evidence.sql")),
         ("20261216_0002_stored_graph_transport.sql",include_str!("../../../../../db/migrations/20261216_0002_stored_graph_transport.sql")),
+        ("20261217_0001_knowledge_editions.sql",include_str!("../../../../../db/migrations/20261217_0001_knowledge_editions.sql")),
+        ("20261217_0002_knowledge_windows.sql",include_str!("../../../../../db/migrations/20261217_0002_knowledge_windows.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
@@ -1007,6 +1032,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.read_knowledge_window_v2(uuid,text,bytea,bytea,text,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text),
              pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text),
@@ -1089,6 +1115,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_knowledge_window_v2(uuid,text,bytea,bytea,text,text)",false),
         ("pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)",false),
@@ -8539,6 +8566,18 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let graph_bytes=serde_json::to_vec(&graph_query).unwrap();
         let mut foreign_graph=graph_query.clone();
         foreign_graph.scope.topic_key="unowned-topic".into();
+        let window=Window{scope:schema_scope.clone(),edition:None,snapshot:None,offset:0,limit:1};
+        let edition=Edition{market:"ch".into(),language:"de".into()};
+        let mut saved=None;
+        let mut linked=question.clone();
+        linked.question_key="check-width".into();linked.question="Is the cited width still valid?".into();
+        let task=SaveQuestionRequest{edition:edition.clone(),request:linked,subject:ReviewSubject::Candidate{
+            claim_key:candidate.claim.claim_key.clone(),revision:1}};
+        let mut closed=task.clone();closed.request.revision=2;closed.request.expected_revision=1;
+        closed.request.state=ResearchQuestionStateV1::Resolved;closed.request.reason="No public claim needed".into();
+        let history=ScopedKnowledgeQuery{window:Window{limit:3,..window.clone()},claim_key:Some(candidate.claim.claim_key.clone()),
+            subject:None,predicate_key:None,as_of_utc_seconds:None,include_history:true};
+        let query=ReviewTaskQuery{window:window.clone(),question_key:None,open_only:true,include_history:false};
         let mut graph_first:Option<GraphSnapshotV1>=None;
         let mut graph_final:Option<GraphSnapshotV1>=None;
         let mut topic_graph:Option<GraphSnapshotV1>=None;
@@ -8656,8 +8695,20 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("exact",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:1})),
             ("current",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Current)),
             ("missing_revision",ReadKnowledgeCandidate::contract(),candidate_read(KnowledgeSchemaVersionV1::Exact {revision:3})),
+            ("edition_saved",SaveQuestion::contract(),serde_json::to_vec(&task).unwrap()),
+            ("edition_first",BrowseQuestions::contract(),serde_json::to_vec(&query).unwrap()),
+            ("edition_closed",SaveQuestion::contract(),serde_json::to_vec(&closed).unwrap()),
+            ("edition_second",BrowseQuestions::contract(),Vec::new()),
+            ("edition_fresh",BrowseQuestions::contract(),serde_json::to_vec(&query).unwrap()),
+            ("edition_history",BrowseKnowledge::contract(),serde_json::to_vec(&history).unwrap()),
+            ("edition_evidence",BrowseEvidence::contract(),serde_json::to_vec(&SourceEvidenceQuery{
+                window:window.clone(),source_key:Some(candidate.claim.evidence.source.source_key.clone()),
+                snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
         ] {
-            let bytes=if case=="knowledge_owner_invalid_wire" {bytes}
+            let bytes=if case=="edition_second" {
+                let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
+                serde_json::to_vec(&next).unwrap()
+            } else if case=="knowledge_owner_invalid_wire" {bytes}
             else if contract.reference==CompareGraphRevisions::contract().reference {
                 let observed=graph_final.as_ref().unwrap().projection.clone();
                 let mut baseline=if case=="graph_identical" {observed.clone()} else {graph_first.as_ref().unwrap().projection.clone()};
@@ -8697,7 +8748,39 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 continue;
             }
             let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("native knowledge/graph case {case} failed: {error:?}")).to_value(&PayloadConverter::serde_json());
-            if contract.reference==CompareGraphRevisions::contract().reference {
+            if case.starts_with("edition_") {
+                let payload=&receipt.artifacts[&"result".into()].payload;
+                match case {
+                    "edition_saved"|"edition_closed"=>{
+                        let ResearchQuestionCommitResultV1::Recorded{record}=serde_json::from_slice(payload).unwrap()
+                            else{panic!("new question revision expected")};
+                        assert_eq!(record.commit,if case=="edition_saved"{task.request.clone()}else{closed.request.clone()});
+                    }
+                    "edition_history"=>{
+                        let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(page.snapshot.count,3);assert_eq!(page.rows.len(),3);
+                        assert_eq!(page.rows[0].candidate.as_ref().unwrap().claim.evidence,candidate.claim.evidence);
+                        assert!(page.rows[0].decision.is_some());assert!(page.rows[2].candidate.is_none());
+                    }
+                    "edition_evidence"=>{
+                        let page:SourceEvidencePage=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(page.rows[0].source.reference.snapshot_ref,candidate.claim.evidence.source.snapshot_ref);
+                    }
+                    _=>{
+                        let page:ReviewStatePage=serde_json::from_slice(payload).unwrap();
+                        assert!(!page.expired);assert_eq!(page.rows.len(),1);
+                        if case=="edition_first"{
+                            assert_eq!(page.snapshot.count,2);assert_eq!(page.next_offset,Some(1));
+                            assert!(page.rows[0].superseded && page.rows[0].decision.is_some());
+                            assert_eq!(page.rows[0].edition.as_ref(),Some(&edition));
+                            saved=Some(page.snapshot);
+                        }else if case=="edition_second"{
+                            assert_eq!(Some(page.snapshot),saved);assert!(page.next_offset.is_none());
+                        }else{assert_eq!(page.snapshot.count,1);}
+                    }
+                }
+                eprintln!("KNOWLEDGE_WINDOW_PASS={case}");
+            } else if contract.reference==CompareGraphRevisions::contract().reference {
                 let delta:GraphRevisionComparisonV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 assert_eq!(delta.revisions.observed,graph_final.as_ref().unwrap().projection);
@@ -9076,7 +9159,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let questions:i64=sqlx::query_scalar(
             "SELECT count(*) FROM kb.research_question_revisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(questions,3);
+        assert_eq!(questions,5);
         let fragments:i64=sqlx::query_scalar(
             "SELECT count(*) FROM kb.source_fragment_decision_revisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();

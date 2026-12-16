@@ -1206,6 +1206,76 @@
       "operations": [
         "acquisition.pdf.parse@2"
       ]
+    },
+    {
+      "id": "KGEN-E03-1",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.authored_source.import@2"
+      ]
+    },
+    {
+      "id": "KGEN-E06-1",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.sources.read@2"
+      ]
+    },
+    {
+      "id": "KGEN-E07-1",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.source_policy.commit@2"
+      ]
+    },
+    {
+      "id": "KGEN-K02-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.schema.commit@2"
+      ]
+    },
+    {
+      "id": "KGEN-K05-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.candidate.commit@2"
+      ]
+    },
+    {
+      "id": "KGEN-K08-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.research_question.commit@2"
+      ]
+    },
+    {
+      "id": "KGEN-K11-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.verified.commit@2"
+      ]
+    },
+    {
+      "id": "KGEN-K12-3",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.verified.search@2"
+      ]
+    },
+    {
+      "id": "KGEN-K13-2",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.research_questions.query@2"
+      ]
+    },
+    {
+      "id": "KGEN-K14-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.entities.commit@2"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1388,7 +1458,17 @@
     "semantic.canonicalize_mentions@2": "app/rust/crates/seo_domain/src/extraction/contextual.rs",
     "acquisition.document.section@1": "app/rust/crates/acquisition/src/document.rs",
     "evidence.source_versions.compare@2": "app/rust/crates/acquisition/src/document.rs",
-    "acquisition.pdf.parse@2": "app/rust/crates/acquisition/src/document.rs"
+    "acquisition.pdf.parse@2": "app/rust/crates/acquisition/src/document.rs",
+    "evidence.authored_source.import@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "evidence.sources.read@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "evidence.source_policy.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.schema.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.candidate.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.research_question.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.verified.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.verified.search@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.research_questions.query@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.entities.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
@@ -1846,9 +1926,9 @@
               "E06"
             ],
             "ports": {
-              "input": "AuthorizedSourceImport",
-              "output": "SourceImportReceipt",
-              "failure": "SourceImportFailure"
+              "input": "ImportMaterialRequest",
+              "output": "AuthoredSourceReceiptV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -1978,7 +2058,7 @@
             "ports": {
               "input": "SourceEvidenceQuery",
               "output": "SourceEvidencePage",
-              "failure": "EvidenceReadFailure"
+              "failure": "KnowledgeSchemaFailureV1"
             }
           },
           "knowledge.evidence.query@1": {
@@ -2043,9 +2123,9 @@
               "E06"
             ],
             "ports": {
-              "input": "SourcePolicyPatch",
-              "output": "SourcePolicyRevision",
-              "failure": "PolicyFailure"
+              "input": "SavePolicyRequest",
+              "output": "SourcePolicyReceiptV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           },
           "knowledge.source_fragment_decision.record@1": {
@@ -2193,9 +2273,9 @@
               "K03"
             ],
             "ports": {
-              "input": "SchemaCommit",
-              "output": "KnowledgeSchemaRevision",
-              "failure": "KnowledgeSchemaFailure"
+              "input": "SaveSchemaRequest",
+              "output": "KnowledgeSchemaCommitReceiptV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -2338,9 +2418,9 @@
               "K12"
             ],
             "ports": {
-              "input": "CandidateBatch",
-              "output": "CandidateSetRef",
-              "failure": "CandidateStoreFailure"
+              "input": "SaveCandidateRequest",
+              "output": "KnowledgeCandidateCommitResultV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -2456,9 +2536,9 @@
               "K13"
             ],
             "ports": {
-              "input": "ReviewSubjectRequest",
-              "output": "ReviewTaskRef",
-              "failure": "ReviewTaskFailure"
+              "input": "SaveQuestionRequest",
+              "output": "ResearchQuestionCommitResultV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -2579,9 +2659,9 @@
               "K12"
             ],
             "ports": {
-              "input": "VerifiedCommitRequest",
-              "output": "KnowledgeRevision",
-              "failure": "VerificationFailure"
+              "input": "SaveVerifiedRequest",
+              "output": "VerifiedKnowledgeCommitResultV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -2642,7 +2722,7 @@
             "ports": {
               "input": "ScopedKnowledgeQuery",
               "output": "ClaimEvidencePage",
-              "failure": "KnowledgeSearchFailure"
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -2688,7 +2768,7 @@
             "ports": {
               "input": "ReviewTaskQuery",
               "output": "ReviewStatePage",
-              "failure": "ReviewQueryFailure"
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -2725,9 +2805,9 @@
               "K03"
             ],
             "ports": {
-              "input": "EntityChangeSet",
-              "output": "EntityRevision",
-              "failure": "EntityChangeFailure"
+              "input": "SaveDictionaryRequest",
+              "output": "EntityDictionaryCommitResultV1",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
