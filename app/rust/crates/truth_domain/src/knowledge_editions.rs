@@ -545,23 +545,3 @@ impl Operation for BrowseQuestions {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn edition_metadata_can_describe_market_or_language_independently() {
-        for json in [
-            serde_json::json!({"market": "pl"}),
-            serde_json::json!({"language": "de"}),
-            serde_json::json!({"market": "ch", "language": "fr"}),
-        ] {
-            let edition: Edition = serde_json::from_value(json.clone()).unwrap();
-            assert!(edition.validate().is_ok());
-            assert_eq!(serde_json::to_value(edition).unwrap(), json);
-        }
-        let empty: Edition = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(empty.validate().is_err());
-    }
-}

@@ -677,11 +677,17 @@ async fn truth_native_v2_both_independent_one_step_operations_and_replay() {
     invalid_cases.extend(knowledge_operation_samples("foreign-tenant"));
     for (contract, payload) in knowledge_operation_samples("ci-native-truth-owner") {
         let mut value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-        if value.get("schema").is_some() {
-            value["claims"][0]["claim"]["verified"] = serde_json::json!(true);
-        } else {
-            value["predicates"][0]["verified"] = serde_json::json!(true);
-        }
+        let path = match (contract.reference.id.as_str(), contract.reference.revision) {
+            ("knowledge.schema.validate", 1) => "/predicates/0",
+            ("knowledge.claims.validate" | "knowledge.conflicts.classify" | "knowledge.coverage.assess", 1) => "/claims/0/claim",
+            ("truth.triples.build", 2) => "/data/claims/0/claim",
+            ("knowledge.conflicts.classify" | "knowledge.coverage.assess", 2) => "/set/data/claims/0/claim",
+            ("truth.adjudicate", 2) => "/coverage/set/data/claims/0/claim",
+            _ => panic!("missing negative fixture path for {:?}", contract.reference),
+        };
+        let target = value.pointer_mut(path).and_then(serde_json::Value::as_object_mut)
+            .expect("negative fixture must target an existing nested DTO object");
+        assert!(target.insert("verified".into(), serde_json::json!(true)).is_none());
         invalid_cases.push((contract, serde_json::to_vec(&value).unwrap()));
     }
     for (contract, invalid_payload) in invalid_cases {

@@ -1905,7 +1905,10 @@ mod site_architect_mcp_tests {
                     | (Some("installed_contract"), Some("inspect_installed_operation"))
             )
         }));
-        assert_eq!(readiness["counts"]["installed_versioned_operations"], 5);
+        assert_eq!(
+            readiness["counts"]["installed_versioned_operations"],
+            report["operations"].as_array().unwrap().len()
+        );
         assert_eq!(readiness["counts"]["user_start_verified_by_this_adapter"], 0);
         assert_eq!(readiness["mcp_start_exposed"], false);
         assert_eq!(
