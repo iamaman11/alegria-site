@@ -1507,42 +1507,17 @@ def worker_release_decision(report: dict[str, Any], changed: list[str], *, manua
 
 
 def main_cache_prime_required(changed: list[str]) -> bool:
-    """Warm Rust objects only for compilation inputs, including rename sources.
+    """Warm reusable dependency objects only when their build inputs change.
 
-    The main job obtains these paths from ``changed_paths``; its old
-    ``git diff --name-only`` dropped the source of a rename. Test-only harness
-    changes are verified by PR CI and never need a second compiler warm-up.
-    An accepted change to the prime algorithm itself also schedules one
-    trusted warm-up, so newly selected graphs are actually populated.
+    A normal Rust source edit has already been compiled and tested by PR CI.
+    It must not schedule another compilation of application code on main.
+    Diagnostics and orchestration-only changes do not invalidate objects.
     """
     if not changed or any(not isinstance(path, str) or not path for path in changed):
         raise ValueError("MAIN_CACHE_PRIME=FAIL invalid changed paths")
-    if {"automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
-        "automation/report_sccache_failures.py", "automation/run_ci_rust_container.sh",
-        "rust-toolchain.toml"} & set(changed):
-        return True
-    return any(
-        path.startswith("app/rust/")
-        and not path.startswith(("app/rust/crates/integration_harness/src/tests/",
-                                 "app/rust/crates/integration_outbox_e2e/src/tests/",
-                                 "app/rust/crates/integration_pg_v3_e2e/src/tests/"))
-        and not path.startswith(TRUTH_FIXTURE_PREFIX)
-        and not path.endswith("/Dockerfile")
-        for path in changed
-    )
-
-def native_release_dependency_prime_required(changed: list[str]) -> bool:
-    """Only compiler/dependency inputs invalidate native dependency warm-up.
-
-    Routine Rust body changes, test fixtures and website state do not rebuild
-    the release dependency graph on accepted main.
-    """
-    if not changed or any(not isinstance(path, str) or not path for path in changed):
-        raise ValueError("MAIN_NATIVE_RELEASE_DEPENDENCIES=FAIL invalid changed paths")
     return any(
         path in {"rust-toolchain.toml", "app/rust/Cargo.lock",
-                 "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
-                 "automation/report_sccache_failures.py", "automation/run_ci_rust_container.sh"}
+                 "automation/scoped_ci_artifacts.py", "automation/run_ci_rust_container.sh"}
         or (path.startswith("app/rust/") and path.endswith("/Cargo.toml"))
         for path in changed
     )

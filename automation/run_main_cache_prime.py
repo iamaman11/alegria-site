@@ -13,14 +13,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from cargo_feedback import run_cargo
 from ci_impact import (
     ROOT, WORKSPACE, load_cargo_metadata, suite_commands_for_report,
-    native_release_dependency_prime_required, workspace_graph,
+    main_cache_prime_required, workspace_graph,
 )
 from check_worker_dependency_skeleton import graph_signature
 from prepare_worker_build_context import SKELETON_ROOT, write_dependency_skeleton
@@ -86,7 +88,7 @@ def prime_commands_for_report(report: dict, metadata: dict) -> list[list[str]]:
 def release_dependency_commands_for_report(report: dict) -> list[tuple[str, tuple[str, ...]]]:
     """Reuse the accepted impact and exact full-PR release compiler graphs."""
     suite_commands_for_report(report)
-    if not native_release_dependency_prime_required(report["changed_paths"]):
+    if not main_cache_prime_required(report["changed_paths"]):
         return []
     affected = report["affected_crates"]
     if not isinstance(affected, list) or len(set(affected)) != len(affected):
@@ -120,7 +122,11 @@ def prepare_release_dependencies(report: dict, destination: Path) -> int:
         raise ValueError("MAIN_NATIVE_RELEASE_DEPENDENCIES=FAIL Cargo graph mismatch")
     lines = ["#!/usr/bin/env bash", "set -euo pipefail"]
     for owner, command in commands:
-        lines.extend((f"echo MAIN_NATIVE_RELEASE_DEPENDENCY_GRAPH={owner}", shlex.join(command)))
+        lines.extend((
+            f"echo MAIN_NATIVE_RELEASE_DEPENDENCY_GRAPH={owner}",
+            shlex.join(command),
+            'python3 /cache-reporter.py --log "$SCCACHE_ERROR_LOG" --require-writer',
+        ))
     (skeleton / "prime-release-deps.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("MAIN_NATIVE_RELEASE_DEPENDENCIES=SELECTED graphs="
           + ",".join(owner for owner, _ in commands), flush=True)
@@ -144,6 +150,9 @@ def main() -> int:
             or report.get("base_sha") != args.base_sha or report.get("base") != args.base_sha):
         raise ValueError("MAIN_CACHE_PRIME=FAIL impact plan not bound to exact accepted main SHA")
 
+    if not main_cache_prime_required(report["changed_paths"]):
+        print("MAIN_CACHE_PRIME=SKIPPED unchanged dependency inputs", flush=True)
+        return 0
     if args.prepare_release_dependencies is not None:
         return prepare_release_dependencies(report, args.prepare_release_dependencies)
 
@@ -161,6 +170,13 @@ def main() -> int:
     for command in commands:
         print("MAIN_CACHE_PRIME_COMMAND=" + " ".join(command), flush=True)
         measurements.append(run_cargo(command, cwd=WORKSPACE))
+        # Do not continue into another expensive graph after a real backend
+        # rejection. The same daemon's counters and classified log are used.
+        subprocess.run(
+            [sys.executable, str(ROOT / "automation/report_sccache_failures.py"),
+             "--log", os.environ["SCCACHE_ERROR_LOG"], "--require-writer"],
+            check=True,
+        )
     # Compiler-object telemetry only; the PR gate owns all test acceptance.
     print("MAIN_CACHE_PRIME=COMPILED measurements=" + str(len(measurements)), flush=True)
     return 0

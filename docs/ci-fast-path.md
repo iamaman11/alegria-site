@@ -62,20 +62,23 @@ Debian Trixie preserves the native runtime glibc ABI.
 The existing browser cache is keyed by the Playwright package and provisioning
 script; a hit in main is lookup-only. Cargo source caches and sccache objects
 are independent from Buildx runtime/compiler layers. The trusted main cache
-primer only warms selected reusable library objects after relevant changes,
-not the linked test and release binaries. A root toolchain update also
-requires priming. The same trusted writer prepares release dependency
-objects in the official Debian compiler image only for changed Cargo
-manifests, lockfile, toolchain or compiler recipe. It uses the existing
+primer only warms selected reusable library and release dependency objects
+when Cargo manifests, lockfile, toolchain or compiler recipe change.
+Ordinary Rust source changes, tests and cache diagnostics do not schedule
+another compilation on main. The linked test and release binaries are never
+primed. The same trusted writer prepares the release objects in the official
+Debian compiler image. It uses the existing
 dependency skeleton and exactly the commands shared with the full PR
 runtime compilers; the scratch tree contains no application implementation
-or installable artifact. Routine Rust body changes never trigger this
-additional dependency preparation. Cache hits and write diagnostics must
-still be measured on the next PR. The trusted writer explicitly proves a tiny
+or installable artifact. Routine Rust body changes never trigger either compiler warm-up phase.
+Cache hits and write diagnostics must still be measured on the next PR. The trusted writer explicitly proves a tiny
 Rust library write and readback in each compiler environment before expensive
 priming. It forwards the same GitHub cache service environment into Trixie
 and reports the actual daemon snapshot before it exits. A failed or degraded
-writer is not accepted as a successful cache population. Keep PR compiler cache access read-only:
+writer is not accepted as a successful cache population. Each Cargo graph checks the actual writer
+before another graph is started; there are no retry sleeps or ignored
+provider errors. The trusted writer uses two compiler slots, pending a
+measured rate-limit-free run. Keep PR compiler cache access read-only:
 past write-pressure experiments made the critical path slower.
 Do not use a whole target-directory cache.
 
@@ -93,6 +96,14 @@ Legacy Binaries 330s and the longest PG shard 195s after splitting.
 packaged the full release in 189s, but its cache prime spent 1680s with 1567
 native cache write errors. The host/container daemon counters were mixed in
 the old diagnostic; neither compilation success nor zero counters prove reuse.
+[Main #2442](https://github.com/iamaman11/alegria-site/actions/runs/49705342138)
+proved two actual cache write/readback probes, but the subsequent nine dev
+and six release graphs took 625s and 492s. They wrote 1196 and 1125 objects
+and reported 413 and 240 write errors (652 HTTP 429s in total). The prime
+failed correctly; the package passed in 230s with cold Trixie Buildx layers.
+This is evidence to eliminate ordinary source-triggered priming, reduce
+writer pressure, and stop at the first degraded graph, not to retry an
+expensive full warm-up after every merge.
 The 180s target is not yet demonstrated. Do not equate faster packaging,
 offline contract tests, or reduced job count with an end-to-end timing proof.
 Observe actual selected PR compiler/E2E critical paths and accepted-main

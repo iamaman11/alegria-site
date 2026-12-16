@@ -3977,10 +3977,10 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 35
     env:
-      # Controlled warm-cache experiment: #405 completed 69/69 writes without
-      # rate limiting. Use three compiler slots; preserve sccache diagnostics
-      # and restore two if real main runs show HTTP 429 or slower wall time.
-      CARGO_BUILD_JOBS: "3"
+      # #2442 proved authorization, but three slots produced 652 HTTP 429s.
+      # Use the previously successful two-slot setting; fail on a rejected
+      # graph rather than continuing to issue writes or adding sleeps.
+      CARGO_BUILD_JOBS: "2"
       SQLX_OFFLINE: "true"
       SCCACHE_GHA_ENABLED: "on"
       SCCACHE_GHA_RW_MODE: READ_WRITE
