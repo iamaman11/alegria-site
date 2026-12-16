@@ -19,14 +19,15 @@ from ci_impact import (
     WORKER_E2E_PREPARE, analyze, changed_paths,
     affected_crates_for_lock_change, declared_workspace_owners, parsed_lock_graph,
     e2e_shard_commands_for_report,
-    main_cache_prime_required,
+    main_cache_prime_required, native_release_dependency_prime_required,
     scoped_native_e2e_suites_for_report, scoped_native_e2e_routes_for_report,
     suite_commands_by_ci_job, suite_commands_for_report, suite_environment_for_report,
     truth_fixture_ids_for_paths,
     worker_release_decision, workspace_graph,
 )
 from dev_rust_feedback import commands_for_report
-from run_main_cache_prime import prime_commands_for_report
+from run_main_cache_prime import prime_commands_for_report, release_dependency_commands_for_report
+from scoped_ci_artifacts import FULL_RELEASE_COMMANDS
 from run_workspace_tests import workspace_test_groups, test_command
 from run_scoped_cargo_feedback import require_clean_truth_filter_environment
 
@@ -1291,6 +1292,24 @@ class ImpactFixtures(unittest.TestCase):
         ]))
         with self.assertRaises(ValueError):
             main_cache_prime_required([])
+
+    def test_native_release_prime_is_dependency_only_and_uses_exact_affected_graphs(self) -> None:
+        for path in ("app/rust/Cargo.toml", "app/rust/Cargo.lock", "rust-toolchain.toml",
+                     "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py"):
+            with self.subTest(path=path):
+                self.assertTrue(native_release_dependency_prime_required([path]))
+                self.assertTrue(main_cache_prime_required([path]))
+        for path in ("app/rust/crates/http_client/src/lib.rs", ".github/workflows/ci.yml",
+                     "infra/cloudflare/seo-static/package.json",
+                     "app/rust/crates/integration_pg_v3_e2e/src/tests/fixture.rs"):
+            self.assertFalse(native_release_dependency_prime_required([path]))
+        self.assertEqual(release_dependency_commands_for_report(
+            self.impact("app/rust/crates/http_client/src/lib.rs")), [])
+        self.assertEqual(release_dependency_commands_for_report(
+            self.impact("app/rust/Cargo.toml")), list(FULL_RELEASE_COMMANDS.items()))
+        self.assertEqual(release_dependency_commands_for_report(
+            self.impact("app/rust/services/gsc_sync/Cargo.toml")),
+            [("effect", FULL_RELEASE_COMMANDS["effect"])])
 
     def test_main_prime_compiles_cacheable_libraries_not_test_executables(self) -> None:
         report = self.impact("app/rust/crates/http_client/src/lib.rs")

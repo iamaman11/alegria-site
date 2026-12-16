@@ -15,6 +15,7 @@ from ci_impact import (
     SCHEMA_VERSION, main_cache_prime_required, worker_release_decision,
 )
 from report_sccache_failures import summarize
+from scoped_ci_artifacts import FULL_RELEASE_COMMANDS
 from site_architect_images import IMAGES, bake_plan, receipt, InspectedImage
 from check_sqlx_offline_contract import cargo_step_failures
 from report_ci_critical_path import COMPILER_STEPS, E2E_PATHS, LIVE_E2E_STEPS
@@ -726,15 +727,17 @@ def check() -> None:
     assert "- dag-parent-ab" in workflow
     assert "python3 automation/measure_generic_temporal_rebuild.py" in optional_pg_ab
     assert "automation/reports/generic_parent_rebuild_ab.json" in optional_pg_ab
-    assert "cargo build --locked --release -p temporal_worker -p outbox_worker -p temporal_orchestrator" in legacy_job
-    assert "--features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows" in legacy_job
-    assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects" in v3_job
+    compiler = "python3 automation/scoped_ci_artifacts.py --full-release-build "
+    assert compiler + "legacy" in legacy_job
+    assert "temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows" in FULL_RELEASE_COMMANDS["legacy"]
+    assert compiler + "v3" in v3_job and compiler + "native-policy" in v3_job
+    assert "--features" not in FULL_RELEASE_COMMANDS["v3"]
     # Reuse existing concurrent compiler owners: ONE Cargo invocation builds
     # canonical Worker/Outbox and historical Temporal with shared features;
     # generic DAG+PG runs separately without waiting for a second Cargo pass.
-    assert legacy_job.count('cargo build --locked') == 1
+    assert legacy_job.count(compiler) == 1
     assert 'legacy-qdrant-v1,legacy-workflows' not in v3_job
-    assert legacy_job.index('--features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows') < legacy_job.index(
+    assert legacy_job.index(compiler + "legacy") < legacy_job.index(
         '--kind legacy --source-sha "$GITHUB_SHA"'
     ) < legacy_job.index('--kind legacy_qdrant_parent --source-sha "$GITHUB_SHA"')
     assert "CI_TEMPORAL_GENERIC_REPLAY=PASS historical=refused" in v3_job
@@ -749,7 +752,7 @@ def check() -> None:
         assert historical_replay in legacy_job
     assert 'grep -F \'requires legacy-\'' in v3_job
     assert "grep -F 'read actual Temporal history'" in legacy_job
-    assert "cargo build --locked --release -p temporal_qdrant_effects --bin temporal_qdrant_effects" in qdrant_effects_job
+    assert compiler + "qdrant-effects" in qdrant_effects_job
     assert '--kind qdrant_effects --source-sha "$GITHUB_SHA"' in qdrant_effects_job
     for block in (truth_compiler, pg_compiler, outbox_compiler, legacy_job, v3_job, qdrant_effects_job):
         assert "uses: actions/cache/restore@v4" in block
@@ -885,9 +888,15 @@ def check() -> None:
     # Each physical runtime producer has a disjoint Cargo package set.
     pure_owner_job = scoped_job("rust-e2e-pure-owners")
     effect_owner_job = scoped_job("rust-e2e-effect-owners")
-    pure_build = 'cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins'
-    effect_build = 'cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins'
+    pure_build = compiler + "pure"
+    effect_build = compiler + "effect"
     assert pure_build in pure_owner_job and effect_build in effect_owner_job
+    assert FULL_RELEASE_COMMANDS["pure"] == tuple(
+        "cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins".split()
+    )
+    assert FULL_RELEASE_COMMANDS["effect"] == tuple(
+        "cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins".split()
+    )
     for producer in (pure_owner_job, effect_owner_job, v3_job, legacy_job, qdrant_effects_job):
         assert f"image: rust:{version}-slim-bookworm" in producer
         assert 'test "$VERSION_CODENAME" = bookworm' in producer
@@ -895,19 +904,19 @@ def check() -> None:
         assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in producer
         assert 'test "$CI_PLAN_SHA" = "$GITHUB_SHA"' in producer
         assert "safe.directory '*'" not in producer
-        assert producer.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"') < producer.index("cargo build --locked --release")
+        assert producer.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"') < producer.index(compiler)
         for line in producer.splitlines():
             if "rust_ci_artifacts.py pack " in line or "--preflight-export " in line:
                 assert "--build-profile release" in line, line
-        assert "cargo build --locked --release" in producer
+        assert compiler in producer
         assert "target/debug/" not in producer
-    assert pure_owner_job.count("cargo build --locked") == 1
-    assert effect_owner_job.count("cargo build --locked") == 1
+        assert "cargo build --locked --release" not in producer
+    assert pure_owner_job.count(compiler) == 1
+    assert effect_owner_job.count(compiler) == 1
     assert "cargo build --locked" not in architecture
-    assert "cargo build --locked" not in pure_owner_job.split(pure_build, 1)[0]
-    assert "-p acquisition_source_issuer" not in pure_owner_job
-    assert "-p one_step_request_issuer" not in pure_owner_job
-    assert "-p temporal_acquisition_pure" not in effect_owner_job
+    assert "acquisition_source_issuer" not in FULL_RELEASE_COMMANDS["pure"]
+    assert "one_step_request_issuer" not in FULL_RELEASE_COMMANDS["pure"]
+    assert "temporal_acquisition_pure" not in FULL_RELEASE_COMMANDS["effect"]
     assert "needs.architecture-and-rust" not in qdrant_runner
     for name in ("rust-e2e-pure-owners", "rust-e2e-effect-owners"):
         assert f"needs.{name}.result == 'success'" in qdrant_runner
@@ -1339,6 +1348,12 @@ def check() -> None:
     assert "cargo build --locked -p temporal_worker -p outbox_worker" not in prime
     assert "core.exportVariable('ACTIONS_RUNTIME_TOKEN', token)" in prime
     assert "cache-mode: write" not in prime
+    assert "--prepare-release-dependencies" in prime
+    assert '"rust:$version-slim-bookworm"' in prime
+    assert '"$scratch/dependency-skeleton:$native_workspace"' in prime
+    assert "MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT" in prime
+    assert "uses: actions/upload-artifact" not in prime
+    assert workflow.count("SCCACHE_GHA_RW_MODE: READ_WRITE") == 1
     assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in prime
 
     # Only safe aggregates may leave the disposable sccache daemon log.

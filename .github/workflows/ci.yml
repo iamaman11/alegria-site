@@ -495,8 +495,7 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile independent pure Temporal owners
-        working-directory: app/rust
-        run: cargo build --locked --release -p temporal_acquisition_pure -p temporal_seo_steps_pure -p temporal_truth_pure -p temporal_semantic_pure --bins
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build pure
 
       - name: Export exact native pure catalog fragments for preflight
         run: |
@@ -629,8 +628,7 @@ jobs:
             cargo-registry-${{ runner.os }}-
       - name: Compile independent effect owners and SQL issuers
         id: compile_effect_owners
-        working-directory: app/rust
-        run: cargo build --locked --release -p temporal_dataforseo -p temporal_editorial_provider -p temporal_web_fetch -p temporal_knowledge_vector -p temporal_graph_owner -p acquisition_source_issuer -p one_step_request_issuer -p gsc_sync --bins
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build effect
 
       - name: Diagnose exact Cargo lock drift after failed effect-owner build
         if: failure() && steps.compile_effect_owners.outcome == 'failure'
@@ -1831,11 +1829,7 @@ jobs:
       # One Cargo feature resolution and dependency build, three independent
       # binaries. No second historical Cargo invocation or new CI owner.
       - name: Compile canonical Worker, Outbox and historical Temporal in one Cargo pass
-        working-directory: app/rust
-        run: |
-          cargo build --locked --release -p temporal_worker -p outbox_worker -p temporal_orchestrator -p cli_tools \
-            --bin temporal_worker --bin outbox_worker --bin temporal_orchestrator --bin cli_tools --bin temporal_starter \
-            --features temporal_orchestrator/legacy-qdrant-v1,temporal_orchestrator/legacy-workflows
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build legacy
       - name: Export exact native publishing catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
@@ -1960,16 +1954,9 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile default provider-free Temporal DAG and independent PostgreSQL Worker
-        working-directory: app/rust
-        run: cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bin temporal_orchestrator --bin temporal_pg_effects
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build v3
       - name: Compile native command client with installed policy
-        working-directory: app/rust
-        run: |
-          set -euo pipefail
-          cp target/release/temporal_orchestrator target/release/temporal_orchestrator_default
-          cargo build --locked --release --no-default-features -p temporal_orchestrator --bin temporal_orchestrator --features native-policy
-          cp target/release/temporal_orchestrator target/release/temporal_orchestrator_native_policy
-          mv target/release/temporal_orchestrator_default target/release/temporal_orchestrator
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build native-policy
       - name: Export exact native pg catalog fragments for preflight
         run: |
           python3 automation/assemble_site_architect_release_catalog.py --source-sha "$GITHUB_SHA" \
@@ -2064,8 +2051,7 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
       - name: Compile real Qdrant/PG Activity worker without contaminating pure parent
-        working-directory: app/rust
-        run: cargo build --locked --release -p temporal_qdrant_effects --bin temporal_qdrant_effects
+        run: python3 automation/scoped_ci_artifacts.py --full-release-build qdrant-effects
       - name: Attest independent Qdrant effect worker to exact source
         run: |
           python3 automation/rust_ci_artifacts.py pack --kind qdrant_effects --source-sha "$GITHUB_SHA" --build-profile release \
@@ -3894,6 +3880,57 @@ jobs:
             --base-sha "$(git rev-parse HEAD^1)" \
             --source-sha "$SOURCE_SHA" \
             --report automation/reports/worker_image_impact.json
+
+      # Same trusted writer, exact release compiler container, dependency
+      # inputs only. The scratch skeleton is never an installable artifact.
+      - name: Prime native release dependencies only when compiler inputs change
+        if: needs.select-image.outputs.cache_prime_required == 'true'
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/native-release-prime"
+          python3 automation/run_main_cache_prime.py \
+            --base-sha "$(git rev-parse HEAD^1)" --source-sha "$SOURCE_SHA" \
+            --report automation/reports/worker_image_impact.json \
+            --prepare-release-dependencies "$scratch"
+          if [[ ! -f "$scratch/dependency-skeleton/prime-release-deps.sh" ]]; then
+            exit 0
+          fi
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          native_workspace="/__w/${GITHUB_REPOSITORY##*/}/${GITHUB_REPOSITORY##*/}"
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "$scratch/diagnostics"
+          docker run --rm \
+            --env ACTIONS_RESULTS_URL --env ACTIONS_RUNTIME_TOKEN \
+            --env SCCACHE_GHA_ENABLED --env SCCACHE_GHA_RW_MODE --env SCCACHE_LOG \
+            --env SCCACHE_ERROR_LOG=/diagnostics/sccache.log \
+            --env CARGO_BUILD_JOBS --env RUSTC_WRAPPER --env SQLX_OFFLINE \
+            --env PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 \
+            --env CARGO_HOME=/github/home/.cargo --env HOME=/github/home \
+            --volume "$scratch/dependency-skeleton:$native_workspace" \
+            --volume "$scratch/diagnostics:/diagnostics" \
+            --volume "$HOME/.cargo/registry:/github/home/.cargo/registry" \
+            --volume "$HOME/.cargo/git:/github/home/.cargo/git" \
+            --volume "$(readlink -f "$(command -v sccache)"):/usr/local/bin/sccache:ro" \
+            --workdir "$native_workspace/app/rust" "rust:$version-slim-bookworm" \
+            bash -euo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends git python3 ca-certificates curl unzip zstd protobuf-compiler libprotobuf-dev libssl-dev pkg-config
+              rm -rf /var/lib/apt/lists/*
+              rustc --version
+              sccache --version
+              trap "sccache --show-stats || true" EXIT
+              bash ../../prime-release-deps.sh
+            '
+          echo MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT
+
+      - name: Classify native release dependency cache diagnostics
+        if: always() && needs.select-image.outputs.cache_prime_required == 'true'
+        run: |
+          log="$RUNNER_TEMP/native-release-prime/diagnostics/sccache.log"
+          if [[ -f "$log" ]]; then
+            python3 automation/report_sccache_failures.py --log "$log"
+          fi
 
       - name: Report main cache hits, misses and write errors
         if: always() && needs.select-image.outputs.cache_prime_required == 'true'

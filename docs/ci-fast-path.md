@@ -64,10 +64,15 @@ script; a hit in main is lookup-only. Cargo source caches and sccache objects
 are independent from Buildx runtime/compiler layers. The trusted main cache
 primer only warms selected reusable library objects after relevant changes,
 not the linked test and release binaries. A root toolchain update also
-requires priming. Native release compiler cache hits still need measured
-proof: equal Rust versions and centralized profiles alone do not equate
-Ubuntu test objects to Debian release objects. Keep PR compiler cache access
-read-only: past write-pressure experiments made the critical path slower.
+requires priming. The same trusted writer prepares release dependency
+objects in the official Debian compiler image only for changed Cargo
+manifests, lockfile, toolchain or compiler recipe. It uses the existing
+dependency skeleton and exactly the commands shared with the full PR
+runtime compilers; the scratch tree contains no application implementation
+or installable artifact. Routine Rust body changes never trigger this
+additional dependency preparation. Cache hits and write diagnostics must
+still be measured on the next PR. Keep PR compiler cache access read-only:
+past write-pressure experiments made the critical path slower.
 Do not use a whole target-directory cache.
 
 ## Measured baseline

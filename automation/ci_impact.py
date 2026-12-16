@@ -1517,7 +1517,8 @@ def main_cache_prime_required(changed: list[str]) -> bool:
     """
     if not changed or any(not isinstance(path, str) or not path for path in changed):
         raise ValueError("MAIN_CACHE_PRIME=FAIL invalid changed paths")
-    if {"automation/run_main_cache_prime.py", "rust-toolchain.toml"} & set(changed):
+    if {"automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py",
+        "rust-toolchain.toml"} & set(changed):
         return True
     return any(
         path.startswith("app/rust/")
@@ -1528,6 +1529,22 @@ def main_cache_prime_required(changed: list[str]) -> bool:
         and not path.endswith("/Dockerfile")
         for path in changed
     )
+
+def native_release_dependency_prime_required(changed: list[str]) -> bool:
+    """Only compiler/dependency inputs invalidate native dependency warm-up.
+
+    Routine Rust body changes, test fixtures and website state do not rebuild
+    the release dependency graph on accepted main.
+    """
+    if not changed or any(not isinstance(path, str) or not path for path in changed):
+        raise ValueError("MAIN_NATIVE_RELEASE_DEPENDENCIES=FAIL invalid changed paths")
+    return any(
+        path in {"rust-toolchain.toml", "app/rust/Cargo.lock",
+                 "automation/run_main_cache_prime.py", "automation/scoped_ci_artifacts.py"}
+        or (path.startswith("app/rust/") and path.endswith("/Cargo.toml"))
+        for path in changed
+    )
+
 
 # GitHub job IDs, not display names. The PR gate checks every one of these;
 # only this planner can mark an owner not applicable to an exact source diff.
