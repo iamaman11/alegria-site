@@ -887,6 +887,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261213_0017_supplied_office_import.sql",include_str!("../../../../../db/migrations/20261213_0017_supplied_office_import.sql")),
         ("20261215_0001_astro_media_binding_shape.sql",include_str!("../../../../../db/migrations/20261215_0001_astro_media_binding_shape.sql")),
         ("20261215_0002_astro_approval_identity.sql",include_str!("../../../../../db/migrations/20261215_0002_astro_approval_identity.sql")),
+        ("20261216_0001_authored_graph_evidence.sql",include_str!("../../../../../db/migrations/20261216_0001_authored_graph_evidence.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await

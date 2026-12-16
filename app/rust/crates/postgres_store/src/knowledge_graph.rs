@@ -253,6 +253,17 @@ impl GraphSourceScope<'_> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum AuthoredKnowledge {
+    Knowledge {
+        context_key: String,
+        claim_key: String,
+        revision: u64,
+        receipt_hash: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InventoryRevision {
     revision_id: String,
@@ -263,6 +274,8 @@ struct InventoryRevision {
     support_refs: Vec<String>,
     support_evidence: Vec<InventorySupportEvidence>,
     confirmed_knowledge: Vec<InventoryKnowledgeProof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    authored_knowledge: Vec<AuthoredKnowledge>,
     section_template_bindings: Vec<InventoryTemplateBinding>,
 }
 
@@ -754,7 +767,7 @@ fn inventory_snapshot(
     pages: Vec<InventoryPage>,
 ) -> Result<GraphSnapshotV1, Failure> {
     let mut builder = HistoryGraph::new(context);
-    populate_inventory(&mut builder, scope, pages, false)?;
+    populate_inventory(&mut builder, scope, &pages, false)?;
     builder.finish(
         scope,
         GraphCorpusV1::TopicPageInventory {
@@ -766,7 +779,7 @@ fn inventory_snapshot(
 fn populate_inventory(
     builder: &mut HistoryGraph,
     scope: &KnowledgeScopeV1,
-    pages: Vec<InventoryPage>,
+    pages: &[InventoryPage],
     site_scope: bool,
 ) -> Result<GraphNodeIdV1, Failure> {
     let topic_digest = digest(scope)?;
@@ -780,7 +793,7 @@ fn populate_inventory(
     let mut identities = BTreeMap::new();
     let mut revisions = BTreeMap::new();
     let mut published_revisions = BTreeMap::new();
-    for page in &pages {
+    for page in pages {
         if !page.canonical_path.starts_with('/')
             || page.canonical_path.starts_with("//")
             || page.scope_signature.is_empty()
@@ -878,7 +891,7 @@ fn populate_inventory(
             )?;
         }
     }
-    for page in &pages {
+    for page in pages {
         let id = &identities[&page.key];
         if let Some(parent) = &page.parent_key {
             if let Some(parent) = identities.get(parent) {
@@ -1041,13 +1054,67 @@ fn resolve_editorial_knowledge_references(builder: &mut HistoryGraph) -> Result<
     Ok(())
 }
 
+/// A stored CMS citation proves use of a specific historical receipt, even
+/// after it has been superseded. Never bind to the latest claim by name.
+fn resolve_authored_knowledge(
+    graph: &mut HistoryGraph,
+    page: &InventoryPage,
+    site_scope: bool,
+) -> Result<(), Failure> {
+    for revision in page
+        .current_revision
+        .iter()
+        .chain(page.published.iter().map(|p| &p.revision))
+    {
+        for AuthoredKnowledge::Knowledge {
+            context_key,
+            claim_key,
+            revision: number,
+            receipt_hash,
+        } in &revision.authored_knowledge
+        {
+            if !site_scope && context_key != &graph.context {
+                continue;
+            }
+            let target = GraphNodeIdV1 {
+                kind: GraphNodeKindV1::Knowledge,
+                key: if site_scope {
+                    format!("{context_key}|{}", digest(claim_key)?)
+                } else {
+                    claim_key.clone()
+                },
+                revision: number.to_string(),
+            };
+            let node = graph.nodes.get(&target).ok_or(Failure::ReceiptInvalid)?;
+            if &node.origin.content_hash != receipt_hash
+                || node.origin.artifact_key
+                    != format!("{context_key}|verified_knowledge|{claim_key}")
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            let source = GraphNodeIdV1 {
+                kind: GraphNodeKindV1::PageRevision,
+                key: page.key.clone(),
+                revision: revision.revision_id.clone(),
+            };
+            graph.relate(&source, &target, GraphRelationV1::DependsOn)?;
+        }
+    }
+    Ok(())
+}
+
 fn populate_topic_graph(
     builder: &mut HistoryGraph,
     scope: &KnowledgeScopeV1,
     pages: Vec<InventoryPage>,
     site_scope: bool,
 ) -> Result<(), Failure> {
-    let topic = populate_inventory(builder, scope, pages, site_scope)?;
+    let topic = populate_inventory(builder, scope, &pages, site_scope)?;
+    if !site_scope {
+        for page in &pages {
+            resolve_authored_knowledge(builder, page, false)?;
+        }
+    }
     resolve_editorial_knowledge_references(builder)?;
     let knowledge: Vec<_> = builder
         .nodes
@@ -1144,6 +1211,7 @@ fn assemble_site_graph(
         .map(|id| (id.key.clone(), id.clone()))
         .collect();
     for page in pages.values() {
+        resolve_authored_knowledge(&mut site, page, true)?;
         let id = page_ids.get(&page.key).ok_or(Failure::ReceiptInvalid)?;
         if let Some(parent) = page.parent_key.as_ref().and_then(|key| page_ids.get(key)) {
             site.relate(id, parent, GraphRelationV1::RelatedTo)?;
@@ -1519,6 +1587,7 @@ mod inventory_tests {
                 support_refs: Vec::new(),
                 support_evidence: Vec::new(),
                 confirmed_knowledge: Vec::new(),
+                authored_knowledge: Vec::new(),
                 section_template_bindings: Vec::new(),
             }),
             published: None,
@@ -1617,6 +1686,7 @@ mod inventory_tests {
                 support_refs: Vec::new(),
                 support_evidence: Vec::new(),
                 confirmed_knowledge: Vec::new(),
+                authored_knowledge: Vec::new(),
                 section_template_bindings: Vec::new(),
             });
             page.cms_status = Some("draft".into());
@@ -1968,6 +2038,94 @@ mod inventory_tests {
         }));
         source.published.as_mut().unwrap().media_files[0].content_hash = "invalid".into();
         assert!(inventory_snapshot("topic|travel|visa".into(), &scope, vec![source]).is_err());
+    }
+
+    #[test]
+    fn authored_evidence_binds_only_the_saved_receipt_in_topic_and_site_impact() {
+        let scope = KnowledgeScopeV1 {
+            tenant_id: "tenant".into(),
+            site_key: "workshop".into(),
+            topic_key: "materials".into(),
+        };
+        let build = |site: bool, hash: &str| {
+            let context = "topic|workshop|materials";
+            let mut builder = HistoryGraph::new(context.into());
+            for (revision, receipt) in [("1", "a"), ("2", "b")] {
+                builder.add_node(
+                    GraphNodeKindV1::Knowledge,
+                    "wood".into(),
+                    revision.into(),
+                    "verified_knowledge",
+                    receipt.repeat(64),
+                )?;
+            }
+            let mut item = page("alder");
+            let revision = item.current_revision.as_mut().unwrap();
+            revision.authored_knowledge = serde_json::from_value(serde_json::json!([{
+                "kind":"knowledge","context_key":context,"claim_key":"wood",
+                "revision":1,"receipt_hash":hash.repeat(64)
+            }]))
+            .unwrap();
+            if !site {
+                return finish_topic_graph(builder, &scope, vec![item]);
+            }
+            let mut catalog = scope.clone();
+            catalog.topic_key = "catalog".into();
+            let topics = BTreeMap::from([
+                (
+                    "materials".into(),
+                    SiteTopic {
+                        scope: scope.clone(),
+                        builder,
+                        pages: vec![],
+                    },
+                ),
+                (
+                    "catalog".into(),
+                    SiteTopic {
+                        scope: catalog,
+                        builder: HistoryGraph::new("topic|workshop|catalog".into()),
+                        pages: vec![item],
+                    },
+                ),
+            ]);
+            assemble_site_graph(
+                &SiteGraphScopeV1 {
+                    tenant_id: scope.tenant_id.clone(),
+                    site_key: scope.site_key.clone(),
+                },
+                topics,
+            )
+        };
+        for site in [false, true] {
+            assert!(matches!(build(site, "b"), Err(Failure::ReceiptInvalid)));
+            let graph = build(site, "a").unwrap();
+            let facts: Vec<_> = graph
+                .nodes
+                .iter()
+                .filter(|n| n.id.kind == GraphNodeKindV1::Knowledge)
+                .collect();
+            assert_eq!(facts.len(), 2);
+            for fact in facts {
+                let impact = projection_contracts::graph::analyze_impact(
+                    &graph,
+                    &projection_contracts::graph::GraphImpactQueryV1 {
+                        changed: fact.id.clone(),
+                    },
+                    "tenant",
+                )
+                .unwrap();
+                assert_eq!(
+                    impact
+                        .confirmed_in_snapshot
+                        .iter()
+                        .any(|path| path.affected.kind == GraphNodeKindV1::PageRevision
+                            && path.affected.key == "alder"
+                            && path.affected.revision == "alder-r1"),
+                    fact.id.revision == "1"
+                );
+            }
+        }
     }
 
     #[test]
