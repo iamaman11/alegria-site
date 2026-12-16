@@ -374,7 +374,19 @@ jobs:
       # Validate the reduced workspace before the accepted-main release.
       # This compiles nothing and leaves PR image packaging disabled.
       - name: Verify dependency-scoped Worker release context resolves locked Cargo
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          # Validate the exact dependency-only cache input before accepting
+          # a compiler change. This prepares metadata/stubs, never compiles.
+          python3 automation/run_main_cache_prime.py \
+            --base-sha "$PR_BASE_SHA" --source-sha "$GITHUB_SHA" \
+            --report automation/reports/ci_impact.json \
+            --prepare-release-dependencies "$RUNNER_TEMP/native-release-preflight"
+          native_prime_script="$RUNNER_TEMP/native-release-preflight/dependency-skeleton/prime-release-deps.sh"
+          if [[ -f "$native_prime_script" ]]; then
+            bash -n "$native_prime_script"
+          fi
           python3 automation/prepare_worker_build_context.py \
             --source-sha "$(git rev-parse HEAD)" \
             --destination "$RUNNER_TEMP/alegria-worker-context"

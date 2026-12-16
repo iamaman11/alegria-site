@@ -369,7 +369,12 @@ def check() -> None:
         assert f"--kind {kind}" in workflow
         assert f"name: {artifact}-${{{{ github.sha }}}}" in workflow
         assert entrypoint in workflow
-    assert "--bin cli_tools --bin temporal_starter" in workflow
+    legacy_command = FULL_RELEASE_COMMANDS["legacy"]
+    # Inspect the canonical command, not the old inline YAML spelling.
+    # Both release executables must be selected as binaries of the CLI package.
+    assert "cli_tools" in {legacy_command[index + 1] for index, token in enumerate(legacy_command) if token == "-p"}
+    release_bins = {legacy_command[index + 1] for index, token in enumerate(legacy_command) if token == "--bin"}
+    assert {"cli_tools", "temporal_starter"} <= release_bins
     source = "e" * 40
     plan = bake_plan(source, ".native-release", release_binaries="/verified/pr-binaries")
     assert plan["group"]["default"]["targets"] == ["publishing", *[owner for owner, _ in image_owners]]
@@ -488,6 +493,8 @@ def check() -> None:
     assert "Verify dependency-scoped Worker release context resolves locked Cargo" in architecture
     assert "python3 automation/check_worker_dependency_skeleton.py" in architecture
     assert 'dependency-skeleton/app/rust/Cargo.toml"' in architecture
+    assert "--prepare-release-dependencies" in architecture
+    assert 'bash -n "$native_prime_script"' in architecture
     # A new PR restores cache objects from the trusted default branch. It does
     # not flood the service with cache writes in its PR-local merge ref.
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in architecture
