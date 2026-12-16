@@ -253,22 +253,34 @@ if (-not $pipeHeld.timed_out -or $pipeHeld.error_kind -cne 'timeout' -or
 # Exercise the actual JSON entrypoint without even creating a fake Docker.exe.
 $missingHome = Join-Path ([System.IO.Path]::GetTempPath()) `
     ('alegria-docker-doctor-nonexistent-' + [guid]::NewGuid().ToString('N'))
-foreach ($action in @('Doctor', 'Status', 'Plan')) {
-    $planInvocationArgs = @('-NoProfile', '-NonInteractive', '-File', $controlPath,
-        '-Action', $action, '-Format', 'Json', '-HomeOnB', $missingHome)
-    if ($action -eq 'Plan') { $planInvocationArgs += @('-Commit', ('0' * 40)) }
-    $call = Invoke-BoundedSiteArchitectProcess -Executable $pwsh -TimeoutSeconds 10 `
-        -Arguments $planInvocationArgs
-    if ($call.timed_out -or $call.exit_code -ne 2) {
-        throw "Docker CONTROL $action must return NO_GO on missing Docker CLI"
-    }
-    $report = $call.stdout | ConvertFrom-Json
-    if ($report.ready_to_start -or $report.action -cne $action.ToLowerInvariant() -or
-        $report.status -cnotmatch 'no_go' -or $report.operator_admission -cne 'not_checked') {
-        throw "Docker CONTROL $action falsely claims readiness without Docker"
-    }
-    if ($action -eq 'Plan' -and $report.safe_to_apply) {
-        throw 'Docker CONTROL Plan cannot authorize updates without Docker evidence'
+# A missing physical drive is distinct from a missing directory on an
+# existing drive: PowerShell Join-Path would throw before NO_GO reporting.
+$usedDriveNames = @((Get-PSDrive -PSProvider FileSystem).Name) + @([IO.DriveInfo]::GetDrives().Name | ForEach-Object { $_.Substring(0,1) })
+$missingDriveName = @('Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M','L','K','J','I','H','G','F','E','D','C','B','A') |
+    Where-Object { $_ -notin $usedDriveNames } | Select-Object -First 1
+if (-not $missingDriveName) { throw 'Regression requires an unused native drive letter' }
+$missingDriveHome = "${missingDriveName}:\Alegria"
+foreach ($unavailableHome in @($missingHome, $missingDriveHome)) {
+    foreach ($action in @('Doctor', 'Status', 'Plan')) {
+        $planInvocationArgs = @('-NoProfile', '-NonInteractive', '-File', $controlPath,
+            '-Action', $action, '-Format', 'Json', '-HomeOnB', $unavailableHome)
+        if ($action -eq 'Plan') { $planInvocationArgs += @('-Commit', ('0' * 40)) }
+        $call = Invoke-BoundedSiteArchitectProcess -Executable $pwsh -TimeoutSeconds 10 `
+            -Arguments $planInvocationArgs
+        if ($call.timed_out -or $call.exit_code -ne 2) {
+            throw "Docker CONTROL $action must return NO_GO on missing Docker CLI"
+        }
+        $report = $call.stdout | ConvertFrom-Json
+        if ($report.ready_to_start -or $report.action -cne $action.ToLowerInvariant() -or
+            $report.status -cnotmatch 'no_go' -or $report.operator_admission -cne 'not_checked') {
+            throw "Docker CONTROL $action falsely claims readiness without Docker"
+        }
+        if ($action -eq 'Doctor' -and ($report.checks[0].result -cne 'cli_missing' -or $report.docker_target)) {
+            throw 'Doctor must report missing CLI without querying an unavailable drive'
+        }
+        if ($action -eq 'Plan' -and $report.safe_to_apply) {
+            throw 'Docker CONTROL Plan cannot authorize updates without Docker evidence'
+        }
     }
 }
 $missingSource = Invoke-BoundedSiteArchitectProcess -Executable $pwsh -TimeoutSeconds 10 `
