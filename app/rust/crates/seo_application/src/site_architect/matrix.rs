@@ -1,11 +1,14 @@
 //! Read-only product hierarchy joined to the catalog by exact operation revision.
 //! Planning rows never enter ContractCatalog or affect execution admission.
+mod guide;
+pub use guide::{product_guide, ProductGuide};
+
 use super::{OperationRef, ToolDescription};
 use operation_protocol::{ArtifactSchema, PortId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Decision {
@@ -60,6 +63,7 @@ impl Area {
 
 #[derive(Deserialize)]
 struct Decisions {
+    product_review: guide::Review,
     candidates: Vec<SourceRow>,
     declared_rust_contracts: BTreeMap<String, String>,
     proposed_ports: BTreeMap<String, ProposedPorts>,
@@ -133,6 +137,8 @@ pub struct OperationMatrix {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MatrixError {
+    #[error("Unknown guide selection. Use tasks, a task code or a target code.")]
+    UnknownSelection,
     #[error("invalid bundled action matrix: {0}")]
     InvalidManifest(#[from] serde_json::Error),
     #[error("unknown product area for candidate {0}")]
@@ -153,15 +159,26 @@ fn operation_ref(key: &str) -> Result<OperationRef, MatrixError> {
     })
 }
 
+// Cache only the immutable bundled document. Installed owners and their
+// permissions are always resolved afresh against the caller's catalog.
+fn bundled() -> Result<&'static Decisions, MatrixError> {
+    static DOCUMENT: std::sync::OnceLock<Decisions> = std::sync::OnceLock::new();
+    if let Some(document) = DOCUMENT.get() {
+        return Ok(document);
+    }
+    let bytes = include_bytes!("site_architect_action_matrix_v1.json");
+    let parsed = Decisions::deserialize(crate::typed_json::parse_unique_json_bytes(bytes)?)?;
+    Ok(DOCUMENT.get_or_init(|| parsed))
+}
+
 /// Join two observations: the accepted product plan and installed owner descriptions.
 /// Port schemas, parameters, effects and readiness live once in ToolDescription.
 pub fn operation_matrix(tools: &[ToolDescription]) -> Result<OperationMatrix, MatrixError> {
-    let manifest = include_bytes!("site_architect_action_matrix_v1.json");
-    let plan = Decisions::deserialize(crate::typed_json::parse_unique_json_bytes(manifest)?)?;
+    let plan = bundled()?;
     let installed: BTreeSet<_> = tools.iter().map(|tool| tool.operation.clone()).collect();
     let mut areas = BTreeMap::<_, Vec<_>>::new();
     let mut actions = BTreeMap::new();
-    for row in plan.candidates {
+    for row in &plan.candidates {
         let area = Area::from_candidate(&row.id)
             .ok_or_else(|| MatrixError::UnknownArea(row.id.clone()))?;
         let mut operations = Vec::with_capacity(row.operations.len());
@@ -205,8 +222,8 @@ pub fn operation_matrix(tools: &[ToolDescription]) -> Result<OperationMatrix, Ma
             operations.push(operation);
         }
         areas.entry(area).or_default().push(Candidate {
-            id: row.id,
-            decision: row.decision,
+            id: row.id.clone(),
+            decision: row.decision.clone(),
             operations,
         });
     }

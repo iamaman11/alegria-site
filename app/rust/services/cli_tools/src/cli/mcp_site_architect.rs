@@ -213,6 +213,7 @@ enum McpOperationOutput {
 #[serde(untagged)]
 enum McpToolsOutput {
     Catalog(SiteArchitectToolsReportV1),
+    Guide(seo_application::site_architect::matrix::ProductGuide),
     Problem(McpSafeProblem),
 }
 
@@ -445,104 +446,104 @@ fn mcp_output_dto_schema<T: schemars::JsonSchema>() -> Value {
 fn mcp_site_architect_tools() -> Value {
     json!({"nextCursor":PLAN_PREVIEW_CURSOR,"tools":[
         {
-            "name":"site_architect_tools", "title":"Available siteArchitect operations",
-            "description":"List proposed/installed operations, typed contracts and next actions. Catalog status is not execution proof.",
-            "inputSchema":mcp_object_schema(json!({}), &[]),
+            "name":"site_architect_tools", "title":"Task guide and catalog",
+            "description":"{} lists contracts. Use guide: tasks, then U01, then S01 for related operations and gaps. No execution.",
+            "inputSchema":mcp_object_schema(json!({"guide":{"type":"string","minLength":3,"maxLength":5}}), &[]),
             "outputSchema":mcp_output_dto_schema::<McpToolsOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_operation", "title":"Inspect one siteArchitect operation",
-            "description":"Inspect any exact action in the accepted matrix. Uninstalled actions report NOT_READY without parameters, owner validation or Start; installed actions retain their trusted typed contract.",
+            "name":"site_architect_operation", "title":"Inspect operation",
+            "description":"Inspect an exact version. Missing owner returns NOT_READY without validation or Start.",
             "inputSchema":mcp_input_dto_schema::<McpOneOperation>(),
             "outputSchema":mcp_output_dto_schema::<McpOperationOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_one_step", "title":"Check one operation as a Temporal recipe",
-            "description":"Preview one-node Temporal DAG; source, owner validation and grant remain unverified.",
+            "name":"site_architect_one_step", "title":"Preview one step",
+            "description":"Preview one-node DAG. No source, validation or grant verified.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "outputSchema":mcp_output_dto_schema::<McpOneStepOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_run_status", "title":"Read an independently authorized Temporal run",
-            "description":"Read exact run UUID via tenant-bound Unix operator; optional progress and server History, not owner receipt proof.",
+            "name":"site_architect_run_status", "title":"Run status",
+            "description":"Read tenant-scoped run UUID, progress and History. No owner receipt proof.",
             "inputSchema":mcp_input_dto_schema::<McpRunStatus>(),
             "outputSchema":mcp_output_dto_schema::<McpReadStatusOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_read_demand", "title":"Read a verified keyword demand result page",
-            "description":"Read a completed Demand run by canonical UUID, offset and limit (1–250). Checks History and the immutable paid receipt. Optional prepare_peer (limit 1–16) returns an exact peer embedding request and row identities for the selected site/topic; no inference, payment or Start. Empty page has no embedding request.",
+            "name":"site_architect_read_demand", "title":"Demand results",
+            "description":"Page completed run by UUID, offset and limit (1–250). Checks History and paid receipt. prepare_peer (1–16) returns inputs only. No inference, payment or Start.",
             "inputSchema":mcp_input_dto_schema::<McpDemandReadInput>(),
             "outputSchema":mcp_output_dto_schema::<McpDemandPageOutput>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":site_architect_docker::STATUS_TOOL, "title":"Read local Docker Engine status",
-            "description":"Read Windows Docker Engine availability and container counts; probe startup separately.",
+            "name":site_architect_docker::STATUS_TOOL, "title":"Docker status",
+            "description":"Read Windows engine and container counts.",
             "inputSchema":mcp_input_dto_schema::<site_architect_docker::StatusInput>(),
             "outputSchema":mcp_output_dto_schema::<site_architect_docker::EngineReport>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":site_architect_docker::PROBE_TOOL, "title":"Verify local Docker startup",
+            "name":site_architect_docker::PROBE_TOOL, "title":"Docker probe",
             "description":"RUN/OBSERVE/REMOVE an owned hello-world probe. OBSERVE uncertain outcomes by ID; REMOVE only exited owned probes.",
             "inputSchema":mcp_input_dto_schema::<site_architect_docker::ProbeInput>(),
             "outputSchema":mcp_output_dto_schema::<site_architect_docker::ProbeReport>(),
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_new", "title":"Create a blank research recipe",
+            "name":"site_architect_new", "title":"New recipe",
             "description":"Create a scoped draft; cannot run.",
             "inputSchema":mcp_input_dto_schema::<McpNewRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_prepare_step", "title":"Prepare a typed one-step draft",
+            "name":"site_architect_prepare_step", "title":"Draft step",
             "description":"Prepare an unbound draft for a versioned trusted operation; no source, validation or Start.",
             "inputSchema":mcp_input_dto_schema::<McpPrepareStep>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_edit", "title":"Edit typed research steps",
+            "name":"site_architect_edit", "title":"Edit recipe",
             "description":"Edit typed draft atomically; no auto-linking or grant.",
             "inputSchema":mcp_input_dto_schema::<McpEditRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_check", "title":"Validate a research recipe",
+            "name":"site_architect_check", "title":"Check recipe",
             "description":"Check local typed DAG compatibility; not admission.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_diff", "title":"Compare research recipe hypotheses",
+            "name":"site_architect_diff", "title":"Compare recipes",
             "description":"Compare recipe hashes; no live outcome claims.",
             "inputSchema":mcp_input_dto_schema::<McpTwoRecipes>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_connections", "title":"Find compatible typed step connections",
+            "name":"site_architect_connections", "title":"Suggest bindings",
             "description":"Suggest exact-schema bindings without cycles; not admitted.",
             "inputSchema":mcp_input_dto_schema::<McpOneRecipe>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_inspect", "title":"Inspect a saved typed execution receipt",
+            "name":"site_architect_inspect", "title":"Inspect receipt",
             "description":"Inspect sealed V2 plan and receipt in memory; no paths or attestation.",
             "inputSchema":mcp_input_dto_schema::<McpSavedExecution>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_compare_results", "title":"Compare two saved execution receipts",
+            "name":"site_architect_compare_results", "title":"Compare receipts",
             "description":"Compare two sealed V2 receipts by hash; no History attestation.",
             "inputSchema":mcp_input_dto_schema::<McpCompareExecutions>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
         },
         {
-            "name":"site_architect_evidence", "title":"Assess independent consumer needs evidence",
+            "name":"site_architect_evidence", "title":"Assess user needs",
             "description":"Group primary consumer-source claims; no provider attestation.",
             "inputSchema":mcp_input_dto_schema::<McpNeedEvidence>(),
             "annotations":{"readOnlyHint":true,"openWorldHint":false}
@@ -1029,14 +1030,17 @@ fn mcp_site_architect_call(
         PLAN_PREVIEW_TOOL => mcp_plan_preview(args),
         source_preview::TOOL => source_preview::call(args),
         "site_architect_tools" => {
-            let parsed: std::result::Result<serde_json::Map<String, Value>, _> =
-                serde_json::from_value(if args.is_null() { json!({}) } else { args });
-            match parsed {
-                Ok(fields) if fields.is_empty() => match site_architect_tools_report(catalog) {
-                    Ok(report) => (report, false),
-                    Err(problem) => (problem, true),
-                },
-                _ => (mcp_bad_arguments("site_architect_tools takes an empty arguments object"), true),
+            let guide = match &args {
+                Value::Null => None,
+                Value::Object(fields) if fields.is_empty() => None,
+                Value::Object(fields) if fields.len() == 1 && fields.get("guide").is_some_and(Value::is_string) => {
+                    fields["guide"].as_str()
+                }
+                _ => return (mcp_bad_arguments("Use {} or a single guide string."), true),
+            };
+            match site_architect_tools_selection(catalog, guide) {
+                Ok(report) => (report, false),
+                Err(problem) => (problem, true),
             }
         }
         "site_architect_operation" => match serde_json::from_value::<McpOneOperation>(args) {
@@ -1529,7 +1533,7 @@ mod site_architect_mcp_tests {
             let variants = schema["anyOf"].as_array().expect("success/error variants");
             assert_eq!(
                 variants.len(),
-                if name == "site_architect_operation" { 3 } else { 2 },
+                if matches!(name, "site_architect_operation" | "site_architect_tools") { 3 } else { 2 },
                 "{name}"
             );
             assert!(schema.get("$defs").is_none(), "{name} must have no dangling $refs");
@@ -1538,6 +1542,11 @@ mod site_architect_mcp_tests {
             if name == "site_architect_operation" {
                 assert_eq!(variants[1]["properties"]["status"]["type"], "string");
                 assert!(variants[1]["properties"]["proposed_ports"].is_object());
+            }
+            if name == "site_architect_tools" {
+                for key in ["selection", "targets", "tasks", "related_contracts", "proposals", "execution"] {
+                    assert!(variants[1]["properties"][key].is_object(), "{key}");
+                }
             }
             let error_variant = variants.last().unwrap();
             assert_eq!(error_variant["type"], "object");
@@ -1967,6 +1976,48 @@ mod site_architect_mcp_tests {
         );
         assert_eq!(unknown["result"]["isError"], true);
         assert!(!unknown.to_string().contains("unregistered_secret-SENTINEL"));
+    }
+
+    #[test]
+    fn guide_traverses_tasks_and_keeps_research_separate_from_permissions() {
+        let read = |key| {
+            let response = tool_call("site_architect_tools", json!({"guide":key}));
+            assert_eq!(response["result"]["isError"], false, "{key}");
+            let report = &response["result"]["structuredContent"];
+            assert_eq!(report["status"], "product_review_only");
+            assert_eq!(report["execution"], "not_started");
+            assert!(report.get("launch_readiness").is_none());
+            report.clone()
+        };
+        let index = read("tasks");
+        assert!(index["tasks"]["U01"]["name"].is_string());
+        assert!(index["related_contracts"].as_array().unwrap().is_empty());
+        let task = read("U01");
+        assert!(task["targets"]["S01"]["acceptance"].is_string());
+        assert!(task["targets"].get("P09").is_none());
+        let source = read("S01");
+        assert_eq!(source["related_contracts"][0]["operation"]["id"], "site.project.commit");
+        assert!(source["related_contracts"][0]["installed_owner"].is_null());
+        let extraction = read("K04");
+        let span = extraction["related_contracts"].as_array().unwrap().iter()
+            .find(|row| row["operation"]["id"] == "semantic.entity_spans").unwrap();
+        assert!(span["installed_owner"].is_string());
+        assert_eq!(span["review"]["number"], 9);
+        assert!(span["review"]["user"].is_string());
+        assert!(span["review"]["check"].is_string());
+        assert!(extraction["proposals"]["A5"].is_object());
+        let missing = read("P11");
+        assert_eq!(missing["targets"]["P11"]["gap"], true);
+        assert!(missing["related_contracts"].as_array().unwrap().is_empty());
+        assert_eq!(read("P10")["related_contracts"][0]["operation"]["id"],
+                   "publishing.release.verify_astro");
+        for bad in [json!({"guide":"U99"}), json!({"guide":null}), json!({"guide":true}),
+                    json!({"guide":"U01","start":true}), json!({"secret":"SENTINEL"}),
+                    json!({"guide":"SENTINEL"})] {
+            let response = tool_call("site_architect_tools", bad);
+            assert_eq!(response["result"]["isError"], true);
+            assert!(!response.to_string().contains("SENTINEL"));
+        }
     }
 
     #[test]
