@@ -390,6 +390,14 @@ mod tests {
                 metric,
             };
             let output = project_search_console(&selection, &source, &bytes).unwrap();
+            super::super::tests::assert_fixture_dispatch(
+                ProjectSearchConsole::contract(),
+                SearchPerformanceV1::contract(),
+                &selection,
+                &source,
+                &bytes,
+                &output,
+            );
             assert_eq!(output.identity.subject, "sc-domain:example.org");
             assert_eq!(output.identity.segment, "gsc:total:web:by_property:days=30");
             assert_eq!(output.measurements[0].sample.value, expected);
@@ -487,6 +495,14 @@ mod tests {
                 metric,
             };
             let output = project_analytics(&selection, &source, &bytes).unwrap();
+            super::super::tests::assert_fixture_dispatch(
+                ProjectAnalytics::contract(),
+                AnalyticsReportV1::contract(),
+                &selection,
+                &source,
+                &bytes,
+                &output,
+            );
             assert_eq!(output.identity.subject, "ga4:123");
             assert_eq!(
                 output.identity.segment,
