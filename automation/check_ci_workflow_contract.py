@@ -1362,6 +1362,11 @@ def check() -> None:
     assert "uses: actions/upload-artifact" not in prime
     assert workflow.count("SCCACHE_GHA_RW_MODE: READ_WRITE") == 1
     assert 'python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"' in prime
+    assert "cache-mode: write" in prime
+    assert "--env ACTIONS_CACHE_SERVICE_V2 --env ACTIONS_CACHE_MODE" in prime
+    assert '--stats "$RUNNER_TEMP/main-sccache-stats.json" --require-writer' in prime
+    assert '--stats "$directory/stats.json" --require-writer' in prime
+    assert prime.count("--probe") == 2
 
     # Only safe aggregates may leave the disposable sccache daemon log.
     classified = summarize([

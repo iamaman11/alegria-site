@@ -3772,6 +3772,7 @@ jobs:
   # Compiler objects can be written only from an accepted main merge.
   # This remains INSIDE the single CI workflow; PRs consume cache read-only.
   rust-cache-prime:
+    cache-mode: write
     needs: [gate, select-image]
     # The accepted-main plan is also the cache plan. No second Cargo metadata
     # computation and no recompilation merely to decide what to cache.
@@ -3881,6 +3882,8 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
+      # Prove the trusted backend is writable before any expensive compilation.
+      # Capture the actual host daemon before the later container phase.
       # Compile only reusable library objects selected by the accepted-main
       # impact report. Test/bin linking remains owned by the earlier PR.
       - name: Prime affected reusable Rust library objects
@@ -3888,6 +3891,9 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          trap 'sccache --show-stats --stats-format=json > "$RUNNER_TEMP/main-sccache-stats.json"' EXIT
+          python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG" --probe
           python3 automation/run_main_cache_prime.py \
             --base-sha "$(git rev-parse HEAD^1)" \
             --source-sha "$SOURCE_SHA" \
@@ -3914,16 +3920,19 @@ jobs:
           mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "$scratch/diagnostics"
           docker run --rm \
             --env ACTIONS_RESULTS_URL --env ACTIONS_RUNTIME_TOKEN \
-            --env SCCACHE_GHA_ENABLED --env SCCACHE_GHA_RW_MODE --env SCCACHE_LOG \
+            --env ACTIONS_CACHE_SERVICE_V2 --env ACTIONS_CACHE_MODE \
+            --env SCCACHE_GHA_ENABLED --env SCCACHE_GHA_RW_MODE --env SCCACHE_GHA_VERSION --env SCCACHE_LOG \
+            --env GITHUB_SHA --env GITHUB_RUN_ID --env GITHUB_RUN_ATTEMPT \
             --env SCCACHE_ERROR_LOG=/diagnostics/sccache.log \
             --env CARGO_BUILD_JOBS --env RUSTC_WRAPPER --env SQLX_OFFLINE \
             --env PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 \
             --env CARGO_HOME=/github/home/.cargo --env HOME=/github/home \
             --volume "$scratch/dependency-skeleton:$native_workspace" \
             --volume "$scratch/diagnostics:/diagnostics" \
+            --volume "$GITHUB_WORKSPACE/automation/report_sccache_failures.py:/cache-reporter.py:ro" \
             --volume "$HOME/.cargo/registry:/github/home/.cargo/registry" \
             --volume "$HOME/.cargo/git:/github/home/.cargo/git" \
-            --volume "$(readlink -f "$(command -v sccache)"):/usr/local/bin/sccache:ro" \
+            --volume "$(readlink -f "$SCCACHE_PATH"):/usr/local/bin/sccache:ro" \
             --workdir "$native_workspace/app/rust" "rust:$version-slim-bookworm" \
             bash -euo pipefail -c '
               apt-get update
@@ -3931,7 +3940,8 @@ jobs:
               rm -rf /var/lib/apt/lists/*
               rustc --version
               sccache --version
-              trap "sccache --show-stats || true" EXIT
+              trap "sccache --show-stats --stats-format=json > /diagnostics/stats.json" EXIT
+              python3 /cache-reporter.py --log /diagnostics/sccache.log --probe
               bash ../../prime-release-deps.sh
             '
           echo MAIN_NATIVE_RELEASE_DEPENDENCIES=COMPILED_NO_PRODUCT_ARTIFACT
@@ -3939,18 +3949,15 @@ jobs:
       - name: Classify native release dependency cache diagnostics
         if: always() && needs.select-image.outputs.cache_prime_required == 'true'
         run: |
-          log="$RUNNER_TEMP/native-release-prime/diagnostics/sccache.log"
-          if [[ -f "$log" ]]; then
-            python3 automation/report_sccache_failures.py --log "$log"
+          directory="$RUNNER_TEMP/native-release-prime/diagnostics"
+          if [[ -f "$directory/stats.json" ]]; then
+            python3 automation/report_sccache_failures.py --log "$directory/sccache.log" --stats "$directory/stats.json" --require-writer
           fi
-
-      - name: Report main cache hits, misses and write errors
-        if: always() && needs.select-image.outputs.cache_prime_required == 'true'
-        run: sccache --show-stats
 
       - name: Classify cache failures without exposing tokens or service URLs
         if: always() && needs.select-image.outputs.cache_prime_required == 'true'
-        run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
+        run: |
+          python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG" --stats "$RUNNER_TEMP/main-sccache-stats.json" --require-writer
 
   # Source-specific release packaging is part of this SAME workflow. It starts
   # only after the accepted-main CI provenance gate; PRs never build an image.
