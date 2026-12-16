@@ -1,7 +1,7 @@
 ---
 import ContentBlock from "../components/ContentBlock.astro";
 import { pageStyle } from "../lib/design";
-import { breadcrumbPages, canonicalUrl, navigationFor, loadSnapshot, pageHref, pageStructuredData, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
+import { routes, breadcrumbPages, canonicalUrl, navigationFor, loadSnapshot, pageHref, pageStructuredData, releaseOrigin, validateRoutes, type Page } from "../lib/snapshot";
 export function getStaticPaths() {
   const snapshot = loadSnapshot();
   validateRoutes(snapshot);
@@ -21,7 +21,7 @@ const origin = releaseOrigin();
 const breadcrumbs = breadcrumbPages(snapshot, page);
 // Only link to a home page included in this exact build. The internal
 // site key is not a public label, including in partial previews.
-const home = snapshot.pages.find(candidate => candidate.url_path === "/");
+const home = routes(snapshot).paths.get("/");
 ---
 <!doctype html>
 <html lang={page.locale}>

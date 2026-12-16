@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import Counter, defaultdict, deque
 from html.parser import HTMLParser
 from pathlib import Path
@@ -75,10 +76,26 @@ def audit(root: Path, origin: str) -> dict:
             pages[route] = page
     if "/" not in pages or "/sitemap.xml" not in files:
         raise ValueError("Expected index.html and sitemap.xml in a complete staged release")
-    xml = ElementTree.parse(root / "sitemap.xml").getroot()
-    if xml.tag != SITEMAP + "urlset":
-        raise ValueError("Expected a single sitemap urlset")
-    locations = Counter((loc.text or "").strip() for loc in xml.findall(f"{SITEMAP}url/{SITEMAP}loc"))
+    def sitemap(name, allow_index=False):
+        path = root / name
+        if path.stat().st_size > 50 * 1024 * 1024:
+            raise ValueError("Oversized sitemap")
+        xml = ElementTree.parse(path).getroot()
+        if not 1 <= len(xml) <= 50000:
+            raise ValueError("Invalid sitemap length")
+        if xml.tag == SITEMAP + "urlset":
+            yield from ((loc.text or "").strip() for loc in xml.findall(f"{SITEMAP}url/{SITEMAP}loc"))
+        elif allow_index and xml.tag == SITEMAP + "sitemapindex":
+            for entry in xml:
+                loc = entry.findtext(SITEMAP + "loc", "").strip()
+                if entry.tag != SITEMAP + "sitemap" or not re.fullmatch(
+                        re.escape(origin) + r"/sitemap-[1-9][0-9]*[.]xml", loc):
+                    raise ValueError("Invalid local sitemap reference")
+                yield from sitemap(loc[len(origin) + 1:])
+        else:
+            raise ValueError("Expected sitemap urlset or root index")
+
+    locations = Counter(sitemap("sitemap.xml", True))
     expected = {origin + key for key in pages}
     edges: dict[str, set[str]] = {key: set() for key in pages}
     titles: dict[str, list[str]] = defaultdict(list)

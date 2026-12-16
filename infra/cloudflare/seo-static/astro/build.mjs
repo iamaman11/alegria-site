@@ -6,7 +6,7 @@ import { isAbsolute, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import config from "./astro.config.mjs";
-import { loadSnapshot, releaseOrigin, releaseSitemap, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
+import { loadSnapshot, releaseOrigin, releaseSitemaps, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
 
 const output = process.env.ALEGRIA_ASTRO_OUTPUT;
 const staged = process.env.ALEGRIA_ASTRO_STAGED_ASSETS;
@@ -65,7 +65,9 @@ for (const asset of assets.values()) {
   await copyFile(join(staged, asset.relativePath), destination);
 }
 if (origin) {
-  await writeFile(join(output, "sitemap.xml"), releaseSitemap(snapshot, origin), {flag:"wx"});
+  for (const [name, xml] of releaseSitemaps(snapshot, origin)) {
+    await writeFile(join(output, name), xml, {flag:"wx"});
+  }
 }
 // Both modes are private staging. The owner must independently verify and
 // admit exact release bytes before copying them into the delivery contour.

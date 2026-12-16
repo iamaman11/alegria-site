@@ -117,15 +117,37 @@ export function selectedAssets(snapshot: Snapshot): Map<string, AssetFile> {
   return selected;
 }
 
+const files = new WeakMap<Snapshot, Map<string, AssetFile>>();
 export function mediaFile(snapshot: Snapshot, media: Pick<Media, "storage_key" | "content_hash">): AssetFile {
-  const file = selectedAssets(snapshot).get(media.storage_key + "|" + media.content_hash);
+  let assets = files.get(snapshot);
+  if (!assets) {
+    assets = selectedAssets(snapshot);
+    files.set(snapshot, assets);
+  }
+  const file = assets.get(media.storage_key + "|" + media.content_hash);
   if (!file) throw new Error("Unbound media");
   return file;
 }
 
+type Routes = { paths: Map<string, Page>; keys: Map<string, Page> };
+const indexes = new WeakMap<Snapshot, Routes>();
+export function routes(snapshot: Snapshot): Routes {
+  let index = indexes.get(snapshot);
+  if (!index) {
+    index = {paths:new Map(), keys:new Map()};
+    for (const page of snapshot.pages) {
+      index.paths.set(page.url_path, page);
+      index.keys.set(page.revision.page.page_key, page);
+    }
+    if (index.keys.size !== snapshot.pages.length) throw new Error("Duplicate Astro page identity");
+    indexes.set(snapshot, index);
+  }
+  return index;
+}
+
 export function href(snapshot: Snapshot, link: Link): string {
   if (link.kind === "page") {
-    const page = snapshot.pages.find(page => page.revision.page.page_key === link.page_key);
+    const page = routes(snapshot).keys.get(link.page_key);
     if (!page) throw new Error("Internal link target absent from candidate: " + link.page_key);
     return pageHref(page);
   }
@@ -211,9 +233,15 @@ export function navigationFor(snapshot: Snapshot, page: Page): Menu {
 // Breadcrumbs are a projection of actual pages in this immutable
 // snapshot, not inferred non-existent folders or mutable navigation rows.
 export function breadcrumbPages(snapshot: Snapshot, page: Page): Page[] {
-  return [...snapshot.pages.filter(candidate => candidate.url_path !== page.url_path &&
-      page.url_path.startsWith(candidate.url_path))
-      .sort((a, b) => a.url_path.length - b.url_path.length), page];
+  const paths = routes(snapshot).paths;
+  const result = [page];
+  let path = page.url_path;
+  while (path !== "/") {
+    path = path.slice(0, path.lastIndexOf("/", path.length - 2) + 1);
+    const parent = paths.get(path);
+    if (parent) result.push(parent);
+  }
+  return result.reverse();
 }
 
 // Derive only structured facts represented by the same rendered content.
@@ -258,12 +286,37 @@ function xmlEscape(value: string): string {
     ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[ch] ?? ch));
 }
 
-export function releaseSitemap(snapshot: Snapshot, origin: string): string {
-  return '<?xml version="1.0" encoding="UTF-8"?>\n' +
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-    snapshot.pages.map(page => "  <url><loc>" +
-      xmlEscape(canonicalUrl(origin, page)) + "</loc></url>\n").join("") +
-    "</urlset>\n";
+// Limits apply to uncompressed XML, including the envelope.
+export function releaseSitemaps(snapshot: Snapshot, origin: string): Map<string,string> {
+  const maxBytes = 50 * 1024 * 1024;
+  const header = '<?xml version="1.0" encoding="UTF-8"?>\n';
+  const ns = ' xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
+  const start = header + '<urlset' + ns + "\n";
+  const end = "</urlset>\n";
+  const files = new Map<string,string>();
+  let rows: string[] = [];
+  let size = Buffer.byteLength(start + end);
+  function flush() {
+    files.set("sitemap-" + (files.size + 1) + ".xml", start + rows.join("") + end);
+    rows = [];
+    size = Buffer.byteLength(start + end);
+  }
+  for (const page of snapshot.pages) {
+    const row = "  <url><loc>" + xmlEscape(canonicalUrl(origin, page)) + "</loc></url>\n";
+    const length = Buffer.byteLength(row);
+    if (rows.length === 50000 || size + length > maxBytes) flush();
+    if (size + length > maxBytes) throw new Error("Sitemap entry too large");
+    rows.push(row);
+    size += length;
+  }
+  if (!files.size) return new Map([["sitemap.xml", start + rows.join("") + end]]);
+  flush();
+  const index = header + "<sitemapindex" + ns + "\n" + [...files.keys()].map(name =>
+    "  <sitemap><loc>" + xmlEscape(origin + "/" + name) + "</loc></sitemap>\n").join("") +
+    "</sitemapindex>\n";
+  if (files.size > 50000 || Buffer.byteLength(index) > maxBytes) throw new Error("Sitemap index too large");
+  files.set("sitemap.xml", index);
+  return files;
 }
 
 export function validateRoutes(snapshot: Snapshot): void {
@@ -279,6 +332,7 @@ export function validateRoutes(snapshot: Snapshot): void {
         page.revision.page.site_key !== snapshot.design.scope.site_key) throw new Error("Foreign page");
     paths.add(path.toLowerCase());
   }
+  routes(snapshot);
   if (!paths.size) throw new Error("No pages in candidate");
 }
 

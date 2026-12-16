@@ -27,6 +27,19 @@ class ReleaseAuditTests(unittest.TestCase):
         entries = "".join(f"<url><loc>{ORIGIN}{route}</loc></url>" for route in routes)
         (self.root / "sitemap.xml").write_text(f'<urlset xmlns="{SITEMAP[1:-1]}">{entries}</urlset>')
 
+    def test_local_index(self):
+        self.page("/", "")
+        self.sitemap("/")
+        index = self.root / "sitemap.xml"
+        index.rename(self.root / "sitemap-1.xml")
+        xml = f'<sitemapindex xmlns="{SITEMAP[1:-1]}"><sitemap><loc>{ORIGIN}/sitemap-1.xml</loc></sitemap></sitemapindex>'
+        index.write_text(xml)
+        self.assertEqual(audit(self.root, ORIGIN)["problems"], {})
+        for ref in ("../sitemap-1.xml", "https://other.test/x"):
+            index.write_text(xml.replace(ORIGIN + "/sitemap-1.xml", ref))
+            with self.assertRaises(ValueError):
+                audit(self.root, ORIGIN)
+
     def test_depth_and_internal_fragments(self):
         self.page("/", '<a href="/parts/?page=1#items">Index</a><a href="https://elsewhere.test/">Other</a>')
         self.page("/parts", '<div id="items"></div><base href="/parts/"><a href="a">A</a>')
