@@ -822,6 +822,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Verify exact scoped Cargo source
         run: |
@@ -998,6 +1002,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify exact scoped harness compiler source
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -1200,6 +1208,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1269,6 +1281,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1338,6 +1354,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1405,6 +1425,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1477,6 +1501,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1547,6 +1575,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1616,6 +1648,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -1685,6 +1721,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: "v0.16.0"
@@ -3127,6 +3167,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+      - name: Trust only the exact mounted repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify exact source and impact plan
         env:
           CI_PLAN_SHA: ${{ needs.impact.outputs.source_sha }}
@@ -3135,6 +3179,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CI_PLAN_SHA" = "$GITHUB_SHA"
       - uses: mozilla-actions/sccache-action@v0.0.11
+        id: services_sccache
         with:
           version: "v0.16.0"
       - name: Authorize read-only Rust object cache
@@ -3161,10 +3206,10 @@ jobs:
           SQLX_OFFLINE: "true"
         run: python3 automation/run_workspace_tests.py --group services
       - name: Report Rust cache hits and misses
-        if: always()
+        if: always() && steps.services_sccache.outcome == 'success'
         run: sccache --show-stats
       - name: Classify Rust cache failures
-        if: always()
+        if: always() && steps.services_sccache.outcome == 'success'
         run: python3 automation/report_sccache_failures.py --log "$SCCACHE_ERROR_LOG"
       - name: Preserve Cargo compiler timings
         if: always()

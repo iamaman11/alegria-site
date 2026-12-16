@@ -65,6 +65,12 @@ def check() -> None:
         assert 'test "$VERSION_CODENAME" = trixie' in body, owner
         assert "dtolnay/rust-toolchain@" not in body, owner
         assert "CARGO_HOME: /github/home/.cargo" in body, owner
+        checkout = body.index("uses: actions/checkout@v7")
+        trust = body.index('git config --global --add safe.directory "$GITHUB_WORKSPACE"')
+        exact = body.index('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', trust)
+        assert checkout < trust < exact, owner
+        assert "safe.directory '*'" not in body, owner
+        assert body.count("safe.directory") == 1, owner
     dockerfiles = [
         *(ROOT / "app" / "rust").rglob("Dockerfile*"),
         *(ROOT / "infra").rglob("Dockerfile*"),
@@ -1239,6 +1245,8 @@ def check() -> None:
     assert "test \"$CI_PLAN_SHA\" = \"$GITHUB_SHA\"" in services
     assert "SCCACHE_GHA_RW_MODE: READ_ONLY" in services
     assert "cargo-timings-workspace-services" in services
+    assert "id: services_sccache" in services
+    assert services.count("if: always() && steps.services_sccache.outcome == 'success'") == 2
     assert "cargo-timings-workspace-crates" in verify
     assert cargo_step_failures(workflow) == []
     # Negative fixtures must isolate the real Cargo step, never accept an
