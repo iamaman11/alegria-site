@@ -1441,6 +1441,9 @@ pub async fn commit_verified_knowledge(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedReadState {
+    // Supplied only by the graph projections, never by a caller.
+    #[serde(default)]
+    policy_edition: Option<truth_domain::knowledge_editions::Edition>,
     receipt: VerifiedKnowledgeReceiptV1,
     latest_revision: u64,
     superseded_by_revision: Option<u64>,
@@ -1480,9 +1483,15 @@ pub async fn read_verified_knowledge(
 
 pub(super) fn verified_graph_record(
     scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
-    state: VerifiedReadState,
+    mut state: VerifiedReadState,
     tenant: &str,
-) -> Result<VerifiedKnowledgeRecordV1, Failure> {
+) -> Result<
+    (
+        VerifiedKnowledgeRecordV1,
+        Option<truth_domain::knowledge_editions::Edition>,
+    ),
+    Failure,
+> {
     let request = VerifiedKnowledgeReadV1 {
         scope: scope.clone(),
         claim_key: state.receipt.commit.claim_key.clone(),
@@ -1491,7 +1500,8 @@ pub(super) fn verified_graph_record(
         },
     };
     request.validate(tenant)?;
-    verified_record(&request, state, tenant)
+    let edition = state.policy_edition.take();
+    Ok((verified_record(&request, state, tenant)?, edition))
 }
 
 pub fn verified_record(

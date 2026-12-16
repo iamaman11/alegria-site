@@ -923,6 +923,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0002_knowledge_windows.sql",include_str!("../../../../../db/migrations/20261217_0002_knowledge_windows.sql")),
         ("20261217_0003_knowledge_edition_lineage.sql",include_str!("../../../../../db/migrations/20261217_0003_knowledge_edition_lineage.sql")),
         ("20261217_0004_edition_revision_keys.sql",include_str!("../../../../../db/migrations/20261217_0004_edition_revision_keys.sql")),
+        ("20261217_0005_graph_policy_edition.sql",include_str!("../../../../../db/migrations/20261217_0005_graph_policy_edition.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
@@ -8636,6 +8637,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let query=ReviewTaskQuery{window:window.clone(),question_key:None,open_only:true,include_history:false};
         let mut graph_first:Option<GraphSnapshotV1>=None;
         let mut graph_final:Option<GraphSnapshotV1>=None;
+        let mut graph_with_editions:Option<GraphSnapshotV1>=None;
         let mut topic_graph:Option<GraphSnapshotV1>=None;
         let mut site_graph:Option<GraphSnapshotV1>=None;
         let site_query=PrepareSiteGraphV1 {scope:projection_contracts::graph::SiteGraphScopeV1 {
@@ -8797,6 +8799,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 edition:Some(edition.clone()),request:local_verified.clone()}).unwrap()),
             ("edition_fact_ch",BrowseKnowledge::contract(),local_search(&edition)),
             ("edition_fact_us",BrowseKnowledge::contract(),local_search(&other_edition)),
+            ("graph_editions",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
         ] {
             let bytes=if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
@@ -9061,6 +9064,17 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         graph_final=Some(snapshot);
                     }
                     "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
+                    "graph_editions"=>{
+                        // Two revision-1 policies cite the very same source fragment.
+                        let policies=snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::SourcePolicyRevision)
+                            .map(|n|&n.id).collect::<Vec<_>>();
+                        assert_eq!(policies.len(),2);
+                        assert_eq!(policies[0].revision,policies[1].revision);
+                        assert_ne!(policies[0].key,policies[1].key);
+                        assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::SourceFragment).count(),1);
+                        assert_ne!(snapshot.projection,graph_final.as_ref().unwrap().projection);
+                        graph_with_editions=Some(snapshot);
+                    }
                     _=>panic!("unexpected graph history case"),
                 }
                 eprintln!("CI_KNOWLEDGE_GRAPH_HISTORY=PASS case={case}");
@@ -9349,7 +9363,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1
              AND projection#>>'{corpus,kind}'='topic_knowledge_history' ORDER BY recorded_at")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
-        assert_eq!(receipts.len(),4);
+        assert_eq!(receipts.len(),5);
+        assert_eq!(receipts[4].0,graph_with_editions.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[1].0,graph_first.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[2].0,graph_final.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[2],receipts[3]);
@@ -9382,7 +9397,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         Box::pin(verify_native_graph_composition(
             &pg.pool,&policy_start_pg,&client,&temporal,&routes,&graph_bin,&build,
             &files.catalog,&files.history,&graph_url,&effect_url,tenant,topic.context_key(),
-            &schema_scope,graph_final.as_ref().unwrap(),inventory_first.as_ref().unwrap(),
+            &schema_scope,graph_final.as_ref().unwrap(),graph_with_editions.as_ref().unwrap(),
+            inventory_first.as_ref().unwrap(),
         )).await;
         eprintln!("CI_KNOWLEDGE_GRAPH_RECEIPT=PASS exact_output immutable same_revision no_direct_read");
         eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
@@ -9677,6 +9693,7 @@ async fn verify_native_graph_composition(
     catalog:&std::path::Path,history_path:&std::path::Path,graph_url:&str,history_url:&str,
     tenant:&str,context:&str,scope:&truth_domain::knowledge_model::KnowledgeScopeV1,
     saved:&projection_contracts::graph::GraphSnapshotV1,
+    current:&projection_contracts::graph::GraphSnapshotV1,
     inventory:&projection_contracts::graph::GraphSnapshotV1,
 ) {
     use operation_protocol::{
@@ -9740,6 +9757,13 @@ async fn verify_native_graph_composition(
     },tenant).unwrap();
     let expected=GraphRevisionImpactResultV1::from_snapshot(expected_snapshot.clone(),selection.clone(),tenant).unwrap();
     assert!(!expected.analysis.confirmed_in_snapshot.is_empty());
+    // Saved projections must remain reproducible. The composed recipe
+    // starts from a fresh read that also includes the new Swiss fact.
+    let current_snapshot=select_neighborhood(current,&GraphNeighborhoodQueryV1 {
+        projection:current.projection.clone(),selection:neighborhood.clone(),
+    },tenant).unwrap();
+    let current_impact=GraphRevisionImpactResultV1::from_snapshot(
+        current_snapshot.clone(),selection.clone(),tenant).unwrap();
     let independent_impact=InlinePureRecipe {steps:vec![
         step("impact",AnalyzeGraphImpact::contract().reference,BTreeMap::from([
             ("snapshot".into(),literal(serde_json::to_vec(&expected_snapshot).unwrap())),
@@ -9927,17 +9951,17 @@ async fn verify_native_graph_composition(
         if name=="saved_projection" || name=="stored_projection" || name=="composed" {
             let actual:GraphRevisionV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
-            assert_eq!(actual,saved.projection);
+            assert_eq!(&actual,if name=="composed" {&current.projection} else {&saved.projection});
         }
         if name=="saved_read" || name=="composed" {
             let actual:GraphSnapshotV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
-            assert_eq!(actual,expected_snapshot);
+            assert_eq!(&actual,if name=="composed" {&current_snapshot} else {&expected_snapshot});
         }
         if name=="saved_impact" || name=="composed" {
             let actual:GraphRevisionImpactResultV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:impact:output".into()].payload).unwrap();
-            assert_eq!(actual,expected);
+            assert_eq!(&actual,if name=="composed" {&current_impact} else {&expected});
         }
         if name=="pagerank" {
             let actual:GraphPageRankResultV1=serde_json::from_slice(

@@ -13,9 +13,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, PgPool};
 use truth_domain::{
+    knowledge_editions::Edition,
     knowledge_model::KnowledgeScopeV1,
     knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure,
     site_scope::TopicContextIdentity,
+    source_policy::PolicySourceV1,
     verified_knowledge_read::{
         EditorialKnowledgeReferenceV1, VerifiedKnowledgeRecordV1, VerifiedKnowledgeUseV1,
     },
@@ -359,6 +361,15 @@ fn graph_error(error: GraphFailureV1) -> Failure {
     }
 }
 
+// Numeric revisions are local to an edition, including when the same
+// source is used by multiple languages. Preserve unlabelled graph keys.
+fn policy_node_key(source: &PolicySourceV1, edition: Option<&Edition>) -> Result<String, Failure> {
+    match edition {
+        Some(edition) => digest(&(source, edition)),
+        None => digest(source),
+    }
+}
+
 fn digest<T: Serialize>(value: &T) -> Result<String, Failure> {
     let bytes = serde_json::to_vec(value).map_err(|_| Failure::WireInvalid)?;
     Ok(owner_content_hash(&bytes))
@@ -617,7 +628,10 @@ impl HistoryGraph {
     /// The caller has restored and verified the historical original basis
     /// through the existing verified_knowledge reader. Confirmed here
     /// means durable provenance, not present-day truth eligibility.
-    fn push(&mut self, record: VerifiedKnowledgeRecordV1) -> Result<(), Failure> {
+    fn push(
+        &mut self,
+        (record, edition): (VerifiedKnowledgeRecordV1, Option<Edition>),
+    ) -> Result<(), Failure> {
         let receipt = &record.receipt;
         let commit = &receipt.commit;
         let revoked = record.use_state == VerifiedKnowledgeUseV1::Revoked;
@@ -684,7 +698,7 @@ impl HistoryGraph {
             let policy = &evidence.source_policy;
             let policy_id = self.add_node(
                 GraphNodeKindV1::SourcePolicyRevision,
-                digest(&policy.policy.source)?,
+                policy_node_key(&policy.policy.source, edition.as_ref())?,
                 policy.policy.revision.to_string(),
                 "source_policy",
                 digest(policy)?,
@@ -1577,6 +1591,30 @@ fn validate_snapshot(
 #[cfg(test)]
 mod inventory_tests {
     use super::*;
+
+    #[test]
+    fn policy_nodes_preserve_legacy_keys_and_split_local_revision_numbers() {
+        let source = PolicySourceV1::Authored {
+            key: "guide".into(),
+        };
+        let edition = |m: &str, l: &str| Edition {
+            market: Some(m.into()),
+            language: Some(l.into()),
+        };
+        let mut keys = BTreeSet::new();
+        let legacy = policy_node_key(&source, None).unwrap();
+        assert_eq!(legacy, digest(&source).unwrap());
+        keys.insert(legacy);
+        for ed in [
+            edition("ch", "de"),
+            edition("de", "de"),
+            edition("ch", "fr"),
+        ] {
+            let key = policy_node_key(&source, Some(&ed)).unwrap();
+            assert!(keys.insert(key.clone()));
+            assert_eq!(policy_node_key(&source, Some(&ed)).unwrap(), key);
+        }
+    }
 
     fn page(key: &str) -> InventoryPage {
         InventoryPage {
