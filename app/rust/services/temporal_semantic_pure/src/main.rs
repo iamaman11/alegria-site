@@ -768,34 +768,39 @@ mod tests {
 
     #[test]
     fn each_pure_owner_exports_only_its_own_pinned_v3_routes() {
-        let cases: &[(WorkerKind, &[&str])] = &[
+        let cases: &[(WorkerKind, &[(&str, u32)])] = &[
             (
                 WorkerKind::Semantic,
                 &[
-                    "knowledge.canonical_enrich",
-                    "knowledge.vector_similarity.analyze",
-                    "semantic.canonicalize_mentions",
-                    "semantic.editorial_topics",
-                    "semantic.entity_spans",
-                    "semantic.layer_route",
-                    "semantic.operational_entities",
+                    ("knowledge.canonical_enrich", 1),
+                    ("knowledge.vector_similarity.analyze", 1),
+                    ("semantic.canonicalize_mentions", 1),
+                    ("semantic.canonicalize_mentions", 2),
+                    ("semantic.editorial_topics", 1),
+                    ("semantic.entity_spans", 1),
+                    ("semantic.entity_spans", 2),
+                    ("semantic.layer_route", 1),
+                    ("semantic.operational_entities", 1),
                 ],
             ),
-            (WorkerKind::SeoSignals, &["semantic.seo_signals"]),
+            (WorkerKind::SeoSignals, &[("semantic.seo_signals", 1)]),
             (
                 WorkerKind::CommercialSignals,
-                &["semantic.commercial_signals"],
+                &[("semantic.commercial_signals", 1)],
             ),
         ];
         for (kind, expected) in cases {
             let (trusted, document) = build_catalog(*kind, &"a".repeat(40)).unwrap();
             assert_eq!(document.schema_revision, 3);
-            let names: Vec<_> = document
+            let references: Vec<_> = document
                 .entries
                 .iter()
-                .map(|entry| entry.contract.reference.id.as_str())
+                .map(|entry| {
+                    let reference = &entry.contract.reference;
+                    (reference.id.as_str(), reference.revision)
+                })
                 .collect();
-            assert_eq!(names.as_slice(), *expected);
+            assert_eq!(references.as_slice(), *expected);
             for entry in &document.entries {
                 assert_eq!(entry.contract.owner.as_str(), kind.owner());
                 assert_eq!(entry.route.owner.as_str(), kind.owner());
