@@ -745,7 +745,11 @@ def check() -> None:
     assert "      - public-web-acceptance\n" not in gate
     assert 'test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"' in public_web
     assert "cargo build --locked --release --no-default-features -p temporal_orchestrator -p temporal_pg_effects --bins" in public_web
-    assert "cargo build --locked --release -p temporal_web_fetch --bin temporal_web_fetch" in public_web
+    assert "cargo build --locked --release -p temporal_web_fetch -p temporal_seo_steps_pure --bin temporal_web_fetch --bin temporal_seo_steps_pure" in public_web
+    assert "LIVE_TEMPORAL_WEB_MONITORING_PROJECTION=PASS one_probe two_metrics exact_sql_receipt independent_child_readback both_replays" in public_web
+    assert "if lines.count(projection_proof) != 1:" in public_web
+    assert 'report["http_monitoring_projection"]' in public_web
+    assert '"independent_gate_a": False' in public_web
     assert "tests::live_native_web_owner_capture_and_raw_registration -- --ignored --exact --nocapture" in public_web
     assert "deployed_user_acceptance=False" in public_web
     assert 'status="passed_public_https_ci"' in public_web
