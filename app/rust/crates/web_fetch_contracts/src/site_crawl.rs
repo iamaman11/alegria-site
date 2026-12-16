@@ -13,7 +13,8 @@ use thiserror::Error;
 use url::Url;
 
 use crate::runtime_policy::{
-    check_operator_admission, OperatorFetchPolicyV1, RuntimeWebFetchError, WebFetchRedirectHopV1,
+    check_operator_admission, CrawlNonPageReasonV2, OperatorFetchPolicyV1, RuntimeWebFetchError,
+    WebFetchRedirectHopV1,
 };
 use crate::{
     validate_static_web_fetch_request_v1, WebFetchPolicyError, WebFetchRequestV1, MAX_URL_LENGTH_V1,
@@ -159,12 +160,15 @@ pub struct CrawlSkippedLinksV2 {
 #[serde(deny_unknown_fields)]
 pub struct CrawlInventoryV2 {
     pub discoveries: Vec<CrawlDiscoveryV2>,
+    /// Exact issuance order, including header-only and redirected outcomes.
+    pub attempt_order: Vec<CrawlTargetV1>,
     pub skipped_links: CrawlSkippedLinksV2,
 }
 
 #[derive(Default)]
 struct CrawlInventoryBuilder {
     discoveries: BTreeMap<String, CrawlDiscoveryV2>,
+    attempt_order: Vec<CrawlTargetV1>,
     skipped_links: CrawlSkippedLinksV2,
     charged_bytes: usize,
 }
@@ -195,6 +199,7 @@ impl CrawlInventoryBuilder {
     fn finish(self) -> CrawlInventoryV2 {
         CrawlInventoryV2 {
             discoveries: self.discoveries.into_values().collect(),
+            attempt_order: self.attempt_order,
             skipped_links: self.skipped_links,
         }
     }
@@ -246,12 +251,34 @@ pub struct CrawlPageEvidenceV2 {
     pub canonical_declarations: Vec<CrawlCanonicalDeclarationV2>,
 }
 
-/// Inventory-bearing native result. Owner registration is intentionally
-/// separate from this typed payload.
+/// Verified headers and robots/redirect evidence for a terminal response
+/// that supplied no complete HTML. No snapshot key or content hash is
+/// exposed for a body that was not acquired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArchivedCrawlNonPageV2 {
+    pub target: CrawlTargetV1,
+    pub final_url: String,
+    pub captured_at_unix_millis: u64,
+    pub status_code: u16,
+    pub content_type: String,
+    pub reason: CrawlNonPageReasonV2,
+    pub redirect_hops: Vec<WebFetchRedirectHopV1>,
+    pub evidence_key: String,
+    pub robots_evidence_hash: String,
+    pub redirect_chain_hash: String,
+}
+
+/// Inventory-bearing native result. Its attempted page count includes
+/// both complete HTML captures and independently observed non-pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteCrawlInventoryResultV2 {
-    pub crawl: SiteCrawlResultV1,
+    pub tenant_id: String,
+    pub pages: Vec<ArchivedCrawlPageV1>,
+    pub non_pages: Vec<ArchivedCrawlNonPageV2>,
+    pub progress: CrawlProgressV1,
+    pub stop: CrawlStopV1,
     pub inventory: CrawlInventoryV2,
     pub page_evidence: Vec<CrawlPageEvidenceV2>,
 }
@@ -442,6 +469,7 @@ impl CrawlFrontierV1 {
         self.attempted_pages += 1;
         if let Some(inventory) = &mut self.inventory {
             inventory.set_disposition(&target.url, CrawlDispositionV2::Attempted);
+            inventory.attempt_order.push(target.clone());
         }
         self.outstanding = Some((target.clone(), u64::from(request.timeout_seconds) * 1000));
         Ok(Some((target, request)))
@@ -760,6 +788,60 @@ mod tests {
             inventory.discoveries[1].discovered_from.as_deref(),
             Some(root.url.as_str())
         );
+    }
+
+    #[test]
+    fn observed_non_page_does_not_discard_the_remaining_crawl() {
+        let mut crawl = CrawlFrontierV1::new_inventory(request()).unwrap();
+        let (root, _) = crawl.next_request().unwrap().unwrap();
+        crawl
+            .complete(
+                &root,
+                10,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: root.url.clone(),
+                    links: vec!["/a".into(), "/b".into(), "/c".into()],
+                },
+            )
+            .unwrap();
+        let (first, _) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(first.url, "https://example.org/a");
+        // The authorized request ended at /b with observed headers only.
+        // Charge its real bytes, retain the final URL, discover no links.
+        crawl
+            .complete(
+                &first,
+                5,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: "https://example.org/b".into(),
+                    links: Vec::new(),
+                },
+            )
+            .unwrap();
+        let (next, _) = crawl.next_request().unwrap().unwrap();
+        assert_eq!(next.url, "https://example.org/c");
+        crawl
+            .complete(
+                &next,
+                20,
+                100,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: next.url.clone(),
+                    links: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(crawl.progress().attempted_pages, 3);
+        assert_eq!(crawl.progress().observed_body_bytes, 35);
+        assert!(crawl.next_request().unwrap().is_none());
+        let inventory = crawl.finish_inventory().unwrap();
+        assert_eq!(
+            inventory.discoveries[2].disposition,
+            CrawlDispositionV2::ReachedByRedirect
+        );
+        assert_eq!(inventory.attempt_order, vec![root, first, next]);
     }
 
     #[test]

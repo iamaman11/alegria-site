@@ -23,8 +23,9 @@ use web_fetch_contracts::availability::{
     AvailabilityRequestV1, AvailabilityStatusV1,
 };
 use web_fetch_contracts::runtime_policy::{
-    drive_owner_availability_probe_v1, drive_owner_browser_resource_v1, drive_owner_web_fetch_v1,
-    is_public_egress_ip_v1, prepare_browser_resource_request_v1, AvailabilityTransportOutcomeV2,
+    crawl_non_page_reason_v2, drive_owner_availability_probe_v1, drive_owner_browser_resource_v1,
+    drive_owner_crawl_v2, drive_owner_web_fetch_v1, is_public_egress_ip_v1,
+    prepare_browser_resource_request_v1, AvailabilityTransportOutcomeV2, CrawlNonPageReasonV2,
     OperatorFetchPolicyV1, PinnedWebFetchHopV1, RuntimeWebFetchError, WebFetchOwnerTransportV1,
     WebFetchTransportProofV1, WebFetchTransportResponseV1, WebFetchTransportResultV1,
     WebResponseKindV1,
@@ -187,6 +188,55 @@ pub fn capture_admitted_crawl_page_v1(
     Ok((capture, observed_bytes))
 }
 
+/// A verified final response without complete HTML. No unobserved body is
+/// represented as an archived document.
+#[derive(Debug)]
+pub struct NativeCrawlNonPageV2 {
+    pub checked_transport: WebFetchTransportResultV1,
+    pub reason: CrawlNonPageReasonV2,
+    pub robots_by_url: BTreeMap<String, RobotsResponseEvidenceV1>,
+}
+
+#[derive(Debug)]
+pub enum NativeCrawlResponseV2 {
+    Html(NativePageCaptureV1),
+    NonPage(NativeCrawlNonPageV2),
+}
+
+/// One request sequence, never a probe followed by a second page GET.
+pub fn capture_admitted_crawl_response_v2(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+) -> Result<(NativeCrawlResponseV2, u32), RuntimeWebFetchError> {
+    let mut native =
+        NativeHttpsTransportV1::new(Duration::from_secs(u64::from(request.timeout_seconds)));
+    native.total_body_budget = Some(u64::from(request.max_response_bytes));
+    let checked_transport = drive_owner_crawl_v2(request, operator, &mut native)?;
+    let (bytes, robots_by_url) = finish_capture(&mut native, &checked_transport)?;
+    let observed_bytes = u32::try_from(native.total_body_bytes)
+        .map_err(|_| RuntimeWebFetchError::RuntimeBudgetExceeded)?;
+    let reason =
+        crawl_non_page_reason_v2(checked_transport.status_code, &checked_transport.content_type);
+    let response = match reason {
+        Some(reason) => {
+            if !bytes.is_empty() {
+                return Err(RuntimeWebFetchError::TransportNotVerified);
+            }
+            NativeCrawlResponseV2::NonPage(NativeCrawlNonPageV2 {
+                checked_transport,
+                reason,
+                robots_by_url,
+            })
+        }
+        None => NativeCrawlResponseV2::Html(NativePageCaptureV1 {
+            checked_transport,
+            html_bytes: bytes,
+            robots_by_url,
+        }),
+    };
+    Ok((response, observed_bytes))
+}
+
 fn capture_checked(
     request: &WebFetchRequestV1,
     operator: &OperatorFetchPolicyV1,
@@ -334,7 +384,7 @@ impl NativeBrowserResourceSessionV1 {
             WebResponseKindV1::BrowserResource => {
                 drive_owner_browser_resource_v1(&request, &self.operator, &mut native)?
             }
-            WebResponseKindV1::AvailabilityProbe => {
+            WebResponseKindV1::AvailabilityProbe | WebResponseKindV1::CrawlDocument => {
                 return Err(RuntimeWebFetchError::NotResourceSuccess);
             }
         };
@@ -611,7 +661,9 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
             .header(
                 ACCEPT,
                 match kind {
-                    WebResponseKindV1::HtmlDocument => "text/html,application/xhtml+xml",
+                    WebResponseKindV1::HtmlDocument | WebResponseKindV1::CrawlDocument => {
+                        "text/html,application/xhtml+xml"
+                    }
                     WebResponseKindV1::BrowserResource | WebResponseKindV1::AvailabilityProbe => {
                         "*/*"
                     }
@@ -635,8 +687,14 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
             .map(str::to_owned);
         // A redirect's Location is validated by drive_owner_web_fetch_v1
         // *before* the redirected target is resolved or connected.
-        let bytes = if kind != WebResponseKindV1::AvailabilityProbe && (200..=299).contains(&status)
-        {
+        let read_body = match kind {
+            WebResponseKindV1::AvailabilityProbe => false,
+            WebResponseKindV1::CrawlDocument => {
+                crawl_non_page_reason_v2(status, &content_type).is_none()
+            }
+            _ => (200..=299).contains(&status),
+        };
+        let bytes = if read_body {
             self.read_bounded(response, remaining_byte_limit)?
         } else {
             Vec::new()
@@ -646,7 +704,7 @@ impl WebFetchOwnerTransportV1 for NativeHttpsTransportV1 {
         // body digest, not a claim about the unobserved document content.
         let content_hash = if kind == WebResponseKindV1::AvailabilityProbe {
             Some(blake3::hash(b"").to_hex().to_string())
-        } else if (200..=299).contains(&status) {
+        } else if (200..=299).contains(&status) || kind == WebResponseKindV1::CrawlDocument {
             self.final_body_bytes = Some(bytes);
             self.final_body_bytes
                 .as_ref()

@@ -10,14 +10,18 @@ use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
 #[cfg(test)]
 use web_fetch_contracts::runtime_policy::RuntimeWebFetchError;
 use web_fetch_contracts::site_crawl::{
-    ArchivedCrawlPageV1, CrawlCanonicalDeclarationV2, CrawlFrontierV1, CrawlPageEvidenceV2,
-    CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1, OperatorSiteCrawlPolicyV1,
-    SiteCrawlFailureV1, SiteCrawlInventoryResultV2, SiteCrawlPolicyErrorV1, SiteCrawlRequestV1,
-    SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1, MAX_CRAWL_RESULT_BYTES_V1,
+    ArchivedCrawlPageV1, CrawlCanonicalDeclarationV2, CrawlDispositionV2, CrawlFrontierV1,
+    CrawlPageEvidenceV2, CrawlPageOutcomeV1, CrawlProgressV1, CrawlStopV1, CrawlTargetV1,
+    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlInventoryResultV2,
+    SiteCrawlPolicyErrorV1, SiteCrawlRequestV1, SiteCrawlResultV1, MAX_CRAWL_LINKS_PER_PAGE_V1,
+    MAX_CRAWL_RESULT_BYTES_V1,
 };
 use web_fetch_contracts::{WebFetchPolicyError, MAX_URL_LENGTH_V1};
 
-use web_https_transport::{capture_admitted_crawl_page_v1, NativePageCaptureV1};
+use web_https_transport::{
+    capture_admitted_crawl_page_v1, capture_admitted_crawl_response_v2, NativeCrawlNonPageV2,
+    NativeCrawlResponseV2, NativePageCaptureV1,
+};
 
 // The contract owns the complete typed failure vocabulary.
 pub use web_fetch_contracts::site_crawl::SiteCrawlFailureV1 as NativeSiteCrawlErrorV1;
@@ -30,11 +34,24 @@ pub struct NativeCrawledPageV1 {
 }
 
 #[derive(Debug)]
+pub(crate) struct NativeCrawledNonPageV2 {
+    pub(crate) target: CrawlTargetV1,
+    pub(crate) capture: NativeCrawlNonPageV2,
+    pub(crate) captured_at_unix_millis: u64,
+}
+
+#[derive(Debug)]
 pub struct NativeSiteCaptureV1 {
     pub(crate) tenant_id: String,
     pub(crate) pages: Vec<NativeCrawledPageV1>,
     pub(crate) progress: CrawlProgressV1,
     pub(crate) stop: CrawlStopV1,
+}
+
+struct NativeCrawlBatch {
+    capture: NativeSiteCaptureV1,
+    frontier: CrawlFrontierV1,
+    non_pages: Vec<NativeCrawledNonPageV2>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,14 +161,14 @@ pub fn capture_admitted_site_v1(
     request: SiteCrawlRequestV1,
     operator: &OperatorSiteCrawlPolicyV1,
 ) -> Result<NativeSiteCaptureV1, NativeSiteCrawlErrorV1> {
-    capture_admitted_site(request, operator, false).map(|(capture, _)| capture)
+    capture_admitted_site(request, operator, false).map(|batch| batch.capture)
 }
 
 fn capture_admitted_site(
     request: SiteCrawlRequestV1,
     operator: &OperatorSiteCrawlPolicyV1,
     inventory: bool,
-) -> Result<(NativeSiteCaptureV1, CrawlFrontierV1), NativeSiteCrawlErrorV1> {
+) -> Result<NativeCrawlBatch, NativeSiteCrawlErrorV1> {
     operator.authorize(&request)?;
     let started = Instant::now();
     let tenant_id = request.seed.tenant_id.clone();
@@ -161,28 +178,41 @@ fn capture_admitted_site(
         CrawlFrontierV1::new(request)?
     };
     let mut pages = Vec::new();
+    let mut non_pages = Vec::new();
     while let Some((target, page_request)) = frontier
         .next_request_at(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))?
     {
-        let (capture, observed_bytes) =
-            capture_admitted_crawl_page_v1(&page_request, &operator.fetch).map_err(|cause| {
-                NativeSiteCrawlErrorV1::Capture {
-                    target: target.clone(),
-                    cause,
-                }
-            })?;
+        let acquired = if inventory {
+            capture_admitted_crawl_response_v2(&page_request, &operator.fetch)
+        } else {
+            capture_admitted_crawl_page_v1(&page_request, &operator.fetch)
+                .map(|(page, bytes)| (NativeCrawlResponseV2::Html(page), bytes))
+        };
+        let (capture, observed_bytes) = acquired.map_err(|cause| NativeSiteCrawlErrorV1::Capture {
+            target: target.clone(),
+            cause,
+        })?;
         let captured_at_unix_millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|duration| u64::try_from(duration.as_millis()).ok())
             .ok_or(SiteCrawlFailureV1::Clock)?;
-        let html = parse_document(&capture.html_bytes)
-            .map_err(|error| extraction_failure(&target, error))?;
-        let links = extract_links(&html).map_err(|error| extraction_failure(&target, error))?;
-        let base = if inventory {
-            Some(document_base(&html, &capture.checked_transport.final_url)?)
-        } else {
-            None
+        let (final_url, links, base) = match &capture {
+            NativeCrawlResponseV2::Html(page) => {
+                let html = parse_document(&page.html_bytes)
+                    .map_err(|error| extraction_failure(&target, error))?;
+                let links =
+                    extract_links(&html).map_err(|error| extraction_failure(&target, error))?;
+                let base = if inventory {
+                    Some(document_base(&html, &page.checked_transport.final_url)?)
+                } else {
+                    None
+                };
+                (page.checked_transport.final_url.clone(), links, base)
+            }
+            NativeCrawlResponseV2::NonPage(page) => {
+                (page.checked_transport.final_url.clone(), Vec::new(), None)
+            }
         };
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let elapsed_delta = elapsed.saturating_sub(frontier.progress().elapsed_millis);
@@ -190,17 +220,21 @@ fn capture_admitted_site(
             &target,
             observed_bytes,
             elapsed_delta,
-            CrawlPageOutcomeV1::Captured {
-                final_url: capture.checked_transport.final_url.clone(),
-                links,
-            },
+            CrawlPageOutcomeV1::Captured { final_url, links },
             base.as_ref(),
         )?;
-        pages.push(NativeCrawledPageV1 {
-            target,
-            capture,
-            captured_at_unix_millis,
-        });
+        match capture {
+            NativeCrawlResponseV2::Html(capture) => pages.push(NativeCrawledPageV1 {
+                target,
+                capture,
+                captured_at_unix_millis,
+            }),
+            NativeCrawlResponseV2::NonPage(capture) => non_pages.push(NativeCrawledNonPageV2 {
+                target,
+                capture,
+                captured_at_unix_millis,
+            }),
+        }
     }
     let capture = NativeSiteCaptureV1 {
         tenant_id,
@@ -210,7 +244,11 @@ fn capture_admitted_site(
             .stop_reason()
             .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?,
     };
-    Ok((capture, frontier))
+    Ok(NativeCrawlBatch {
+        capture,
+        frontier,
+        non_pages,
+    })
 }
 
 /// Native capture and immutable storage form one bounded domain operation.
@@ -233,21 +271,37 @@ pub fn capture_admitted_site_inventory_and_persist_v2(
     operator: &OperatorSiteCrawlPolicyV1,
     trusted_archive_root: &Path,
 ) -> Result<SiteCrawlInventoryResultV2, SiteCrawlFailureV1> {
-    let (capture, frontier) = capture_admitted_site(request, operator, true)?;
+    let NativeCrawlBatch {
+        capture,
+        frontier,
+        non_pages,
+    } = capture_admitted_site(request, operator, true)?;
     let inventory = frontier
         .finish_inventory()
         .ok_or(SiteCrawlPolicyErrorV1::TargetOutstanding)?;
-    let crawl = crate::archive::persist_captured_site_v1(trusted_archive_root, capture)?;
-    let page_evidence = crawl
-        .pages
+    let tenant_id = capture.tenant_id;
+    let pages =
+        crate::archive::persist_captured_pages(trusted_archive_root, &tenant_id, capture.pages)?;
+    let non_pages = non_pages
+        .into_iter()
+        .map(|item| {
+            crate::archive::persist_crawl_non_page_v2(trusted_archive_root, &tenant_id, item)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let page_evidence = pages
         .iter()
-        .map(|page| read_crawl_page_evidence_v2(trusted_archive_root, &crawl.tenant_id, page))
+        .map(|page| read_crawl_page_evidence_v2(trusted_archive_root, &tenant_id, page))
         .collect::<Result<Vec<_>, _>>()?;
     let result = SiteCrawlInventoryResultV2 {
-        crawl,
+        tenant_id,
+        pages,
+        non_pages,
+        progress: capture.progress,
+        stop: capture.stop,
         inventory,
         page_evidence,
     };
+    verify_crawl_non_pages(trusted_archive_root, &result)?;
     let bytes = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
     if bytes.len() > MAX_CRAWL_RESULT_BYTES_V1 {
         return Err(SiteCrawlFailureV1::ResultTooLarge);
@@ -269,8 +323,8 @@ pub(crate) fn read_crawl_page_evidence_v2(
         tenant_id: tenant_id.to_owned(),
         page: page.clone(),
     };
-    let verified = crate::archive::read_selected_capture_v1(root, &selected)
-        .map_err(|_| archive_failure())?;
+    let verified =
+        crate::archive::read_selected_capture_v1(root, &selected).map_err(|_| archive_failure())?;
     let evidence = verified.evidence();
     // Revision 1 evidence cannot prove the codes of redirect hops.
     let redirect_hops = evidence.redirect_hops.clone().ok_or_else(archive_failure)?;
@@ -294,16 +348,77 @@ pub fn verify_crawl_page_evidence_v2(
     root: &Path,
     result: &SiteCrawlInventoryResultV2,
 ) -> Result<(), SiteCrawlFailureV1> {
-    if result.page_evidence.len() != result.crawl.pages.len() {
+    if result.page_evidence.len() != result.pages.len() {
         return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion.into());
     }
-    for (page, claimed) in result.crawl.pages.iter().zip(&result.page_evidence) {
-        let observed = read_crawl_page_evidence_v2(root, &result.crawl.tenant_id, page)?;
+    for (page, claimed) in result.pages.iter().zip(&result.page_evidence) {
+        let observed = read_crawl_page_evidence_v2(root, &result.tenant_id, page)?;
         if observed != *claimed {
             return Err(SiteCrawlFailureV1::Archive {
                 target: page.target.clone(),
             });
         }
+    }
+    verify_crawl_non_pages(root, result)
+}
+
+fn verify_crawl_non_pages(
+    root: &Path,
+    result: &SiteCrawlInventoryResultV2,
+) -> Result<(), SiteCrawlFailureV1> {
+    use std::collections::BTreeSet;
+
+    let attempted = result
+        .inventory
+        .discoveries
+        .iter()
+        .filter(|entry| entry.disposition == CrawlDispositionV2::Attempted)
+        .map(|entry| (entry.target.url.as_str(), entry.target.depth))
+        .collect::<BTreeSet<_>>();
+    let observed = result
+        .pages
+        .iter()
+        .map(|page| (page.target.url.as_str(), page.target.depth))
+        .chain(
+            result
+                .non_pages
+                .iter()
+                .map(|page| (page.target.url.as_str(), page.target.depth)),
+        )
+        .collect::<BTreeSet<_>>();
+    let pending = result
+        .inventory
+        .discoveries
+        .iter()
+        .filter(|entry| entry.disposition == CrawlDispositionV2::Pending)
+        .count();
+    let unique_urls = result
+        .inventory
+        .discoveries
+        .iter()
+        .map(|entry| entry.target.url.as_str())
+        .collect::<BTreeSet<_>>();
+    let issued = result
+        .inventory
+        .attempt_order
+        .iter()
+        .map(|target| (target.url.as_str(), target.depth))
+        .collect::<BTreeSet<_>>();
+    if attempted != observed
+        || observed != issued
+        || issued.len() != result.inventory.attempt_order.len()
+        || unique_urls.len() != result.inventory.discoveries.len()
+        || observed.len() != result.pages.len() + result.non_pages.len()
+        || observed.len() != usize::from(result.progress.attempted_pages)
+        || pending != result.progress.queued_pages
+    {
+        return Err(SiteCrawlPolicyErrorV1::UnexpectedCompletion.into());
+    }
+    for page in &result.non_pages {
+        let checked = web_capture_archive::verify_crawl_non_page_v2(root, &result.tenant_id, page);
+        checked.map_err(|_| SiteCrawlFailureV1::Archive {
+            target: page.target.clone(),
+        })?;
     }
     Ok(())
 }

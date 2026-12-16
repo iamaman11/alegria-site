@@ -166,8 +166,43 @@ pub struct WebFetchTransportResponseV1 {
 pub enum WebResponseKindV1 {
     HtmlDocument,
     BrowserResource,
+    /// Read a complete HTML body only; otherwise retain verified headers.
+    CrawlDocument,
     /// Header-only HTTPS GET with the same per-hop authority checks.
     AvailabilityProbe,
+}
+
+/// A final crawl response that cannot be used as complete HTML evidence.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlNonPageReasonV2 {
+    HttpNonSuccess,
+    NoContent,
+    PartialContent,
+    OtherMediaType,
+}
+
+/// Classify headers without inspecting or downloading an arbitrary body.
+/// Only a terminal HTTP response may be passed here; redirects are handled
+/// by the common guarded loop.
+pub fn crawl_non_page_reason_v2(status: u16, content_type: &str) -> Option<CrawlNonPageReasonV2> {
+    match status {
+        204 | 205 => Some(CrawlNonPageReasonV2::NoContent),
+        206 => Some(CrawlNonPageReasonV2::PartialContent),
+        200..=299 => {
+            let mime = content_type.split(';').next().unwrap_or_default().trim();
+            if mime.eq_ignore_ascii_case("text/html")
+                || mime.eq_ignore_ascii_case("application/xhtml+xml")
+            {
+                None
+            } else {
+                Some(CrawlNonPageReasonV2::OtherMediaType)
+            }
+        }
+        _ => Some(CrawlNonPageReasonV2::HttpNonSuccess),
+    }
 }
 
 /// Injected by a separately admitted Temporal owner, never by recipe data.
@@ -197,7 +232,9 @@ pub trait WebFetchOwnerTransportV1 {
 /// Exact HTTP redirect metadata from the common guarded GET loop.
 /// The destination is resolved against the original URL and independently
 /// admitted before any next-hop DNS lookup or connection.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct WebFetchRedirectHopV1 {
     pub source_url: String,
@@ -450,6 +487,14 @@ fn authorize_response(
                 return Err(RuntimeWebFetchError::NotHtmlSuccess);
             }
         }
+        WebResponseKindV1::CrawlDocument => {
+            if !(200..=599).contains(&response.status_code)
+                || (crawl_non_page_reason_v2(response.status_code, &response.content_type).is_some()
+                    && (response.received_bytes != 0 || response.decoded_body_bytes != 0))
+            {
+                return Err(RuntimeWebFetchError::TransportNotVerified);
+            }
+        }
         WebResponseKindV1::AvailabilityProbe => {
             if !(200..=599).contains(&response.status_code)
                 || response.received_bytes != 0
@@ -495,6 +540,17 @@ pub fn drive_owner_web_fetch_v1<T: WebFetchOwnerTransportV1>(
         WebResponseKindV1::HtmlDocument,
     )?
     .into_http_response()
+}
+
+/// Exactly the same admitted GET/redirect loop, with header-only outcomes
+/// for final HTTP non-success and successful non-documents.
+pub fn drive_owner_crawl_v2<T: WebFetchOwnerTransportV1>(
+    request: &WebFetchRequestV1,
+    operator: &OperatorFetchPolicyV1,
+    transport: &mut T,
+) -> Result<WebFetchTransportResultV1, RuntimeWebFetchError> {
+    drive_owner_response(request, operator, transport, WebResponseKindV1::CrawlDocument)?
+        .into_http_response()
 }
 
 /// Browser resource GET uses the same policy and exact redirect loop. No
@@ -647,8 +703,10 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
             }
             status
                 if (200..=299).contains(&status)
-                    || (kind == WebResponseKindV1::AvailabilityProbe
-                        && (200..=599).contains(&status)) =>
+                    || (matches!(
+                        kind,
+                        WebResponseKindV1::AvailabilityProbe | WebResponseKindV1::CrawlDocument
+                    ) && (200..=599).contains(&status)) =>
             {
                 authorize_response(
                     request,
@@ -686,7 +744,7 @@ fn drive_owner_response<T: WebFetchOwnerTransportV1>(
                 return Err(match kind {
                     WebResponseKindV1::HtmlDocument => RuntimeWebFetchError::NotHtmlSuccess,
                     WebResponseKindV1::BrowserResource => RuntimeWebFetchError::NotResourceSuccess,
-                    WebResponseKindV1::AvailabilityProbe => {
+                    WebResponseKindV1::AvailabilityProbe | WebResponseKindV1::CrawlDocument => {
                         RuntimeWebFetchError::TransportNotVerified
                     }
                 });
@@ -1138,6 +1196,55 @@ mod tests {
             Err(RuntimeWebFetchError::RobotsNotAllowed),
         );
         assert!(denied.fetched.is_empty());
+    }
+
+    #[test]
+    fn crawl_retains_non_page_headers_without_repeating_the_request() {
+        for (status, mime, reason) in [
+            (404, "text/html", CrawlNonPageReasonV2::HttpNonSuccess),
+            (503, "text/html", CrawlNonPageReasonV2::HttpNonSuccess),
+            (200, "application/pdf", CrawlNonPageReasonV2::OtherMediaType),
+            (204, "text/html", CrawlNonPageReasonV2::NoContent),
+            (206, "text/html", CrawlNonPageReasonV2::PartialContent),
+        ] {
+            let mut response = final_response();
+            response.status_code = status;
+            response.content_type = mime.into();
+            response.received_bytes = 0;
+            response.decoded_body_bytes = 0;
+            let mut transport = MockOwnerTransport::new(vec![redirect_response(), response]);
+            let result = drive_owner_crawl_v2(&request(), &operator(), &mut transport).unwrap();
+            assert_eq!(result.status_code, status);
+            assert_eq!(result.decoded_body_bytes, 0);
+            assert_eq!(result.redirect_hops[0].status_code, 302);
+            assert_eq!(
+                crawl_non_page_reason_v2(result.status_code, &result.content_type),
+                Some(reason)
+            );
+            assert_eq!(transport.fetched.len(), 2);
+            assert_eq!(transport.robots.len(), 2);
+        }
+
+        let mut transport = MockOwnerTransport::new(vec![redirect_response(), final_response()]);
+        let html = drive_owner_crawl_v2(&request(), &operator(), &mut transport).unwrap();
+        assert_eq!(html.decoded_body_bytes, 300);
+        assert!(crawl_non_page_reason_v2(html.status_code, &html.content_type).is_none());
+    }
+
+    #[test]
+    fn crawl_rejects_non_page_body_and_denied_redirect_before_network() {
+        let mut response = final_response();
+        response.status_code = 404;
+        let mut transport = MockOwnerTransport::new(vec![redirect_response(), response]);
+        assert_eq!(
+            drive_owner_crawl_v2(&request(), &operator(), &mut transport),
+            Err(RuntimeWebFetchError::TransportNotVerified)
+        );
+        let mut denied = redirect_response();
+        denied.redirect_location = Some("https://foreign.example.org/".into());
+        let mut transport = MockOwnerTransport::new(vec![denied]);
+        assert!(drive_owner_crawl_v2(&request(), &operator(), &mut transport).is_err());
+        assert_eq!(transport.fetched.len(), 1);
     }
 
     #[test]

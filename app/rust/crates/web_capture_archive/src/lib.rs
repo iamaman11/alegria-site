@@ -51,6 +51,10 @@ pub struct ReadSourceEvidenceV1 {
     /// chain with known codes. Every new revision 2 record has this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_hops: Option<Vec<WebFetchRedirectHopV1>>,
+    /// New evidence explicitly distinguishes downloaded HTML/PDF from a
+    /// header-only observation. Historic revision 1 lacked this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_body_observed: Option<bool>,
 }
 
 /// Bytes and evidence verified together against an immutable archive reference.
@@ -121,30 +125,23 @@ fn canonical_digest(value: &str) -> bool {
 /// Recheck content-addressed paths, raw bytes and the complete source
 /// evidence. No caller path, symlink or network read can substitute for
 /// the originally persisted page. Used before first receipt and readback.
-fn read_document(
+struct EvidenceRef<'a> {
+    tenant: &'a str,
+    source_url: &'a str,
+    final_url: &'a str,
+    evidence_key: &'a str,
+    robots_hash: &'a str,
+    redirect_hash: &'a str,
+}
+
+fn read_source_evidence(
     root: &Path,
-    snapshot: SnapshotRef<'_>,
-    kind: DocumentKind,
-) -> io::Result<(Vec<u8>, ReadSourceEvidenceV1)> {
+    reference: EvidenceRef<'_>,
+) -> io::Result<ReadSourceEvidenceV1> {
     check_archive_root(root)?;
-    if !canonical_digest(snapshot.content_hash)
-        || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
-    {
-        return Err(invalid_data("invalid archived snapshot identity"));
-    }
-    let tenant = blake3::hash(snapshot.tenant.as_bytes())
-        .to_hex()
-        .to_string();
+    let tenant = blake3::hash(reference.tenant.as_bytes()).to_hex().to_string();
     let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
-    let extension = match kind {
-        DocumentKind::Html => "html",
-        DocumentKind::Pdf => "pdf",
-    };
-    let expected_key = format!("{prefix}{}.{extension}", snapshot.content_hash);
-    if snapshot.snapshot_key != expected_key {
-        return Err(invalid_data("snapshot key differs from tenant and digest"));
-    }
-    let evidence_hash = snapshot
+    let evidence_hash = reference
         .evidence_key
         .strip_prefix(&prefix)
         .and_then(|value| value.strip_suffix(".evidence.json"))
@@ -152,14 +149,10 @@ fn read_document(
         .ok_or_else(|| invalid_data("evidence key differs from tenant and digest"))?;
     validate_private_archive_root(&root.join(ARCHIVE_DIRECTORY))?;
     validate_private_archive_root(&root.join(ARCHIVE_DIRECTORY).join(&tenant))?;
-    let html = root.join(&expected_key);
-    let evidence_path = root.join(snapshot.evidence_key);
-    if !fs::symlink_metadata(&html)?.file_type().is_file()
-        || !fs::symlink_metadata(&evidence_path)?.file_type().is_file()
-    {
-        return Err(invalid_data("archive entries must be regular files"));
+    let evidence_path = root.join(reference.evidence_key);
+    if !fs::symlink_metadata(&evidence_path)?.file_type().is_file() {
+        return Err(invalid_data("archive evidence must be a regular file"));
     }
-    let html = read_existing(&html, snapshot.content_hash, snapshot.body_bytes as usize)?;
     let evidence_file = File::open(evidence_path)?;
     let evidence_size = evidence_file.metadata()?.len();
     if evidence_size == 0 || evidence_size > MAX_EVIDENCE_BYTES {
@@ -182,6 +175,72 @@ fn read_document(
         .map_err(|_| invalid_data("invalid robots evidence"))?;
     let redirects = serde_json::to_vec(&evidence.visited_urls)
         .map_err(|_| invalid_data("invalid redirect evidence"))?;
+    let valid_redirect_evidence = match (
+        evidence.revision,
+        &evidence.redirect_hops,
+        evidence.document_body_observed,
+    ) {
+        (1, None, None) => true,
+        (2, Some(hops), Some(_)) => {
+            consistent_redirect_trace_v1(&evidence.visited_urls, reference.final_url, hops)
+        }
+        _ => false,
+    };
+    if canonical != bytes
+        || !valid_redirect_evidence
+        || evidence.visited_urls.first().map(String::as_str) != Some(reference.source_url)
+        || evidence.visited_urls.last().map(String::as_str) != Some(reference.final_url)
+        || evidence.robots_by_url.len() != evidence.visited_urls.len()
+        || evidence
+            .visited_urls
+            .iter()
+            .any(|url| !evidence.robots_by_url.contains_key(url))
+        || blake3::hash(&robots).to_hex().as_str() != reference.robots_hash
+        || blake3::hash(&redirects).to_hex().as_str() != reference.redirect_hash
+    {
+        return Err(invalid_data("archive source evidence mismatch"));
+    }
+    Ok(evidence)
+}
+
+fn read_document(
+    root: &Path,
+    snapshot: SnapshotRef<'_>,
+    kind: DocumentKind,
+) -> io::Result<(Vec<u8>, ReadSourceEvidenceV1)> {
+    if !canonical_digest(snapshot.content_hash)
+        || snapshot.body_bytes > web_fetch_contracts::MAX_RESPONSE_BYTES_V1
+    {
+        return Err(invalid_data("invalid archived snapshot identity"));
+    }
+    let evidence = read_source_evidence(
+        root,
+        EvidenceRef {
+            tenant: snapshot.tenant,
+            source_url: snapshot.source_url,
+            final_url: snapshot.final_url,
+            evidence_key: snapshot.evidence_key,
+            robots_hash: snapshot.robots_hash,
+            redirect_hash: snapshot.redirect_hash,
+        },
+    )?;
+    let tenant = blake3::hash(snapshot.tenant.as_bytes())
+        .to_hex()
+        .to_string();
+    let prefix = format!("{ARCHIVE_DIRECTORY}/{tenant}/");
+    let extension = match kind {
+        DocumentKind::Html => "html",
+        DocumentKind::Pdf => "pdf",
+    };
+    let expected_key = format!("{prefix}{}.{extension}", snapshot.content_hash);
+    if snapshot.snapshot_key != expected_key {
+        return Err(invalid_data("snapshot key differs from tenant and digest"));
+    }
+    let html = root.join(&expected_key);
+    if !fs::symlink_metadata(&html)?.file_type().is_file() {
+        return Err(invalid_data("archive document must be a regular file"));
+    }
+    let html = read_existing(&html, snapshot.content_hash, snapshot.body_bytes as usize)?;
     let mime = evidence
         .content_type
         .split(';')
@@ -198,29 +257,46 @@ fn read_document(
             evidence.status_code == 200 && mime == "application/pdf" && html.starts_with(b"%PDF-")
         }
     };
-    let valid_redirect_evidence = match (evidence.revision, &evidence.redirect_hops) {
-        (1, None) => true,
-        (2, Some(hops)) => {
-            consistent_redirect_trace_v1(&evidence.visited_urls, snapshot.final_url, hops)
-        }
-        _ => false,
-    };
-    if canonical != bytes
-        || !valid_redirect_evidence
-        || !valid_document
-        || evidence.visited_urls.first().map(String::as_str) != Some(snapshot.source_url)
-        || evidence.visited_urls.last().map(String::as_str) != Some(snapshot.final_url)
-        || evidence.robots_by_url.len() != evidence.visited_urls.len()
-        || evidence
-            .visited_urls
-            .iter()
-            .any(|url| !evidence.robots_by_url.contains_key(url))
-        || blake3::hash(&robots).to_hex().as_str() != snapshot.robots_hash
-        || blake3::hash(&redirects).to_hex().as_str() != snapshot.redirect_hash
-    {
-        return Err(invalid_data("archive source evidence mismatch"));
+    if !valid_document || evidence.document_body_observed == Some(false) {
+        return Err(invalid_data("archive document evidence mismatch"));
     }
     Ok((html, evidence))
+}
+
+/// Verify a non-page directly against its immutable HTTP evidence, without
+/// constructing or reading a fictitious document body.
+pub fn verify_crawl_non_page_v2(
+    root: &Path,
+    tenant_id: &str,
+    page: &web_fetch_contracts::site_crawl::ArchivedCrawlNonPageV2,
+) -> io::Result<()> {
+    let evidence = read_source_evidence(
+        root,
+        EvidenceRef {
+            tenant: tenant_id,
+            source_url: &page.target.url,
+            final_url: &page.final_url,
+            evidence_key: &page.evidence_key,
+            robots_hash: &page.robots_evidence_hash,
+            redirect_hash: &page.redirect_chain_hash,
+        },
+    )?;
+    let reason = web_fetch_contracts::runtime_policy::crawl_non_page_reason_v2(
+        evidence.status_code,
+        &evidence.content_type,
+    );
+    if evidence.revision != 2
+        || evidence.document_body_observed != Some(false)
+        || !(200..=599).contains(&evidence.status_code)
+        || matches!(evidence.status_code, 301 | 302 | 303 | 307 | 308)
+        || evidence.status_code != page.status_code
+        || evidence.content_type != page.content_type
+        || evidence.redirect_hops.as_ref() != Some(&page.redirect_hops)
+        || reason != Some(page.reason)
+    {
+        return Err(invalid_data("archive non-page evidence mismatch"));
+    }
+    Ok(())
 }
 
 fn read_snapshot(root: &Path, snapshot: SnapshotRef<'_>) -> io::Result<VerifiedArchivedPageV1> {
