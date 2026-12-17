@@ -218,17 +218,25 @@ impl Operation for ReadSiteState {
     }
 }
 
-/// Topic-scoped overview. Attempts are reservations, never proof of effects.
+fn overview_page() -> ObservationPageV1 {
+    ObservationPageV1 {
+        after: None,
+        limit: 10,
+    }
+}
+
+/// Omit topic_key for the site's current settings. Attempts are reservations, never proof of effects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteOverviewQuery {
     pub tenant_id: String,
     pub site_key: String,
-    pub topic_key: String,
+    pub topic_key: Option<String>,
     pub operation: Option<String>,
     pub object: Option<String>,
     pub since: Option<u64>,
     pub before: Option<u64>,
+    #[serde(default = "overview_page")]
     pub page: ObservationPageV1,
 }
 
@@ -249,7 +257,19 @@ impl SiteOverviewQuery {
         {
             return Err(ObservationFailureV1::InvalidInput);
         }
-        TopicContextIdentity::new(&self.site_key, &self.topic_key)
+        let Some(topic) = &self.topic_key else {
+            if !crate::site_project::site_key(&self.site_key)
+                || self.operation.is_some()
+                || self.object.is_some()
+                || self.since.is_some()
+                || self.before.is_some()
+                || self.page.after.is_some()
+            {
+                return Err(ObservationFailureV1::InvalidInput);
+            }
+            return Ok(format!("site|{}", self.site_key));
+        };
+        TopicContextIdentity::new(&self.site_key, topic)
             .map(|x| x.context_key().to_string())
             .map_err(|_| ObservationFailureV1::InvalidInput)
     }
@@ -272,6 +292,9 @@ pub struct SiteOverview {
     pub request: SiteOverviewQuery,
     pub observed_at: String,
     pub project_revision: Option<u64>,
+    /// Present only on the site view for revisions with an editorial brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::site_identity::SiteSnapshot>,
     pub topic_revision: Option<u64>,
     /// Absent when the policy does not allow the corresponding read.
     pub authored_snapshots: Option<u64>,

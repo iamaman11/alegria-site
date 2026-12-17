@@ -341,17 +341,67 @@ This is a provisioning contract, not live provider acceptance.
 
 ## Installed execution policy
 
-The Stage 5 site identity model uses one installed workspace for an authenticated
-principal. The workspace is a canonical `workspace|<key>` context owned by its
-tenant; the normal MCP start process is configured with this context, never a
-context provided by the caller. The PostgreSQL owner registers sites and topics
-inside checked effect transactions. Site and topic metadata are revisioned;
-`site.project.commit`, `site.project.list`, `site.topic.commit` and
-`site.topic.list` use the existing typed owner catalog and Temporal execution.
-The list operations accept an exact business key and optional saved revision;
-otherwise they return current metadata. No separate site or topic grant is
-required by this model. Existing exact-context starts retain their scope while
-the remaining owners are migrated.
+### Site identity and settings
+
+An authenticated principal starts work in the installed tenant-owned
+`workspace|<key>`. The caller supplies the tenant and business keys. PostgreSQL
+checks the installed policy and records site and topic ownership in the same
+transaction as the first revision. A site can exist before any topics, pages
+or search observations.
+
+For `site.project.create@1`, send a single `input` such as
+
+```json
+{
+  "tenant_id": "demo",
+  "site_key": "guides",
+  "settings": {
+    "title": "Field guides",
+    "purpose": "Help visitors choose walks",
+    "audience": "Families",
+    "visitor_tasks": ["Compare walking times", "Check trail access"],
+    "locales": ["en", "fr"],
+    "markets": ["GB", "FR"]
+  }
+}
+```
+
+The stable `site_key` is the creation key. Repeating the original settings
+returns revision 1 even after edits. Different settings on the same key
+conflict. A project title can be shared by multiple sites.
+
+Use `site.project.commit@2` to change at least one field. An edit such as
+`{"tenant_id":"demo","site_key":"guides","expected_revision":1,"markets":["CA"]}`
+replaces the full market list and returns revision 2. Omitted or null fields
+retain their previous values. The previous revision stays immutable. No
+request publishes content or changes existing research observations.
+
+Use `site.state.read@2` with `{"tenant_id":"demo","site_key":"guides"}`
+for the current revision and settings. In the Worker, a UUID request with
+`short: true` accepts `{"site_key":"guides"}` and uses the installed tenant.
+Reading the result with `summary: true` returns the settings and revision
+without looking up topic attempts. With a topic key, the operation
+retains its topic view and attempt filters. The site view does not aggregate
+topic histories or report a publication status. Use `site.project.list@1`
+to discover keys and revisions or retrieve the original metadata for a saved
+revision. It retains the v1 projection of title, purpose and locales.
+
+Existing v1 projects remain readable. The first v2 edit of a legacy site
+must supply audience, visitor tasks and markets. The site view omits
+`project` until these fields exist. A v1 write cannot overwrite a revision
+with the extended brief. Topic metadata continues to use
+`site.topic.commit@1` and `site.topic.list@1`.
+
+Apply `20261219_0001_site_identity.sql` before installing the updated owner
+catalog and workers. Retain the existing grants and add EXECUTE on
+`pipeline.create_site_project_v1` and `pipeline.commit_site_project_v2` to
+the knowledge writer and `pipeline.read_site_identity_for_run_v1` to the
+separate observation reader. See the exact signatures in the disposable
+web fixture. Keep the helper functions private. Authorize the required
+effects individually in the installed policy (`postgres.site.project.create`,
+`postgres.site.project.edit`, `postgres.site.project.list` and
+`postgres.site_state.read`). Re-export the pinned schemas for both the
+knowledge and observation owners.
 
 `planning.site_plan.read` returns the complete current planning snapshot for
 an exact topic/market/locale (or a saved visa scope) using the existing

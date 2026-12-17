@@ -1089,6 +1089,20 @@
       ]
     },
     {
+      "id": "STATE-15",
+      "decision": "KEEP",
+      "operations": [
+        "site.project.create@1"
+      ]
+    },
+    {
+      "id": "STATE-16",
+      "decision": "KEEP",
+      "operations": [
+        "site.project.commit@2"
+      ]
+    },
+    {
       "id": "STATE-03",
       "decision": "KEEP",
       "operations": [
@@ -1536,6 +1550,8 @@
     "publishing.rebuild_impact.detect@2": "app/rust/crates/seo_steps/src/graph_impact.rs",
     "planning.links.recommend@2": "app/rust/crates/seo_steps/src/owner_pure_operations/planning/graph_links.rs",
     "site.project.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
+    "site.project.commit@2": "app/rust/crates/planning_contracts/src/site_identity.rs",
+    "site.project.create@1": "app/rust/crates/planning_contracts/src/site_identity.rs",
     "site.project.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",

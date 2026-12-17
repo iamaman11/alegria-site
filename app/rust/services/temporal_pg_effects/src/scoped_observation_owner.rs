@@ -180,6 +180,8 @@ impl ObservationOwner {
         ensure!(login != effect_login, "Observation requires separate LOGIN");
         let rights: bool = sqlx::query_scalar(
             "SELECT has_function_privilege(current_user,
+                 'pipeline.read_site_identity_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)','EXECUTE')
+             AND has_function_privilege(current_user,
                  'pipeline.read_site_state_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)','EXECUTE')
              AND has_function_privilege(current_user,
                  'pipeline.read_knowledge_evidence_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)','EXECUTE')
@@ -195,6 +197,7 @@ impl ObservationOwner {
                    AND has_function_privilege(current_user,p.oid,'EXECUTE')
                    AND p.oid NOT IN (
                      'pipeline.current_session_tenant_v1()'::regprocedure,
+                     'pipeline.read_site_identity_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)'::regprocedure,
                      'pipeline.read_site_state_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)'::regprocedure,
                      'pipeline.read_knowledge_evidence_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)'::regprocedure))",
         )

@@ -90,7 +90,8 @@ const taskPhrases = new Map<string, string>();
 function indexPhrases(id: string, ...phrases: string[]) {
   for (const phrase of phrases) taskPhrases.set(phrase, id);
 }
-indexPhrases("site.project.commit", "create project", "create site", "create website", "create a website", "create a site", "создать сайт", "создать проект");
+indexPhrases("site.project.commit", "edit site", "site settings", "настройки сайта", "изменить параметры сайта");
+indexPhrases("site.project.create", "create project", "create site", "create website", "create a website", "create a site", "создать сайт", "создать проект");
 indexPhrases("site.project.list", "list sites", "find site", "найти сайт", "список сайтов", "найти проект");
 indexPhrases("site.topic.commit", "create topic", "add topic", "создать тему", "добавить тему");
 indexPhrases("site.topic.list", "list topics", "список тем", "найти тему");

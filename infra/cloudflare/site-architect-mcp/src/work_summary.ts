@@ -6,6 +6,20 @@ import { refusal, type RunReader, type SelectedOutput } from "./work_selection.t
 
 type Filter = z.infer<typeof filters>;
 
+// A site identity view cannot supply a topic attempt or a continuation.
+const siteIdentity = z.object({
+  request:z.object({tenant_id:z.string(),site_key:key,topic_key:z.null()}),
+  project_revision:z.number().int().positive().safe(),
+  project:z.object({
+    tenant_id:z.string(),site_key:key,revision:z.number().int().positive().safe(),
+    settings:z.object({title:z.string(),purpose:z.string(),audience:z.string(),
+      visitor_tasks:z.array(z.string()),locales:z.array(z.string()),markets:z.array(z.string())}),
+  }).optional(),
+  attempts:z.array(z.never()).length(0),next_after:z.null(),topic_revision:z.null(),
+}).refine(({project, request, project_revision}) => !project ||
+  (project.site_key === request.site_key && project.tenant_id === request.tenant_id
+    && project.revision === project_revision));
+
 // Read at most ten History entries. Missing observations are exposed to the
 // projection instead of being inferred from a reservation.
 export async function readSummary(found: SelectedOutput, read: RunReader, filter: Filter = {}) {
@@ -48,16 +62,24 @@ export function summarize(found: SelectedOutput, filter: Filter, now: number,
     detail={sites,more:!!r.data.next_after,scope:"this_page",domain_binding:"unavailable",
       next_action:"choose_by_site_key_and_locale"};
   } else if(id==="site.state.read@2"){
-    const result=overviewPage.safeParse(doc);
-    if(!result.success) return refusal(selected.request_id,"invalid_overview","get_run");
-    const {attempts,request,next_after,...rest}=result.data;
-    const observed = attempts.map(({request_id, ...attempt}, index) => ({
-      ...attempt, number: index + 1, status: statuses.get(request_id) ?? "unchecked", effect: "unverified",
-    }));
-    detail={...rest,site:request.site_key,topic:request.topic_key,more:!!next_after,
-      attempts:observed.filter(a=>!filter.status || a.status===filter.status),
-      unavailable:observed.filter(a=>["unknown","unchecked"].includes(a.status)).map(a=>a.number),
-      history_reads:statuses.size,next_action:"select_by_overview_and_number_before_any_retry"};
+    const site = siteIdentity.safeParse(doc);
+    if (site.success) {
+      if (filter.status) return refusal(selected.request_id,"wrong_summary_filter","get_run");
+      const {request,project,project_revision} = site.data;
+      detail = {site:request.site_key, project_revision, settings:project?.settings ?? null,
+        scope:"site_identity",history_reads:0,more:false};
+    } else {
+      const result=overviewPage.safeParse(doc);
+      if(!result.success) return refusal(selected.request_id,"invalid_overview","get_run");
+      const {attempts,request,next_after,...rest}=result.data;
+      const observed = attempts.map(({request_id, ...attempt}, index) => ({
+        ...attempt, number: index + 1, status: statuses.get(request_id) ?? "unchecked", effect: "unverified",
+      }));
+      detail={...rest,site:request.site_key,topic:request.topic_key,more:!!next_after,
+        attempts:observed.filter(a=>!filter.status || a.status===filter.status),
+        unavailable:observed.filter(a=>["unknown","unchecked"].includes(a.status)).map(a=>a.number),
+        history_reads:statuses.size,next_action:"select_by_overview_and_number_before_any_retry"};
+    }
   } else if(usesWindow(id)){
     const data=summaryWindow.safeParse(doc);
     if(!data.success) return refusal(selected.request_id,"invalid_window","get_run");
