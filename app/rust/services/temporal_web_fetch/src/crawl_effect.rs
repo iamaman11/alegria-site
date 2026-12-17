@@ -324,32 +324,37 @@ impl CrawlEffectV2<'_> {
 }
 
 #[cfg(test)]
+pub(super) fn inventory_fixture() -> SiteCrawlRequestV2 {
+    use std::collections::BTreeSet;
+    use web_fetch_contracts::site_crawl::SiteCrawlRequestV1;
+    use web_fetch_contracts::WebFetchRequestV1;
+
+    SiteCrawlRequestV2 {
+        crawl: SiteCrawlRequestV1 {
+            seed: WebFetchRequestV1 {
+                tenant_id: "tenant-a".into(),
+                source_url: "https://example.org/".into(),
+                allowed_hosts: BTreeSet::from(["example.org".into()]),
+                max_response_bytes: 1024,
+                max_redirects: 1,
+                timeout_seconds: 5,
+            },
+            max_pages: 2,
+            max_depth: 1,
+            max_total_bytes: 2048,
+            max_total_seconds: 10,
+        },
+        resume_from: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn typed_claim_requires_exact_policy_and_nonce() {
-        use std::collections::BTreeSet;
-        use web_fetch_contracts::site_crawl::SiteCrawlRequestV1;
-        use web_fetch_contracts::WebFetchRequestV1;
-
-        let request = SiteCrawlRequestV2 {
-            crawl: SiteCrawlRequestV1 {
-                seed: WebFetchRequestV1 {
-                    tenant_id: "tenant-a".into(),
-                    source_url: "https://example.org/".into(),
-                    allowed_hosts: BTreeSet::from(["example.org".into()]),
-                    max_response_bytes: 1024,
-                    max_redirects: 1,
-                    timeout_seconds: 5,
-                },
-                max_pages: 2,
-                max_depth: 1,
-                max_total_bytes: 2048,
-                max_total_seconds: 10,
-            },
-            resume_from: None,
-        };
+        let request = super::inventory_fixture();
         let row = || EffectRow {
             state: "started".into(),
             send_permit: Some(Uuid::new_v4()),

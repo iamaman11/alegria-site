@@ -759,9 +759,7 @@ mod tests {
             run_id: "previous-run".into(),
         };
         let seed = operation_protocol::PortId::from("seed");
-        let body = serde_json::json!({"crawl":{"seed":{"tenant_id":"tenant-a","source_url":"https://example.org/",
-        "allowed_hosts":["example.org"],"max_response_bytes":1024,"max_redirects":1,"timeout_seconds":5},
-        "max_pages":2,"max_depth":1,"max_total_bytes":2048,"max_total_seconds":10},"resume_from":null});
+        let body = crawl_effect::inventory_fixture();
         let mut invocation = OwnerInvocationV1 {
             schema_revision: OWNER_INVOCATION_SCHEMA_REVISION,
             parent: TemporalExecutionIdentityV4 {
@@ -807,7 +805,7 @@ mod tests {
             .get_mut(&seed)
             .unwrap()
             .artifact
-            .payload = serde_json::to_vec(&body["crawl"]).unwrap();
+            .payload = serde_json::to_vec(&body.crawl).unwrap();
         assert!(prepare_invocation(&invocation).is_err());
     }
 }
