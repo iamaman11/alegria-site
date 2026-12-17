@@ -10,6 +10,7 @@ GRANT USAGE ON SCHEMA pipeline TO edition_test_start,edition_test_owner;
 GRANT EXECUTE ON FUNCTION pipeline.authorize_site_architect_local_run_v1(UUID,TEXT,TEXT,BYTEA)
     TO edition_test_start;
 GRANT EXECUTE ON FUNCTION
+    pipeline.read_site_state_for_run_v1(UUID,TEXT,TEXT,TEXT,TEXT,TEXT,BYTEA,BYTEA),
     pipeline.read_knowledge_schema_v2(UUID,TEXT,BYTEA,BYTEA,TEXT),
     pipeline.read_knowledge_entity_dictionary_v1(UUID,TEXT,BYTEA,BYTEA,TEXT),
     pipeline.read_source_policy_v1(UUID,TEXT,BYTEA,BYTEA,TEXT),
@@ -25,7 +26,7 @@ GRANT EXECUTE ON FUNCTION
 INSERT INTO pipeline.site_architect_execution_policies_v1
     (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
     VALUES('edition_test_start','topic|edition_test|rates','edition_test','editor',1,
-        ARRAY['postgres.knowledge.schema.read','postgres.knowledge.entities.read','postgres.evidence.source_policy.read',
+        ARRAY['postgres.site_state.read','postgres.knowledge.schema.read','postgres.knowledge.entities.read','postgres.evidence.source_policy.read',
               'postgres.knowledge.schema.commit','postgres.knowledge.entities.commit',
               'postgres.evidence.source_policy.commit','postgres.knowledge.candidate.commit',
               'postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query',
@@ -37,7 +38,7 @@ CREATE FUNCTION pg_temp.edition_operation(op TEXT,doc JSONB,probe BOOLEAN DEFAUL
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE
     rid UUID:=gen_random_uuid(); parent TEXT:=gen_random_uuid()::text;
-    effect TEXT:='postgres.'||op;
+    effect TEXT:=CASE WHEN op='site.state.read' THEN 'postgres.site_state.read' ELSE 'postgres.'||op END;
     dispatch TEXT:=encode(public.digest(rid::text,'sha256'),'hex');
     sc JSONB:=jsonb_build_object('tenant_id','edition_test','run_id',rid);
     legacy_schema TEXT:=CASE op
@@ -67,6 +68,9 @@ BEGIN
     SET LOCAL SESSION AUTHORIZATION edition_test_owner;
     FOR attempt IN 1..2 LOOP
         CASE op
+        WHEN 'site.state.read' THEN
+            answer:=pipeline.read_site_state_for_run_v1(rid,'test','edition_test','topic|edition_test|rates',
+                parent,dispatch,start_bytes,payload);
         WHEN 'knowledge.schema.read' THEN
             answer:=pipeline.read_knowledge_schema_v2(rid,parent,start_bytes,payload,'test');
         WHEN 'knowledge.entities.read' THEN

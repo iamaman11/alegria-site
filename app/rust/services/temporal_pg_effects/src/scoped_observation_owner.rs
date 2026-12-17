@@ -11,7 +11,9 @@ use operation_protocol::{
     OwnerValidationResultV1, PinnedOwnerOperationSchemaV3, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES,
 };
-use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1};
+use planning_contracts::site_state::{
+    ReadSiteOverview, ReadSiteState, SiteOverviewQuery, SiteStateRequestV1,
+};
 use postgres_store::{
     scoped_observation::{query_knowledge_evidence, read_site_state, ObservationRun},
     truth_review_effect_v3::assert_unprivileged_pg_effect_role,
@@ -32,14 +34,17 @@ const SITE_ID: &str = "site.state.read";
 const KNOWLEDGE_ID: &str = "knowledge.evidence.query";
 
 pub(crate) fn supports(operation: &OperationRef) -> bool {
-    operation.revision == 1 && matches!(operation.id.as_str(), SITE_ID | KNOWLEDGE_ID)
+    (operation.revision == 1 && matches!(operation.id.as_str(), SITE_ID | KNOWLEDGE_ID))
+        || (operation.revision == 2 && operation.id.as_str() == SITE_ID)
 }
 
 fn contract_for(operation: &OperationRef) -> Result<OperationContract, Failure> {
     if !supports(operation) {
         return Err(Failure::InvalidInput);
     }
-    Ok(if operation.id.as_str() == SITE_ID {
+    Ok(if operation.revision == 2 {
+        ReadSiteOverview::contract()
+    } else if operation.id.as_str() == SITE_ID {
         ReadSiteState::contract()
     } else {
         QueryKnowledgeEvidence::contract()
@@ -55,15 +60,18 @@ fn schema(operation: &OperationRef) -> Result<PinnedOwnerOperationSchemaV3> {
         },
         WireRole::SerializeFailure,
     )?;
-    Ok(if operation.id.as_str() == SITE_ID {
+    Ok(if operation.revision == 2 {
+        owner_schema::<ReadSiteOverview>(failure)?
+    } else if operation.id.as_str() == SITE_ID {
         owner_schema::<ReadSiteState>(failure)?
     } else {
         owner_schema::<QueryKnowledgeEvidence>(failure)?
     })
 }
 
-fn contracts() -> [OperationContract; 2] {
+fn contracts() -> [OperationContract; 3] {
     [
+        ReadSiteOverview::contract(),
         ReadSiteState::contract(),
         QueryKnowledgeEvidence::contract(),
     ]
@@ -81,6 +89,7 @@ pub(crate) fn catalog_document(build: &str) -> Result<String> {
 }
 
 pub(crate) enum Request {
+    Overview(SiteOverviewQuery),
     Site(SiteStateRequestV1),
     Knowledge(KnowledgeEvidenceQueryV1),
 }
@@ -90,7 +99,11 @@ fn decode(operation: &OperationRef, bytes: &[u8], tenant: &str) -> Result<Reques
         return Err(Failure::WireInvalid);
     }
     let value = decode_unique_schema_json(bytes).map_err(|_| Failure::WireInvalid)?;
-    if operation.id.as_str() == SITE_ID {
+    if operation.revision == 2 {
+        let request = SiteOverviewQuery::deserialize(value).map_err(|_| Failure::WireInvalid)?;
+        request.context(tenant)?;
+        Ok(Request::Overview(request))
+    } else if operation.id.as_str() == SITE_ID {
         let request = SiteStateRequestV1::deserialize(value).map_err(|_| Failure::WireInvalid)?;
         request.validate(tenant)?;
         Ok(Request::Site(request))
@@ -247,6 +260,13 @@ impl ObservationOwner {
                 })
             })?;
         let (payload, observed_at) = match request {
+            Request::Overview(input) => {
+                let output =
+                    postgres_store::scoped_observation::read_site_overview(&self.pool, &input, run)
+                        .await
+                        .map_err(activity_failure)?;
+                (serde_json::to_vec(&output), output.observed_at)
+            }
             Request::Site(input) => {
                 let output = read_site_state(&self.pool, &input, run)
                     .await

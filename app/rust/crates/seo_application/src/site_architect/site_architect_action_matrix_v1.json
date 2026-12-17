@@ -606,6 +606,13 @@
       ]
     },
     {
+      "id": "STATE-14",
+      "decision": "KEEP",
+      "operations": [
+        "site.state.read@2"
+      ]
+    },
+    {
       "id": "KN-03",
       "decision": "KEEP",
       "operations": [
@@ -1340,6 +1347,7 @@
     "knowledge.verified_rules.load@1": "app/rust/crates/truth_domain/src/verified_support_contract.rs",
     "knowledge.evidence.query@1": "app/rust/crates/truth_domain/src/observation_contract.rs",
     "site.state.read@1": "app/rust/crates/planning_contracts/src/site_state.rs",
+    "site.state.read@2": "app/rust/crates/planning_contracts/src/site_state.rs",
     "planning.site_reconcile@1": "app/rust/crates/planning_contracts/src/reconcile.rs",
     "seo.serp_snapshot.persist@2": "app/rust/crates/dataforseo_contracts/src/lib.rs",
     "planning.page_route.commit@1": "app/rust/crates/planning_contracts/src/page_route.rs",

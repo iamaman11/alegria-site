@@ -205,6 +205,60 @@ struct CompareRequest {
     second_request_id: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorkLabel {
+    site_key: String,
+    topic_key: String,
+    object: String,
+}
+impl WorkLabel {
+    fn valid(&self) -> bool {
+        let key = |s: &str| {
+            (1..=64).contains(&s.len())
+                && s.as_bytes()[0].is_ascii_alphanumeric()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+        };
+        key(&self.site_key)
+            && key(&self.topic_key)
+            && (1..=128).contains(&self.object.len())
+            && self.object.trim() == self.object
+            && !self.object.chars().any(char::is_control)
+    }
+}
+
+// Explicit opt-in only. Do not rewrite authored JSON, nested documents,
+// other tenants, or unrecognized operations.
+fn bind_scope(payload: &mut Value, tenant: &str) -> bool {
+    let Some(op) = payload.get("operation") else {
+        return false;
+    };
+    let Some(id) = op.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let path = match (id, op.get("revision").and_then(Value::as_u64)) {
+        ("site.project.list" | "web.public_pdf.fetch" | "web.public_page.fetch", Some(1))
+        | ("site.state.read", Some(2)) => "/input",
+        ("web.site.crawl", Some(2)) => "/input/crawl/seed",
+        (
+            "knowledge.verified.search"
+            | "evidence.sources.read"
+            | "knowledge.research_questions.query",
+            Some(2),
+        ) => "/input/window/scope",
+        _ => return false,
+    };
+    let Some(obj) = payload.pointer_mut(path).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if obj.contains_key("tenant_id") {
+        return false;
+    }
+    obj.insert("tenant_id".into(), json!(tenant));
+    true
+}
+
 async fn dispatch(
     command: &SignedNativeMcpCommandV1,
     policy: Option<&NativePolicy>,
@@ -217,6 +271,37 @@ async fn dispatch(
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
+    let mut scoped_policy = policy.cloned();
+    if let Some(value) = payload.as_object_mut().unwrap().remove("work") {
+        if !matches!(command.action, Execute | ExecuteDag)
+            || payload.get("schedule").is_some()
+            || payload.get("target").is_some()
+        {
+            return invalid();
+        }
+        let Ok(label) = serde_json::from_value::<WorkLabel>(value) else {
+            return invalid();
+        };
+        if !label.valid() {
+            return invalid();
+        }
+        let Some(p) = scoped_policy.as_mut() else {
+            return not_ready();
+        };
+        p.work = Some(json!(label).to_string());
+    }
+    let policy = scoped_policy.as_ref();
+    if let Some(value) = payload.as_object_mut().unwrap().remove("installed_scope") {
+        if command.action != Execute || value != json!(true) {
+            return invalid();
+        }
+        let Ok(tenant) = direct_pure::installed_tenant() else {
+            return not_ready();
+        };
+        if !bind_scope(&mut payload, tenant.as_str()) {
+            return invalid();
+        }
+    }
     let resume_schedule = command.action == ExecuteDag
         && payload == json!({"target": "schedule", "control": "resume"});
     let update_schedule = command.action == ExecuteDag
@@ -949,5 +1034,28 @@ mod tests {
         };
         let (status, _) = handle(State(Arc::new(config)), Bytes::from_static(b"{}")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[cfg(test)]
+mod installed_input_tests {
+    use super::*;
+    #[test]
+    fn only_known_empty_scope_can_be_filled() {
+        let mut p = json!({"operation":{"id":"knowledge.verified.search","revision":2},"input":{"window":{"scope":{"site_key":"a"}}}});
+        assert!(bind_scope(&mut p, "alpha"));
+        assert!(!bind_scope(&mut p, "second"));
+        assert_eq!(p["input"]["window"]["scope"]["tenant_id"], "alpha");
+        p["operation"]["revision"] = json!(1);
+        p["input"]["window"]["scope"] = json!({});
+        assert!(!bind_scope(&mut p, "alpha"));
+        let mut label = WorkLabel {
+            site_key: "shop".into(),
+            topic_key: "support".into(),
+            object: "delivery-de".into(),
+        };
+        assert!(label.valid());
+        label.site_key = "shop|other".into();
+        assert!(!label.valid());
     }
 }

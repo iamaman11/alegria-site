@@ -930,6 +930,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0009_knowledge_window_integrity.sql",include_str!("../../../../../db/migrations/20261217_0009_knowledge_window_integrity.sql")),
         ("20261217_0010_verified_review.sql",include_str!("../../../../../db/migrations/20261217_0010_verified_review.sql")),
         ("20261217_0012_verified_window_capacity.sql",include_str!("../../../../../db/migrations/20261217_0012_verified_window_capacity.sql")),
+        ("20261217_0013_site_work_overview.sql",include_str!("../../../../../db/migrations/20261217_0013_site_work_overview.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
@@ -955,7 +956,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 include_str!("verified_review.sql"),
                 include_str!("../../../../../db/migrations/20261217_0012_verified_window_capacity.sql")
                     .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("../../../../../db/migrations/20261217_0013_site_work_overview.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
                 include_str!("verified_review_capacity.sql"),
+                include_str!("site_overview.sql"),
                 "SET CONSTRAINTS ALL IMMEDIATE",
             ] {
                 sqlx::raw_sql(statement).execute(&mut *lineage).await.unwrap();
