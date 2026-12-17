@@ -11,7 +11,8 @@ const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).tri
 assert.equal(config.source_sha, sha);
 assert.match(config.run_name, /^[a-z0-9][a-z0-9_-]{0,30}$/);
 const ops = Object.entries(matrix.product_review.actions).filter(([, action]) => action.stage === 2);
-const versions = ops.flatMap(([action, target]) => Object.keys(target.operations).map((key) => ({ action, key })));
+const versions = ops.flatMap(([action, target]) => Object.keys(target.operations)
+  .map((key) => ({ action, key, catalog: "unverified", execution: "unverified" })));
 assert.equal(ops.length, 23);
 assert.equal(versions.length, 36);
 assert.equal(new Set(versions.map(({ key }) => key)).size, 36);
@@ -37,7 +38,8 @@ function work(scope, object, attempt) {
 }
 function start(session, request_id, key, input, previous) {
   return session.call("execute", {
-    request_id, operation: ref(key), short: true, input,
+    request_id, operation: ref(key), input,
+    ...(key === "evidence.raw_source.register@1" ? {} : { short: true }),
     ...(previous ? { previous: { run: previous } } : {}),
   });
 }
@@ -100,7 +102,6 @@ async function catalog() {
     row.short_shape_supported = shortInput(operation, {}, work(config.site, "matrix", row.action)) !== undefined;
     row.short_example = brief.short_example !== null;
     row.catalog = "passed";
-    row.execution = "unverified";
   }
 }
 
@@ -151,15 +152,19 @@ async function sourceRecovery() {
   const session = await newSession();
   await search(session, "условия доставки", "evidence.sources.read@2");
   const captures = [];
+  const failures = {};
+  assert.deepEqual(Object.keys(config.sources).sort(), ["page", "pdf"]);
   for (const [type, source] of Object.entries(config.sources)) {
-    assert.ok(type === "page" || type === "pdf");
     const capture = work(config.site, type, "захват");
     const registered = work(config.site, type, "регистрация");
-    await run(session, capture, "web.public_" + type + ".fetch@1", source.input);
-    await run(session, registered, "evidence.raw_source.register@1", {}, capture);
-    captures.push({ type, registered, quote: source.expected_quote });
+    try {
+      await run(session, capture, "web.public_" + type + ".fetch@1", source.input);
+      await run(session, registered, "evidence.raw_source.register@1", {}, capture);
+      captures.push({ type, registered, quote: source.expected_quote });
+    } catch (error) {
+      failures[type] = error.message;
+    }
   }
-  assert.equal(captures.length, 2);
   const authored = work(config.site, "авторский документ", "импорт");
   await run(session, authored, "evidence.authored_source.import@2", config.authored_source);
   captures.push({ type: "authored", registered: authored,
@@ -183,7 +188,8 @@ async function sourceRecovery() {
     assert.equal(exact.section_content_hash, first.text_hash);
     assert.ok(exact.section.text.includes(quote), "expected quote in the first section");
   }
-  return { registered: captures.map(({type}) => type),
+  return { ...(Object.keys(failures).length ? { status: "failed", failures } : {}),
+    registered: captures.map(({type}) => type),
     limitations: ["old/new revisions, coordinates, market and scan cases remain open"] };
 }
 
@@ -193,7 +199,7 @@ async function review() {
   await search(session, "проверить факты", "knowledge.verified.search@2");
   const reopened = await newSession();
   const observed = [];
-  for (const {scope, count, input, pair_count} of config.reviews) {
+  for (const {scope, count, input, pair_count, expected_pair} of config.reviews) {
     const request = work(scope, "полный набор", String(count));
     await run(reopened, request, "knowledge.verified.search@2", input);
     const first = await summary(reopened, request);
@@ -202,19 +208,28 @@ async function review() {
     assert.equal(first.comparison.comparison_complete, true);
     assert.equal(first.comparison.compared, pair_count);
     assert.ok(first.sample.length <= 5 && first.examples_of_pairs.length <= 5);
+    if (expected_pair) {
+      assert.equal(first.examples_of_pairs.length, 1);
+      const { left_claim_key, right_claim_key } = first.examples_of_pairs[0];
+      assert.deepEqual([left_claim_key, right_claim_key].sort(), [...expected_pair].sort());
+    }
     assert.deepEqual(await summary(await newSession(), request), first);
     observed.push({ count, pair_count, examples: first.sample.length });
   }
-  return { observed, limitations: ["independent row/pair oracle and expiry/tampering checks remain open"] };
+  return { observed, limitations: ["full row-by-row comparison, live changes and expiry/tampering checks remain open"] };
 }
 
 async function compatibility() {
-  const { editions } = config.compatibility;
+  const { editions, question } = config.compatibility;
   assert.equal(new Set(editions.map(({edition}) => edition.market)).size, 2);
   assert.equal(new Set(editions.map(({edition}) => edition.language)).size, 2);
   assert.ok(editions.length >= 3);
   const session = await newSession();
   await search(session, "проверить факты", "knowledge.verified.search@2");
+  if (question) {
+    const request = work(config.site, "вопрос о совместимости", "сохранение");
+    await run(session, request, "knowledge.research_question.commit@2", question);
+  }
   const reopened = await newSession();
   const observed = [];
   for (const {edition, verified_count, question_count} of editions) {
@@ -224,7 +239,11 @@ async function compatibility() {
     await run(reopened, verified, "knowledge.verified.search@2", { edition });
     await run(reopened, questions, "knowledge.research_questions.query@2", { edition });
     assert.equal((await summary(reopened, verified)).total, verified_count);
-    assert.equal((await summary(reopened, questions)).total, question_count);
+    const open = await summary(reopened, questions);
+    assert.equal(open.total, question_count);
+    if (question && edition.market === question.edition.market && edition.language === question.edition.language) {
+      assert.ok(JSON.stringify(open.sample).includes(question.request.question_key));
+    }
     observed.push({ edition, verified_count, question_count });
   }
   return { observed,
@@ -240,7 +259,7 @@ async function writeRecovery() {
       input: `BEGIN READ ONLY;
         SELECT json_build_object(
           'runs', (SELECT count(*) FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=:'request'::uuid),
-          'governance', (SELECT count(*) FROM pipeline.operation_dag_run_governance_v2 WHERE run_id=:'request'::uuid),
+          'governance', (SELECT count(*) FROM pipeline.operation_dag_run_governance_v2 WHERE canonical_run_id=:'request'::uuid),
           'receipts', (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=:'request'::uuid)
         );
         COMMIT;`,
@@ -279,14 +298,29 @@ async function writeRecovery() {
   assert.equal(committed, true, "the owner receipt must exist before losing the response");
   const third = await newSession();
   await complete(third, after);
+  const raw = expectStatus(await third.call("get_run", {
+    request_id: submitted.request_id,
+  }, "technical_comparison"), "observed");
+  const rawMetrics = client.measurements.at(-1);
+  assert.equal(raw.history_receipt_plan_consistency_verified, true);
   const original = await summary(third, after);
+  const summaryMetrics = client.measurements.at(-1);
+  assert.equal(original.source.request_id, raw.request_id);
+  const replaySession = await newSession();
+  const duplicate = await start(replaySession, after, operation, config.authored_source);
+  assert.equal(duplicate.request_id, submitted.request_id);
+  assert.ok(["accepted", "start_outcome_unknown"].includes(duplicate.status), observedFailure(duplicate));
   const repeats = await summary(await newSession(), after);
   assert.deepEqual(repeats, original);
   assert.deepEqual(counts(disconnected.request_id), neverStarted);
   assert.deepEqual(counts(submitted.request_id), once);
   return { before: { mcp: observedFailure(absent), sql: neverStarted },
-    after: { mcp: "same output in new session", sql: once },
-    limitations: ["loss between ingress and owner commit, explicit replay and debits remain open"] };
+    after: { mcp: "same output in new session", repeated_delivery: duplicate.status, sql: once },
+    same_example_read: {
+      full_by_uuid: { mcp_calls: 1, bytes: rawMetrics.bytes, elapsed_ms: rawMetrics.elapsed_ms },
+      summary_by_name: { mcp_calls: 1, bytes: summaryMetrics.bytes, elapsed_ms: summaryMetrics.elapsed_ms },
+    },
+    limitations: ["loss between ingress and owner commit, and debits, remain open"] };
 }
 
 const cases = { catalog, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery };
@@ -297,6 +331,7 @@ try {
     const started = performance.now();
     try {
       report.cases[name] = { status: name === "catalog" ? "passed" : "partial", ...await cases[name]() };
+      if (report.cases[name].status === "failed") process.exitCode = 1;
     } catch (error) {
       report.cases[name] = { status: "failed", error: error.message };
       process.exitCode = 1;
