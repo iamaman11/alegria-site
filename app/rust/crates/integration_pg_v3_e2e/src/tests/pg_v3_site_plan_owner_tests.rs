@@ -9579,7 +9579,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_graph_receipts_v1")
             .fetch_one(&schema_reader_pg).await.is_err());
         Box::pin(verify_stage4_pure_children(
-            &client,&temporal,&routes,&author_bin,&files.history,tenant,site_graph_v2.as_ref().unwrap(),
+            &client,&temporal,&routes,&author_bin,&build,&files.catalog,&files.history,
+            tenant,site_graph_v2.as_ref().unwrap(),
         )).await;
         let graph_url=pg.database_url.replacen(
             "postgres://postgres:postgres_password@",
@@ -9890,7 +9891,7 @@ async fn verify_publication_owner_history(
 #[allow(clippy::too_many_arguments)]
 async fn verify_stage4_pure_children(
     client:&Client,temporal:&TemporalHarness,routes:&operation_protocol::TrustedRouteCatalog,
-    owner_bin:&std::path::Path,history_path:&std::path::Path,tenant:&str,
+    owner_bin:&std::path::Path,build:&str,catalog:&std::path::Path,history_path:&std::path::Path,tenant:&str,
     snapshot:&projection_contracts::graph::GraphSnapshotV1,
 ) {
     use operation_protocol::{
@@ -9961,7 +9962,9 @@ async fn verify_stage4_pure_children(
                 let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
                 assert!(scheduled_temporal_activities(&history).is_empty());
                 fs::write(history_path,history).unwrap();
-                let replay=Command::new(owner_bin).arg("--replay-history").arg(history_path).output().unwrap();
+                let replay=Command::new(owner_bin).arg("--replay-history").arg(history_path)
+                    .env("WORKER_BUILD_ID",build).env("TEMPORAL_OPERATION_DAG_CATALOG_PATH",catalog)
+                    .output().unwrap();
                 assert!(replay.status.success(),"stage4 pure replay failed: {}",String::from_utf8_lossy(&replay.stderr));
                 assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
             }
