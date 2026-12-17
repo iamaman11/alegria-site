@@ -928,6 +928,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0005_graph_policy_edition.sql",include_str!("../../../../../db/migrations/20261217_0005_graph_policy_edition.sql")),
         ("20261217_0006_claim_edition_keys.sql",include_str!("../../../../../db/migrations/20261217_0006_claim_edition_keys.sql")),
         ("20261217_0009_knowledge_window_integrity.sql",include_str!("../../../../../db/migrations/20261217_0009_knowledge_window_integrity.sql")),
+        ("20261217_0010_verified_review.sql",include_str!("../../../../../db/migrations/20261217_0010_verified_review.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
@@ -948,6 +949,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 include_str!("../../../../../db/migrations/20261217_0009_knowledge_window_integrity.sql")
                     .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
                 include_str!("knowledge_window_integrity.sql"),
+                include_str!("../../../../../db/migrations/20261217_0010_verified_review.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("verified_review.sql"),
                 "SET CONSTRAINTS ALL IMMEDIATE",
             ] {
                 sqlx::raw_sql(statement).execute(&mut *lineage).await.unwrap();
@@ -8631,7 +8635,24 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         local_decision.additional_evidence.clear();
         let mut local_verified=verified.clone();
         local_verified.claim_key=local_candidate.claim.claim_key.clone();
-        let local_search=|ed:&Edition|serde_json::to_vec(&ScopedKnowledgeQuery{
+        let review_query=ScopedKnowledgeQuery{
+            window:Window{edition:Some(edition.clone()),limit:1,..window.clone()},
+            claim_key:None,subject:None,predicate_key:None,as_of_utc_seconds:None,include_history:false,
+            review:Some(truth_domain::knowledge_review::WindowReview{
+                schema_key:"warranty".into(),schema_revision:1,pair_offset:0,
+                policy:Some(truth_domain::knowledge_review::WindowPolicy{
+                    policy_key:"table-spec".into(),policy_revision:1,claim_key:local_candidate.claim.claim_key.clone(),
+                    as_of:truth_domain::knowledge_model::CalendarDateV1{year:2026,month:12,day:1},
+                    requirements:vec![truth_domain::knowledge_operations::CoverageRequirementV1{
+                        requirement_key:"table-material".into(),subject:local_candidate.claim.subject.clone(),
+                        predicate_key:"material".into(),applicability:FactApplicabilityV1::Global,
+                        expectation:truth_domain::knowledge_operations::CoverageExpectationV1::Required,
+                    }],observed_gaps:Default::default(),
+                }),
+            }),
+        };
+        let mut reviewed=None;
+        let local_search=|ed:&Edition|serde_json::to_vec(&ScopedKnowledgeQuery{review:None,
             window:Window{edition:Some(ed.clone()),..window.clone()},
             claim_key:Some(local_verified.claim_key.clone()),subject:None,predicate_key:None,
             as_of_utc_seconds:None,include_history:false,
@@ -8646,7 +8667,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         cross_edition.request.revision=2;cross_edition.request.expected_revision=1;
         let mut closed=task.clone();closed.request.revision=2;closed.request.expected_revision=1;
         closed.request.state=ResearchQuestionStateV1::Resolved;closed.request.reason="No public claim needed".into();
-        let history=ScopedKnowledgeQuery{window:Window{limit:3,..window.clone()},claim_key:Some(candidate.claim.claim_key.clone()),
+        let history=ScopedKnowledgeQuery{review:None,window:Window{limit:3,..window.clone()},claim_key:Some(candidate.claim.claim_key.clone()),
             subject:None,predicate_key:None,as_of_utc_seconds:None,include_history:true};
         let query=ReviewTaskQuery{window:window.clone(),question_key:None,open_only:true,include_history:false};
         let mut graph_first:Option<GraphSnapshotV1>=None;
@@ -8813,6 +8834,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("edition_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
                 edition:Some(edition.clone()),request:local_verified.clone()}).unwrap()),
             ("edition_fact_ch",BrowseKnowledge::contract(),local_search(&edition)),
+            ("edition_review",BrowseKnowledge::contract(),serde_json::to_vec(&review_query).unwrap()),
+            ("edition_resume",BrowseKnowledge::contract(),vec![]),
             ("graph_editions",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
             ("edition_competing_candidate",SaveCandidate::contract(),serde_json::to_vec(&SaveCandidateRequest{
                 edition:Some(other_edition.clone()),request:cross_market_candidate.clone()}).unwrap()),
@@ -8822,7 +8845,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 edition:Some(other_edition.clone()),request:local_verified.clone()}).unwrap()),
             ("edition_fact_us",BrowseKnowledge::contract(),local_search(&other_edition)),
         ] {
-            let bytes=if case=="edition_second" {
+            let bytes=if case=="edition_resume" {
+                let mut next=review_query.clone();next.window.snapshot=reviewed.clone();
+                serde_json::to_vec(&next).unwrap()
+            } else if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
                 serde_json::to_vec(&next).unwrap()
             } else if case=="edition_expired" {
@@ -8928,6 +8954,21 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         let row:VerifiedKnowledgeCommitResultV1=serde_json::from_slice(payload).unwrap();
                         assert!(matches!(row,VerifiedKnowledgeCommitResultV1::Committed{receipt}
                             if receipt.commit==local_verified && receipt.basis.is_some()));
+                    }
+                    "edition_review"|"edition_resume"=>{
+                        let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
+                        let report=page.review.unwrap();
+                        assert!(page.rows.is_empty() && page.next_offset.is_none() && !page.expired);
+                        assert_eq!(report.snapshot,page.snapshot);
+                        assert_eq!(report.snapshot.count,1);
+                        assert_eq!(report.edition,edition);
+                        assert!(report.conflicts.comparison_complete);
+                        assert_eq!((report.conflicts.conflicts,report.stale_count),(0,0));
+                        let coverage=report.coverage.unwrap();
+                        assert!(coverage.evaluation_complete && coverage.ready_for_admissibility_check);
+                        assert_eq!(coverage.policy_key,"table-spec");
+                        if case=="edition_review" {reviewed=Some(page.snapshot)}
+                        else {assert_eq!(Some(page.snapshot),reviewed)}
                     }
                     "edition_fact_ch"|"edition_fact_us"=>{
                         let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();

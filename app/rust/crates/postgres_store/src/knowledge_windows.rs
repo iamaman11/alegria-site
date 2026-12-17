@@ -1,10 +1,15 @@
 //! Short PostgreSQL reads against frozen membership. No transaction or cursor
 //! remains open while the author reviews a page.
+use crate::knowledge_schema_store::FragmentMaterial;
 use crate::knowledge_schema_store::{db_error, CatalogRow, KnowledgeSchemaRun};
 use serde::Deserialize;
 use sqlx::{types::Json, PgPool};
 use truth_domain::knowledge_editions::*;
+use truth_domain::knowledge_model::{KnowledgeClaimV1, KnowledgeSchemaV1};
+use truth_domain::knowledge_operations::{ClaimWithEvidenceV1, KnowledgeClaimSetV1};
+use truth_domain::knowledge_review::WindowReport;
 use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+use truth_domain::operations::FactSourceV1;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,6 +18,7 @@ struct Stored<T> {
     assessed_at: u64,
     expired: bool,
     rows: Vec<T>,
+    review: Option<FrozenReview>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +45,9 @@ async fn page<T: serde::de::DeserializeOwned + Send + Unpin + 'static>(
             .fetch_one(pool)
             .await
             .map_err(db_error)?;
+    if page.review.is_some() && operation != "knowledge.verified.search" {
+        return Err(Failure::ReceiptInvalid);
+    }
     let next = validate_page(w, &page, edition)?;
     Ok((page, next))
 }
@@ -49,6 +58,20 @@ fn validate_page<T>(
     edition: impl Fn(&T) -> Option<&Edition>,
 ) -> Result<Option<u64>, Failure> {
     let r = &page.snapshot;
+    if page.review.is_some() {
+        if page.expired
+            || !page.rows.is_empty()
+            || r.scope != w.scope
+            || r.expires_at <= page.assessed_at
+            || w.snapshot.as_ref().is_some_and(|s| s != r)
+            || w.offset != 0
+            || w.limit != 1
+            || w.edition.is_none()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        return Ok(None);
+    }
     let remaining = r
         .count
         .checked_sub(w.offset)
@@ -101,6 +124,96 @@ pub async fn browse_evidence(
         next_offset,
     })
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrozenReview {
+    schema: KnowledgeSchemaV1,
+    sources: Vec<CitedSource>,
+    claims: Vec<FrozenClaim>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrozenClaim {
+    claim: KnowledgeClaimV1,
+    revision: u64,
+    candidate_revision: u64,
+    stale: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CitedSource {
+    source: FactSourceV1,
+    material: FragmentMaterial,
+}
+
+fn source_key(source: &FactSourceV1) -> (&str, &str, &str) {
+    (&source.source_key, &source.snapshot_ref, &source.section_id)
+}
+
+impl FrozenReview {
+    fn evaluate(
+        self,
+        q: &ScopedKnowledgeQuery,
+        reference: &SnapshotRef,
+        tenant: &str,
+    ) -> Result<WindowReport, Failure> {
+        let request = q.review.as_ref().ok_or(Failure::ReceiptInvalid)?;
+        let edition = q.window.edition.as_ref().ok_or(Failure::ReceiptInvalid)?;
+        if self.claims.len() as u64 != reference.count
+            || reference.count > 10_000
+            || self.schema.scope != q.window.scope
+            || self.sources.len() > self.claims.len()
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        let mut sections = std::collections::BTreeMap::new();
+        for row in &self.sources {
+            let section = row
+                .material
+                .resolve(&q.window.scope, &row.source, tenant)?
+                .ok_or(Failure::ReceiptInvalid)?;
+            if sections.insert(source_key(&row.source), section).is_some() {
+                return Err(Failure::ReceiptInvalid);
+            }
+        }
+        let mut claims = Vec::with_capacity(self.claims.len());
+        let mut stale_count = 0;
+        // A shared large section may appear in many claims. Bound the
+        // expanded working set as well as the deduplicated SQL material.
+        let mut bytes = 0usize;
+        for row in self.claims {
+            let claim = row.claim;
+            if claim.scope != q.window.scope
+                || row.revision == 0
+                || row.candidate_revision == 0
+                || claim.schema_key != request.schema_key
+                || claim.schema_revision != request.schema_revision
+            {
+                return Err(Failure::ReceiptInvalid);
+            }
+            stale_count += u32::from(row.stale);
+            let section = sections
+                .get(&source_key(&claim.evidence.source))
+                .ok_or(Failure::ReceiptInvalid)?;
+            bytes += section.text.len();
+            if bytes > 16 * 1024 * 1024 {
+                return Err(Failure::InvalidInput);
+            }
+            let section = section.clone();
+            claims.push(ClaimWithEvidenceV1 { claim, section });
+        }
+        request.evaluate_window(
+            reference,
+            edition,
+            KnowledgeClaimSetV1 {
+                schema: self.schema,
+                claims,
+            },
+            stale_count,
+        )
+    }
+}
+
 pub async fn browse_knowledge(
     pool: &PgPool,
     q: &ScopedKnowledgeQuery,
@@ -126,7 +239,15 @@ pub async fn browse_knowledge(
             return Err(Failure::ReceiptInvalid);
         }
     }
+    if !p.expired && p.review.is_some() != q.review.is_some() {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let review = p
+        .review
+        .map(|r| r.evaluate(q, &p.snapshot, run.tenant_id))
+        .transpose()?;
     Ok(ClaimEvidencePage {
+        review,
         snapshot: p.snapshot,
         expired: p.expired,
         rows: p.rows,
@@ -200,6 +321,7 @@ mod tests {
                 assessed_at: 1,
                 expired: false,
                 rows: vec![edition; 2],
+                review: None,
             },
         )
     }

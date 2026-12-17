@@ -182,7 +182,11 @@ pub struct ConflictReport {
 }
 
 pub fn compare_set(input: &ConflictInput) -> ConflictReport {
-    let (prepared, _) = input.set.prepare(MAX_CONFLICT_ROWS);
+    compare_page(&input.set, input.pair_offset, MAX_PAIRS)
+}
+
+fn compare_page(set: &ReviewSet, pair_offset: u32, pair_limit: usize) -> ConflictReport {
+    let (prepared, _) = set.prepare(MAX_CONFLICT_ROWS);
     let mut result = ConflictReport {
         revision: prepared.revision,
         comparison_complete: false,
@@ -193,7 +197,7 @@ pub fn compare_set(input: &ConflictInput) -> ConflictReport {
         conflicts: 0,
         indeterminate: 0,
     };
-    if input.set.data.claims.is_empty() {
+    if set.data.claims.is_empty() {
         result.issues.push(ReviewIssue::InvalidSet)
     }
     if !result.issues.is_empty() {
@@ -226,8 +230,7 @@ pub fn compare_set(input: &ConflictInput) -> ConflictReport {
     for group in groups.values() {
         for (i, &(left, ls)) in group.iter().enumerate() {
             for &(right, rs) in &group[i + 1..] {
-                let comparison =
-                    compare_assessed_claims(&input.set.data.schema, left, ls, right, rs);
+                let comparison = compare_assessed_claims(&set.data.schema, left, ls, right, rs);
                 match comparison {
                     ClaimComparisonV1::SingleValueConflict => result.conflicts += 1,
                     ClaimComparisonV1::InvalidInput | ClaimComparisonV1::NeedsReview => {
@@ -235,7 +238,7 @@ pub fn compare_set(input: &ConflictInput) -> ConflictReport {
                     }
                     _ => (),
                 }
-                if result.compared >= input.pair_offset && result.pairs.len() < MAX_PAIRS {
+                if result.compared >= pair_offset && result.pairs.len() < pair_limit {
                     result.pairs.push(KnowledgeConflictPairV1 {
                         left_claim_key: left.claim_key.clone(),
                         right_claim_key: right.claim_key.clone(),
@@ -246,11 +249,11 @@ pub fn compare_set(input: &ConflictInput) -> ConflictReport {
             }
         }
     }
-    let end = input.pair_offset.saturating_add(result.pairs.len() as u32);
+    let end = pair_offset.saturating_add(result.pairs.len() as u32);
     if end < result.compared {
         result.next_offset = Some(end)
     }
-    if input.pair_offset > 0 && input.pair_offset >= result.compared {
+    if pair_offset > 0 && pair_offset >= result.compared {
         result.issues.push(ReviewIssue::InvalidPage)
     }
     if result.indeterminate != 0 {
@@ -288,7 +291,11 @@ pub struct CoverageReport {
     pub assessment: Option<KnowledgeCoverageReportV1>,
 }
 fn assess(input: &CoverageInput) -> CoverageReport {
-    let (prepared, rows) = input.set.prepare(MAX_ROWS);
+    assess_with_limit(input, MAX_ROWS)
+}
+
+fn assess_with_limit(input: &CoverageInput, limit: usize) -> CoverageReport {
+    let (prepared, rows) = input.set.prepare(limit);
     let mut issues = prepared.issues;
     if input.policy_revision == 0
         || !key_valid(&input.policy_key)
@@ -307,7 +314,7 @@ fn assess(input: &CoverageInput) -> CoverageReport {
                 requirements: input.requirements.clone(),
                 as_of: input.as_of,
             },
-            MAX_ROWS,
+            limit,
         );
         for finding in &mut report.findings {
             if input
@@ -446,26 +453,142 @@ impl PureTruthOperation for AssessAdmission {
             set: input.coverage.set.clone(),
             pair_offset: 0,
         });
-        let ready_for_admissibility_check = conflicts.comparison_complete
-            && conflicts.conflicts == 0
-            && coverage.assessment.as_ref().is_some_and(|r| {
-                r.evaluation_complete
-                    && r.findings
-                        .iter()
-                        .any(|f| f.matching_claim_keys.contains(&input.claim_key))
-                    && r.findings.iter().all(|f| {
-                        matches!(
-                            f.status,
-                            CoverageStatusV1::CoveredBySuppliedClaims
-                                | CoverageStatusV1::DeclaredNotApplicable
-                        )
-                    })
-            });
+        let ready_for_admissibility_check = ready(&coverage, &conflicts, &input.claim_key);
         AdmissionReport {
             coverage,
             conflicts,
             ready_for_admissibility_check,
         }
+    }
+}
+
+fn ready(coverage: &CoverageReport, conflicts: &ConflictReport, claim_key: &str) -> bool {
+    conflicts.comparison_complete
+        && conflicts.conflicts == 0
+        && coverage.assessment.as_ref().is_some_and(|r| {
+            r.evaluation_complete
+                && r.findings
+                    .iter()
+                    .any(|f| f.matching_claim_keys.iter().any(|key| key == claim_key))
+                && r.findings.iter().all(|f| {
+                    matches!(
+                        f.status,
+                        CoverageStatusV1::CoveredBySuppliedClaims
+                            | CoverageStatusV1::DeclaredNotApplicable
+                    )
+                })
+        })
+}
+
+/// A request contains policy, never client-supplied rows or completion flags.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowReview {
+    pub schema_key: String,
+    pub schema_revision: u64,
+    pub pair_offset: u32,
+    pub policy: Option<WindowPolicy>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowPolicy {
+    pub policy_key: String,
+    pub policy_revision: u64,
+    pub claim_key: String,
+    pub as_of: CalendarDateV1,
+    pub requirements: Vec<CoverageRequirementV1>,
+    pub observed_gaps: BTreeMap<String, EvidenceGap>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowReport {
+    pub snapshot: crate::knowledge_editions::SnapshotRef,
+    pub edition: crate::knowledge_editions::Edition,
+    pub schema_key: String,
+    pub schema_revision: u64,
+    pub stale_count: u32,
+    pub conflicts: ConflictReport,
+    pub coverage: Option<WindowCoverage>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowCoverage {
+    pub policy_key: String,
+    pub policy_revision: u64,
+    pub claim_key: String,
+    pub issues: Vec<ReviewIssue>,
+    pub policy_issues: Vec<CoverageIssueV1>,
+    pub evaluation_complete: bool,
+    pub findings: BTreeMap<String, CoverageStatusV1>,
+    /// Does not authorize a write. The writer rechecks current evidence.
+    pub ready_for_admissibility_check: bool,
+}
+
+impl WindowReview {
+    /// The PG owner authenticates the snapshot, selection and source identities
+    /// before evaluation. Keep potentially large claim and match lists local.
+    pub fn evaluate_window(
+        &self,
+        snapshot: &crate::knowledge_editions::SnapshotRef,
+        edition: &crate::knowledge_editions::Edition,
+        data: KnowledgeClaimSetV1,
+        stale_count: u32,
+    ) -> Result<WindowReport, crate::knowledge_schema_store::KnowledgeSchemaFailureV1> {
+        if snapshot.count != data.claims.len() as u64
+            || snapshot.count > MAX_CONFLICT_ROWS as u64
+            || u64::from(stale_count) > snapshot.count
+            || data.schema.scope != snapshot.scope
+            || self.schema_key != data.schema.schema_key
+            || self.schema_revision != data.schema.revision
+        {
+            return Err(crate::knowledge_schema_store::KnowledgeSchemaFailureV1::ReceiptInvalid);
+        }
+        let set = ReviewSet {
+            data,
+            expected_count: snapshot.count as u32,
+            read_complete: true,
+            revision: self.schema_revision,
+            conversions: vec![],
+        };
+        let conflicts = compare_page(&set, self.pair_offset, 64);
+        let coverage = self.policy.as_ref().map(|p| {
+            let assessment = assess_with_limit(
+                &CoverageInput {
+                    set,
+                    policy_key: p.policy_key.clone(),
+                    policy_revision: p.policy_revision,
+                    requirements: p.requirements.clone(),
+                    as_of: p.as_of,
+                    observed_gaps: p.observed_gaps.clone(),
+                },
+                MAX_CONFLICT_ROWS,
+            );
+            let report = assessment.assessment.as_ref();
+            WindowCoverage {
+                policy_key: p.policy_key.clone(),
+                policy_revision: p.policy_revision,
+                claim_key: p.claim_key.clone(),
+                evaluation_complete: report.is_some_and(|r| r.evaluation_complete),
+                ready_for_admissibility_check: stale_count == 0
+                    && ready(&assessment, &conflicts, &p.claim_key),
+                findings: report
+                    .into_iter()
+                    .flat_map(|r| r.findings.iter())
+                    .map(|f| (f.requirement.requirement_key.clone(), f.status))
+                    .collect(),
+                policy_issues: report.map(|r| r.issues.clone()).unwrap_or_default(),
+                issues: assessment.issues,
+            }
+        });
+        Ok(WindowReport {
+            snapshot: snapshot.clone(),
+            edition: edition.clone(),
+            schema_key: self.schema_key.clone(),
+            schema_revision: self.schema_revision,
+            stale_count,
+            conflicts,
+            coverage,
+        })
     }
 }
 
@@ -484,6 +607,72 @@ mod tests {
                 revision: 1,
             },
             pair_offset: 0,
+        }
+    }
+
+    #[test]
+    fn window_report_is_bounded_and_stale_or_incomplete_rows_cannot_advance() {
+        use crate::knowledge_editions::{Edition, SnapshotRef};
+        let edition = Edition {
+            market: Some("ch".into()),
+            language: Some("de".into()),
+        };
+        let c = coverage_sample();
+        let mut data = sample();
+        let request = WindowReview {
+            schema_key: data.schema.schema_key.clone(),
+            schema_revision: data.schema.revision,
+            pair_offset: 0,
+            policy: Some(WindowPolicy {
+                policy_key: "spec".into(),
+                policy_revision: 1,
+                claim_key: "a".into(),
+                as_of: c.as_of,
+                requirements: c.requirements,
+                observed_gaps: BTreeMap::new(),
+            }),
+        };
+        let mut reference = SnapshotRef {
+            scope: data.schema.scope.clone(),
+            snapshot_id: uuid::Uuid::from_u128(1),
+            count: 1,
+            sha256: "a".repeat(64),
+            expires_at: 86401,
+        };
+        let last = data.claims.pop().unwrap();
+        for stale in [0, 1] {
+            let report = request
+                .evaluate_window(&reference, &edition, data.clone(), stale)
+                .unwrap();
+            assert_eq!(
+                report.coverage.unwrap().ready_for_admissibility_check,
+                stale == 0
+            );
+        }
+        for count in [65, 1025, 10_000] {
+            reference.count = count;
+            while data.claims.len() < count as usize - 1 {
+                let mut row = data.claims[0].clone();
+                row.claim.claim_key = format!("extra-{}", data.claims.len());
+                row.claim.subject.entity_key = row.claim.claim_key.clone();
+                data.claims.push(row);
+            }
+            assert!(request
+                .evaluate_window(&reference, &edition, data.clone(), 0)
+                .is_err());
+            data.claims.push(last.clone());
+            let report = request
+                .evaluate_window(&reference, &edition, data.clone(), 0)
+                .unwrap();
+            assert_eq!(report.snapshot, reference);
+            assert_eq!(report.conflicts.conflicts, 1);
+            assert!(report.conflicts.comparison_complete);
+            assert!(serde_json::to_vec(&report).unwrap().len() < 4096);
+            let coverage = report.coverage.unwrap();
+            assert!(coverage.evaluation_complete);
+            assert_eq!(coverage.findings["width"], CoverageStatusV1::Conflicting);
+            assert!(!coverage.ready_for_admissibility_check);
+            data.claims.pop();
         }
     }
 
