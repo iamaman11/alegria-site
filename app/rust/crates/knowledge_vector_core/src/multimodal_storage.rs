@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Context, Result};
+use truth_domain::scoped_multimodal_search::{ScopedMultimodalMatchesV2, ScopedMultimodalSearchV2};
 use truth_domain::vector_embedding_contract::EmbeddingModeV1;
 use truth_domain::vector_multimodal::{
-    MultimodalHitV1, MultimodalMatchesV1, MultimodalReferenceV1, MultimodalRequestV1,
-    MultimodalSearchInputV1, MultimodalSearchV1,
+    MultimodalHitV1, MultimodalIdentityV1, MultimodalMatchesV1, MultimodalReferenceV1,
+    MultimodalRequestV1, MultimodalSearchInputV1, MultimodalSearchV1,
 };
 use vector_qdrant::{Condition, DenseEmbeddingPoint, Distance, Filter, Qdrant};
 
@@ -138,7 +139,57 @@ pub async fn search_confirmed(
         .await?
         .pop()
         .context("missing multimodal query vector")?;
-    search_batch(client, search, &query, tenant).await
+    search_batch(client, search, &query, tenant, |item| {
+        search.selection.includes(item)
+    })
+    .await
+}
+
+/// Search only the exact allowed media addresses inside confirmed manifests.
+pub async fn search_scoped_media(
+    client: &Qdrant,
+    request: &ScopedMultimodalSearchV2,
+    tenant: &str,
+) -> Result<ScopedMultimodalMatchesV2> {
+    request.validate(tenant)?;
+    let search = &request.corpus;
+    let query = read_reference(client, &search.query, tenant)
+        .await?
+        .pop()
+        .context("missing multimodal query vector")?;
+    let eligible_items = search
+        .documents
+        .iter()
+        .flat_map(|doc| &doc.items)
+        .filter(|item| request.includes(item))
+        .count();
+    let selected = MultimodalSearchV1 {
+        documents: search
+            .documents
+            .iter()
+            .filter(|doc| doc.items.iter().any(|item| request.includes(item)))
+            .cloned()
+            .collect(),
+        ..search.clone()
+    };
+    let hits = search_batch(client, &selected, &query, tenant, |item| {
+        request.includes(item)
+    })
+    .await?;
+    ensure!(
+        hits.len() == eligible_items.min(search.limit as usize),
+        "incomplete scoped media result"
+    );
+    Ok(ScopedMultimodalMatchesV2 {
+        scope: search.query.scope.clone(),
+        profile: search.query.profile,
+        selection: search.selection,
+        limit: search.limit,
+        checked_documents: search.documents.len(),
+        eligible_items,
+        allowed_asset_count: request.allowed_assets.len(),
+        hits,
+    })
 }
 
 async fn search_batch(
@@ -146,6 +197,7 @@ async fn search_batch(
     search: &MultimodalSearchV1,
     query: &[f32],
     tenant: &str,
+    includes: impl Fn(&MultimodalIdentityV1) -> bool,
 ) -> Result<Vec<MultimodalHitV1>> {
     let mut candidates = BTreeMap::new();
     for document in &search.documents {
@@ -155,7 +207,7 @@ async fn search_batch(
             .zip(vectors)
             .enumerate()
         {
-            if search.selection.includes(&document.items[ordinal]) {
+            if includes(&document.items[ordinal]) {
                 let score: f64 = query
                     .iter()
                     .zip(&vector)
@@ -295,7 +347,10 @@ impl MultimodalCorpusSearch {
             limit: self.input.policy.limit,
         };
         search.validate(tenant)?;
-        let hits = search_batch(client, &search, &self.query, tenant).await?;
+        let hits = search_batch(client, &search, &self.query, tenant, |item| {
+            search.selection.includes(item)
+        })
+        .await?;
         let count = search.documents.len() as u64;
         let items: u64 = search
             .documents

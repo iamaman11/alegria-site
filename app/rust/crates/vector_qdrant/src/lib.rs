@@ -12,6 +12,7 @@ use std::env;
 
 pub mod projection_commands;
 pub mod source_text_search;
+pub use source_text_search::prepare_keyword_indexes;
 
 /// Required by the starter and Worker. Test containers bootstrap this same
 /// inventory. Physical presence alone does not establish projection readiness.
@@ -72,6 +73,29 @@ pub(crate) fn validate_dense_vector(vector: &[f32]) -> Result<()> {
     }
     if let Some(index) = vector.iter().position(|value| !value.is_finite()) {
         bail!("dense vector contains a non-finite component at index {index}");
+    }
+    Ok(())
+}
+
+pub async fn verify_keyword_indexes<'a>(
+    client: &Qdrant,
+    collection: &str,
+    fields: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    use qdrant_client::qdrant::PayloadSchemaType;
+    let schema = client
+        .collection_info(collection)
+        .await?
+        .result
+        .context("missing Qdrant payload schema")?
+        .payload_schema;
+    for field in fields {
+        if !schema
+            .get(field)
+            .is_some_and(|entry| entry.data_type() == PayloadSchemaType::Keyword)
+        {
+            bail!("Qdrant keyword index missing or incompatible: {field}");
+        }
     }
     Ok(())
 }

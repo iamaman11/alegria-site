@@ -2,32 +2,41 @@
 // The Worker adds only authenticated catalog observations; a target is never a route.
 import matrix from "../../../../app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json" with { type: "json" };
 
-type OperationRef = {id: string; revision: number};
-type Task = {name: string; outcome: string};
-type TargetOperation = {
-  mode: string; owner: string; effect: string; authority: string;
-  sources: string[]; readback: string[];
-  ports?: {input: string; output: string; failure: string};
-};
-type Resolution = {basis: string; decision: string; negative: string; evidence: string[]};
-type Target = {
-  name: string; tasks: string[]; stage: number; intent: string; effect: string;
-  acceptance: string; input_basis: {from_actions: string[]; example: string};
-  gap?: boolean; operations: Record<string, TargetOperation>; resolution?: Resolution;
-};
-type Assessment = {
-  number: number; stage: number; decision: string; actions: string[];
-  user: string; check: string; successors?: string[];
-};
-type Proposal = {name: string; actions: string[]; change: string; scope: string};
-type Review = {
-  final_count: number;
-  tasks: Record<string, Task>;
-  actions: Record<string, Target>;
-  contracts: Record<string, Assessment>;
-  proposals: Record<string, Proposal>;
-};
-const review: Review = matrix.product_review;
+import { z } from "zod";
+import { operationKey, type OperationRef } from "./native.ts";
+
+const strings = z.array(z.string());
+const taskSchema = z.strictObject({name: z.string(), outcome: z.string()});
+const targetOperationSchema = z.strictObject({
+  mode: z.string(), owner: z.string(), effect: z.string(), authority: z.string(),
+  sources: strings, readback: strings,
+  ports: z.strictObject({input: z.string(), output: z.string(), failure: z.string()}).optional(),
+});
+const resolutionSchema = z.strictObject({basis: z.string(), decision: z.string(), negative: z.string(), evidence: strings});
+const targetSchema = z.strictObject({
+  name: z.string(), tasks: strings, stage: z.number().int(), intent: z.string(), effect: z.string(),
+  acceptance: z.string(), input_basis: z.strictObject({from_actions: strings, example: z.string()}),
+  gap: z.boolean().optional(), operations: z.record(z.string(), targetOperationSchema),
+  resolution: resolutionSchema.optional(),
+});
+const assessmentSchema = z.strictObject({
+  number: z.number().int(), stage: z.number().int(), decision: z.string(), actions: strings,
+  user: z.string(), check: z.string(), successors: strings.optional(),
+});
+const proposalSchema = z.strictObject({name: z.string(), actions: strings, change: z.string(), scope: z.string()});
+const reviewSchema = z.object({
+  final_count: z.number().int().nonnegative(), tasks: z.record(z.string(), taskSchema),
+  actions: z.record(z.string(), targetSchema), contracts: z.record(z.string(), assessmentSchema),
+  proposals: z.record(z.string(), proposalSchema),
+});
+const review = reviewSchema.parse(matrix.product_review);
+
+type Task = z.infer<typeof taskSchema>;
+type TargetOperation = z.infer<typeof targetOperationSchema>;
+type Resolution = z.infer<typeof resolutionSchema>;
+type Target = z.infer<typeof targetSchema>;
+type Assessment = z.infer<typeof assessmentSchema>;
+type Proposal = z.infer<typeof proposalSchema>;
 
 export type CatalogObservation = {
   operation: OperationRef; owner: string; effects: string[];
@@ -53,14 +62,18 @@ type ProductGuide = {
   proposals: Record<string, Proposal>;
   next_action: string;
 };
-export function productGuide(selection: string, catalog: ReadonlyMap<string, CatalogObservation>): ProductGuide | undefined {
-  const base: ProductGuide = {
+function guideBase(selection: string): ProductGuide {
+  return {
     view: "product_guide", status: "product_review_only", selection,
     final_count: review.final_count, execution: "not_started",
     readiness: "declarations_only; live_temporal_owner_and_history_not_assessed",
     tasks: {}, targets: {}, resolution: null, final_operations: {}, related_contracts: {},
     proposals: {}, next_action: "",
   };
+}
+
+export function taskGuide(selection: string): ProductGuide | undefined {
+  const base = guideBase(selection);
   if (selection === "tasks") {
     return {...base, tasks: review.tasks, next_action: "select_task_code_in_guide"};
   }
@@ -72,7 +85,13 @@ export function productGuide(selection: string, catalog: ReadonlyMap<string, Cat
         .map(([id,target]) => [id, targetSummary(target)])),
       next_action: "select_target_code_in_guide"};
   }
+}
+
+export function productGuide(selection: string, catalog: ReadonlyMap<string, CatalogObservation>): ProductGuide | undefined {
+  const local = taskGuide(selection);
+  if (local) return local;
   if (!Object.hasOwn(review.actions, selection)) return undefined;
+  const base = guideBase(selection);
   const target = review.actions[selection]!;
   // Exact ID@revision joins only. Missing target revisions stay missing even
   // when a predecessor is installed. No claim of live access or acceptance.
@@ -104,9 +123,9 @@ const targets = new Map(Object.entries(review.actions).flatMap(([code, action]) 
 
 export function intended(id: string) { return targets.get(id); }
 
-export function taskCard(id: string, revision: number) {
-  const target = intended(id);
-  if (!target || target.ref !== id + "@" + revision) return undefined;
+export function taskCard(ref: OperationRef) {
+  const target = intended(ref.id);
+  if (!target || target.ref !== operationKey(ref)) return undefined;
   const {code, action, operation} = target;
   return { action:code, task:action.name, example:action.input_basis.example,
     outcome:action.acceptance, authority:operation.authority, readback:operation.readback,

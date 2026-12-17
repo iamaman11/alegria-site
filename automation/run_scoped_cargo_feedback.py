@@ -148,6 +148,7 @@ GATE_A_PURE_SUITE_PATHS = {
         "app/rust/crates/seo_domain/src/extraction/operations.rs",
         "app/rust/crates/seo_domain/src/extraction/signal_owner_operations.rs",
         "app/rust/crates/seo_domain/src/knowledge_operations.rs",
+        "app/rust/crates/truth_domain/src/peer_clustering.rs",
     },
     "seo_steps_native_v2": {
         "app/rust/crates/seo_steps/src/owner_pure_operations/procedural.rs",

@@ -19,9 +19,10 @@ use operation_protocol::{
     TemporalExecutionIdentityV4, TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use seo_application::operation_adapter::knowledge_wire::{
-    canonical_enrichment_contract, execute_canonical_enrichment, execute_peer_similarity,
-    peer_similarity_contract, peer_similarity_owner_schema, validate_enrichment_port,
-    validate_peer_port,
+    canonical_enrichment_contract, decode_peer_cluster, execute_canonical_enrichment,
+    execute_peer_cluster, execute_peer_similarity, peer_cluster_contract,
+    peer_cluster_owner_schema, peer_similarity_contract, peer_similarity_owner_schema,
+    validate_enrichment_port, validate_peer_port,
 };
 use seo_application::operation_adapter::{
     commercial_signal_extraction_registry, execute_semantic_operation, execute_signal_operation,
@@ -124,6 +125,8 @@ impl WorkerKind {
                 schemas.extend(knowledge_owner_schemas()?);
                 let peer = peer_similarity_owner_schema()?;
                 schemas.insert(peer.schema.operation.clone(), peer);
+                let cluster = peer_cluster_owner_schema()?;
+                schemas.insert(cluster.schema.operation.clone(), cluster);
                 schemas
             }
             Self::SeoSignals | Self::CommercialSignals => signal_extraction_owner_schemas()?,
@@ -228,6 +231,16 @@ fn verify_validation(
         for (port, artifact) in &request.external_inputs {
             validate_peer_port(port, &artifact.payload, &request.scope.tenant_id)?;
         }
+    } else if request.operation == peer_cluster_contract().reference {
+        ensure!(
+            kind == WorkerKind::Semantic,
+            "foreign peer clustering owner"
+        );
+        let input = request
+            .external_inputs
+            .get(&PortId::from("input"))
+            .context("peer clustering input port is absent")?;
+        decode_peer_cluster(&input.payload, &request.scope.tenant_id)?;
     } else if is_canonical_enrichment(&request.operation) {
         ensure!(kind == WorkerKind::Semantic, "foreign Knowledge owner");
         let inputs = request
@@ -340,7 +353,11 @@ fn execute_checked(
             .bound_inputs
             .get(&PortId::from("input"))
             .context("semantic input port is absent")?;
-        kind.execute(&dispatch.operation, &input.artifact.payload)?
+        if dispatch.operation == peer_cluster_contract().reference {
+            execute_peer_cluster(&input.artifact.payload, &dispatch.scope.tenant_id)?
+        } else {
+            kind.execute(&dispatch.operation, &input.artifact.payload)?
+        }
     };
     let receipt = serde_json::to_vec(&(
         1u16,
@@ -552,6 +569,7 @@ fn build_catalog(
     if kind == WorkerKind::Semantic {
         contracts.push(canonical_enrichment_contract());
         contracts.push(peer_similarity_contract());
+        contracts.push(peer_cluster_contract());
     }
     contracts.sort_by(|left, right| left.reference.cmp(&right.reference));
     for contract in &contracts {
@@ -773,6 +791,7 @@ mod tests {
                 WorkerKind::Semantic,
                 &[
                     ("knowledge.canonical_enrich", 1),
+                    ("knowledge.peers.cluster", 1),
                     ("knowledge.vector_similarity.analyze", 1),
                     ("semantic.canonicalize_mentions", 1),
                     ("semantic.canonicalize_mentions", 2),

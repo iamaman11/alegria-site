@@ -931,7 +931,7 @@ impl SourceSearchCandidatesV1 {
     fn assess_section(
         &self,
         expected: &ExpectedSourceSectionV1,
-        read: SourceCatalogReadResultV1,
+        read: &SourceCatalogReadResultV1,
         newest: &[SourceObservationV1],
         assessed_at: u64,
     ) -> Result<SourceSectionAssessmentV1, KnowledgeSchemaFailureV1> {
@@ -959,21 +959,21 @@ impl SourceSearchCandidatesV1 {
                 if section.scope != self.scope
                     || &section.source != reference
                     || blake3::hash(section.text.as_bytes()).to_hex().as_str()
-                        != section_content_hash
+                        != section_content_hash.as_str()
                 {
                     return Err(Failure::ReceiptInvalid);
                 }
-                (source, Some(section_content_hash))
+                (source, Some(section_content_hash.as_str()))
             }
             _ => return Err(Failure::ReceiptInvalid),
         };
         let content_exclusion = match text_hash.as_ref() {
             None => Some(Exclusion::SectionMissing),
-            Some(hash) if hash != &expected.text_hash => Some(Exclusion::TextChanged),
+            Some(hash) if *hash != expected.text_hash => Some(Exclusion::TextChanged),
             _ => None,
         };
         let exclusion = assess_source_revision(
-            &source,
+            source,
             reference,
             newest,
             assessed_at,
@@ -986,13 +986,22 @@ impl SourceSearchCandidatesV1 {
             latest_observed_at_utc_seconds: Some(newest[0].observed_at_utc_seconds),
             snapshot_observed_at_utc_seconds: Some(source.latest_observed_at_utc_seconds),
             policy_revision: source.assessment.policy.as_ref().map(|p| p.policy.revision),
-            catalog_text_hash: text_hash,
+            catalog_text_hash: text_hash.map(str::to_owned),
         })
     }
 
     pub fn review(
         &self,
         reads: Vec<(SourceCatalogReadResultV1, Vec<SourceObservationV1>)>,
+        assessed_at: u64,
+        tenant: &str,
+    ) -> Result<ReviewedSourceSearchV1, KnowledgeSchemaFailureV1> {
+        self.review_catalog(&reads, assessed_at, tenant)
+    }
+
+    pub(crate) fn review_catalog(
+        &self,
+        reads: &[(SourceCatalogReadResultV1, Vec<SourceObservationV1>)],
         assessed_at: u64,
         tenant: &str,
     ) -> Result<ReviewedSourceSearchV1, KnowledgeSchemaFailureV1> {
@@ -1005,7 +1014,7 @@ impl SourceSearchCandidatesV1 {
         if assessed_at == 0 || reads.len() != self.hits.len() + inspected {
             return Err(Failure::ReceiptInvalid);
         }
-        let mut reads = reads.into_iter();
+        let mut reads = reads.iter();
         let mut assessments = Vec::with_capacity(self.hits.len());
         for hit in &self.hits {
             let (read, newest) = reads.next().ok_or(Failure::ReceiptInvalid)?;
@@ -1013,7 +1022,7 @@ impl SourceSearchCandidatesV1 {
                 source: hit.identity.source.clone().ok_or(Failure::InvalidInput)?,
                 text_hash: hit.identity.text_hash.clone(),
             };
-            let catalog = self.assess_section(&expected, read, &newest, assessed_at)?;
+            let catalog = self.assess_section(&expected, read, newest, assessed_at)?;
             assessments.push(SourceSearchAssessmentV1 {
                 hit: hit.clone(),
                 exclusion: catalog.exclusion,
@@ -1028,7 +1037,7 @@ impl SourceSearchCandidatesV1 {
             for observation in &index.sections {
                 let (read, newest) = reads.next().ok_or(Failure::ReceiptInvalid)?;
                 let catalog =
-                    self.assess_section(&observation.expected, read, &newest, assessed_at)?;
+                    self.assess_section(&observation.expected, read, newest, assessed_at)?;
                 let state = if catalog.exclusion.is_some() {
                     SourceIndexSectionStateV1::NotEligible
                 } else if observation.active_points > 0 {

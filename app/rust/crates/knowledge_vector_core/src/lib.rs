@@ -14,6 +14,7 @@ pub mod budget;
 pub mod embedding;
 pub mod embedding_reuse;
 pub mod embedding_storage;
+pub mod entity_retrieval;
 pub mod multimodal_compute;
 pub mod multimodal_storage;
 pub mod rerank;
