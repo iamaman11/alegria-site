@@ -48,7 +48,8 @@ GRANT EXECUTE ON FUNCTION pipeline.import_authored_source_v1(uuid,text,bytea,byt
 GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text),
     pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text),
-    pipeline.review_source_search_v1(uuid,text,bytea,bytea,text) TO schema_reader;
+    pipeline.review_source_search_v1(uuid,text,bytea,bytea,text),
+    pipeline.review_source_search_v2(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO schema_writer;
