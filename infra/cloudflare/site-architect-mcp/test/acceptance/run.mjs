@@ -1,3 +1,4 @@
+import { checkSparseReview } from "./review-checks.mjs";
 import { pdfSnapshot } from "./pdf.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -67,8 +68,12 @@ async function summary(session, request_id, filter) {
 }
 async function run(session, request_id, key, input, previous) {
   expectStatus(await start(session, request_id, key, input, previous), "accepted");
+  return recordHistory(session, request_id, key);
+}
+async function recordHistory(session, request_id, key) {
   const result = await complete(session, request_id);
   const row = versions.find((version) => version.key === key);
+  // A completed History is separate from semantic or effect verification.
   if (row) row.execution = result.status;
   return result;
 }
@@ -76,7 +81,7 @@ async function runFull(session, request_id, key, input) {
   expectStatus(await session.call("execute", {
     request_id, operation: ref(key), input,
   }), "accepted");
-  return complete(session, request_id);
+  return recordHistory(session, request_id, key);
 }
 async function search(session, query, expected) {
   const result = expectStatus(await session.call("list_operations", {
@@ -211,7 +216,9 @@ async function sourceRecovery() {
   captures.push({ type: "authored", registered: authored,
     quote: config.authored_source.request.material.text });
   const reopened = await newSession();
+  const citations = {};
   for (const {type, registered, quote} of captures) {
+    assert.ok(typeof quote === "string" && quote.trim(), "expected a nonempty reference quotation");
     const sections = work(config.site, type, "точная цитата");
     await run(reopened, sections, "evidence.sources.read@1", {}, registered);
     const read = await summary(reopened, sections);
@@ -226,12 +233,16 @@ async function sourceRecovery() {
     });
     const exact = (await summary(reopened, excerpt)).result;
     assert.equal(exact.kind, "found");
+    assert.deepEqual(exact.section.source, first.source);
     assert.equal(exact.section_content_hash, first.text_hash);
-    assert.ok(exact.section.text.includes(quote), "expected quote in the first section");
+    const start = Buffer.from(exact.section.text).indexOf(Buffer.from(quote));
+    assert.ok(start >= 0, "expected quote in the first section");
+    citations[type] = {byte_start: start, byte_end: start + Buffer.byteLength(quote),
+      same_section: true, same_digest: true};
   }
   return { ...(Object.keys(failures).length ? { status: "failed", failures } : {}),
-    registered: captures.map(({type}) => type),
-    limitations: ["old/new revisions, coordinates, market and scan cases remain open"] };
+    registered: captures.map(({type}) => type), citations,
+    limitations: ["old/new revisions, page anchors, market and scan cases require separate evidence"] };
 }
 
 async function review() {
@@ -239,25 +250,18 @@ async function review() {
   const session = await newSession();
   await search(session, "проверить факты", "knowledge.verified.search@2");
   const reopened = await newSession();
+  const sql = await readFile(new URL("./sparse-review-oracle.sql", import.meta.url), "utf8");
   const observed = [];
   for (const {scope, count, input, pair_count, expected_pair} of config.reviews) {
+    assert.equal(pair_count, 1, "D requires the sparse first/last fixture");
     const request = work(scope, "полный набор", String(count));
-    await run(reopened, request, "knowledge.verified.search@2", input);
+    const result = await run(reopened, request, "knowledge.verified.search@2", input);
     const first = await summary(reopened, request);
-    assert.equal(first.total, count);
-    assert.equal(first.expired, false);
-    assert.equal(first.comparison.comparison_complete, true);
-    assert.equal(first.comparison.compared, pair_count);
-    assert.ok(first.sample.length <= 5 && first.examples_of_pairs.length <= 5);
-    if (expected_pair) {
-      assert.equal(first.examples_of_pairs.length, 1);
-      const { left_claim_key, right_claim_key } = first.examples_of_pairs[0];
-      assert.deepEqual([left_claim_key, right_claim_key].sort(), [...expected_pair].sort());
-    }
+    const oracle = observe(sql, ["-v", "run_id=" + result.request_id], 30_000);
+    observed.push(checkSparseReview(first, count, oracle, expected_pair));
     assert.deepEqual(await summary(await newSession(), request), first);
-    observed.push({ count, pair_count, examples: first.sample.length });
   }
-  return { observed, limitations: ["full row-by-row comparison, live changes and expiry/tampering checks remain open"] };
+  return { observed, limitations: ["live changes and separate D-boundaries checks require additional evidence"] };
 }
 
 async function reviewBoundaries() {
@@ -334,8 +338,7 @@ async function compatibility() {
 
 async function pureReadback(session, key, label, input) {
   const request = work(config.site, key, label);
-  const outcome = await runFull(session, request, key, input);
-  versions.find((row) => row.key === key).execution = outcome.status;
+  await runFull(session, request, key, input);
   const expected = (await summary(session, request)).result;
   assert.deepEqual((await summary(await newSession(), request)).result, expected);
   return expected;
@@ -563,13 +566,13 @@ async function schemaRevisions() {
   return { status: "passed", revisions_read: [1, 2], stale_write: "revision_conflict" };
 }
 
-function observe(sql, variables = []) {
+function observe(sql, variables = [], timeout = 5000) {
   assert.ok(process.env.STAGE25_OBSERVER_SERVICE, "configure the read-only PostgreSQL observer");
   return JSON.parse(execFileSync("psql", ["-XqAt", "-w", "-v", "ON_ERROR_STOP=1",
     ...variables, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
     input: "BEGIN READ ONLY;\n" + sql + "\nCOMMIT;",
     encoding: "utf8",
-    timeout: 5000,
+    timeout,
   }));
 }
 

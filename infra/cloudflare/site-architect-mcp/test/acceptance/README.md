@@ -19,8 +19,8 @@ allows 32 active windows per tenant for 24 hours. An exhausted tenant returns
 The fixture is an operator input. The editor calls MCP with names and choices.
 The test carries returned typed references between calls. Use a fresh `run_name`
 for each trial. The local signing key file is disposable and contains 32 bytes
-encoded as lowercase hex. Set `STAGE25_OBSERVER_SERVICE` for E to a PostgreSQL
-service with read access to the three counted tables in the disposable fixture.
+encoded as lowercase hex. Set `STAGE25_OBSERVER_SERVICE` for D and E to a PostgreSQL
+service with read access to the tables listed below in the disposable fixture.
 The tester needs the PostgreSQL client on PATH. The observer only performs reads.
 
 ```json
@@ -68,7 +68,7 @@ Provision the fixture scopes and permissions as an operator before running:
 | fragment-decisions | Select explicitly with the installed fixture `tenant_id`. Enable authored source import, section listing, and source fragment decision read and write. The observer needs SELECT access to `kb.source_fragment_decision_revisions_v1` to check two isolated writes and zero rows for a changed quote. |
 | evidence-query | Select explicitly with the installed fixture `tenant_id` and an empty disposable product topic or the isolated observation fixture below. Configure the separate scoped observation reader and its pinned routes. The runner compares two read forms and checks that an invalid page is rejected before execution. |
 | edition-windows | Select explicitly with a fresh `run_name` and the installed fixture `tenant_id`. Enable authored source and question writes and the edition-scoped source and question readers. Leave room for six windows. The runner compares short and full reads per record and checks that the same market in another language returns no rows. |
-| D | `reviews` contains six items in ascending size. Each has `scope`, the short `input` for K12 review, `count`, the expected number of comparisons `pair_count`, and optionally the two expected claim keys `expected_pair`. Prepare fixture sets of 100, 1,025, 9,999, 10,000, 10,001 and 10,011 rows using [the sparse SQL fixture](../../../../../app/rust/crates/integration_pg_v3_e2e/src/tests/verified_review_capacity.sql) as a model. Count rows and self-join by subject separately in the isolated database to derive the expected first and last claim keys. |
+| D | `reviews` contains six items in ascending size. Each has `scope`, the short `input` for K12 review, `count`, `pair_count` set to 1, and optionally the two expected claim keys `expected_pair`. Prepare fixture sets of 100, 1,025, 9,999, 10,000, 10,001 and 10,011 rows using [the sparse SQL fixture](../../../../../app/rust/crates/integration_pg_v3_e2e/src/tests/verified_review_capacity.sql) as a model. Count rows and self-join by subject separately in the isolated database to derive the expected first and last claim keys. |
 | E | Use a fresh topic with E03 text import allowed, `authored_source` as shown, and the independent observer service. |
 | D-boundaries | Select explicitly in `cases`. Supply `review_boundaries.expired`, `missing`, and `oversized` as full K12 review inputs. Generate the first two references from a successful K12 review using `psql -XqAt -v ON_ERROR_STOP=1 -v snapshot_id=... -f test/acceptance/window-boundary-fixtures.sql` as the isolated fixture installer. Keep scope, edition and review schema identical to the originating selection. For `oversized`, seed an edition under 12,288 rows whose projected JSON is over 16 MiB. Verify the input size independently, for example by summing just the evidence excerpt bytes when those bytes already exceed the limit. |
 
@@ -106,12 +106,21 @@ Give both topics unused keys and room for fresh windows. A fresh run name
 also distinguishes the question text, since identical open questions are
 deduplicated even when their keys differ.
 
-After D, run [the read-only SQL comparison](sparse-review-oracle.sql) against
-each sparse fixture run before changing source data. Give the observer SELECT
-access to the snapshot tables and the fixture's verified claims and candidates.
-Pass the run ID from the MCP diagnostics as `psql -XqAt -v ON_ERROR_STOP=1 -v run_id=... -f test/acceptance/sparse-review-oracle.sql`.
-Expect one snapshot, the seeded row count, zero missing, extra or different rows,
-and the same first/last claim pair returned by MCP.
+D runs [the independent SQL comparison](sparse-review-oracle.sql) for each
+selection before the second session reads it. Give the observer SELECT on
+`pipeline.knowledge_windows_v2`, `pipeline.knowledge_window_items_v2`,
+`kb.verified_knowledge_revisions_v1` and `kb.knowledge_candidate_revisions_v1`.
+Keep the source fixture unchanged until the comparison completes. It checks
+one snapshot, all ordered claims and revisions, exactly five examples and
+one comparable pair across the first and last rows. Each check fails on
+missing or unexpected rows even when the totals agree. Run the independent
+checker tests with `node --test test/acceptance/review-checks.test.mjs`.
+The oracle is specific to the sparse fixture. It does not evaluate arbitrary
+unit conversions or applicability rules.
+
+B checks that the exact source identity and section digest match the list
+entry. Citation offsets are UTF-8 bytes within the returned section. Page
+coordinates and verification of archived bytes require separate evidence.
 
 For E, set `STAGE25_RECEIPT_GATE_SERVICE` to a fixture installer connection when
 testing loss after native admission and before the owner commits. Run against
