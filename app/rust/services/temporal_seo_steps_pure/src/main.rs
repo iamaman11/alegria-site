@@ -1240,7 +1240,8 @@ mod tests {
             let entry = entries
                 .iter()
                 .find(|entry| {
-                    entry["contract"]["reference"] == serde_json::to_value(&contract.reference).unwrap()
+                    entry["contract"]["reference"]
+                        == serde_json::to_value(&contract.reference).unwrap()
                 })
                 .unwrap();
             let schemas = seo_steps_owner_schemas().unwrap();

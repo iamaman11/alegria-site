@@ -20,13 +20,13 @@ use editorial_core::cms_review_contracts::{CheckCmsReviewDecision, CmsDecisionCh
 use editorial_core::operation_owner_schema_json::decode_cms_port;
 
 use crate::design_spec::ValidateDesignSiteSpec;
-use crate::graph_impact::{DetectPublishingRebuildImpactV2, SiteImpactRequestV2, SiteImpactSelectionV2};
-use crate::owner_pure_operations::graph_links::{EditorialLinkRequestV2, EditorialLinkSelectionV2, RecommendInternalLinksV2};
-use projection_contracts::graph::{GraphCoverageV1, GraphFailureV1, GraphSnapshotV1};
 #[cfg(test)]
 use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
     SubmitManualEditorialDraftInputV1,
+};
+use crate::graph_impact::{
+    DetectPublishingRebuildImpactV2, SiteImpactRequestV2, SiteImpactSelectionV2,
 };
 use crate::monitoring_projection::{
     ProjectAnalytics, ProjectCrux, ProjectHttpProbe, ProjectPageSpeed, ProjectSearchConsole,
@@ -34,6 +34,9 @@ use crate::monitoring_projection::{
 use crate::monitoring_series::{
     validate_complete_page, CompareMonitoringPages, CompareMonitoringSeries,
     MonitoringPageCompareInputV1, MonitoringSeriesFailureV1,
+};
+use crate::owner_pure_operations::graph_links::{
+    EditorialLinkRequestV2, EditorialLinkSelectionV2, RecommendInternalLinksV2,
 };
 use crate::owner_pure_operations::{
     AssembleEditorialDraft, AssessEditorialContentContract, AssessEditorialDraftQuality,
@@ -43,6 +46,7 @@ use crate::owner_pure_operations::{
 };
 use crate::quality_audit::{AuditBrowserQuality, AuditTechnicalQuality};
 use planning_contracts::monitoring::{MonitoringEvidenceBasisV1, MonitoringObservationPageV1};
+use projection_contracts::graph::{GraphCoverageV1, GraphFailureV1, GraphSnapshotV1};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeoStepsPureWireError {
@@ -175,7 +179,9 @@ fn publishing(operation: &OperationRef, ports: &Ports, _: &str) -> NamedOutput {
 }
 
 fn graph_port<T: DeserializeOwned>(ports: &Ports, key: &str) -> Result<T, SeoStepsPureWireError> {
-    let bytes = ports.get(&PortId::from(key)).ok_or(SeoStepsPureWireError::InvalidInput)?;
+    let bytes = ports
+        .get(&PortId::from(key))
+        .ok_or(SeoStepsPureWireError::InvalidInput)?;
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(SeoStepsPureWireError::InputTooLarge);
     }
@@ -183,9 +189,16 @@ fn graph_port<T: DeserializeOwned>(ports: &Ports, key: &str) -> Result<T, SeoSte
 }
 
 fn graph_failure(operation: &OperationRef, failure: GraphFailureV1) -> SeoStepsPureWireError {
-    let diagnostic = OwnerFailureDiagnosticV1 { code: failure.public_code().into(), item_index: None };
+    let diagnostic = OwnerFailureDiagnosticV1 {
+        code: failure.public_code().into(),
+        item_index: None,
+    };
     serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
-        SeoStepsPureWireError::DiagnosedFailure { operation: operation.clone(), failure_json, diagnostic }
+        SeoStepsPureWireError::DiagnosedFailure {
+            operation: operation.clone(),
+            failure_json,
+            diagnostic,
+        }
     })
 }
 
@@ -196,28 +209,40 @@ fn validate_graph_ports<T: DeserializeOwned>(
     validate: fn(&T) -> Result<(), GraphFailureV1>,
     whole_required: bool,
 ) -> Result<(), SeoStepsPureWireError> {
-    validate(&graph_port(ports, "selection")?).map_err(|failure| graph_failure(operation, failure))?;
+    validate(&graph_port(ports, "selection")?)
+        .map_err(|failure| graph_failure(operation, failure))?;
     if ports.contains_key(&PortId::from("snapshot")) {
         let snapshot: GraphSnapshotV1 = graph_port(ports, "snapshot")?;
-        snapshot.validate(tenant).map_err(|failure| graph_failure(operation, failure))?;
+        snapshot
+            .validate(tenant)
+            .map_err(|failure| graph_failure(operation, failure))?;
         if snapshot.coverage == GraphCoverageV1::StoredRevision
             || (whole_required && snapshot.coverage != GraphCoverageV1::WholeRevision)
         {
-            return Err(graph_failure(operation, GraphFailureV1::ProjectionIncomplete));
+            return Err(graph_failure(
+                operation,
+                GraphFailureV1::ProjectionIncomplete,
+            ));
         }
     }
     Ok(())
 }
 
 fn execute_graph_impact(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
-    let input = SiteImpactRequestV2 { snapshot: graph_port(ports, "snapshot")?, selection: graph_port(ports, "selection")? };
+    let input = SiteImpactRequestV2 {
+        snapshot: graph_port(ports, "snapshot")?,
+        selection: graph_port(ports, "selection")?,
+    };
     let result = DetectPublishingRebuildImpactV2::evaluate_request(input, tenant)
         .map_err(|failure| graph_failure(operation, failure))?;
     Ok(("output", serialize_output(&result)?))
 }
 
 fn execute_graph_links(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
-    let input = EditorialLinkRequestV2 { snapshot: graph_port(ports, "snapshot")?, selection: graph_port(ports, "selection")? };
+    let input = EditorialLinkRequestV2 {
+        snapshot: graph_port(ports, "snapshot")?,
+        selection: graph_port(ports, "selection")?,
+    };
     let result = RecommendInternalLinksV2::evaluate_request(input, tenant)
         .map_err(|failure| graph_failure(operation, failure))?;
     Ok(("output", serialize_output(&result)?))
@@ -282,18 +307,30 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
         named_ports::<RecommendInternalLinksV2>(
             || named_owner_schema!(RecommendInternalLinksV2, snapshot, selection),
             Dispatch::Deferred {
-                validate: |ports, tenant| validate_graph_ports(
-                    &RecommendInternalLinksV2::contract().reference, ports, tenant, EditorialLinkSelectionV2::validate, true,
-                ),
+                validate: |ports, tenant| {
+                    validate_graph_ports(
+                        &RecommendInternalLinksV2::contract().reference,
+                        ports,
+                        tenant,
+                        EditorialLinkSelectionV2::validate,
+                        true,
+                    )
+                },
                 execute: execute_graph_links,
             },
         ),
         named_ports::<DetectPublishingRebuildImpactV2>(
             || named_owner_schema!(DetectPublishingRebuildImpactV2, snapshot, selection),
             Dispatch::Deferred {
-                validate: |ports, tenant| validate_graph_ports(
-                    &DetectPublishingRebuildImpactV2::contract().reference, ports, tenant, SiteImpactSelectionV2::validate, false,
-                ),
+                validate: |ports, tenant| {
+                    validate_graph_ports(
+                        &DetectPublishingRebuildImpactV2::contract().reference,
+                        ports,
+                        tenant,
+                        SiteImpactSelectionV2::validate,
+                        false,
+                    )
+                },
                 execute: execute_graph_impact,
             },
         ),

@@ -8,16 +8,16 @@ use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::owner_schema_json::typed_owner_schema;
 use operation_protocol::{
     decode_unique_schema_json, named_owner_schema, ArtifactBinding, Operation, OperationContract,
-    OperationDagRunV6, OperationRef, OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1, OwnerSchemaErrorV3,
-    OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
-    PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
-    OWNER_OPERATION_CHILD_TYPE_V1,
+    OperationDagRunV6, OperationRef, OwnerInvocationV1, OwnerPayloadResultError, OwnerResultV1,
+    OwnerSchemaErrorV3, OwnerValidationRequestV1, OwnerValidationResultV1,
+    PinnedOwnerOperationSchemaV3, PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4,
+    TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1,
 };
 use projection_contracts::graph::{
-    stage4::ReadGraphNeighborhoodV2,
-    AnalyzeGraphCommunities, AnalyzeGraphImpact, AnalyzeGraphPageRank, AnalyzeGraphSimilarity,
-    DiscoverGraphLinkCandidates, GraphCommunityQueryV1, GraphCommunitySelectionV1, GraphCorpusV1,
-    GraphCoverageV1, GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphLinkCandidateQueryV1,
+    stage4::ReadGraphNeighborhoodV2, AnalyzeGraphCommunities, AnalyzeGraphImpact,
+    AnalyzeGraphPageRank, AnalyzeGraphSimilarity, DiscoverGraphLinkCandidates,
+    GraphCommunityQueryV1, GraphCommunitySelectionV1, GraphCorpusV1, GraphCoverageV1,
+    GraphFailureV1 as Failure, GraphImpactSelectionV1, GraphLinkCandidateQueryV1,
     GraphLinkCandidateSelectionV1, GraphNeighborhoodQueryV1, GraphNeighborhoodSelectionV1,
     GraphPageRankQueryV1, GraphPageRankSelectionV1, GraphRevisionImpactResultV1, GraphRevisionV1,
     GraphSimilarityQueryV1, GraphSimilaritySelectionV1, GraphSnapshotV1,
@@ -339,7 +339,8 @@ impl GraphActivities {
         };
         let output = PortId::from("output");
         let site_source = materialize && producer.id.as_str() == "graph.site.prepare";
-        let required = if !site_source && matches!(&bound.source, ArtifactBinding::Produced { .. }) {
+        let required = if !site_source && matches!(&bound.source, ArtifactBinding::Produced { .. })
+        {
             vec![RequiredProducer {
                 consumer_port: &port,
                 operation: &producer,
@@ -361,13 +362,21 @@ impl GraphActivities {
         // The v1 and v2 site producers deliberately share the graph snapshot
         // wire. Resolve the exact allowed producer from the attested parent.
         if site_source {
-            if let ArtifactBinding::Produced { producer: instance, port, .. } = &bound.source {
+            if let ArtifactBinding::Produced {
+                producer: instance,
+                port,
+                ..
+            } = &bound.source
+            {
                 let parent: OperationDagRunV6 = serde_json::from_slice(proof.parent_start_bytes())
                     .map_err(|_| terminal(Failure::HistoryUnverified))?;
-                if port != &output || !parent.plan.nodes.iter().any(|node| {
-                    &node.instance == instance && node.operation.id == producer.id
-                        && matches!(node.operation.revision, 1 | 2)
-                }) {
+                if port != &output
+                    || !parent.plan.nodes.iter().any(|node| {
+                        &node.instance == instance
+                            && node.operation.id == producer.id
+                            && matches!(node.operation.revision, 1 | 2)
+                    })
+                {
                     return Err(terminal(Failure::HistoryUnverified));
                 }
             }
@@ -971,7 +980,10 @@ mod tests {
             max_edges: 10,
         };
         let selection_bytes = serde_json::to_vec(&selection).unwrap();
-        for contract in [ReadGraphNeighborhood::contract(), ReadGraphNeighborhoodV2::contract()] {
+        for contract in [
+            ReadGraphNeighborhood::contract(),
+            ReadGraphNeighborhoodV2::contract(),
+        ] {
             let saved = request(
                 &contract,
                 vec![
@@ -1000,7 +1012,10 @@ mod tests {
                 Failure::InvalidScope
             );
             let invalid = request(&contract, vec![("selection", b"{}".to_vec())]);
-            assert_eq!(validate_request(&invalid).unwrap_err(), Failure::WireInvalid);
+            assert_eq!(
+                validate_request(&invalid).unwrap_err(),
+                Failure::WireInvalid
+            );
         }
     }
 

@@ -206,8 +206,12 @@ pub async fn compare_saved_graph_revisions_v2(
     if stage4::version(&baseline) != stage4::version(&observed) {
         return Err(Failure::InvalidInput);
     }
-    projection_contracts::graph::stage4::compare_dependency_revisions(&baseline, &observed, run.tenant_id)
-        .map_err(graph_error)
+    projection_contracts::graph::stage4::compare_dependency_revisions(
+        &baseline,
+        &observed,
+        run.tenant_id,
+    )
+    .map_err(graph_error)
 }
 
 async fn read_saved_graph_revisions(

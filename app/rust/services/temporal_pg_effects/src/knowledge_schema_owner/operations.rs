@@ -16,9 +16,10 @@ use planning_contracts::site_project::{
 use postgres_store::{
     knowledge_graph::{
         compare_saved_graph_revisions, compare_saved_graph_revisions_v2, prepare_knowledge_graph,
-        prepare_page_inventory, stage4::{prepare_site_graph_v2, CompareGraphRevisionsV2, PrepareSiteGraphV2},
-        prepare_site_graph, prepare_topic_graph, CompareGraphRevisions, PrepareKnowledgeGraph,
-        PreparePageInventory, PrepareSiteGraph, PrepareTopicGraph,
+        prepare_page_inventory, prepare_site_graph, prepare_topic_graph,
+        stage4::{prepare_site_graph_v2, CompareGraphRevisionsV2, PrepareSiteGraphV2},
+        CompareGraphRevisions, PrepareKnowledgeGraph, PreparePageInventory, PrepareSiteGraph,
+        PrepareTopicGraph,
     },
     knowledge_schema_store::{
         commit_candidate, commit_dictionary, commit_research_question, commit_source_policy,

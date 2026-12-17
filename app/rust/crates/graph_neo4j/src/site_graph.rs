@@ -642,7 +642,10 @@ pub async fn neighborhood_v2(
     const PATH_LIMIT: usize = 256;
     let (snapshot, root, ordinals) = neighborhood_with_ordinals(graph, request, tenant).await?;
     let key = request.projection.physical_key()?;
-    let ordinal_values = ordinals.iter().map(|&index| i64::try_from(index)).collect::<Result<Vec<_>, _>>()?;
+    let ordinal_values = ordinals
+        .iter()
+        .map(|&index| i64::try_from(index))
+        .collect::<Result<Vec<_>, _>>()?;
     let rel = "[e:SITE_GRAPH_EDGE WHERE e.revision_key = $key AND e.ordinal IN $ordinals]";
     let pattern = match request.selection.direction {
         GraphDirectionV1::Incoming => format!("<-{rel}-"),
@@ -653,10 +656,15 @@ pub async fn neighborhood_v2(
         "CYPHER 25 MATCH p = ACYCLIC (:SiteGraphNode {{uid:$root,revision_key:$key}})         {pattern}{{1,{}}}(:SiteGraphNode)          RETURN [r IN relationships(p) | r.ordinal] AS ordinals LIMIT $limit",
         request.selection.max_hops,
     );
-    let mut rows = graph.execute(
-        query(&cypher).param("key", key.clone()).param("root", uid(&key, root))
-            .param("ordinals", ordinal_values).param("limit", (PATH_LIMIT + 1) as i64),
-    ).await?;
+    let mut rows = graph
+        .execute(
+            query(&cypher)
+                .param("key", key.clone())
+                .param("root", uid(&key, root))
+                .param("ordinals", ordinal_values)
+                .param("limit", (PATH_LIMIT + 1) as i64),
+        )
+        .await?;
     let mut paths = Vec::new();
     let mut path_limit_reached = false;
     while let Some(row) = rows.next().await? {
@@ -671,18 +679,29 @@ pub async fn neighborhood_v2(
         };
         let row_ordinals: Vec<i64> = row.get("ordinals")?;
         for ordinal in row_ordinals {
-            let index = ordinals.binary_search(&usize::try_from(ordinal)?)
+            let index = ordinals
+                .binary_search(&usize::try_from(ordinal)?)
                 .map_err(|_| GraphFailureV1::ProjectionIncomplete)?;
             let edge = &snapshot.edges[index];
-            let current = path.nodes.last().ok_or(GraphFailureV1::ProjectionIncomplete)?;
-            let next = if current == &edge.from && request.selection.direction != GraphDirectionV1::Incoming {
+            let current = path
+                .nodes
+                .last()
+                .ok_or(GraphFailureV1::ProjectionIncomplete)?;
+            let next = if current == &edge.from
+                && request.selection.direction != GraphDirectionV1::Incoming
+            {
                 &edge.to
-            } else if current == &edge.to && request.selection.direction != GraphDirectionV1::Outgoing {
+            } else if current == &edge.to
+                && request.selection.direction != GraphDirectionV1::Outgoing
+            {
                 &edge.from
             } else {
                 anyhow::bail!(GraphFailureV1::ProjectionIncomplete);
             };
-            ensure!(!path.nodes.contains(next), GraphFailureV1::ProjectionIncomplete);
+            ensure!(
+                !path.nodes.contains(next),
+                GraphFailureV1::ProjectionIncomplete
+            );
             path.nodes.push(next.clone());
             path.edges.push(index);
         }
