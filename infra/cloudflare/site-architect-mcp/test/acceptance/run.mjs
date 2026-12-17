@@ -1,0 +1,319 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { connect } from "./mcp.mjs";
+import { shortInput } from "../../src/work.ts";
+import matrix from "../../../../../app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json" with { type: "json" };
+
+const config = JSON.parse(await readFile(process.argv[2], "utf8"));
+const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+assert.equal(config.source_sha, sha);
+assert.match(config.run_name, /^[a-z0-9][a-z0-9_-]{0,30}$/);
+const ops = Object.entries(matrix.product_review.actions).filter(([, action]) => action.stage === 2);
+const versions = ops.flatMap(([action, target]) => Object.keys(target.operations).map((key) => ({ action, key })));
+assert.equal(ops.length, 23);
+assert.equal(versions.length, 36);
+assert.equal(new Set(versions.map(({ key }) => key)).size, 36);
+
+const client = await connect(config.native);
+const report = { source_sha: sha, environment: "local Worker, isolated signed native listener", versions, cases: {} };
+const ref = (key) => {
+  const [id, revision] = key.split("@");
+  return { id, revision: Number(revision) };
+};
+const observedFailure = ({status, diagnostic}) => [status, diagnostic?.code].filter(Boolean).join(" ");
+function expectStatus(reply, status) {
+  assert.equal(reply.status, status, observedFailure(reply));
+  return reply.result;
+}
+async function newSession() {
+  const session = client.session();
+  await session.open();
+  return session;
+}
+function work(scope, object, attempt) {
+  return { ...scope, object: config.run_name + " " + object, attempt };
+}
+function start(session, request_id, key, input, previous) {
+  return session.call("execute", {
+    request_id, operation: ref(key), short: true, input,
+    ...(previous ? { previous: { run: previous } } : {}),
+  });
+}
+async function waitFor(session, request_id) {
+  const deadline = performance.now() + 120_000;
+  while (performance.now() < deadline) {
+    const reply = await session.call("get_run", { request_id, view: "diagnostics" }, "poll");
+    const result = expectStatus(reply, "observed");
+    if (result.status !== "temporal_running") return result;
+    await delay(500);
+  }
+  assert.fail("Temporal result deadline exceeded");
+}
+async function complete(session, request_id) {
+  const result = await waitFor(session, request_id);
+  assert.equal(result.status, "completed_history_observed_owner_unverified",
+    JSON.stringify(result.failure_observations));
+  return result;
+}
+async function summary(session, request_id, filter) {
+  return expectStatus(await session.call("get_run", {
+    request_id, summary: true, ...(filter ? { filter } : {}),
+  }), "observed");
+}
+async function run(session, request_id, key, input, previous) {
+  expectStatus(await start(session, request_id, key, input, previous), "accepted");
+  return complete(session, request_id);
+}
+async function search(session, query, expected) {
+  const result = expectStatus(await session.call("list_operations", { query, limit: 3 }), "available");
+  assert.deepEqual(result.operations[0]?.operation, ref(expected));
+  assert.equal(result.target_route_ready, true);
+  const brief = expectStatus(await session.call("get_operation", {
+    operation: result.operations[0].operation, view: "brief",
+  }), "available");
+  assert.ok(brief.short_example);
+}
+async function catalog() {
+  const session = await newSession();
+  const full = expectStatus(await session.call("list_operations", { full: true }), "available");
+  const declarations = new Map(full.operations.map((entry) => {
+    const { id, revision } = entry.contract.reference;
+    return [id + "@" + revision, entry];
+  }));
+  for (const row of versions) {
+    const operation = ref(row.key);
+    const detail = expectStatus(await session.call("get_operation", { operation }), "available");
+    assert.deepEqual(detail.operation.contract.reference, operation);
+    assert.equal(detail.operation.owner_schema_build_id, sha);
+    assert.equal(detail.owner_schema.fingerprint, declarations.get(row.key)?.owner_schema_hash);
+    const brief = expectStatus(await session.call("get_operation", { operation, view: "brief" }), "available");
+    assert.equal(brief.reviewed.action, row.action);
+    assert.ok(brief.reviewed.example);
+    const invalid = await session.call("get_operation", { operation, view: "inputs", port: "missing_port" });
+    expectStatus(invalid, "invalid");
+    assert.equal(invalid.diagnostic.code, "unknown_port");
+    const readOutputs = async () => expectStatus(await session.call("get_operation", { operation, view: "outputs" }), "available");
+    assert.deepEqual(await readOutputs(), await readOutputs());
+    // This detects Worker shape support. It does not attest that an owner accepts a concrete input.
+    row.short_shape_supported = shortInput(operation, {}, work(config.site, "matrix", row.action)) !== undefined;
+    row.short_example = brief.short_example !== null;
+    row.catalog = "passed";
+    row.execution = "unverified";
+  }
+}
+
+async function crawlRecovery() {
+  const session = await newSession();
+  await search(session, "продолжи обход каталога производителя", "web.site.crawl@2");
+  const { site, similar_site, crawl } = config;
+  const object = "каталог";
+  const first = work(site, object, "остановлен по лимиту");
+  const other = work(site, object, "другой адрес");
+  const foreign = work(similar_site, object, "другой сайт");
+  await run(session, other, "web.site.crawl@2", crawl.other);
+  await run(session, foreign, "web.site.crawl@2", crawl.other);
+  client.dropNextExecution("after");
+  expectStatus(await start(session, first, "web.site.crawl@2", crawl.first), "start_outcome_unknown");
+  // The next client is given neither the Start reply nor an ID.
+  const reopened = await newSession();
+  const projects = { lookup: config.run_name + " поиск проекта" };
+  await run(reopened, projects, "site.project.list@1", {});
+  const available = await summary(reopened, projects, { title: config.site_title_filter });
+  assert.ok(available.sites.some(({site_key}) => site_key === site.site_key));
+  assert.ok(available.sites.some(({site_key}) => site_key === similar_site.site_key));
+  assert.equal(available.domain_binding, "unavailable");
+  const overview = work(site, "обзор проекта", "поиск попыток");
+  await run(reopened, overview, "site.state.read@2", { operation: "web.site.crawl", object: first.object });
+  const options = await summary(reopened, overview);
+  assert.equal(options.attempts.length, 2);
+  assert.equal(options.site, site.site_key);
+  const candidates = [];
+  for (const { number } of options.attempts) {
+    const locator = { overview, number };
+    await complete(reopened, locator);
+    const detail = await summary(reopened, locator);
+    if (detail.stop === "page_limit" && detail.remaining > 0) candidates.push({ locator, detail });
+  }
+  assert.equal(candidates.length, 1, "show the two attempts instead of guessing the latest");
+  const selected = candidates[0];
+  const resumed = work(site, object, "продолжение");
+  await run(reopened, resumed, "web.site.crawl@2", crawl.first, selected.locator);
+  const detail = await summary(reopened, resumed);
+  assert.equal(detail.pages, 1);
+  return { available_projects: available.sites.length, attempts: options.attempts.length,
+    remaining_before: selected.detail.remaining, remaining_after: detail.remaining,
+    limitations: ["checkpoint tampering, revocation and cancellation still require owner evidence"] };
+}
+
+async function sourceRecovery() {
+  const session = await newSession();
+  await search(session, "условия доставки", "evidence.sources.read@2");
+  const captures = [];
+  for (const [type, source] of Object.entries(config.sources)) {
+    assert.ok(type === "page" || type === "pdf");
+    const capture = work(config.site, type, "захват");
+    const registered = work(config.site, type, "регистрация");
+    await run(session, capture, "web.public_" + type + ".fetch@1", source.input);
+    await run(session, registered, "evidence.raw_source.register@1", {}, capture);
+    captures.push({ type, registered, quote: source.expected_quote });
+  }
+  assert.equal(captures.length, 2);
+  const authored = work(config.site, "авторский документ", "импорт");
+  await run(session, authored, "evidence.authored_source.import@2", config.authored_source);
+  captures.push({ type: "authored", registered: authored,
+    quote: config.authored_source.request.material.text });
+  const reopened = await newSession();
+  for (const {type, registered, quote} of captures) {
+    const sections = work(config.site, type, "точная цитата");
+    await run(reopened, sections, "evidence.sources.read@1", {}, registered);
+    const read = await summary(reopened, sections);
+    assert.equal(read.result.kind, "sections");
+    const first = read.result.sections[0];
+    assert.ok(first?.source, "a readable source exposes a section locator");
+    // The list exposes a typed identity and digest. ExactSection reads text.
+    // Pass the identity returned by MCP without asking the editor to copy it.
+    const excerpt = work(config.site, type, "текст первого раздела");
+    await run(reopened, excerpt, "evidence.sources.read@1", {
+      selection: { kind: "exact_section", reference: first.source },
+    });
+    const exact = (await summary(reopened, excerpt)).result;
+    assert.equal(exact.kind, "found");
+    assert.equal(exact.section_content_hash, first.text_hash);
+    assert.ok(exact.section.text.includes(quote), "expected quote in the first section");
+  }
+  return { registered: captures.map(({type}) => type),
+    limitations: ["old/new revisions, coordinates, market and scan cases remain open"] };
+}
+
+async function review() {
+  assert.deepEqual(config.reviews.map(({count}) => count), [100, 1025, 9999, 10000, 10001, 10011]);
+  const session = await newSession();
+  await search(session, "проверить факты", "knowledge.verified.search@2");
+  const reopened = await newSession();
+  const observed = [];
+  for (const {scope, count, input, pair_count} of config.reviews) {
+    const request = work(scope, "полный набор", String(count));
+    await run(reopened, request, "knowledge.verified.search@2", input);
+    const first = await summary(reopened, request);
+    assert.equal(first.total, count);
+    assert.equal(first.expired, false);
+    assert.equal(first.comparison.comparison_complete, true);
+    assert.equal(first.comparison.compared, pair_count);
+    assert.ok(first.sample.length <= 5 && first.examples_of_pairs.length <= 5);
+    assert.deepEqual(await summary(await newSession(), request), first);
+    observed.push({ count, pair_count, examples: first.sample.length });
+  }
+  return { observed, limitations: ["independent row/pair oracle and expiry/tampering checks remain open"] };
+}
+
+async function compatibility() {
+  const { editions } = config.compatibility;
+  assert.equal(new Set(editions.map(({edition}) => edition.market)).size, 2);
+  assert.equal(new Set(editions.map(({edition}) => edition.language)).size, 2);
+  assert.ok(editions.length >= 3);
+  const session = await newSession();
+  await search(session, "проверить факты", "knowledge.verified.search@2");
+  const reopened = await newSession();
+  const observed = [];
+  for (const {edition, verified_count, question_count} of editions) {
+    const locator = edition.market + "-" + edition.language;
+    const verified = work(config.site, "совместимость детали", locator);
+    const questions = work(config.site, "открытые вопросы", locator);
+    await run(reopened, verified, "knowledge.verified.search@2", { edition });
+    await run(reopened, questions, "knowledge.research_questions.query@2", { edition });
+    assert.equal((await summary(reopened, verified)).total, verified_count);
+    assert.equal((await summary(reopened, questions)).total, question_count);
+    observed.push({ edition, verified_count, question_count });
+  }
+  return { observed,
+    limitations: ["schema revision, prior decisions, and blocked writes still require owner evidence"] };
+}
+
+async function writeRecovery() {
+  assert.ok(process.env.STAGE25_OBSERVER_SERVICE, "configure the read-only PostgreSQL observer");
+  function counts(requestId) {
+    assert.match(requestId, /^[0-9a-f-]{36}$/);
+    const result = execFileSync("psql", ["-XqAt", "-w", "-v", "ON_ERROR_STOP=1",
+      "-v", "request=" + requestId, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
+      input: `BEGIN READ ONLY;
+        SELECT json_build_object(
+          'runs', (SELECT count(*) FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=:'request'::uuid),
+          'governance', (SELECT count(*) FROM pipeline.operation_dag_run_governance_v2 WHERE run_id=:'request'::uuid),
+          'receipts', (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=:'request'::uuid)
+        );
+        COMMIT;`,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    return JSON.parse(result);
+  }
+  const session = await newSession();
+  const operation = "evidence.authored_source.import@2";
+  const before = work(config.site, "черновик условий", "ответ потерян до передачи");
+  const after = work(config.site, "условия", "ответ потерян после передачи");
+  client.dropNextExecution("before");
+  const disconnected = await start(session, before, operation, config.authored_source);
+  expectStatus(disconnected, "start_outcome_unknown");
+  const second = await newSession();
+  const absent = await second.call("get_run", { request_id: before, view: "diagnostics" });
+  assert.notEqual(absent.status, "observed");
+  const neverStarted = { runs: 0, governance: 0, receipts: 0 };
+  assert.deepEqual(counts(disconnected.request_id), neverStarted);
+  const once = { runs: 1, governance: 1, receipts: 1 };
+  let committed = false;
+  client.dropNextExecution("after", async (id) => {
+    const deadline = performance.now() + 30_000;
+    while (performance.now() < deadline) {
+      if (counts(id).receipts === 1) {
+        assert.deepEqual(counts(id), once);
+        committed = true;
+        return;
+      }
+      await delay(500);
+    }
+  });
+  const submitted = await start(second, after, operation, config.authored_source);
+  expectStatus(submitted, "start_outcome_unknown");
+  assert.equal(committed, true, "the owner receipt must exist before losing the response");
+  const third = await newSession();
+  await complete(third, after);
+  const original = await summary(third, after);
+  const repeats = await summary(await newSession(), after);
+  assert.deepEqual(repeats, original);
+  assert.deepEqual(counts(disconnected.request_id), neverStarted);
+  assert.deepEqual(counts(submitted.request_id), once);
+  return { before: { mcp: observedFailure(absent), sql: neverStarted },
+    after: { mcp: "same output in new session", sql: once },
+    limitations: ["loss between ingress and owner commit, explicit replay and debits remain open"] };
+}
+
+const cases = { catalog, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery };
+try {
+  for (const name of config.cases ?? Object.keys(cases)) {
+    assert.ok(Object.hasOwn(cases, name), "unknown case");
+    const offset = client.measurements.length;
+    const started = performance.now();
+    try {
+      report.cases[name] = { status: name === "catalog" ? "passed" : "partial", ...await cases[name]() };
+    } catch (error) {
+      report.cases[name] = { status: "failed", error: error.message };
+      process.exitCode = 1;
+    }
+    const reads = client.measurements.slice(offset);
+    report.cases[name].metrics = {
+      mcp_calls: reads.filter(({type}) => type === "operation").length,
+      polls: reads.filter(({type}) => type === "poll").length,
+      native_reads: reads.reduce((sum, item) => sum + item.native_reads, 0),
+      native_starts: reads.reduce((sum, item) => sum + item.native_starts, 0),
+      max_reply_bytes: Math.max(0, ...reads.map(({bytes}) => bytes)),
+      total_reply_bytes: reads.reduce((sum, item) => sum + item.bytes, 0),
+      elapsed_ms: Math.round(performance.now() - started),
+      cost: "not_measured",
+    };
+  }
+  console.log(JSON.stringify(report, null, 2));
+} finally {
+  await client.close();
+}
