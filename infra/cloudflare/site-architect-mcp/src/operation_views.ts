@@ -4,9 +4,10 @@ import { z } from "zod";
 import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnosticRun,
   operationRefSchema, operationDetail, nativePayloadSchemas, portName, type NativeResponse } from "./native.ts";
 
-import { productGuide, type CatalogObservation } from "./product_guide.ts";
+import { intended, taskCard, productGuide, type CatalogObservation } from "./product_guide.ts";
 
 export const discovery = z.strictObject({
+  full: z.literal(true).optional(),
   guide: z.string().regex(/^(tasks|[A-Z][0-9]{2})$/).optional(),
   query: z.string().trim().min(1).max(128).optional(),
   owner: z.string().min(1).max(128).optional(),
@@ -16,12 +17,12 @@ export const discovery = z.strictObject({
   idempotency: z.enum(["pure", "idempotent", "at_most_once"]).optional(),
   limit: z.number().int().min(1).max(50).optional(),
   after: operationRefSchema.optional(),
-}).refine(options => options.guide === undefined || Object.keys(options).length === 1,
+}).refine(options => (!options.full && options.guide === undefined) || Object.keys(options).length === 1,
   "Choose guide or catalog filters, not both");
 // Only the operation reference crosses the native boundary. The view and
 // optional port select part of that authenticated response for this chat.
 export const inspection = nativePayloadSchemas.get_operation.extend({
-  view: z.enum(["inputs", "outputs", "failure"]).optional(),
+  view: z.enum(["inputs", "outputs", "failure", "brief"]).optional(),
   port: portName.optional(),
 }).refine(x => x.port === undefined || x.view === "inputs" || x.view === "outputs",
   "A port requires view=inputs or view=outputs");
@@ -155,7 +156,9 @@ indexPhrases("monitoring.projection.search_console", "project search console met
 indexPhrases("seo.serp_snapshot.persist", "save serp snapshot", "сохранить снимок выдачи");
 indexPhrases("web.public_page.fetch", "fetch public page", "загрузить публичную страницу");
 indexPhrases("web.public_pdf.fetch", "fetch public pdf", "скачать pdf", "загрузить pdf");
-indexPhrases("web.site.crawl", "crawl site", "обойти сайт", "сканировать сайт");
+indexPhrases("knowledge.verified.search", "проверить факты", "проверить знания", "найти факты", "check facts", "verify facts", "find facts");
+indexPhrases("evidence.sources.read", "найти источники", "показать источники", "find sources", "read sources");
+indexPhrases("web.site.crawl", "resume crawl", "continue crawl", "продолжить обход", "crawl site", "обойти сайт", "сканировать сайт");
 
 function matches(item: ReturnType<typeof overview>, options: Options, words: string[], taskId?: string) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
@@ -175,7 +178,7 @@ function matches(item: ReturnType<typeof overview>, options: Options, words: str
 // Projection is deliberately downstream of nativeResultMatchesAction, which
 // rejects duplicate operations, mismatched identities and missing readiness.
 export function browse(reply: NativeResponse, options: Options): NativeResponse {
-  if (reply.status !== "available" || reply.action !== "list_operations" || !Object.keys(options).length) return reply;
+  if (reply.status !== "available" || reply.action !== "list_operations" || options.full || !Object.keys(options).length) return reply;
   const rows = z.array(declarationSchema).parse(reply.result.operations);
   const states = z.array(readiness).parse(reply.result.operation_readiness);
   const index = new Map(states.map(s => [key(s.operation), s]));
@@ -197,15 +200,23 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
   const taskId = taskPhrases.get(words.join(" "));
   // Keep the intended task ahead of incidental word matches, including
   // when its ID sorts later. Apply the same ordering to the page cursor.
-  const order = (a: Ref, b: Ref) => Number(b.id === taskId) - Number(a.id === taskId) || compare(a,b);
+  const target = taskId ? intended(taskId) : undefined;
+  const state = target && index.get(target.ref);
+  const preferred = state?.evidence?.route_pin === "pinned_in_trusted_catalog"
+    && (state.native_start_mode === "pure" || state.native_start_mode === "installed_policy");
+  const rank = (r: Ref) => r.id !== taskId ? 2 : preferred && key(r) === target?.ref ? 0 : 1;
+  const order = (a: Ref, b: Ref) => rank(a) - rank(b) || compare(a,b);
   const filtered = rows.map(row => overview(row, index.get(key(row.contract.reference))!))
     .filter(item => matches(item, options, words, taskId)).sort((a,b) => order(a.operation, b.operation));
   const tail = filtered.filter(row => !options.after || order(row.operation, options.after) > 0);
   const page = tail.slice(0, options.limit ?? 15);
+  const targetPresent = target && index.has(target.ref);
   return {...reply, result: { view: "discovery", readiness: reply.result.readiness!,
+    ...(target ? {target:target.ref, action:target.code, target_present:!!targetPresent, target_route_ready:!!preferred} : {}),
     total: rows.length, matched: filtered.length, operations: page,
     next_after: tail.length > page.length ? page[page.length-1]!.operation : null,
-    next_action: page.length ? "inspect_exact_revision_with_get_operation" : "broaden_filters_or_restart_paging" }};
+    next_action: target && !targetPresent ? "target_revision_not_in_catalog_do_not_substitute" :
+      target && !preferred ? "inspect_target_route_before_execution" : page.length ? "inspect_exact_revision_with_get_operation" : "broaden_filters_or_restart_paging" }};
 }
 
 // Preserve the installed path even in compact replies. The Worker never
@@ -224,6 +235,27 @@ export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof
     status: "not_ready", code: "installation_unavailable",
     diagnostic: {stage:"operation_view", code:"owner_schema_missing", next_action:"inspect_owner_export_and_installed_catalog"},
   };
+  if (view === "brief") {
+    const {id, revision} = operation.contract.reference;
+    const fields = Object.entries(schema.inputs).map(([port, descriptor]) => {
+      const body = descriptor.format === "json_schema2020_12" && descriptor.json_schema;
+      const shape = typeof body === "object" ? body : {};
+      const required = Array.isArray(shape.required) ? shape.required.map(String) : [];
+      const names = Object.keys(shape.properties ?? {});
+      return {port, required, optional:names.filter(name => !required.includes(name)),
+        full_input:{view:"inputs",port}};
+    });
+    const target = intended(id);
+    return {...reply,result:{view,operation:operation.contract.reference,owner:operation.contract.owner,
+      target:target?.ref ?? null, reviewed:taskCard(id,revision) ?? null,
+      start_mode:state.native_start_mode ?? "not_assessed",
+      route:state.evidence?.route_pin ?? "not_assessed",
+      permission:"not_evaluated", effect_verified:false, cost:"not_estimated",
+      effects:operation.contract.effects, fields,outputs:operation.contract.outputs,
+      input_shape:detail.native_single_input?.shape ?? "not_assessed",
+      next_action:target && target.ref !== key(operation.contract.reference)
+        ? "inspect_target_before_using_another_revision" : "check_inputs_and_diagnostics_before_execution"}};
+  }
   const all = view === "failure" ? {failure: schema.failure} : schema[view];
   if (port !== undefined && !Object.hasOwn(all, port)) return {
     action: reply.action, request_id: reply.request_id, schema_revision: 1,

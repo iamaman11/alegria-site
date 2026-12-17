@@ -95,3 +95,20 @@ export function productGuide(selection: string, catalog: ReadonlyMap<string, Cat
       : "target_revision_not_in_catalog_do_not_substitute",
   };
 }
+
+// Derived once from the same user-task matrix as the guide. Never use the
+// largest numeric revision as a proxy for the reviewed contract.
+const targets = new Map(Object.entries(review.actions).flatMap(([code, action]) =>
+  Object.entries(action.operations).map(([ref, operation]) =>
+    [ref.split("@")[0]!, {code, ref, action, operation}] as const)));
+
+export function intended(id: string) { return targets.get(id); }
+
+export function taskCard(id: string, revision: number) {
+  const target = intended(id);
+  if (!target || target.ref !== id + "@" + revision) return undefined;
+  const {code, action, operation} = target;
+  return { action:code, task:action.name, example:action.input_basis.example,
+    outcome:action.acceptance, authority:operation.authority, readback:operation.readback,
+    inputs_from:action.input_basis.from_actions };
+}
