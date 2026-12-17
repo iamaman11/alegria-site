@@ -70,6 +70,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     let raw_document:serde_json::Value=serde_json::from_slice(&raw_export.stdout).unwrap();
     let raw_entry=&raw_document["entries"][0];
     let raw_contract=RegisterRawSourceV1::contract();
+    assert_eq!(raw_entry["native_effect_admission"],"local_policy_v1");
     assert_eq!(raw_entry["contract"],serde_json::to_value(&raw_contract).unwrap());
     let raw_route:PinnedOwnerRouteV1=serde_json::from_value(raw_entry["route"].clone()).unwrap();
     assert_eq!(raw_route.build_id,build);
@@ -352,7 +353,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
         VALUES($1::name,$2,$3,'ci-web',1,ARRAY['web.public_page.fetch_and_persist','web.site.crawl_and_persist',
-            'monitoring.availability.probe'],524288,4,600)")
+            'monitoring.availability.probe','evidence.raw_source.register'],524288,4,600)")
         .bind(&start_role).bind(&context).bind(&tenant).execute(&pg.pool).await.unwrap();
     let start_pool=sqlx::PgPool::connect(&dsn(&start_role)).await.unwrap();
     let business_pool=sqlx::PgPool::connect(&dsn(&business)).await.unwrap();
@@ -576,11 +577,11 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         }
         native.pinned_routes=vec![raw_route.clone()];
         let native_parent_id=operation_dag_parent_workflow_id_v2(&native_scope.run_id);
-        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
-            .bind(native_id).bind(&tenant).bind(&context).bind(native.plan.hash.as_str())
-            .bind(&native_parent_id).execute(&business_pool).await.unwrap();
+        // A genuine installed Start cannot turn a fixture receipt into
+        // successful Web History. Only the owner may bind the exact Start.
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(native_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&native).unwrap())
+            .fetch_one(&start_pool).await.unwrap());
         assert!(pg_owner.child.try_wait().unwrap().is_none(),"native raw registration worker exited");
         let native_parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&native,&PayloadConverter::serde_json()),
@@ -594,16 +595,6 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
         }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
         assert_eq!(actual,serde_json::to_vec(&native).unwrap());
-        let native_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(&actual).fetch_one(&pg.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-            .bind(native_id).bind(&tenant).bind(&context).bind(&native_parent_id)
-            .bind(&native_parent_run).bind(OPERATION_DAG_PARENT_TYPE_V2)
-            .bind(OPERATION_DAG_PARENT_QUEUE_V2).bind(native.plan.hash.as_str()).bind(&native_sha)
-            .execute(&governance_pool).await.unwrap();
         let failed=timeout(Duration::from_secs(90),
             native_parent.get_result(WorkflowGetResultOptions::default()))
             .await.expect("native raw registration did not terminate");
@@ -1178,7 +1169,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     if !live_capture {
         return;
     }
-    // Real public HTTPS positive acceptance. All four Web operations and
+    // Real public HTTPS positive acceptance. All five Web operations and
     // raw registration use separate one-node runs with independent authority.
     // No fabricated response, History, robots decision or archive.
     let web_contract=WebPublicPageFetchV1::contract();
@@ -1239,17 +1230,11 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             })]),pinned_routes:vec![route],
         };
         let registration=contract.reference==raw_contract.reference;
-        if registration {
-            sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-                (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-                VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
-                .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str())
-                .bind(&parent_id).execute(&business_pool).await.unwrap();
-        } else {
-            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                .bind(run_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&run).unwrap())
-                .fetch_one(&start_pool).await.unwrap());
-        }
+        // The same Start authority admits each independent Web and PG
+        // run. Never insert an approval on behalf of the registration owner.
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&run).unwrap())
+            .fetch_one(&start_pool).await.unwrap());
         let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&parent_id).build())
@@ -1262,17 +1247,6 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
         }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
         assert_eq!(actual,serde_json::to_vec(&run).unwrap());
-        if registration {
-            let hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-                .bind(&actual).fetch_one(&pg.pool).await.unwrap();
-            sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-                (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-                 parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-                .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
-                .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
-                .bind(run.plan.hash.as_str()).bind(&hash).execute(&governance_pool).await.unwrap();
-        }
         let result=timeout(Duration::from_secs(90),
             parent.get_result(WorkflowGetResultOptions::default()))
             .await.expect("live native operation timeout")

@@ -78,6 +78,7 @@ pub(crate) fn catalog_document(build: &str) -> Result<serde_json::Value> {
             "route": route(build)?,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": schema()?,
+            "native_effect_admission": trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
         }],
     }))
 }
@@ -688,6 +689,10 @@ mod tests {
         assert_eq!(
             document["entries"][0]["contract"],
             serde_json::to_value(RegisterRawSourceV1::contract()).unwrap()
+        );
+        assert_eq!(
+            document["entries"][0]["native_effect_admission"],
+            "local_policy_v1"
         );
         assert!(catalog_document("dev").is_err());
         let mut input = RawSourceCaptureV1 {
