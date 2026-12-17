@@ -87,7 +87,13 @@ impl Operation for Example {
         self.assertEqual(self.data, propose(self.data, self.op))
         self.assertEqual(self.data, propose(self.data, self.op, self.path))
         old = "knowledge.vector_candidates.search@1"
-        new = old.replace("@1", "@2")
+        operation = old.split("@")[0]
+        used_revisions = [
+            int(key.rsplit("@", 1)[1])
+            for key in self.data["declared_rust_contracts"]
+            if key.startswith(f"{operation}@")
+        ]
+        new = f"{operation}@{max(used_revisions) + 1}"
         changed = propose(self.data, new, self.data["declared_rust_contracts"][old], previous=old)
         self.assertEqual(len(changed["shared_operation_ids"][new]), 2)
         self.assertNotIn(old, changed["declared_rust_contracts"])
