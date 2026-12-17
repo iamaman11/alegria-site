@@ -1,4 +1,4 @@
-import { checkSparseReview } from "./review-checks.mjs";
+import { boundaryScope, checkSparseReview } from "./review-checks.mjs";
 import { pdfSnapshot } from "./pdf.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -268,8 +268,10 @@ async function reviewBoundaries() {
   const { expired, missing, oversized } = config.review_boundaries;
   const session = await newSession();
   const operation = { id: "knowledge.verified.search", revision: 2 };
-  const locator = (label) => work(config.site, "границы снимка", label);
-  const expiredRun = locator("истёк");
+  const locator = (label, input) => work(
+    boundaryScope(input, config.site, config.tenant_id, input === oversized),
+    "границы снимка", label);
+  const expiredRun = locator("истёк", expired);
   expectStatus(await session.call("execute", {
     request_id: expiredRun, operation, input: expired,
   }), "accepted");
@@ -288,7 +290,7 @@ async function reviewBoundaries() {
   ];
   const refused = [];
   for (const { attempt, input, code } of cases) {
-    const request_id = locator(attempt);
+    const request_id = locator(attempt, input);
     expectStatus(await session.call("execute", { request_id, operation, input }), "accepted");
     const outcome = await waitFor(reopened, request_id);
     assert.equal(outcome.status, "temporal_failed", JSON.stringify(outcome.failure_observations));
@@ -1111,7 +1113,8 @@ async function writeRecovery() {
   assert.deepEqual(repeats, original);
   assert.deepEqual(counts(disconnected.request_id), neverStarted);
   assert.deepEqual(counts(submitted.request_id), once);
-  return { before: { mcp: observedFailure(absent), sql: neverStarted },
+  return { status: precommit && observeDebits ? "passed" : "partial",
+    before: { mcp: observedFailure(absent), sql: neverStarted },
     ...(precommit ? { before_owner_commit: { waiting_for_receipt: precommit, after_release: once } } : {}),
     after: { mcp: "same output in new session", repeated_delivery: duplicate.status, sql: once },
     same_example_read: {

@@ -148,3 +148,19 @@ through the shared execution helper. Effect verification and complete
 per-version execution remain open. Cases A–E are partial.
 The native `public-web-acceptance` workflow is a separate
 diagnostic for HTTPS, archive bytes and PostgreSQL receipts.
+
+### Isolated live Worker check
+
+Use the explicit `public-web-acceptance` dispatch with the branch head as
+`expected_source_sha`. The Worker check uses a fresh Linux runner with Docker,
+a loopback-only native listener, local fixture identities and no paid provider.
+The project and topic are created through signed MCP before the fixture
+operator admits only example.org, www.iana.org and www.w3.org for ten minutes.
+The web and register owners share a private archive. The report distinguishes
+actual citations and resumed attempts from the independent native HTTPS job.
+
+For D-boundaries, include the fixture tenant ID. The expired and damaged
+snapshots use the same site and topic as the control. A fresh oversized
+selection can use another topic of that site. Each label is constructed
+from the actual input scope, so a scope error cannot count as a size failure.
+E passes only with both the receipt gate and independent debit observations.

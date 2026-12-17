@@ -25,3 +25,19 @@ export function checkSparseReview(brief, count, oracle, expectedPair) {
   return {count, pair_count: 1, examples: brief.sample.length, matched_rows: oracle.rows,
     first_last_pair: true};
 }
+
+// A missing row and an expired reference must belong to the same selection.
+// The oversized independent control may use a separate topic of this site.
+export function boundaryScope(input, site, tenant, oversized = false) {
+  const {scope, snapshot} = input.window;
+  assert.equal(scope.tenant_id, tenant);
+  assert.equal(scope.site_key, site.site_key);
+  assert.ok(scope.topic_key);
+  if (oversized) {
+    assert.ok(snapshot == null, "oversized control must open a new selection");
+  } else {
+    assert.equal(scope.topic_key, site.topic_key);
+    assert.deepEqual(snapshot.scope, scope);
+  }
+  return {site_key: scope.site_key, topic_key: scope.topic_key};
+}

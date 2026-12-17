@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkSparseReview } from "./review-checks.mjs";
+import { boundaryScope, checkSparseReview } from "./review-checks.mjs";
 
 const pair = {left_claim_key:"t00001", right_claim_key:"t10011"};
 const expected = {snapshots:1, rows:10011, missing:0, extra:0, different:0,
@@ -24,4 +24,19 @@ test("matching totals and a plausible sample cannot hide a corrupt snapshot", ()
     {examples_of_pairs:[{...pair,right_claim_key:"t10010"}]}]) {
     assert.throws(() => checkSparseReview({...brief,...change},10011,expected),assert.AssertionError);
   }
+});
+
+test("boundary checks use the intended fixture and refuse cross-site substitutions", () => {
+  const site = {site_key:"shop",topic_key:"delivery"};
+  const scope = {...site,tenant_id:"t"};
+  const input = {window:{scope,snapshot:{scope}}};
+  assert.deepEqual(boundaryScope(input,site,"t"),site);
+  const large = {...scope,topic_key:"large"};
+  assert.deepEqual(boundaryScope({window:{scope:large}},site,"t",true),
+    {...site,topic_key:"large"});
+  for (const wrong of [{...large,site_key:"other"},{...large,tenant_id:"elsewhere"}]) {
+    assert.throws(() => boundaryScope({window:{scope:wrong}},site,"t",true));
+  }
+  assert.throws(() => boundaryScope({window:{scope,snapshot:{scope:large}}},site,"t"));
+  assert.throws(() => boundaryScope(input,site,"t",true));
 });
