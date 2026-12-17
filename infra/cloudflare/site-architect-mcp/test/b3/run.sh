@@ -14,13 +14,15 @@ mkdir -p "$4"
 work=$(mktemp -d "$(realpath "$4")/mcp-b3.XXXXXXXX")
 suffix=$(basename "$work" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')
 project="alegria-b3-$suffix"
-image="$project:owners"
+image="$project:base"
 namespace="mcp-b3-$suffix"
 compose=(docker compose --project-name "$project" --file "$work/compose.yml")
 services=()
+images=()
 cleanup() {
   if (( ${#services[@]} )); then docker rm -f "${services[@]}" >/dev/null 2>&1 || true; fi
   "${compose[@]}" down --volumes > "$work/cleanup.log" 2>&1 || true
+  for ((index=${#images[@]}-1; index>=0; index--)); do docker image rm "${images[index]}" >> "$work/cleanup.log" 2>&1 || true; done
 }
 trap cleanup EXIT
 
@@ -65,20 +67,35 @@ cat > "$context/Dockerfile" <<'DOCKERFILE'
 FROM scratch
 COPY --chmod=0555 ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
 COPY --chmod=0555 libs/ /lib/x86_64-linux-gnu/
-COPY --chmod=0555 bin/ /usr/bin/
 COPY --chmod=0755 etc/ /etc/
 COPY --chmod=0444 etc/alegria/catalog.json /etc/alegria/catalog.json
 COPY --chown=10001:10001 --chmod=0700 archive /fixture/archive
 ENV TEMPORAL_OPERATION_DAG_CATALOG_PATH=/etc/alegria/catalog.json TEMPORAL_URL=http://temporal:7233 \
     HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= http_proxy= https_proxy= all_proxy= NO_PROXY=* no_proxy=*
 DOCKERFILE
+# Keep each image small even on Docker storage drivers that copy all its layers.
+printf 'bin/\nworkers/\n' > "$context/.dockerignore"
 docker build --network=none --tag "$image" "$context" > "$work/image.log" 2>&1
+images+=("$image")
+for binary in "$context"/bin/*; do
+  worker=${binary##*/}
+  worker_context="$context/workers/$worker"
+  mkdir -p "$worker_context"
+  mv "$binary" "$worker_context/worker"
+  cat > "$worker_context/Dockerfile" <<DOCKERFILE
+FROM $image
+COPY --chmod=0555 worker /usr/bin/$worker
+DOCKERFILE
+  docker build --network=none --tag "$project:$worker" "$worker_context" >> "$work/image.log" 2>&1
+  images+=("$project:$worker")
+  rm "$worker_context/worker"
+done
 common=(--network "${project}_default" --read-only --cap-drop ALL --security-opt no-new-privileges
   --user 10001:10001 -e "TEMPORAL_NAMESPACE=$namespace" -e "WORKER_BUILD_ID=$sha")
 start() {
   local name="$project-$1" worker=$2
   shift 2
-  docker run -d --name "$name" "${common[@]}" "$@" --entrypoint "/usr/bin/$worker" "$image"
+  docker run -d --name "$name" "${common[@]}" "$@" --entrypoint "/usr/bin/$worker" "$project:$worker"
   services+=("$name")
 }
 start acquisition temporal_acquisition_pure -e ALEGRIA_ENABLE_ACQUISITION_PURE_OWNER_V1=true
@@ -90,7 +107,7 @@ start web temporal_web_fetch -e ALEGRIA_ENABLE_WEB_OWNER_V1=true -e WEB_OWNER_AR
   -e 'WEB_OWNER_DATABASE_URL=postgres://b3web:b3-web-fixture@db:5432/b3app?sslmode=disable'
 
 status=0
-docker run --rm -i "${common[@]}" --entrypoint /usr/bin/validate_owner_fixtures "$image" \
+docker run --rm -i "${common[@]}" --entrypoint /usr/bin/validate_owner_fixtures "$project:validate_owner_fixtures" \
   < "$work/inputs.json" > "$work/validate-only.jsonl" 2> "$work/validate-only.log" || status=$?
 for name in "${services[@]}"; do docker logs "$name" > "$work/$name.log" 2>&1; done
 db -At -c "SELECT json_build_object(
