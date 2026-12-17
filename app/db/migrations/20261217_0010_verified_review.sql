@@ -5,7 +5,9 @@ SET LOCAL lock_timeout='5s';
 
 CREATE FUNCTION pipeline.freeze_verified_review_v2(
     sid UUID,ctx TEXT,tenant TEXT,req JSONB,sel JSONB)
-RETURNS VOID LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+-- This is a whole-edition read. Avoid quadratic nested scans immediately
+-- after a bulk load with stale statistics. The setting is local to this function.
+RETURNS VOID LANGUAGE plpgsql SET search_path=pg_catalog SET enable_nestloop=off AS $$
 DECLARE ed JSONB:=sel#>'{window,edition}'; sc JSONB:=req#>'{window,scope}';
 BEGIN
     -- Rank before filtering withdrawals. A revoked fact must never
@@ -17,22 +19,33 @@ BEGIN
         FROM kb.verified_knowledge_revisions_v1
         WHERE context_key=ctx AND edition_key=ed AND commit_doc->'scope'=sc
         ORDER BY claim_key,revision DESC
+    ), facts AS MATERIALIZED (
+        SELECT k.claim_key,k.revision,k.candidate_revision,k.source_policy_revision,k.policy_edition_key,
+            k.source_kind,k.source_key,c.candidate_doc->'claim' AS claim,
+            c.candidate_doc#>'{claim,evidence,source}' AS src
+        FROM latest k
+        LEFT JOIN kb.knowledge_candidate_revisions_v1 c ON c.context_key=ctx AND c.claim_key=k.claim_key
+            AND c.edition_key=k.candidate_edition_key AND c.edition_key=ed AND c.schema_edition_key=ed
+            AND c.revision=k.candidate_revision
+        WHERE k.commit_doc#>>'{change,kind}' IS DISTINCT FROM 'revoke'
+          AND (c.schema_key IS NULL OR c.schema_key=sel#>>'{review,schema_key}')
+        ORDER BY k.claim_key COLLATE "C" LIMIT 10001
+    ), status AS MATERIALIZED (
+        -- Repeated citations share a policy and a source version. Evaluate
+        -- those lookups once per distinct identity in the statement snapshot.
+        SELECT src,source_kind,source_key,
+            pipeline.source_policy_at_edition_v2(ctx,source_kind,source_key,ed) AS policy,
+            pipeline.knowledge_source_changed_for_edition_v2(ctx,tenant,src,ed) AS changed
+        FROM (SELECT DISTINCT src,source_kind,source_key FROM facts) identities
     )
-    SELECT sid,row_number() OVER (ORDER BY k.claim_key COLLATE "C")-1,
-        jsonb_build_object('claim',c.candidate_doc->'claim','revision',k.revision,
-            'candidate_revision',k.candidate_revision,
-            'stale',k.policy_edition_key IS DISTINCT FROM ed OR
-                (pipeline.source_policy_at_edition_v2(ctx,k.source_kind,k.source_key,ed)
-                    #>>'{policy,revision}')::bigint IS DISTINCT FROM k.source_policy_revision
-                OR coalesce(pipeline.knowledge_source_changed_for_edition_v2(ctx,tenant,
-                    c.candidate_doc#>'{claim,evidence,source}',ed),true))
-    FROM latest k
-    LEFT JOIN kb.knowledge_candidate_revisions_v1 c ON c.context_key=ctx AND c.claim_key=k.claim_key
-        AND c.edition_key=k.candidate_edition_key AND c.edition_key=ed AND c.schema_edition_key=ed
-        AND c.revision=k.candidate_revision
-    WHERE k.commit_doc#>>'{change,kind}' IS DISTINCT FROM 'revoke'
-      AND (c.schema_key IS NULL OR c.schema_key=sel#>>'{review,schema_key}')
-    ORDER BY k.claim_key COLLATE "C" LIMIT 10001;
+    SELECT sid,row_number() OVER (ORDER BY f.claim_key COLLATE "C")-1,
+        jsonb_build_object('claim',f.claim,'revision',f.revision,'candidate_revision',f.candidate_revision,
+            'stale',f.policy_edition_key IS DISTINCT FROM ed OR s.changed IS DISTINCT FROM false
+                OR s.policy#>>'{policy,status}' IS DISTINCT FROM 'enabled'
+                OR (s.policy#>>'{policy,revision}')::bigint IS DISTINCT FROM f.source_policy_revision
+                OR f.src->>'source_key' IS DISTINCT FROM
+                    CASE WHEN f.source_kind='authored' THEN 'authored:'||f.source_key ELSE f.source_key END)
+    FROM facts f LEFT JOIN status s USING(src,source_kind,source_key);
 END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.freeze_verified_review_v2(UUID,TEXT,TEXT,JSONB,JSONB) FROM PUBLIC;
