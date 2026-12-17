@@ -475,3 +475,122 @@ fn activity_failure(failure: Failure) -> ActivityError {
         terminal(failure)
     }
 }
+
+/// Serves internal artifact pages on the existing producer owner queue.
+pub(crate) struct ArtifactActivities(pub Option<std::sync::Arc<KnowledgeSchemaOwner>>);
+
+#[temporalio_macros::activities]
+impl ArtifactActivities {
+    #[activity(name = "read_owner_artifact_page_v1")]
+    async fn read_owner_artifact_page_v1(
+        self: std::sync::Arc<Self>,
+        ctx: ActivityContext,
+        index: u32,
+    ) -> Result<operation_protocol::owner_artifact_pages::OwnerArtifactPageV1, ActivityError> {
+        use projection_contracts::graph::GraphFailureV1 as G;
+        let deny = |failure: G| super::activity_terminal(&failure.temporal_message());
+        let retry = |failure: G| {
+            ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+                failure.temporal_message(),
+            )))
+        };
+        let owner = self
+            .0
+            .as_ref()
+            .ok_or_else(|| deny(G::ProjectionUnavailable))?;
+        let pool = owner
+            .reader
+            .as_ref()
+            .ok_or_else(|| deny(G::ProjectionUnavailable))?;
+        let info = ctx.info();
+        if info.workflow_type.as_deref() != Some(operation_protocol::OWNER_OPERATION_CHILD_TYPE_V1)
+            || info.task_queue != super::PG_OWNER_TASK_QUEUE_V1
+        {
+            return Err(deny(G::HistoryUnverified));
+        }
+        let execution = operation_protocol::TemporalExecutionIdentityV4 {
+            workflow_id: info
+                .workflow_id
+                .clone()
+                .ok_or_else(|| deny(G::HistoryUnverified))?,
+            run_id: info
+                .workflow_run_id
+                .clone()
+                .ok_or_else(|| deny(G::HistoryUnverified))?,
+        };
+        let invocation = temporal_owner_history::read_owner_invocation_start(
+            &owner.client,
+            &owner.namespace,
+            &execution,
+            &owner.routes,
+        )
+        .await
+        .map_err(|_| retry(G::HistoryUnverified))?;
+        let operation = &invocation.checked_dispatch.operation;
+        if operation.revision != 2
+            || !matches!(
+                operation.id.as_str(),
+                "publishing.rebuild_impact.detect" | "planning.links.recommend"
+            )
+        {
+            return Err(deny(G::AdmissionDenied));
+        }
+        let port = operation_protocol::PortId::from("snapshot");
+        let bound = invocation
+            .bound_inputs
+            .get(&port)
+            .ok_or_else(|| deny(G::AdmissionDenied))?;
+        let reference: projection_contracts::graph::GraphSnapshotV1 =
+            editorial_core::operation_owner_schema_json::decode_cms_port(&bound.artifact.payload)
+                .map_err(|_| deny(G::WireInvalid))?;
+        reference
+            .validate(&invocation.checked_dispatch.scope.tenant_id)
+            .map_err(deny)?;
+        if reference.coverage != projection_contracts::graph::GraphCoverageV1::StoredRevision {
+            return Err(deny(G::AdmissionDenied));
+        }
+        let output = operation_protocol::PortId::from("output");
+        let required = temporal_owner_history::RequiredProducer {
+            consumer_port: &port,
+            operation: &postgres_store::knowledge_graph::stage4::PrepareSiteGraphV2::contract()
+                .reference,
+            output_port: &output,
+        };
+        let proof = temporal_owner_history::attest_owner_invocation_with_producers(
+            &owner.client,
+            &owner.namespace,
+            &invocation,
+            &execution,
+            &owner.routes,
+            &[required],
+        )
+        .await
+        .map_err(|_| retry(G::HistoryUnverified))?;
+        let source = proof
+            .producer_invocation(&port)
+            .map_err(|_| deny(G::HistoryUnverified))?;
+        let prepared = prepare_invocation(source).map_err(|_| deny(G::AdmissionDenied))?;
+        let checked = &source.checked_dispatch;
+        let run = KnowledgeSchemaRun {
+            run_id: Uuid::parse_str(&checked.scope.run_id).map_err(|_| deny(G::AdmissionDenied))?,
+            instance: checked.instance.as_str(),
+            parent_run: &source.parent.run_id,
+            parent_start: proof.parent_start_bytes(),
+            input_bytes: prepared.bytes,
+            tenant_id: &checked.scope.tenant_id,
+        };
+        postgres_store::knowledge_graph::stage4::read_site_graph_receipt_page(
+            pool,
+            run,
+            &checked.execution_key,
+            index,
+        )
+        .await
+        .map_err(|failure| match failure {
+            Failure::AdmissionDenied | Failure::GovernancePending => deny(G::AdmissionDenied),
+            Failure::ResultTooLarge => deny(G::ResultTooLarge),
+            Failure::PersistenceUnavailable => retry(G::ProjectionUnavailable),
+            _ => deny(G::ProjectionIncomplete),
+        })
+    }
+}

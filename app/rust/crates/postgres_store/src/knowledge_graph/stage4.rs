@@ -298,3 +298,56 @@ fn add_block_dependencies(
     }
     Ok(())
 }
+
+/// Returns one bounded slice of the exact PostgreSQL receipt. The existing
+/// receipt function rechecks source policy and ownership on every call.
+pub async fn read_site_graph_receipt_page(
+    pool: &PgPool,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch_key: &str,
+    index: u32,
+) -> Result<operation_protocol::owner_artifact_pages::OwnerArtifactPageV1, Failure> {
+    use operation_protocol::owner_artifact_pages::{
+        ArtifactPageError, OwnerArtifactPageV1, OWNER_ARTIFACT_PAGE_BYTES,
+        OWNER_PAGED_ARTIFACT_BYTES,
+    };
+
+    if index as usize >= OWNER_PAGED_ARTIFACT_BYTES / OWNER_ARTIFACT_PAGE_BYTES {
+        return Err(Failure::ReceiptInvalid);
+    }
+    let offset = index as usize * OWNER_ARTIFACT_PAGE_BYTES;
+    let (size, digest, body): (Option<i32>, Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "WITH receipt AS MATERIALIZED (
+            SELECT pipeline.knowledge_graph_receipt_v1($1,$2,$3,$4,$5,$6,NULL) AS bytes
+        )
+        SELECT octet_length(bytes),
+            CASE WHEN octet_length(bytes) <= $7 THEN sha256(bytes) END,
+            CASE WHEN octet_length(bytes) <= $7 THEN substring(bytes, $8, $9) END
+        FROM receipt",
+    )
+    .bind(run.run_id)
+    .bind(run.parent_run)
+    .bind(run.parent_start)
+    .bind(run.input_bytes)
+    .bind(run.instance)
+    .bind(dispatch_key)
+    .bind(OWNER_PAGED_ARTIFACT_BYTES as i32)
+    .bind((offset + 1) as i32)
+    .bind(OWNER_ARTIFACT_PAGE_BYTES as i32)
+    .fetch_one(pool)
+    .await
+    .map_err(db_error)?;
+    let size = size.ok_or(Failure::ReceiptInvalid)? as usize;
+    if size > OWNER_PAGED_ARTIFACT_BYTES {
+        return Err(Failure::ResultTooLarge);
+    }
+    let digest = digest
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(Failure::ReceiptInvalid)?;
+    OwnerArtifactPageV1::new(index, size, digest, &body.ok_or(Failure::ReceiptInvalid)?).map_err(
+        |error| match error {
+            ArtifactPageError::TooLarge => Failure::ResultTooLarge,
+            ArtifactPageError::Incomplete => Failure::ReceiptInvalid,
+        },
+    )
+}

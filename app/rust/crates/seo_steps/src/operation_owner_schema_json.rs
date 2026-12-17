@@ -228,24 +228,37 @@ fn validate_graph_ports<T: DeserializeOwned>(
     Ok(())
 }
 
-fn execute_graph_impact(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
-    let input = SiteImpactRequestV2 {
-        snapshot: graph_port(ports, "snapshot")?,
-        selection: graph_port(ports, "selection")?,
-    };
-    let result = DetectPublishingRebuildImpactV2::evaluate_request(input, tenant)
-        .map_err(|failure| graph_failure(operation, failure))?;
-    Ok(("output", serialize_output(&result)?))
+fn execute_graph(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
+    execute_resolved_graph_snapshot(operation, ports, graph_port(ports, "snapshot")?, tenant)
 }
 
-fn execute_graph_links(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
-    let input = EditorialLinkRequestV2 {
-        snapshot: graph_port(ports, "snapshot")?,
-        selection: graph_port(ports, "selection")?,
+/// The owner runtime supplies a complete typed snapshot after transport.
+pub fn execute_resolved_graph_snapshot(
+    operation: &OperationRef,
+    ports: &Ports,
+    snapshot: GraphSnapshotV1,
+    tenant: &str,
+) -> NamedOutput {
+    let output = if *operation == DetectPublishingRebuildImpactV2::contract().reference {
+        let input = SiteImpactRequestV2 {
+            snapshot,
+            selection: graph_port(ports, "selection")?,
+        };
+        let result = DetectPublishingRebuildImpactV2::evaluate_request(input, tenant)
+            .map_err(|failure| graph_failure(operation, failure))?;
+        serialize_output(&result)?
+    } else if *operation == RecommendInternalLinksV2::contract().reference {
+        let input = EditorialLinkRequestV2 {
+            snapshot,
+            selection: graph_port(ports, "selection")?,
+        };
+        let result = RecommendInternalLinksV2::evaluate_request(input, tenant)
+            .map_err(|failure| graph_failure(operation, failure))?;
+        serialize_output(&result)?
+    } else {
+        return Err(SeoStepsPureWireError::UnknownOperation);
     };
-    let result = RecommendInternalLinksV2::evaluate_request(input, tenant)
-        .map_err(|failure| graph_failure(operation, failure))?;
-    Ok(("output", serialize_output(&result)?))
+    Ok(("output", output))
 }
 
 enum InputSource {
@@ -316,7 +329,7 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
                         true,
                     )
                 },
-                execute: execute_graph_links,
+                execute: execute_graph,
             },
         ),
         named_ports::<DetectPublishingRebuildImpactV2>(
@@ -331,7 +344,7 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
                         false,
                     )
                 },
-                execute: execute_graph_impact,
+                execute: execute_graph,
             },
         ),
         leaf::<RedactEditorialPii>(External),

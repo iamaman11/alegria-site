@@ -77,6 +77,15 @@ async fn history(
     namespace: &str,
     id: &TemporalExecutionIdentityV4,
 ) -> Result<History> {
+    read_history(client, namespace, id, false).await
+}
+
+async fn read_history(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    id: &TemporalExecutionIdentityV4,
+    start_only: bool,
+) -> Result<History> {
     ensure!(
         !namespace.is_empty() && !id.workflow_id.is_empty() && !id.run_id.is_empty(),
         "exact namespace and execution required"
@@ -100,6 +109,9 @@ async fn history(
             "Temporal History exceeds attestation bounds"
         );
         events.push(event);
+        if start_only {
+            break;
+        }
     }
     ensure!(!events.is_empty(), "empty Temporal History");
     Ok(History { events })
@@ -481,6 +493,14 @@ impl ObservedProducers {
         }
     }
 
+    pub fn producer_invocation(&self, port: &PortId) -> Result<&OwnerInvocationV1> {
+        Ok(&self
+            .by_consumer_port
+            .get(port)
+            .context("missing observed producer")?
+            .invocation)
+    }
+
     /// Verify that one observed producer actually consumed the other observed
     /// producer's output, not merely an equal-looking independently supplied
     /// artifact. Both direct producers were observed under the same parent.
@@ -639,7 +659,9 @@ pub async fn attest_owner_invocation_with_producers(
                 == owner_child_workflow_id_v2(&invocation.checked_dispatch.execution_key),
         "consumer dispatch is outside parent scope"
     );
-    let consumer = history(client, namespace, consumer_execution).await?;
+    // Attestation uses the immutable consumer start. Reading the Activity
+    // results again would make an artifact read depend on prior page delivery.
+    let consumer = read_history(client, namespace, consumer_execution, true).await?;
     let (_, consumer_bytes) = start(&consumer, OWNER_OPERATION_CHILD_TYPE_V1, &route.task_queue)?;
     ensure!(
         serde_json::to_vec(invocation)? == consumer_bytes,
@@ -809,6 +831,32 @@ pub async fn attest_owner_invocation_with_producers(
         parent_start_bytes: parent_bytes.to_vec(),
         consumer_invocation_hash: operation_protocol::owner_content_hash(consumer_bytes),
     })
+}
+
+/// Read the consumer's exact server-owned invocation for an Activity whose
+/// request carries no caller-supplied artifact or scope. The caller must
+/// still attest its parent and producer before using this invocation.
+pub async fn read_owner_invocation_start(
+    client: &temporalio_client::Client,
+    namespace: &str,
+    execution: &TemporalExecutionIdentityV4,
+    routes: &TrustedRouteCatalog,
+) -> Result<OwnerInvocationV1> {
+    let events = read_history(client, namespace, execution, true).await?;
+    let Some(Attributes::WorkflowExecutionStartedEventAttributes(attrs)) =
+        &events.events[0].attributes
+    else {
+        bail!("missing WorkflowStarted");
+    };
+    let invocation: OwnerInvocationV1 = serde_json::from_slice(payload(attrs.input.as_ref())?)?;
+    let route = routes.route_for_dispatch(&invocation.checked_dispatch)?;
+    let (_, bytes) = start(&events, OWNER_OPERATION_CHILD_TYPE_V1, &route.task_queue)?;
+    ensure!(
+        serde_json::to_vec(&invocation)? == bytes,
+        "noncanonical consumer invocation"
+    );
+    invocation.verify_integrity(routes)?;
+    Ok(invocation)
 }
 
 /// A completed independent owner execution, read from the exact server

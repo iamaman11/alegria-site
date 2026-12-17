@@ -378,13 +378,26 @@ state is needed. A stale or corrupted projection must be refreshed before
 reusing it.
 
 The dependency DTO partitions a checked body at 512 nodes and 512 edges.
-Each part carries the exact revision and snapshot hash. Reordering and
-identical duplicate delivery preserve the result. A missing part, mixed
-revision or conflicting part is refused. The existing Temporal input
-and result limits still apply. A stored PostgreSQL reference can be
-materialized as a large native graph. Its reference alone cannot be used
-as a pure impact or link snapshot. A bounded neighborhood cannot establish
-whole-site link absence.
+Each part carries the exact revision and snapshot hash. For a large
+`graph.site.prepare@2` result, the resulting Produced binding carries the
+stored revision reference. The SEO child requests the full receipt
+automatically through the producer's existing Temporal queue. PostgreSQL
+corroborates the producer and consumer in Temporal History and rechecks the
+installed policy and tenant ownership on every page. The consumer verifies
+the SHA-256 of the entire receipt, its projection identity and the graph seal
+before passing the typed snapshot to the deterministic evaluator. Recorded
+Activity results supply the same revision on replay, even after live
+content changes. Materialization in Neo4j remains a separate effect.
+
+The internal artifact delivery wire uses 256 KiB pages and admits up to
+8 MiB of canonical snapshot bytes within the existing Temporal payload
+and History budgets. Identical retries and reordered pages preserve the
+bytes. A missing, conflicting or mixed page gives
+`graph.projection_incomplete`. Retry from a newly prepared revision when that
+occurs. For `graph.result_too_large`, use a smaller authorized corpus. A
+revoked policy gives `graph.admission_denied` and requires an authorized
+run. Refresh a stale projection before using its GDS results. A bounded
+neighborhood cannot establish whole-site link absence.
 
 Run the service-independent and real provider checks from `app/rust`:
 

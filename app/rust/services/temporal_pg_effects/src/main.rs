@@ -159,7 +159,7 @@ struct PgTruthReviewActivities {
     verified_support: Option<verified_support_owner::VerifiedSupportOwner>,
     scoped_observation: Option<scoped_observation_owner::ObservationOwner>,
     monitoring: Option<monitoring_owner::MonitoringOwner>,
-    knowledge_schema: Option<knowledge_schema_owner::KnowledgeSchemaOwner>,
+    knowledge_schema: Option<Arc<knowledge_schema_owner::KnowledgeSchemaOwner>>,
     verified_commit: Option<verified_truth_commit_owner::VerifiedCommitOwner>,
 }
 
@@ -1686,17 +1686,6 @@ async fn main() -> Result<()> {
     // commands through a legacy owner queue.
     let generic_enabled =
         std::env::var("ALEGRIA_ENABLE_PG_OWNER_V1").ok().as_deref() == Some("true");
-    let mut generic_worker = if generic_enabled {
-        let mut owner_options = WorkerOptions::new(PG_OWNER_TASK_QUEUE_V1).build();
-        owner_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
-        owner_options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
-        Some(
-            Worker::new(&runtime, client.clone(), owner_options)
-                .map_err(|error| anyhow::anyhow!("{error}"))?,
-        )
-    } else {
-        None
-    };
     let truth_source =
         truth_source_owner::TruthSourceReader::from_env(&pool, client.clone(), &namespace).await?;
     anyhow::ensure!(
@@ -1777,7 +1766,8 @@ async fn main() -> Result<()> {
     );
     let knowledge_schema =
         knowledge_schema_owner::KnowledgeSchemaOwner::from_env(&pool, client.clone(), &namespace)
-            .await?;
+            .await?
+            .map(Arc::new);
     anyhow::ensure!(
         knowledge_schema.is_none() || generic_enabled,
         "Knowledge schema requires the existing generic PG owner queue"
@@ -1788,6 +1778,21 @@ async fn main() -> Result<()> {
         cms_review.is_none() || generic_enabled,
         "CMS review requires the existing generic PG owner queue"
     );
+    let mut generic_worker = if generic_enabled {
+        let mut owner_options = WorkerOptions::new(PG_OWNER_TASK_QUEUE_V1)
+            .register_activities(knowledge_schema_owner::ArtifactActivities(
+                knowledge_schema.clone(),
+            ))
+            .build();
+        owner_options.register_workflow::<AlegriaOwnerOperationV1Workflow>()?;
+        owner_options.register_workflow::<AlegriaOwnerValidateV1Workflow>()?;
+        Some(
+            Worker::new(&runtime, client.clone(), owner_options)
+                .map_err(|error| anyhow::anyhow!("{error}"))?,
+        )
+    } else {
+        None
+    };
     let activity_options = WorkerOptions::new(PG_EFFECT_TASK_QUEUE)
         .register_activities(PgTruthReviewActivities {
             pool: Arc::new(pool),

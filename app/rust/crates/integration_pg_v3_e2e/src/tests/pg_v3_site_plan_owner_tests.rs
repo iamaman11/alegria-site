@@ -9582,6 +9582,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             &client,&temporal,&routes,&author_bin,&build,&files.catalog,&files.history,
             tenant,site_graph_v2.as_ref().unwrap(),
         )).await;
+        Box::pin(verify_stage4_stored_snapshot_delivery(
+            &pg.pool,&policy_start_pg,&schema_reader_pg,&schema_foreign_pg,
+            &client,&routes,&author_bin,&build,&files.catalog,&files.history,tenant,
+        )).await;
         let graph_url=pg.database_url.replacen(
             "postgres://postgres:postgres_password@",
             &format!("postgres://{graph_owner}:{password}@"),1);
@@ -9971,6 +9975,554 @@ async fn verify_stage4_pure_children(
             eprintln!("CI_STAGE4_PURE_TEMPORAL=PASS operation={operation}@2 valid={valid} separate_readback replay_no_activity");
         }
     }
+}
+
+async fn verify_stage4_stored_snapshot_delivery(
+    pool: &sqlx::PgPool,
+    policy: &sqlx::PgPool,
+    receipt_reader: &sqlx::PgPool,
+    foreign_reader: &sqlx::PgPool,
+    client: &Client,
+    routes: &operation_protocol::TrustedRouteCatalog,
+    owner_bin: &std::path::Path,
+    build: &str,
+    catalog: &std::path::Path,
+    history_path: &std::path::Path,
+    tenant: &str,
+) {
+    use operation_protocol::owner_artifact_pages::{
+        OwnerArtifactPageV1, OwnerArtifactPagesV1, OWNER_ARTIFACT_PAGE_BYTES,
+        READ_OWNER_ARTIFACT_PAGE_V1,
+    };
+    use operation_protocol::{
+        compile_unadmitted_inline_recipe, operation_dag_parent_workflow_id_v2,
+        owner_child_workflow_id_v2, owner_content_hash, InlinePureRecipe, InlinePureRecipeStep,
+        InlinePureSource, Operation, OperationDagReceiptV1, OperationRef,
+        OPERATION_DAG_PARENT_QUEUE_V2, OPERATION_DAG_PARENT_TYPE_V2,
+    };
+    use postgres_store::knowledge_graph::stage4::{
+        read_site_graph_receipt_page, PrepareSiteGraphV2,
+    };
+    use postgres_store::knowledge_schema_store::KnowledgeSchemaRun;
+    use projection_contracts::graph::*;
+    use serde_json::{json, Value};
+    use std::collections::{BTreeMap, BTreeSet};
+    use temporalio_common::data_converters::{PayloadConverter, RawValue};
+    use truth_domain::knowledge_model::KnowledgeScopeV1;
+    use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1;
+
+    let start_role: String = sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(policy)
+        .await
+        .unwrap();
+    let cms_run: Uuid = sqlx::query_scalar(
+        "SELECT run_id FROM pipeline.operation_dag_business_runs_v1 WHERE tenant_id=$1 LIMIT 1",
+    )
+    .bind(tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    // In the disposable fixture, change the live route as part of committing
+    // the receipt. Every Activity page is consequently read after this change.
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.ci_d4_move_live_route() RETURNS trigger
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+         BEGIN
+             IF NEW.instance='d4-source' THEN
+                 UPDATE site.page_nodes SET canonical_url_path=canonical_url_path || 'moved/'
+                 WHERE page_node_key=split_part(NEW.context_key,'|',2) || '-source';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER ci_d4_move_live_route AFTER INSERT ON pipeline.knowledge_graph_receipts_v1
+            FOR EACH ROW EXECUTE FUNCTION public.ci_d4_move_live_route();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let mut previous_page = None;
+    for (count, site, other_site) in [
+        (513, "d4-small", "d4-large"),
+        (10_011, "d4-large", "d4-small"),
+    ] {
+        let context = format!("site|{site}");
+        let topic_context = format!("topic|{site}|shared");
+        let signature =
+            planning_contracts::PlanningScopeV1::Topic(planning_contracts::TopicPlanningScopeV1 {
+                site_key: site.into(),
+                topic_key: "shared".into(),
+                market: "global".into(),
+                locale: "en".into(),
+                raw_scope_tuple: None,
+                scope_signature: None,
+            })
+            .signature()
+            .unwrap();
+        let page = format!("{site}-source");
+        let target = format!("{site}-target");
+        let other_target = format!("{other_site}-target");
+        let old_url = format!("/{site}/source/");
+        for scope in [&context, &topic_context] {
+            sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+                .bind(scope).bind(tenant).execute(pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+          (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
+          VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.graph.site.prepare'],524288,1,600,0)")
+          .bind(&start_role).bind(&context).bind(tenant).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO site.site_scopes
+          (scope_signature,market,locale,subject_kind,site_key,topic_key,context_key)
+          VALUES ($1,'global','en','topic',$2,'shared',$3)",
+        )
+        .bind(&signature)
+        .bind(site)
+        .bind(&topic_context)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        // Write the CMS inputs as fixture data. The real source operation
+        // derives all graph identities, evidence edges and the sealed receipt.
+        let mut blocks = Vec::new();
+        let mut expected = BTreeSet::new();
+        for n in 0..(count - 1) / 2 {
+            let (block, media) = if n == 0 {
+                ("z-control".into(), "shared-control")
+            } else {
+                (format!("filler-{n:05}"), "shared-filler")
+            };
+            let block_key = format!("block:{block}");
+            expected.insert((page.clone(), block_key.clone(), GraphRelationV1::DependsOn));
+            expected.insert((block_key, media.into(), GraphRelationV1::UsesMedia));
+            blocks.push(json!({"key":block,"evidence":[],"body":{"kind":"media",
+                "media":{"storage_key":media,"content_hash":"a".repeat(64)}}}));
+        }
+        blocks.push(
+            json!({"key":"link","evidence":[],"body":{"target":{"kind":"page","page_key":page}}}),
+        );
+        expected.insert((
+            page.clone(),
+            "block:link".into(),
+            GraphRelationV1::DependsOn,
+        ));
+        assert_eq!(expected.len(), count);
+        let bindings: Vec<_> = ["shared-control", "shared-filler"].into_iter().map(|media|
+            json!({"asset_key":media,"revision":1,"variant":"original","storage_key":media,"content_hash":"a".repeat(64)})
+        ).collect();
+        for (key, path, body, media) in [
+            (&page, old_url.clone(), blocks, bindings),
+            (&target, format!("/{site}/target/"), Vec::new(), Vec::new()),
+        ] {
+            sqlx::query("INSERT INTO site.page_nodes
+                (page_node_key,scope_signature,page_type_key,dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
+                VALUES($1,$2,'detail_page','informational',$1,$3,'published')")
+                .bind(key).bind(&signature).bind(&path).execute(pool).await.unwrap();
+            let revision = format!("{key}-r1");
+            sqlx::query("INSERT INTO site.cms_page_revisions
+                (revision_id,page_node_key,title,h1,revision_status,body_payload,media_bindings,
+                 authored_schema_revision,authored_number,authored_principal,authored_run_id,authored_instance,
+                 authored_dispatch_key,authored_input_sha256,revision_reason)
+                VALUES($1,$2,'D4 fixture','D4 fixture','approved',$3,$4,1,1,'ci-native-principal',$5,$2,
+                       repeat('a',64),repeat('b',64),'Stored snapshot fixture')")
+                .bind(&revision).bind(key).bind(sqlx::types::Json(json!({"title":"D4 fixture","blocks":body})))
+                .bind(sqlx::types::Json(media)).bind(cms_run).execute(pool).await.unwrap();
+            sqlx::query("INSERT INTO site.cms_pages
+                (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent,cms_document_id,current_revision_id,current_status)
+                VALUES($1,$2,$3,'en','detail_page','informational',$1,$4,'approved')")
+                .bind(key).bind(&signature).bind(&path).bind(&revision).execute(pool).await.unwrap();
+        }
+
+        let literal = |value: Value| InlinePureSource::Literal {
+            payload: serde_json::to_vec(&value).unwrap(),
+        };
+        let source = |id: &str| InlinePureRecipeStep {
+            id: id.into(),
+            operation: PrepareSiteGraphV2::contract().reference,
+            after: Default::default(),
+            inputs: BTreeMap::from([(
+                "input".into(),
+                literal(json!({"scope":{"tenant_id":tenant,"site_key":site}})),
+            )]),
+        };
+        let evaluation =
+            |id: &str, operation: &str, source: &str, selection: Value| InlinePureRecipeStep {
+                id: id.into(),
+                operation: OperationRef {
+                    id: operation.into(),
+                    revision: 2,
+                },
+                after: Default::default(),
+                inputs: BTreeMap::from([
+                    (
+                        "snapshot".into(),
+                        InlinePureSource::Produced {
+                            step: source.into(),
+                            port: "output".into(),
+                        },
+                    ),
+                    ("selection".into(), literal(selection)),
+                ]),
+            };
+        let page_id =
+            |key: &str| json!({"kind":"page_revision","key":key,"revision":format!("{key}-r1")});
+        let media_id = |key: &str| {
+            json!({"kind":"media","key":key,"revision":
+            format!("1:{}",owner_content_hash(b"\"original\""))})
+        };
+        let topic = KnowledgeScopeV1 {
+            tenant_id: tenant.into(),
+            site_key: site.into(),
+            topic_key: "shared".into(),
+        };
+        let topic_id = json!({"kind":"topic","key":"shared","revision":owner_content_hash(&serde_json::to_vec(&topic).unwrap())});
+        let impact = |hops| json!({"max_hops":hops,"change":{"kind":"file","basis":media_id("shared-control")}});
+        let recipe = InlinePureRecipe {
+            steps: vec![
+                source("d4-source"),
+                evaluation(
+                    "impact",
+                    "publishing.rebuild_impact.detect",
+                    "d4-source",
+                    impact(4),
+                ),
+                evaluation(
+                    "shallow",
+                    "publishing.rebuild_impact.detect",
+                    "d4-source",
+                    impact(1),
+                ),
+                evaluation(
+                    "links",
+                    "planning.links.recommend",
+                    "d4-source",
+                    json!({
+                        "source":page_id(&page),
+                        "paragraph":{"block_key":"link","text":"Local target and foreign target.","zone":"body"},
+                        "candidates":[
+                            {"target":page_id(&target),"eligibility":"available","topic":topic_id,"anchor":"Local target"},
+                            {"target":page_id(&other_target),"eligibility":"available","topic":topic_id,"anchor":"foreign target"}
+                        ],"max_proposals":2
+                    }),
+                ),
+            ],
+        };
+        let start = |id: Uuid, recipe: &InlinePureRecipe| {
+            compile_unadmitted_inline_recipe(routes, tenant, &id.to_string(), recipe)
+                .unwrap()
+                .0
+        };
+        let launch = async |run_id: Uuid,
+                            run: &operation_protocol::OperationDagRunV6,
+                            start_bytes: &[u8]| {
+            assert!(sqlx::query_scalar::<_, bool>(
+                "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)"
+            )
+            .bind(run_id)
+            .bind(&context)
+            .bind("ci-native-principal")
+            .bind(start_bytes)
+            .fetch_one(policy)
+            .await
+            .unwrap());
+            client
+                .start_workflow(
+                    UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                    RawValue::from_value(run, &PayloadConverter::serde_json()),
+                    WorkflowStartOptions::new(
+                        OPERATION_DAG_PARENT_QUEUE_V2,
+                        operation_dag_parent_workflow_id_v2(&run_id.to_string()),
+                    )
+                    .build(),
+                )
+                .await
+                .unwrap()
+        };
+        let run_id = Uuid::new_v4();
+        let run = start(run_id, &recipe);
+        let start_bytes = serde_json::to_vec(&run).unwrap();
+        let handle = launch(run_id, &run, &start_bytes).await;
+        let receipt: OperationDagReceiptV1 = timeout(
+            Duration::from_secs(180),
+            handle.get_result(WorkflowGetResultOptions::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|err| panic!("stored {count}-dependency workflow failed: {err:?}"))
+        .to_value(&PayloadConverter::serde_json());
+        let output =
+            |step: &str| &receipt.owner_results[&step.into()].outputs[&"output".into()].payload;
+        let reference: GraphSnapshotV1 = serde_json::from_slice(output("d4-source")).unwrap();
+        assert_eq!(reference.coverage, GraphCoverageV1::StoredRevision);
+
+        let (stored, parent_run, input): (Vec<u8>, String, Vec<u8>) = sqlx::query_as(
+            "SELECT snapshot_bytes,parent_run,input_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE run_id=$1",
+        ).bind(run_id).fetch_one(pool).await.unwrap();
+        let full = reference
+            .resolve_receipt(serde_json::from_slice(&stored).unwrap(), tenant)
+            .unwrap();
+        let actual: BTreeSet<_> = full
+            .edges
+            .iter()
+            .filter(|edge| {
+                matches!(
+                    edge.relation,
+                    GraphRelationV1::DependsOn | GraphRelationV1::UsesMedia
+                )
+            })
+            .map(|edge| {
+                assert_eq!(edge.evidence, GraphEvidenceV1::Confirmed);
+                (edge.from.key.clone(), edge.to.key.clone(), edge.relation)
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        let use_index = full
+            .edges
+            .iter()
+            .position(|edge| edge.from.key == "block:z-control" && edge.to.key == "shared-control")
+            .unwrap();
+        let dep_index = full
+            .edges
+            .iter()
+            .position(|edge| edge.from.key == page && edge.to.key == "block:z-control")
+            .unwrap();
+        assert_ne!(use_index / 512, dep_index / 512);
+        let transport_page = |index: usize| {
+            let edge = serde_json::to_vec(&full.edges[index]).unwrap();
+            stored
+                .windows(edge.len())
+                .position(|bytes| bytes == edge)
+                .unwrap()
+                / OWNER_ARTIFACT_PAGE_BYTES
+        };
+        assert_ne!(transport_page(use_index), transport_page(dep_index));
+
+        let live_url: String = sqlx::query_scalar(
+            "SELECT canonical_url_path FROM site.page_nodes WHERE page_node_key=$1",
+        )
+        .bind(&page)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(live_url, format!("{old_url}moved/"));
+
+        let report: Value = serde_json::from_slice(output("impact")).unwrap();
+        assert_eq!(report["coverage"], json!({"kind":"whole_revision"}));
+        assert_eq!(report["revision"], json!(full.projection));
+        assert_eq!(report["hypotheses"], json!([]));
+        assert_eq!(report["unknown"], json!([]));
+        assert_eq!(report["confirmed"].as_array().unwrap().len(), 1);
+        assert_eq!(report["confirmed"][0]["page"]["url"], old_url);
+        assert_eq!(report["confirmed"][0]["paths"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            report["confirmed"][0]["paths"][0]["edges"],
+            json!([full.edges[use_index], full.edges[dep_index]])
+        );
+        assert_eq!(report["excluded"].as_array().unwrap().len(), 1);
+        assert_eq!(report["excluded"][0]["id"], page_id(&target));
+
+        let shallow: Value = serde_json::from_slice(output("shallow")).unwrap();
+        assert_eq!(shallow["unknown"], json!(["depth_limit"]));
+        assert_eq!(shallow["confirmed"], json!([]));
+        assert_eq!(shallow["excluded"], json!([]));
+        let links: Value = serde_json::from_slice(output("links")).unwrap();
+        assert_eq!(links["proposals"].as_array().unwrap().len(), 1);
+        assert_eq!(links["proposals"][0]["source"]["url"], old_url);
+        assert_eq!(links["proposals"][0]["target"]["id"], page_id(&target));
+
+        let owner = &receipt.owner_results[&"impact".into()];
+        let child = client.get_workflow_handle::<UntypedWorkflow>(owner_child_workflow_id_v2(
+            &owner.dispatch_execution_key,
+        ));
+        let history = child
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .to_json()
+            .await
+            .unwrap();
+        let scheduled = scheduled_temporal_activities(&history);
+        assert!(
+            scheduled.len() > 1
+                && scheduled
+                    .iter()
+                    .all(|activity| activity == READ_OWNER_ARTIFACT_PAGE_V1),
+            "stored graph delivery must use bounded Activity pages: {scheduled:?}, bytes={}",
+            stored.len()
+        );
+        let events = child
+            .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+            .into_events()
+            .await
+            .unwrap();
+        let pages: Vec<OwnerArtifactPageV1> = events
+            .iter()
+            .filter_map(|event| match &event.attributes {
+                Some(Attributes::ActivityTaskCompletedEventAttributes(a)) => {
+                    let payload = &a.result.as_ref().unwrap().payloads[0].data;
+                    assert!(payload.len() < operation_protocol::DAG_MAX_RESULT_BYTES);
+                    Some(serde_json::from_slice(payload).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pages.len(), scheduled.len());
+        let mut reassembled = OwnerArtifactPagesV1::default();
+        for page in pages.iter().rev().chain(pages.first()) {
+            reassembled.insert(page.clone()).unwrap();
+        }
+        assert_eq!(reassembled.finish().unwrap(), stored);
+        let mut incomplete = OwnerArtifactPagesV1::default();
+        for page in &pages[1..] {
+            incomplete.insert(page.clone()).unwrap();
+        }
+        assert!(incomplete.finish().is_err());
+        if let Some(previous) = previous_page.replace(pages[0].clone()) {
+            let mut mixed = OwnerArtifactPagesV1::default();
+            mixed.insert(previous).unwrap();
+            assert!(mixed.insert(pages[1].clone()).is_err());
+        }
+
+        if count == 513 {
+            let stale_similarity = GraphSimilarityResultV1 {
+                projection: full.projection.clone(),
+                selection: GraphSimilaritySelectionV1 {
+                    metric: GraphSimilarityMetricV1::Jaccard,
+                    relations: BTreeSet::from([GraphRelationV1::UsesMedia]),
+                    include_candidates: false,
+                    minimum_degree: 1,
+                    cutoff_millis: 500,
+                    top_k: 5,
+                    top_n: 10,
+                },
+                gds_version: "2026.10.2".into(),
+                selected_edges: 0,
+                estimated_algorithm_bytes_max: 0,
+                pairs: Vec::new(),
+            };
+            stale_similarity.validate(tenant).unwrap();
+            let refused = [
+                (
+                    "publishing.rebuild_impact.detect",
+                    "graph.projection_incomplete",
+                    json!({"max_hops":4,"change":{"kind":"file","basis":media_id("inaccessible")}}),
+                ),
+                (
+                    "planning.links.recommend",
+                    "graph.invalid_snapshot",
+                    json!({
+                        "source":page_id(&page),
+                        "paragraph":{"block_key":"link","text":"Local target.","zone":"body"},
+                        "candidates":[],"max_proposals":2,"similarity":stale_similarity
+                    }),
+                ),
+            ];
+            for (operation, code, selection) in refused {
+                let recipe = InlinePureRecipe {
+                    steps: vec![
+                        source("fresh"),
+                        evaluation("refused", operation, "fresh", selection),
+                    ],
+                };
+                let id = Uuid::new_v4();
+                let run = start(id, &recipe);
+                let handle = launch(id, &run, &serde_json::to_vec(&run).unwrap()).await;
+                assert!(timeout(
+                    Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())
+                )
+                .await
+                .unwrap()
+                .is_err());
+                let events = handle
+                    .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events()
+                    .await
+                    .unwrap();
+                let execution = events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match &event.attributes {
+                        Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a)) => a
+                            .workflow_execution
+                            .as_ref()
+                            .filter(|x| x.workflow_id.starts_with("alegria-owner-operation-v2-")),
+                        _ => None,
+                    })
+                    .unwrap();
+                let child_history = client
+                    .get_workflow_handle::<UntypedWorkflow>(execution.workflow_id.clone())
+                    .fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .to_json()
+                    .await
+                    .unwrap();
+                assert_owner_failure_code(&child_history, code);
+                eprintln!("CI_STAGE4_D4_REFUSAL=PASS operation={operation} code={code}");
+            }
+        }
+
+        let key = &receipt.owner_results[&"d4-source".into()].dispatch_execution_key;
+        let receipt_run = || KnowledgeSchemaRun {
+            run_id,
+            instance: "d4-source",
+            parent_run: &parent_run,
+            parent_start: &start_bytes,
+            input_bytes: &input,
+            tenant_id: tenant,
+        };
+        assert!(
+            read_site_graph_receipt_page(receipt_reader, receipt_run(), key, 0)
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            read_site_graph_receipt_page(foreign_reader, receipt_run(), key, 0)
+                .await
+                .err(),
+            Some(KnowledgeSchemaFailureV1::AdmissionDenied)
+        );
+        sqlx::query(
+            "UPDATE pipeline.site_architect_execution_policies_v1
+          SET enabled=false,revision=revision+1 WHERE start_role=$1::name AND context_key=$2",
+        )
+        .bind(&start_role)
+        .bind(&context)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            read_site_graph_receipt_page(receipt_reader, receipt_run(), key, 0)
+                .await
+                .err(),
+            Some(KnowledgeSchemaFailureV1::AdmissionDenied)
+        );
+
+        // Replay after the route change and revocation. Temporal already
+        // recorded the admitted bytes, so replay can only use that revision.
+        fs::write(history_path, history).unwrap();
+        let replay = Command::new(owner_bin)
+            .arg("--replay-history")
+            .arg(history_path)
+            .env("WORKER_BUILD_ID", build)
+            .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", catalog)
+            .output()
+            .unwrap();
+        assert!(
+            replay.status.success(),
+            "stored graph replay failed: {}",
+            String::from_utf8_lossy(&replay.stderr)
+        );
+        assert!(String::from_utf8_lossy(&replay.stdout)
+            .contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+        eprintln!("CI_STAGE4_D4=PASS dependencies={count} bytes={} pages={} exact_impact_links_depth cross_site revoked replay",
+            stored.len(), pages.len());
+    }
+    sqlx::raw_sql(
+        "DROP TRIGGER ci_d4_move_live_route ON pipeline.knowledge_graph_receipts_v1;
+                   DROP FUNCTION public.ci_d4_move_live_route();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn verify_native_graph_composition(
