@@ -40,7 +40,8 @@ db -v pass="$pass" < "$here/web-fixture.sql"
 for owner in raw-source-registration site-knowledge-reads knowledge-schema; do
   "$bin/temporal_pg_effects" "--export-$owner-catalog" > "$work/$owner.json"
 done
-jq -s '.[0] as $base | $base + {entries:map(.entries[]) }' "$work"/*.json > "$work/catalog"
+jq -cs '.[0] as $base | $base + {entries:map(.entries[]) }' "$work"/*.json > "$work/catalog"
+test "$(wc -c < "$work/catalog")" -le 8388608
 sudo install -d -o root -g root -m 755 /etc/alegria
 catalog=$(sudo mktemp /etc/alegria/web-test.XXXXXXXX)
 sudo install -m 644 "$work/catalog" "$catalog"
@@ -87,7 +88,7 @@ INSERT INTO pipeline.web_owner_policies_v1(role_name,tenant_id,context_key,opera
   max_response_bytes,max_redirects,timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
 SELECT 'b3web','mcp-fixture',ctx,op,ARRAY['example.org','www.iana.org','www.w3.org'],65536,1,15,1,
        CASE WHEN op='web.site.crawl' THEN 1 ELSE 0 END,131072,30,now()+interval '10 minutes'
-FROM unnest(ARRAY['topic|shop|delivery','topic|twin|delivery']) ctx
+FROM unnest(ARRAY['workspace|accept']) ctx
 CROSS JOIN unnest(ARRAY['web.public_page.fetch','web.site.crawl']) op;
 SQL
 status=0
