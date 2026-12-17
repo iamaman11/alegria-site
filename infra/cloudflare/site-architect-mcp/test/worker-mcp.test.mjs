@@ -31,7 +31,7 @@ export default {
             || proof.subject !== "32085907-1ada-4de0-89da-642cb58cbcba") {
             return Response.json({ code: "wrong_scope_or_route" }, { status: 403 });
           }
-          if (mode === "lost") throw new Error("fixture transport lost");
+          if (mode === "lost" || mode === "unexpected_dispatch") throw new Error("fixture transport lost");
           const payload = JSON.parse(proof.payload_json);
           if (mode === "large_input" && (action !== "execute"
             || payload.input.raw_text !== "Ж".repeat(128 * 1024))) {
@@ -57,6 +57,9 @@ export default {
           });
           let status = "available";
           let result;
+          const crawl = {id:"web.site.crawl",revision:2};
+          const frontier = {progress:{queued_pages:1},stop:"page_limit",inventory:{pending_order:[1],skipped_links:2},pages:[{}],non_pages:[]};
+          const continuation = {dispatch_key:"b".repeat(64),result_content_hash:"c".repeat(64)};
           switch (action) {
             case "list_operations":
               if (Object.keys(payload).length !== 0) throw Error("guide crossed the native boundary");
@@ -93,6 +96,23 @@ export default {
               break;
             case "execute":
             case "execute_dag":
+              if (mode === "exact_section") {
+                const {scope, selection} = payload.input;
+                if (action !== "execute" || payload.operation.id !== "evidence.sources.read"
+                  || payload.operation.revision !== 1 || payload.installed_scope !== true
+                  || Object.keys(payload.input).sort().join() !== "scope,selection"
+                  || scope.site_key !== "shop" || scope.topic_key !== "delivery"
+                  || selection.kind !== "exact_section" || selection.reference.source_key !== "authored:terms"
+                  || selection.reference.snapshot_ref !== "edition-7" || selection.reference.section_id !== "delivery")
+                  throw Error("wrong exact section input");
+              }
+              if (mode === "continuation") {
+                const prior = payload.input.resume_from;
+                if (action !== "execute" || payload.operation.id !== crawl.id || payload.operation.revision !== crawl.revision
+                  || payload.installed_scope !== true || payload.work.site_key !== "shop" || payload.work.topic_key !== "delivery"
+                  || payload.input.crawl.max_pages !== 1 || prior.dispatch_key !== continuation.dispatch_key
+                  || prior.result_content_hash !== continuation.result_content_hash) throw Error("wrong continuation input");
+              }
               status = "accepted";
               if (action === "execute_dag" && payload.schedule !== undefined && mode !== "false_schedule_start") {
                 result = scheduleView(payload.schedule);
@@ -133,6 +153,17 @@ export default {
                   diagnostic: { code: "semantic.invalid_input", item_index: 0 } }],
                 status: "temporal_failed", receipt: null,
                 history_receipt_plan_consistency_verified: false, owner_receipt_independently_verified: false };
+              if (mode === "continuation" || mode === "multiple_outputs") {
+                const json_text = JSON.stringify(frontier);
+                const row = port => ({ source:{kind:"saved",request_id,step:"one_step",port},
+                  operation:crawl,schema:{id:"crawl.frontier",revision:2},byte_length:new TextEncoder().encode(json_text).length,
+                  ...(payload.output ? {json_text,result_ref:continuation} : {}) });
+                result = {view:"outputs",request_id,parent_workflow_run_id:"server-run",
+                  status:"completed_history_observed_owner_unverified",history_receipt_plan_consistency_verified:true,
+                  owner_receipt_independently_verified:false,
+                  outputs:payload.output ? [row(payload.output.port)] : mode === "multiple_outputs" ? [row("output"),row("other")] : [row("output")]};
+                break;
+              }
               if (mode === "site_plan") {
                 if (payload.output?.port !== "changes") throw new Error("expected one selected changes read");
                 const current = {tree:{page_nodes:[]},links:{links:[]}};
@@ -162,6 +193,8 @@ export default {
               }
               break;
             case "cancel_run":
+              if (mode === "continuation") return Response.json({...base,status:"invalid",code:"native_application_error",
+                diagnostic:{stage:"cancel",code:"run_not_cancellable",next_action:"inspect_original_run_history"}});
               status = "cancel_requested";
               if (payload.target === "schedule") {
                 result = scheduleView({ kind: "once", at_utc_seconds: 1800000000 }, mode !== "false_schedule_pause");
@@ -284,7 +317,7 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       }
       const call = (action, args, mode) => send("/mcp", allowedAudience, protocol, "tools/call",
         { name: "site_architect_" + action, arguments: args }, mode).then(rpcResult);
-      const missing = await call("list_operations", {});
+      const missing = await call("list_operations", {full:true});
       assert.equal(missing.isError, true);
       assert.equal(missing.structuredContent.result.code, "private_native_route_not_configured");
       const operation = { id: "semantic.entity_spans", revision: 1 };
@@ -314,7 +347,8 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(target.final_operations["site.state.read@2"].catalog_presence, "not_in_catalog");
       assert.equal(target.execution, "not_started");
       const unavailableGuide = await call("list_operations", {guide:"tasks"});
-      assert.equal(unavailableGuide.isError, true);
+      assert.deepEqual(unavailableGuide.structuredContent.result.result, taskIndex);
+      assert.deepEqual((await call("list_operations", {guide:"tasks"}, "unexpected_dispatch")).structuredContent.result.result, taskIndex);
       const unknownGuide = await call("list_operations", {guide:"U99"}, "native");
       assert.equal(unknownGuide.isError, true);
       assert.equal(unknownGuide.structuredContent.result.diagnostic.code, "unknown_selection");
@@ -364,6 +398,32 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         assert.ok(!JSON.stringify(rejected).includes("must not forward"));
       }
       assert.equal((await call("diagnostics", {request_id}, "wrong_request")).isError, true);
+      const unfinished = await call("get_run",{request_id,summary:true},"native");
+      assert.equal(unfinished.structuredContent.result.result.status,"temporal_failed");
+      const work = {site_key:"shop",topic_key:"delivery",object:"catalog",attempt:"morning"};
+      const exactSection = {request_id:work,operation:{id:"evidence.sources.read",revision:1},short:true,
+        input:{selection:{kind:"exact_section",reference:{source_key:"authored:terms",
+          snapshot_ref:"edition-7",section_id:"delivery"}}}};
+      const quote = await call("execute",exactSection,"exact_section");
+      assert.equal(quote.structuredContent.result.status,"accepted");
+      const mixedSelection = await call("execute",{...exactSection,input:{...exactSection.input,limit:3}},"exact_section");
+      assert.equal(mixedSelection.structuredContent.result.diagnostic.code,"unsupported_short_input");
+      const summaryArgs = {request_id:work,summary:true};
+      const frontier = (await call("get_run",summaryArgs,"continuation")).structuredContent.result;
+      assert.equal(frontier.status,"observed");
+      assert.equal(frontier.result.remaining,1);
+      assert.equal(frontier.result.owner_verified,false);
+      const start = await call("execute",{request_id:{...work,attempt:"afternoon"},operation:{id:"web.site.crawl",revision:2},
+        previous:{run:work}, short:true,input:{seed:{source_url:"https://shop.example/"},max_pages:1,
+          max_depth:2,max_total_bytes:4096,max_total_seconds:7}},"continuation");
+      assert.equal(start.structuredContent.result.status,"accepted");
+      const multiple = await call("get_run",summaryArgs,"multiple_outputs");
+      assert.equal(multiple.structuredContent.result.diagnostic.code,"select_single_output");
+      const selectedPort = await call("get_run",{...summaryArgs,result_step:"one_step",result_port:"output"},"multiple_outputs");
+      assert.deepEqual(selectedPort.structuredContent.result.result,frontier.result);
+      const cancellation = await call("cancel_run",{request_id:work},"continuation");
+      assert.equal(cancellation.structuredContent.result.diagnostic.code,"run_not_cancellable");
+      assert.deepEqual((await call("get_run",summaryArgs,"continuation")).structuredContent.result,frontier);
       const cases = [
         ["list_operations", {}, "available"],
         ["get_operation", { operation }, "available"],
@@ -394,6 +454,22 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
           }]);
         }
         if (action === "compare_runs") assert.equal(result.same_observed_output_bytes_and_schemas, true);
+      }
+      const invalidByAction = {
+        list_operations: {full:true,guide:"tasks"},
+        get_operation: {operation:{...operation,revision:0}},
+        validate: {steps:[]},
+        execute: {request_id,operation,input,previous:{run:request_id,port:"output"}},
+        execute_dag: {request_id,steps:[],target:"schedule",control:"resume"},
+        get_run: {request_id,view:"outputs",output:{step:"one_step",port:"output"}},
+        cancel_run: {request_id:"missing"},
+        diagnostics: {operation,request_id},
+        compare_runs: {first_request_id:request_id,second_request_id:request_id},
+      };
+      for (const [action] of cases) {
+        const rejected = await call(action, invalidByAction[action], "unexpected_dispatch");
+        assert.equal(rejected.isError, true, action);
+        assert.doesNotMatch(JSON.stringify(rejected), /native_command_outcome_unconfirmed|native_reply_unattested/, action);
       }
       const schedule = { kind: "interval", first_at_utc_seconds: 1800000000,
         every_seconds: 37, last_at_utc_seconds: 1800000074 };
