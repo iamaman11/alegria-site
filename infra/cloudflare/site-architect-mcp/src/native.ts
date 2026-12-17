@@ -18,9 +18,12 @@ export const operationRefSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/),
   revision: z.number().int().min(1).max(4_294_967_295),
 });
+export type OperationRef = z.infer<typeof operationRefSchema>;
+export const operationKey = ({id, revision}: OperationRef) => `${id}@${revision}`;
+export const stepName = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 export const portName = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const stepPort = {
-  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  step: stepName,
   port: portName,
 };
 const savedSource = z.strictObject({ kind: z.literal("saved"), request_id: nativeRequestIdSchema, ...stepPort });
@@ -32,7 +35,7 @@ export const recipeSourceSchema = z.discriminatedUnion("kind", [
 ]);
 export const pureRecipeSchema = z.strictObject({
   steps: z.array(z.strictObject({
-    id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    id: stepName,
     operation: operationRefSchema,
     inputs: z.record(portName, recipeSourceSchema),
     after: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(64).optional(),
@@ -65,7 +68,7 @@ function canonicalTiming(timing: z.infer<typeof scheduleTimingSchema>): Record<s
 }
 
 const archivePageSelectionSchema = z.strictObject({
-  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  step: stepName,
   offset: z.number().int().min(0).max(4_294_967_295),
   limit: z.number().int().min(1).max(250),
 });
@@ -124,8 +127,9 @@ const diagnosticSchema = z.strictObject({
 
 // Dynamic owner payloads are confined to the result field. The transport
 // validates identity, action and precise observation/authority invariants.
+export const nativeResultData = z.record(z.string(), z.json());
 export const nativeResponseSchema = z.discriminatedUnion("status", [
-  z.strictObject({ ...nativeReplyIdentity, status: resultStatus, result: z.record(z.string(), z.json()), code: z.never().optional() }),
+  z.strictObject({ ...nativeReplyIdentity, status: resultStatus, result: nativeResultData, code: z.never().optional() }),
   z.strictObject({ ...nativeReplyIdentity, status: errorStatus, code: nativeErrorCodeSchema,
     diagnostic: diagnosticSchema.nullable().optional(), result: z.never().optional() }),
 ]);
@@ -167,7 +171,7 @@ export const declarationSchema = z.object({
   ...pins,
   runtime_proof: z.literal("not_assessed"),
 });
-function sameOperation(a: z.infer<typeof operationRefSchema>, b: z.infer<typeof operationRefSchema>) {
+export function sameOperation(a: OperationRef, b: OperationRef) {
   return a.id === b.id && a.revision === b.revision;
 }
 // A readiness row can come from an older client without the optional pins.
@@ -263,20 +267,22 @@ const ownerValidationReport = z.strictObject({
     deferred_input_ports: z.array(z.string().min(1)),
   })),
 });
+export const outputRow = z.strictObject({
+  operation: operationRefSchema, schema: artifact, source: savedSource,
+  byte_length: z.number().int().positive(), json_text: z.string().optional(),
+  result_ref: z.strictObject({
+    dispatch_key: z.string().regex(/^[0-9a-f]{64}$/),
+    result_content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  }).optional(),
+});
+
 export const outputView = z.strictObject({
   parent_workflow_run_id: z.string().min(1),
   view: z.literal("outputs"), request_id: nativeRequestIdSchema,
   status: z.literal("completed_history_observed_owner_unverified"),
   history_receipt_plan_consistency_verified: z.literal(true),
   owner_receipt_independently_verified: z.literal(false),
-  outputs: z.array(z.strictObject({
-    operation: operationRefSchema, schema: artifact, source: savedSource,
-    byte_length: z.number().int().positive(), json_text: z.string().optional(),
-    result_ref: z.strictObject({
-      dispatch_key: z.string().regex(/^[0-9a-f]{64}$/),
-      result_content_hash: z.string().regex(/^[0-9a-f]{64}$/),
-    }).optional(),
-  })).min(1),
+  outputs: z.array(outputRow).min(1),
 });
 
 // Check exact locators on both reads. Index responses never contain owner data.
@@ -378,7 +384,7 @@ const archivePageResultSchema = z.strictObject({
   status: z.literal("verified_paid_archive_page"),
   request_id: nativeRequestIdSchema,
   parent_workflow_run_id: nativeRequestIdSchema,
-  step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  step: stepName,
   archive_page: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("competitors"), page: z.object({
       ...archiveCursor,
@@ -649,7 +655,7 @@ export async function sealNativeCommand(
   if (!parsedPayload.success || (action === "validate" && payload.mode === "owners" && payload.schedule !== undefined)) {
     throw new Error("invalid native action payload");
   }
-  const payload_json = canonicalBoundedJson(parsedPayload.data as Record<string, unknown>, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
+  const payload_json = canonicalBoundedJson(parsedPayload.data, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
   const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
   const unsigned = {

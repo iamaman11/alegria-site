@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {bindPrevious,identity,inScope,readOne,resolveRun,shortInput,summary,workSchema} from "./work.ts";
+import { executeWork, identity, resultLocator, workSchema, type Locator, type ResultLocator } from "./work_contracts.ts";
+import { readOne, resolveRun as locateRun, selectOutput, selectAttempt, type RunReader } from "./work_selection.ts";
+import { bindPrevious as bind, shortInput } from "./work_input.ts";
+import { readSummary as summary } from "./work_summary.ts";
+import { prepareExecution } from "./work.ts";
+
+const bindPrevious = (...args: Parameters<typeof bind> extends [...infer Input, number] ? Input : never) =>
+  bind(...args, Date.now() / 1000);
+async function resolveRun(read: RunReader, user: typeof subject, ref: ResultLocator, target?: Locator) {
+  const resolution = await locateRun(read, user, ref, target);
+  return resolution.kind === "selected" ? resolution.id : undefined;
+}
 import {nativeRequestIdSchema,type NativeResponse} from "./native.ts";
 
 const subject={subject:"user",issuer:"issuer",resource:"worker"};
@@ -33,7 +44,7 @@ function history(operation:ReturnType<typeof op>,doc:unknown,changed=false):Para
 
 async function found(operation:ReturnType<typeof op>,doc:unknown) {
   const result=await readOne(history(operation,doc),id);
-  if("error" in result) throw Error(JSON.stringify(result.error));
+  assert.equal(result.kind, "selected");
   return result;
 }
 const denied:Parameters<typeof readOne>[0]=async(request_id)=>({action:"get_run",schema_revision:1,
@@ -51,8 +62,8 @@ test("same work after lost response, distinct principals, scopes, attempts and r
   assert.equal(await resolveRun(history(state,observation),subject,{...target,number:3}),undefined);
   assert.equal(await resolveRun(history(state,observation),subject,target,{...work,site_key:"other"}),undefined);
   assert.equal(await resolveRun(denied,subject,target),undefined);
-  assert.equal(inScope({...work,topic_key:"other"},target),false);
-  assert.ok("error" in await readOne(history(state,observation,true),id));
+  assert.equal((await locateRun(history(state, observation), subject, target, {...work,topic_key:"other"})).kind,"incompatible_work_scope");
+  assert.equal((await readOne(history(state,observation,true),id)).kind,"inconsistent_output");
   const result=await found(state,observation);
   const brief=body(await summary(result,denied,{status:"unknown"}));
   assert.deepEqual(brief.unavailable,[1,2]);
@@ -123,4 +134,129 @@ test("review continues the frozen comparison only, explicit edition, expiration 
   assert.deepEqual(brief.sample,report.review.examples);
   assert.equal(shortInput(search,{review:policy},work),undefined);
   assert.equal(shortInput(search,{edition,review:{...policy,pair_offset:3}},work),undefined);
+});
+
+test("short continuation scenarios match the full owner input and preserve the original choice", async () => {
+  const resume = { ...work, attempt: "afternoon" };
+  const crawlInput = { seed: { source_url: "https://shop.example/" }, max_pages: 1,
+    max_depth: 2, max_total_bytes: 4096, max_total_seconds: 7 };
+  const policy = { schema_key: "rates", schema_revision: 1 };
+  const review = { ...policy, snapshot, edition, examples: [], stale_count: 0,
+    conflicts: { comparison_complete: false, next_offset: 6, pairs: [] } };
+  const samples = [
+    { operation: crawl, input: crawlInput, doc: { progress: { queued_pages: 1 }, stop: "page_limit",
+      inventory: { pending_order: [1], skipped_links: 2 }, pages: [{}], non_pages: [] },
+    full: { crawl: crawlInput, resume_from: ref } },
+    { operation: search, input: { edition, review: policy }, doc: { snapshot, expired: false, rows: [], review },
+      full: { include_history: false, window: { scope, edition, snapshot, limit: 1, offset: 0 },
+        review: { ...policy, pair_offset: 6 } } },
+  ];
+  for (const {operation,input,doc,full} of samples) {
+    const started = performance.now();
+    const reads: { selection: object; result_bytes: number }[] = [];
+    const stored = history(operation, doc);
+    const port: Parameters<typeof readOne>[0] = async (id, selection) => {
+      const reply = await stored(id, selection);
+      reads.push({ selection, result_bytes: Buffer.byteLength(JSON.stringify(reply.result)) });
+      return reply;
+    };
+    const previous = {run: work};
+    const id = await resolveRun(port, {...subject}, previous.run, resume);
+    assert.ok(id);
+    const output = await readOne(port, id);
+    assert.equal(output.kind, "selected");
+    const projected = shortInput(operation, input, resume);
+    assert.ok(projected);
+    assert.deepEqual(bindPrevious(operation, projected, output, resume), full);
+    const brief = body(await summary(output, port));
+    assert.equal(reads.length, 2);
+    assert.deepEqual(reads.map(read => read.selection), [{view:"outputs"}, {output:{step:"one_step",port:"output"}}]);
+    if (process.env.MCP_SCENARIO_REPORT) console.log(JSON.stringify({ operation,
+      short: { request_id: resume, operation, input, short: true, previous }, reads,
+      full, brief, required_input_fields: Object.keys(input).length,
+      summary_bytes: Buffer.byteLength(JSON.stringify(brief)), elapsed_ms: performance.now() - started,
+      price: "not_measured", owner_effect: "not_attempted" }));
+  }
+  const first = { overview: work, number: 1 };
+  const frozen = history(state, observation);
+  assert.equal(await resolveRun(frozen, subject, first, resume), attempt);
+  const found = await readOne(history(read, { snapshot, expired: false, rows: [1, 2].map(n =>
+    ({ source: { reference: { source_key: "same-title", snapshot_ref: `edition-${n}` } } })) }), id);
+  assert.equal(found.kind, "selected");
+  const sections = op(read.id, 1);
+  const ambiguous = shortInput(sections, {}, work)!;
+  assert.equal(bindPrevious(sections, ambiguous, found, work), undefined);
+  const selected = bindPrevious(sections, { ...ambiguous, number: 2 }, found, work);
+  assert.deepEqual(selected, {scope, selection:{kind:"list_sections",limit:3,offset:0,
+    snapshot:{source_key:"same-title",snapshot_ref:"edition-2"}}});
+});
+
+
+test("pure selections distinguish pages and ports, and reject stale snapshot attempts", async () => {
+  const first = observation.attempts[0]!;
+  const laterPage = {...observation, attempts: [...observation.attempts].reverse()};
+  assert.deepEqual(selectAttempt(observation, 1, work), {kind:"selected",id:first.request_id});
+  assert.notDeepEqual(selectAttempt(laterPage, 1, work), selectAttempt(observation, 1, work));
+  assert.deepEqual(selectAttempt({...observation,attempts:[{...first,revoked:true}]}, 1, work), {kind:"stale_attempt"});
+  assert.deepEqual(selectAttempt({...observation,attempts:[{...first,expired:true}]}, 1, work), {kind:"stale_attempt"});
+  assert.equal(resultLocator.safeParse({overview:work,number:0}).success,false);
+  assert.equal(resultLocator.safeParse({...work,lookup:"different"}).success,false);
+
+  const selected = await found(crawl, {});
+  const extra = {...selected.row, source:{...selected.row.source, port:"other"}};
+  assert.equal(selectOutput([selected.row,extra], {step:"one_step"}).kind,"select_single_output");
+  assert.deepEqual(selectOutput([extra,selected.row], {step:"one_step",port:"output"}),
+    {kind:"selected",row:selected.row});
+  const otherStep = {...selected.row, source:{...selected.row.source,step:"verify"}};
+  assert.deepEqual(selectOutput([otherStep,selected.row], {step:"verify"}), {kind:"selected",row:otherStep});
+});
+
+test("execute preparation refuses a substituted scope, changed edition, missing rights, or exhausted output", async () => {
+  const now = Date.now() / 1000;
+  const policy = {schema_key:"rates",schema_revision:1};
+  const report = {snapshot,expired:false,review:{...policy,snapshot,edition,
+    conflicts:{next_offset:6}}};
+  const args = executeWork.parse({request_id:{...work,attempt:"review next"}, operation:search,
+    short:true, previous:{run:work}, input:{edition,review:policy}});
+  const port = history(search,report);
+  const prepared = await prepareExecution(port, {...subject}, args, now);
+  assert.equal(prepared.kind,"ready");
+  assert.deepEqual(prepared.payload, {operation:search,installed_scope:true,
+    work:{...scope,object:work.object},input:{include_history:false,
+      window:{scope,edition,limit:1,offset:0,snapshot},review:{...policy,pair_offset:6}}});
+  assert.equal((await prepareExecution(port,subject,{...args,input:{...args.input,
+    edition:{market:"ch",language:"fr"}}},now)).kind,"refused");
+  const notRead: RunReader = async () => { throw Error("must reject scope before reading"); };
+  assert.equal((await prepareExecution(notRead,subject,{...args,previous:{run:{...work,site_key:"other"}}},now)).kind,"refused");
+  assert.equal((await prepareExecution(denied,subject,args,now)).kind,"refused");
+  assert.equal((await prepareExecution(port,subject,args,snapshot.expires_at)).kind,"refused");
+  assert.equal((await prepareExecution(history(search,{...report,review:{...report.review,conflicts:{next_offset:null}}}),
+    subject,args,now)).kind,"refused");
+  const crawlByUuid = await prepareExecution(notRead, subject, {...args,operation:crawl,
+    previous:{run:id},input:{seed:{source_url:"https://shop.example/"}}},now);
+  assert.equal(crawlByUuid.kind,"refused");
+  assert.equal((await locateRun(notRead,subject,id)).kind,"selected");
+  assert.equal(executeWork.safeParse({...args,previous:{run:work,port:"output"}}).success,false);
+});
+
+test("handoff preserves the exact E06 citation and K12 edition with scope and review limits", async () => {
+  const citation = {quote:"Delivery within three days.",source:{source_key:"terms",snapshot_ref:"revision-7",section_id:"delivery"}};
+  const sourceRow = {source:{reference:citation.source}, section:{...citation, context:"Delivery policy"}};
+  const sources = await found(read,{snapshot,expired:false,rows:[sourceRow],next_offset:4});
+  const sourceSummary = body(await summary(sources,denied));
+  assert.deepEqual(sourceSummary.sample,[sourceRow]);
+  assert.equal(sourceSummary.more,true);
+  const report = {snapshot,expired:false,rows:[],review:{snapshot,edition,schema_key:"rates",schema_revision:1,
+    examples:[{statement:"Three days",citation}],stale_count:2,conflicts:{comparison_complete:false,next_offset:6,pairs:[]},
+    coverage:{complete:false,unknown:["weekends"]}}};
+  const verified = await found(search,report);
+  const factSummary = body(await summary(verified,denied));
+  assert.deepEqual(factSummary.edition,edition);
+  assert.deepEqual([factSummary.site,factSummary.topic],[scope.site_key,scope.topic_key]);
+  assert.deepEqual(factSummary.sample,report.review.examples);
+  assert.deepEqual(factSummary.coverage,report.review.coverage);
+  assert.equal(factSummary.expired,false);
+  assert.equal(factSummary.more,true);
+  assert.equal(factSummary.owner_verified,false);
+  assert.equal(verified.row.json_text, JSON.stringify(report));
 });

@@ -1,12 +1,15 @@
-import { resolveRun, inScope, resultLocator, filters, bindPrevious, identity, locator, previous, readOne, refusal, shortInput, summary, workFields } from "./work.ts";
+import { prepareExecution } from "./work.ts";
+import { executeWork, resultLocator, filters, identity, locator, workFields } from "./work_contracts.ts";
+import { readOne, refusal, resolveRun } from "./work_selection.ts";
+import { readSummary } from "./work_summary.ts";
 import { inventorySelection } from "./site_inventory_view.ts";
 import { previewRun } from "./site_plan_view.ts";
-import { browse, diagnose, diagnosis, discovery, inspect, inspection } from "./operation_views.ts";
+import { browse, diagnose, diagnosis, discovery, inspect, inspection, catalogIndependentGuide } from "./operation_views.ts";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { VerifiedSubject, AdmissionService } from "./admission.js";
 import {
-  invokeNativeCommand, nativePayloadSchemas, nativeResponseSchema,
+  invokeNativeCommand, nativePayloadSchemas, nativeResponseSchema, portName, stepName,
   type NativeAction, type NativePayload, type NativeResponse,
 } from "./native.js";
 
@@ -37,7 +40,12 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     description: "Discover installed operations. For the canonical task guide use {guide:'tasks'}, then {guide:'U02'}, then {guide:'S04'}. The guide distinguishes target design, exact catalog presence, route pin and declared start mode; it is not runtime or authorization evidence. Use get_operation and diagnostics for the exact observed revision. Guide cannot be mixed with filters. Search by words, common tasks in English or Russian (create site, изменить заголовок), or exact ID@revision such as planning.site_plan.author@1. Filter by owner, idempotency, accepts, produces or start_mode. pure needs no external effects, installed_policy requires a configured policy, unavailable has no native start. These modes describe the contract and do not verify runtime access. Use next_after as after with unchanged filters. Inspect a match with get_operation. Empty {} opens tasks. Use {full:true} only for the entire catalog. Check target_present before selecting a revision. Structural declarations grant no execution.",
     inputSchema: discovery, outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async options => output(browse(await readOrDispatch("list_operations", newReadId(), {}), Object.keys(options).length ? options : {guide:"tasks"})));
+  }, async options => {
+    const selected = Object.keys(options).length ? options : { guide: "tasks" };
+    const id = newReadId();
+    const local = selected.guide && catalogIndependentGuide(id, selected.guide);
+    return output(local || browse(await readOrDispatch("list_operations", id, {}), selected));
+  });
 
   server.registerTool("site_architect_get_operation", {
     description: "Inspect an exact installed operation. Start with view=brief for task, example, required fields, rights and results. Omit view for the full contract and limits. For smaller replies choose view=inputs, outputs or failure. With inputs or outputs add port for just one schema, e.g. inputs and edits for planning.site_plan.author. Check effects and native_command_scope_path on inputs. Compatible ports match types only. Inspection grants no execution.",
@@ -59,29 +67,15 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     { steps, ...(mode === undefined ? {} : { mode }), ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_execute", {
-    description: "For site.project.list@1 or site.topic.list@1 use request_id={lookup:uniqueName} and short=true before choosing a topic. Use request_id as {site_key,topic_key,object,attempt} for a stable named attempt or an exact UUID. Keep the same name for reconciliation. Choose a new attempt for a new effect. short=true supplies installed tenant and paging for project list, site.state.read@2, source and knowledge windows, public fetch and crawl. For S04 pass optional operation, object, since, before in input. For verified search pass edition and optional review with schema_key and schema_revision. For crawl supply seed and explicit round limits. previous={run} binds the exact prior named result for crawl continuation, window paging, or registration of a captured page/PDF into a named project with input={}. For saved sources choose evidence.sources.read@2 with short and previous for metadata or @1 for exact sections (number selects a row on the prior @2 page). Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; owner_dto takes the input object directly, port_objects requires keys by port name. Monitoring projections with selection and observation require execute_dag with a produced observation in the same run. Effects require an installed policy. Check start_mode before execution. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",
-    inputSchema: nativePayloadSchemas.execute.pick({operation:true,input:true}).extend({
-      request_id:locator,short:z.literal(true).optional(),previous:previous.optional()
-    }), outputSchema: resultOutput,
+    description: "Start one exact operation through Temporal. Choose the revision and input in get_operation. Use a named attempt {site_key,topic_key,object,attempt} or an exact UUID. For project or topic discovery use {lookup:uniqueName} and short=true. The brief card describes which short form is available. To continue, supply previous.run as the original named attempt or the numbered selection from its saved overview. For multiple outputs choose previous.step and, if needed, previous.port. Use a new attempt for a new effect. If a Start is uncertain, inspect the original attempt with get_run before any retry.",
+    inputSchema: executeWork, outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
-  }, async ({request_id:work,operation,input,short,previous})=>{
-    const id=await identity(subject,work);
-    if(typeof work!=="string" && "lookup" in work && (!short || operation.revision!==1 ||
-      !["site.project.list","site.topic.list"].includes(operation.id))) return output(refusal(id,"lookup_only"));
-    const args=short?shortInput(operation,input,work):input;
-    if(!args) return output(refusal(id,"unsupported_short_input"));
-    let bound=args;
-    if(previous){
-      const prior=await resolveRun(readResult,subject,previous.run,work);
-      if(!prior || id===prior || !inScope(work,previous.run))
-        return output(refusal(id,"incompatible_work_scope"));
-      const found=await readOne(readResult,prior,previous.step);
-      if("error" in found) return output(refusal(id,"prior_output_not_confirmed"));
-      const value=bindPrevious(operation,args,found,work);
-      if(!value) return output(refusal(id,"invalid_or_exhausted_selection"));
-      bound=value;
+  }, async args => {
+    const prepared = await prepareExecution(readResult, subject, args, Date.now() / 1000);
+    switch (prepared.kind) {
+      case "ready": return invoke("execute", prepared.id, prepared.payload);
+      case "refused": return output(prepared.reply);
     }
-    return invoke("execute",id,{operation,input:bound,...workFields(work),...(short?{installed_scope:true as const}:{})});
   });
 
   server.registerTool("site_architect_execute_dag", {
@@ -94,23 +88,30 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
       : { steps, ...workFields(request_id), ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Read by named request_id or UUID. summary=true reads one result with scope, progress and remaining work. For a graph add result_step. For project lists filter by title. No domain is inferred. S04 checks up to ten reservations against History. Use filter.status to narrow the page. Select one as request_id={overview:originalRequest,number} or as previous.run. Check actual history before any retry. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. Add site_inventory={request_id,step,additional_pages?,links?} from planning.site_inventory.read to check URL conflicts and candidate cross-topic links ({from_page_key,to_page_key}) in observed inventory rows. Pass up to 15 additional_pages [{request_id,step}] in cursor order. Reads may be filtered or stale. No link writes. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
+    description: "Read by named request_id or UUID. summary=true reads one result with scope, progress and remaining work. For a graph add result_step and, if that step has several outputs, result_port. For project lists filter by title. No domain is inferred. S04 checks up to ten reservations against History. Use filter.status to narrow the page. Select one as request_id={overview:originalRequest,number} or as previous.run. Check actual history before any retry. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. Add site_inventory={request_id,step,additional_pages?,links?} from planning.site_inventory.read to check URL conflicts and candidate cross-topic links ({from_page_key,to_page_key}) in observed inventory rows. Pass up to 15 additional_pages [{request_id,step}] in cursor order. Reads may be filtered or stale. No link writes. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
     inputSchema: nativePayloadSchemas.get_run.safeExtend({
       request_id:resultLocator,filter:filters.optional(),summary:z.literal(true).optional(),
-      result_step:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+      result_step:stepName.optional(), result_port:portName.optional(),
       site_inventory: inventorySelection.optional(),
-      site_plan_step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
-    }).refine(args=>args.summary?!(args.view || args.target || args.archive_page || args.output || args.site_plan_step):!args.result_step && !args.filter,
-      "Choose one result view").refine(args => !args.site_inventory || !!args.site_plan_step, "Inventory requires a plan view")
+      site_plan_step: stepName.optional(),
+    }).refine(args=>args.summary?!(args.view || args.target || args.archive_page || args.output || args.site_plan_step):!args.result_step && !args.result_port && !args.filter,
+      "Choose one result view").refine(args => !args.result_port || !!args.result_step, "A port requires a step").refine(args => !args.site_inventory || !!args.site_plan_step, "Inventory requires a plan view")
     .refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page || args.output),
       "Choose one run view"), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id:work,summary:brief,filter,result_step,site_plan_step, site_inventory, ...selection }) => {
-    const request_id=await resolveRun(readResult,subject,work);
-    if(!request_id) return output(refusal(newReadId(),"unavailable_attempt","get_run"));
-    if(brief){
-      const found=await readOne(readResult,request_id,result_step);
-      return output("error" in found?found.error:await summary(found,readResult,filter));
+  }, async ({ request_id:work,summary:brief,filter,result_step,result_port,site_plan_step, site_inventory, ...selection }) => {
+    const located = await resolveRun(readResult, subject, work);
+    if (located.kind === "unavailable") return output(located.reply);
+    if (located.kind !== "selected") return output(refusal(newReadId(), located.kind, "get_run"));
+    const request_id = located.id;
+    if (brief) {
+      const found = await readOne(readResult, request_id, {step:result_step, port:result_port});
+      switch (found.kind) {
+        case "selected": return output(await readSummary(found, readResult, filter));
+        case "unavailable": return output(found.reply);
+        case "select_single_output":
+        case "inconsistent_output": return output(refusal(request_id, found.kind, "get_run"));
+      }
     }
     const reply = await readOrDispatch("get_run", request_id,
       site_plan_step ? {output:{step:site_plan_step, port:"changes"}} : selection);
