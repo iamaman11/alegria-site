@@ -101,42 +101,19 @@ on the same queue. Apply canonical database migrations before activation.
 Configure exactly two tenant-bound non-inheriting LOGIN identities in the
 protected PG secret volume: `knowledge-writer.dsn` and `knowledge-reader.dsn`
 (`PG_KNOWLEDGE_WRITER_DATABASE_URL_FILE` and `PG_KNOWLEDGE_READER_DATABASE_URL_FILE`).
-The owner declaration is the source of the required SQL function sets:
+Use the [registered operations](../../app/rust/services/temporal_pg_effects/src/knowledge_schema_owner/operations.rs)
+and the [owner's function list](../../app/rust/services/temporal_pg_effects/src/knowledge_schema_owner.rs)
+for the exact Reader and Writer grants. The Reader also needs the graph receipt
+function added by `functions(Access::Reader)`. The [disposable acceptance fixture](../cloudflare/site-architect-mcp/test/acceptance/web-fixture.sql)
+shows the corresponding `GRANT EXECUTE` statements for `schema_reader` and
+`schema_writer`. Use the identities from your installation. The fixture itself
+creates test roles and data and must only run on a disposable database.
 
-**Writer:**
-
-- `pipeline.commit_knowledge_schema_v2(uuid,text,bytea,bytea,text,text)`
-- `pipeline.write_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text,text,boolean)`
-- `pipeline.import_authored_source_v1(uuid,text,bytea,bytea,text,text,text,integer)`
-- `pipeline.import_supplied_pdf_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)`
-- `pipeline.import_supplied_office_v1(uuid,text,bytea,bytea,text,text,jsonb,text,integer)`
-- `pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text)`
-- `pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)`
-- `pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)`
-- `pipeline.write_verified_knowledge_v1(uuid,text,bytea,bytea,text,text,boolean)`
-- `pipeline.commit_research_question_v1(uuid,text,bytea,bytea,text,text)`
-- `pipeline.record_source_fragment_decision_v1(uuid,text,bytea,bytea,text,text)`
-
-**Reader:**
-
-- `pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_knowledge_schema_v2(uuid,text,bytea,bytea,text)`
-- `pipeline.read_knowledge_entity_dictionary_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.query_candidate_expert_decisions_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_knowledge_admissibility_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.search_verified_knowledge_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.query_research_questions_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_source_fragment_decision_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.prepare_knowledge_graph_history_v1(uuid,text,bytea,bytea,text)`
-- `pipeline.knowledge_graph_receipt_v1(uuid,text,bytea,bytea,text,text,bytea)`
+For a Stage 3 upgrade, apply [the retrieval migration](../../app/db/migrations/20261217_0014_stage3_retrieval.sql)
+and grant the Reader `EXECUTE` on
+`pipeline.review_source_search_v2(uuid,text,bytea,bytea,text)` while retaining
+`pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)`.
+The worker checks both signatures at startup. See the [Qdrant migration procedure](../../docs/OPS_QDRANT_PROJECTION_OPERATOR_V1.md).
 
 Both require USAGE on pipeline and exactly their own EXECUTE capability set.
 No direct application table access, unrelated SECURITY DEFINER capability,
