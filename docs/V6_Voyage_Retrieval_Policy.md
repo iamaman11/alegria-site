@@ -553,8 +553,10 @@ are duplicates and whether any editorial or page change is needed.
 
 The scoring fixture does not exercise a live PDF import, end-to-end
 citation accuracy on all seven labels, Qdrant alias switching, or the
-published MCP presentation. The native source V1 search still applies
-authoritative freshness during the PG review. The benchmark's exact
+published MCP presentation. Native source V1 now restricts dense and lexical ranking to paired
+source and snapshot keys admitted by PostgreSQL. V1 cannot select a
+market or language, so a labelled authored observation alone cannot
+establish eligibility. Review rechecks freshness and exact content. The benchmark's exact
 product-code, nested revision, language and family filters use the
 disposable fixture projection. They do not establish that the existing
 source projection stores those fields or applies them in its native route.

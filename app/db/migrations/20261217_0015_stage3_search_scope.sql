@@ -34,6 +34,12 @@ BEGIN
     SELECT c.src,c.snap FROM catalog c JOIN latest l USING(src)
     WHERE c.observed BETWEEN 1 AND assessed
       AND c.status IS DISTINCT FROM 'withdrawn'
+      -- V1 has no market/language selector. A labelled receipt must not
+      -- inherit the unlabelled policy, even for an identical snapshot.
+      AND (c.src NOT LIKE 'authored:%' OR EXISTS (
+          SELECT FROM pipeline.authored_observations_v2(ctx,tenant,substring(c.src FROM 10),c.snap) a
+          WHERE a.edition IS NULL AND a.latest_observed=c.observed
+      ))
       AND l.obs->0 IS NOT NULL
       AND (historical OR (
           c.status='enabled' AND assessed<c.observed+c.ttl*86400

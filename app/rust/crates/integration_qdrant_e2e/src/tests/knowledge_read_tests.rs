@@ -424,6 +424,11 @@ async fn knowledge_a13_canonical_vector_retrieval_uses_real_qdrant_and_hitl_gate
 #[tokio::test]
 #[serial]
 async fn knowledge_a13_source_vector_exact_grpc_readback() {
+    // Keep the large gRPC scenario off the default test thread stack.
+    Box::pin(verify_source_vector_readback()).await;
+}
+
+async fn verify_source_vector_readback() {
     use vector_qdrant::{
         connect_qdrant, ensure_default_dense_collection, ensure_dense_collection,
         mark_source_points_indexed, read_exact_dense_vectors, read_indexable_dense_vectors,
@@ -673,7 +678,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
         SourceSnapshotRefV1 {source_key:source.source_key.clone(),snapshot_ref:"rev-2".into()},
         SourceSnapshotRefV1 {source_key:"https://other.example.test".into(),snapshot_ref:source.snapshot_ref.clone()},
     ];
-    let before=search_source_vectors(&client,&collection,&search,&revisions,"tenant").await.unwrap();
+    let before=Box::pin(search_source_vectors(&client,&collection,&search,&revisions,"tenant")).await.unwrap();
     assert!(before.hits.is_empty());
     assert_eq!(before.index_observation.unwrap().active_points,0);
     let mut inspect=search.clone();
@@ -683,7 +688,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
         ExpectedSourceSectionV1 {source:truth_domain::operations::FactSourceV1 {section_id:"missing".into(),..source.clone()},text_hash:set.items[0].identity.text_hash.clone()},
         ExpectedSourceSectionV1 {source:next_source.clone(),text_hash:set.items[0].identity.text_hash.clone()},
     ];
-    let before=search_source_vectors(&client,&collection,&inspect,&revisions,"tenant").await.unwrap().index_observation.unwrap();
+    let before=Box::pin(search_source_vectors(&client,&collection,&inspect,&revisions,"tenant")).await.unwrap().index_observation.unwrap();
     assert_eq!(before.sections[0].active_points,0);
     assert_eq!(before.sections[0].inactive_points,1);
     assert_eq!(before.sections[1].active_points+before.sections[1].inactive_points,0);
@@ -696,16 +701,16 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(receipt.point_ids,vec![embedding_result_point_id(&origin,0).unwrap()]);
     assert_eq!(index_source_vectors(&client,&reference,"tenant").await.unwrap(),receipt);
     assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
-    assert!(search_source_vectors(&client,&collection,&search,&crossed,"tenant").await.unwrap().hits.is_empty());
-    assert!(search_source_vectors(&client,&collection,&search,&[],"tenant").await.unwrap().hits.is_empty());
-    let found=search_source_vectors(&client,&collection,&search,&revisions,"tenant").await.unwrap();
+    assert!(Box::pin(search_source_vectors(&client,&collection,&search,&crossed,"tenant")).await.unwrap().hits.is_empty());
+    assert!(Box::pin(search_source_vectors(&client,&collection,&search,&[],"tenant")).await.unwrap().hits.is_empty());
+    let found=Box::pin(search_source_vectors(&client,&collection,&search,&revisions,"tenant")).await.unwrap();
     assert_eq!(found.hits.len(),1);
     assert_eq!(found.hits[0].identity.source.as_ref(),Some(&source));
     assert_eq!(found.hits[0].score,1.0);
     assert_eq!(found.score_kind,SourceVectorScoreKindV1::DenseDot);
     found.validate("tenant").unwrap();
     assert!(found.index_observation.is_none());
-    let after=search_source_vectors(&client,&collection,&inspect,&revisions,"tenant").await.unwrap().index_observation.unwrap();
+    let after=Box::pin(search_source_vectors(&client,&collection,&inspect,&revisions,"tenant")).await.unwrap().index_observation.unwrap();
     assert_eq!(after.active_points,1);
     assert_eq!(after.sections[0].active_points,1);
     assert_eq!(after.sections[0].inactive_points,0);
@@ -713,7 +718,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert_eq!(after.sections[2].active_points,0);
     assert_eq!(after.sections[2].inactive_points,1);
     let mut foreign=inspect.clone();foreign.query.scope.topic_key="foreign".into();
-    let foreign=search_source_vectors(&client,&collection,&foreign,&revisions,"tenant").await.unwrap().index_observation.unwrap();
+    let foreign=Box::pin(search_source_vectors(&client,&collection,&foreign,&revisions,"tenant")).await.unwrap().index_observation.unwrap();
     assert_eq!(foreign.active_points,0);
     assert!(foreign.sections.iter().all(|s|s.active_points==0 && s.inactive_points==0));
     eprintln!("CI_SOURCE_INDEX_OBSERVATION=PASS missing inactive active foreign_scope");
@@ -722,22 +727,22 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
         scope:scope.clone(),profile:request.profile,selection:SourceTextSelectionV1::Lexical {text:"oak".into(),limit:10,exclude:vec![]},
         freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,inspect:vec![],
     };
-    assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&crossed,"tenant").await.unwrap().hits.is_empty());
-    assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&[],"tenant").await.unwrap().hits.is_empty());
-    let lexical_found=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"tenant").await.unwrap();
+    assert!(Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&crossed,"tenant")).await.unwrap().hits.is_empty());
+    assert!(Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&[],"tenant")).await.unwrap().hits.is_empty());
+    let lexical_found=Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"tenant")).await.unwrap();
     assert_eq!(lexical_found.score_kind,SourceVectorScoreKindV1::LexicalBm25);
     lexical_found.validate("tenant").unwrap();
     assert_eq!(lexical_found.query_hash,lexical.query_hash());
     assert_eq!(lexical_found.hits.len(),1);
     assert_eq!(lexical_found.hits[0].identity.source.as_ref(),Some(&source));
-    assert!(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"foreign").await.is_err());
+    assert!(Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"foreign")).await.is_err());
     lexical.inspect=inspect.policy.inspect.clone();
     lexical.selection=SourceTextSelectionV1::Lexical {text:"absentterm".into(),limit:10,exclude:vec![]};
-    let empty=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"tenant").await.unwrap();
+    let empty=Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"tenant")).await.unwrap();
     assert!(empty.hits.is_empty());
     assert_eq!(empty.index_observation.unwrap().sections,after.sections);
     lexical.selection=SourceTextSelectionV1::InspectIndex;
-    let report=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"tenant").await.unwrap();
+    let report=Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical,&revisions,"tenant")).await.unwrap();
     assert_eq!(report.score_kind,SourceVectorScoreKindV1::IndexInspection);
     assert_eq!(report.limit,0);
     assert!(report.hits.is_empty());
@@ -745,7 +750,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     let mut absent=lexical.clone();absent.profile.dimension=EmbeddingDimensionV1::D2048;
     let absent_collection=source_vector_collection(absent.profile);
     assert!(!client.collection_exists(&absent_collection).await.unwrap());
-    let absent_result=knowledge_vector_core::source_retrieval::search_source_text(&client,&absent,&revisions,"tenant").await.unwrap();
+    let absent_result=Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&absent,&revisions,"tenant")).await.unwrap();
     let observation=absent_result.index_observation.unwrap();
     assert!(!observation.collection_present);
     assert_eq!(observation.active_points,0);
@@ -757,16 +762,16 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     let mut hybrid=search.clone();
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
     hybrid.policy.inspect=inspect.policy.inspect.clone();
-    assert!(search_source_vectors(&client,&collection,&hybrid,&crossed,"tenant").await.unwrap().hits.is_empty());
-    assert!(search_source_vectors(&client,&collection,&hybrid,&[],"tenant").await.unwrap().hits.is_empty());
-    let hybrid_found=search_source_vectors(&client,&collection,&hybrid,&revisions,"tenant").await.unwrap();
+    assert!(Box::pin(search_source_vectors(&client,&collection,&hybrid,&crossed,"tenant")).await.unwrap().hits.is_empty());
+    assert!(Box::pin(search_source_vectors(&client,&collection,&hybrid,&[],"tenant")).await.unwrap().hits.is_empty());
+    let hybrid_found=Box::pin(search_source_vectors(&client,&collection,&hybrid,&revisions,"tenant")).await.unwrap();
     assert_eq!(hybrid_found.score_kind,SourceVectorScoreKindV1::ReciprocalRankFusion);
     hybrid_found.validate("tenant").unwrap();
     assert_eq!(hybrid_found.index_observation.as_ref().unwrap().sections,after.sections);
     assert_eq!(hybrid_found.hits.len(),1);
     assert_eq!(hybrid_found.hits[0].identity.source.as_ref(),Some(&source));
     hybrid.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"different query".into(),prefetch:20};
-    assert!(search_source_vectors(&client,&collection,&hybrid,&revisions,"tenant").await.is_err());
+    assert!(Box::pin(search_source_vectors(&client,&collection,&hybrid,&revisions,"tenant")).await.is_err());
     // Native Discovery reuses exact stored query and source vectors.
     // The selected examples must not be returned as discoveries.
     use truth_domain::vector_sources::{SourceDiscoveryV1,DiscoveryPairV1,DiscoveryExampleV1,SourceSearchFreshnessV1};
@@ -795,20 +800,20 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     // Continue a bounded search after reviewing the first hit. Exclusion is
     // inside native retrieval, never an after-the-fact truncation.
     let mut next=search.clone();next.policy.limit=1;
-    let first=search_source_vectors(&client,&collection,&next,&revisions,"tenant").await.unwrap();
+    let first=Box::pin(search_source_vectors(&client,&collection,&next,&revisions,"tenant")).await.unwrap();
     assert_eq!(first.hits[0].identity.source.as_ref(),Some(&source));
     next.policy.exclude=vec![first.hits[0].identity.key.clone()];
-    let second=search_source_vectors(&client,&collection,&next,&revisions,"tenant").await.unwrap();
+    let second=Box::pin(search_source_vectors(&client,&collection,&next,&revisions,"tenant")).await.unwrap();
     assert_eq!(second.hits[0].identity.source.as_ref(),Some(&candidate_source));
     next.policy.mode=SourceVectorSearchModeV1::Hybrid {text:"oak table".into(),prefetch:20};
-    let second=search_source_vectors(&client,&collection,&next,&revisions,"tenant").await.unwrap();
+    let second=Box::pin(search_source_vectors(&client,&collection,&next,&revisions,"tenant")).await.unwrap();
     assert_eq!(second.hits.len(),1);
     assert!(!next.policy.exclude.contains(&second.hits[0].identity.key));
     let lexical_next=truth_domain::vector_sources::SourceTextSearchV1 {
         scope:scope.clone(),profile:request.profile,selection:SourceTextSelectionV1::Lexical {text:"table".into(),limit:10,exclude:next.policy.exclude.clone()},
         freshness:SourceSearchFreshnessV1::CurrentLatest,inspect:vec![],
     };
-    let second=knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical_next,&revisions,"tenant").await.unwrap();
+    let second=Box::pin(knowledge_vector_core::source_retrieval::search_source_text(&client,&lexical_next,&revisions,"tenant")).await.unwrap();
     assert_eq!(second.hits.len(),1);
     assert_eq!(second.hits[0].identity.source.as_ref(),Some(&candidate_source));
     let discovery=SourceDiscoveryV1 {
@@ -956,7 +961,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     let tampered=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"different text".to_string())]);
     vector_qdrant::source_text_search::store_source_texts(&client,&collection,&tampered).await.unwrap();
     assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());
-    assert!(search_source_vectors(&client,&collection,&search,&revisions,"tenant").await.is_err());
+    assert!(Box::pin(search_source_vectors(&client,&collection,&search,&revisions,"tenant")).await.is_err());
     let correct=std::collections::BTreeMap::from([(receipt.point_ids[0].clone(),"Solid oak table".to_string())]);
     vector_qdrant::source_text_search::store_source_texts(&client,&collection,&correct).await.unwrap();
     assert_eq!(read_embedding_reference(&client,&reference,"tenant").await.unwrap(),set);
@@ -967,7 +972,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     assert!(read_embedding_reference(&client,&reference,"foreign").await.is_err());
     vector_qdrant::delete_point_ids(&client,&collection,receipt.point_ids).await.unwrap();
     assert!(read_embedding_reference(&client,&reference,"tenant").await.is_err());
-    assert!(search_source_vectors(&client,&collection,&search,&revisions,"tenant").await.unwrap().hits.is_empty());
+    assert!(Box::pin(search_source_vectors(&client,&collection,&search,&revisions,"tenant")).await.unwrap().hits.is_empty());
     assert!(resolve_reuse(&client,&next_request,candidates,"tenant").await.is_err());
     eprintln!("CI_EMBEDDING_REUSE_QDRANT=PASS partial_readback new_lineage zero_missing tamper_denied missing_denied");
     eprintln!("CI_EMBEDDING_REFERENCE_QDRANT=PASS exact_storage reference_read index_in_place query source_lineage tamper_denied missing_denied");
