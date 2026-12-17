@@ -6,7 +6,9 @@ services:
       POSTGRES_PASSWORD: b3-isolated-fixture
       POSTGRES_DB: b3app
     healthcheck:
-      test: [CMD, pg_isready, -U, b3admin, -d, b3app]
+      # The temporary server during initdb accepts Unix sockets only.
+      # Schema setup connects from another container and needs TCP.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, b3admin, -d, b3app]
       interval: 2s
       retries: 30
   temporal-schema:

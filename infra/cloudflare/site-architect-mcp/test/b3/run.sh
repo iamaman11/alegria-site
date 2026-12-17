@@ -34,7 +34,11 @@ jq -e '
 cp "$here/compose.yml" "$work/"
 cp "$root/infra/temporal/"{setup_schema.sh,dynamicconfig.yaml} "$work/"
 chmod 0644 "$work/"{setup_schema.sh,dynamicconfig.yaml}
-"${compose[@]}" up -d --wait > "$work/compose.log" 2>&1
+if ! "${compose[@]}" up -d --wait > "$work/compose.log" 2>&1; then
+  "${compose[@]}" logs db temporal-schema temporal >> "$work/compose.log" 2>&1 || true
+  printf 'B3 startup failed. See %s/compose.log\n' "$work" >&2
+  exit 1
+fi
 
 db() {
   "${compose[@]}" exec -T db psql -X -v ON_ERROR_STOP=1 -U b3admin -d b3app "$@"
