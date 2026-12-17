@@ -6966,6 +6966,12 @@ FROM policy JOIN scope USING(context_key)")
     new_topic_v2.title="Product support".into();
     let topic_commit=|t:SiteTopicV1| serde_json::to_vec(&SiteTopicCommitV1 {tenant_id:tenant.into(),expected_revision:t.revision-1,topic:t}).unwrap();
     let new_topic_v3=SiteTopicV1 {revision:3,purpose:"Troubleshooting".into(),..new_topic_v2.clone()};
+    // A second site can independently create the same topic key at revision one.
+    let repairs_topic=SiteTopicV1 {site_key:"ci-repairs".into(),topic_key:new_topic.topic_key.clone(),
+        revision:1,title:"Repairs".into(),purpose:"Repair guides".into()};
+    let repairs_create=serde_json::to_vec(&TopicRevisionPatch {tenant_id:tenant.into(),
+        site_key:repairs_topic.site_key.clone(),topic_key:repairs_topic.topic_key.clone(),
+        expected_revision:0,title:Some(repairs_topic.title.clone()),purpose:Some(repairs_topic.purpose.clone())}).unwrap();
     let topic_edit=serde_json::to_vec(&TopicRevisionPatch {tenant_id:tenant.into(),
         site_key:project.site_key.clone(),topic_key:new_topic.topic_key.clone(),
         expected_revision:2,title:None,purpose:Some(new_topic_v3.purpose.clone())}).unwrap();
@@ -7017,6 +7023,11 @@ FROM policy JOIN scope USING(context_key)")
         (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
         (CommitSiteTopicV2::contract(),topic_edit.clone(),"topic_edit"),
         (CommitSiteTopicV2::contract(),topic_edit,"topic_conflict"),
+        (CommitSiteTopicV2::contract(),repairs_create.clone(),"topic_create_v2"),
+        (CommitSiteTopicV2::contract(),repairs_create,"topic_conflict"),
+        (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
+            tenant_id:tenant.into(),site_key:repairs_topic.site_key.clone(),topic_key:Some(repairs_topic.topic_key.clone()),
+            revision:None,after:None,limit:10}).unwrap(),"topic_repairs_current"),
         (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
             tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
             revision:Some(3),after:None,limit:10}).unwrap(),"topic_exact_3"),
@@ -7158,12 +7169,13 @@ FROM policy JOIN scope USING(context_key)")
                 let observed:KnowledgeSchemaReadResultV1=serde_json::from_slice(&output.payload).unwrap();
                 assert_eq!(observed,KnowledgeSchemaReadResultV1::NotFound);
                 assert_eq!(postgres_store::knowledge_schema_store::read(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
-            } else if case=="topic_edit" {
+            } else if matches!(case,"topic_edit"|"topic_create_v2") {
                 let input:TopicRevisionPatch=serde_json::from_slice(&bytes).unwrap();
                 let observed:SiteTopicRevision=serde_json::from_slice(&output.payload).unwrap();
                 let dispatch=&receipt.owner_results[&"read".into()].dispatch_execution_key;
                 observed.validate_for(&input,dispatch).unwrap();
-                assert_eq!(observed.topic,new_topic_v3);
+                let expected=if case=="topic_edit" {&new_topic_v3} else {&repairs_topic};
+                assert_eq!(&observed.topic,expected);
                 assert_eq!(postgres_store::site_project::commit_site_topic_v2(&schema_writer_pg,&input,schema_run(&bytes),dispatch).await.unwrap(),observed);
                 assert!(postgres_store::site_project::commit_site_topic_v2(&schema_reader_pg,&input,schema_run(&bytes),dispatch).await.is_err());
                 assert!(postgres_store::site_project::commit_site_topic_v2(&schema_writer_pg,&input,schema_run(b"{}"),dispatch).await.is_err());
@@ -7186,6 +7198,7 @@ FROM policy JOIN scope USING(context_key)")
                     "topic_empty"|"topic_missing_revision"=>vec![],
                     "topic_exact_1"=>vec![new_topic.clone()],
                     "topic_exact_3"=>vec![new_topic_v3.clone()],
+                    "topic_repairs_current"=>vec![repairs_topic.clone()],
                     _=>vec![new_topic_v2.clone()],
                 });
                 assert_eq!(postgres_store::site_project::list_site_topics(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
@@ -7375,7 +7388,7 @@ FROM policy JOIN scope USING(context_key)")
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if matches!(case,"topic_conflict"|"workspace_read_unowned_topic") {
                 "native_effect_refused_execution_replay"
-            } else if matches!(case,"topic_create"|"topic_update"|"topic_edit") {
+            } else if matches!(case,"topic_create"|"topic_update"|"topic_edit"|"topic_create_v2") {
                 "sql_receipt_readback_and_execution_replay"
             } else {"native_read_scope_and_execution_replay"});
             eprintln!("CI_SITE_TOPIC_WORKSPACE=PASS case={case} no_approval_no_grant");

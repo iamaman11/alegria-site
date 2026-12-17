@@ -433,7 +433,7 @@ pub struct SiteTopicRevision {
 impl SiteTopicRevision {
     pub fn validate_for(&self, patch: &TopicRevisionPatch, dispatch: &str) -> Result<(), Failure> {
         let topic = &self.topic;
-        if self.tenant_id != patch.tenant_id
+        if patch.validate(&self.tenant_id).is_err()
             || topic.site_key != patch.site_key
             || topic.topic_key != patch.topic_key
             || !topic.valid()
@@ -636,6 +636,36 @@ mod tests {
             },
         };
         receipt.validate_for(&patch, &dispatch).unwrap();
+        for invalid in [
+            TopicRevisionPatch {
+                title: None,
+                ..patch.clone()
+            },
+            TopicRevisionPatch {
+                site_key: "another".into(),
+                ..patch.clone()
+            },
+            TopicRevisionPatch {
+                tenant_id: "another".into(),
+                ..patch.clone()
+            },
+        ] {
+            assert_eq!(
+                receipt.validate_for(&invalid, &dispatch),
+                Err(Failure::ReceiptInvalid)
+            );
+        }
+        let incomplete_creation = TopicRevisionPatch {
+            expected_revision: 0,
+            ..patch.clone()
+        };
+        let mut initial = receipt.clone();
+        initial.previous_revision = 0;
+        initial.topic.revision = 1;
+        assert_eq!(
+            initial.validate_for(&incomplete_creation, &dispatch),
+            Err(Failure::ReceiptInvalid)
+        );
         assert_eq!(
             receipt.validate_for(&patch, &"b".repeat(64)),
             Err(Failure::ReceiptInvalid)
