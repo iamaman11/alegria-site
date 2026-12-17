@@ -38,25 +38,25 @@ use web_fetch_contracts::operation_owner_schema_json::{
 };
 use web_fetch_contracts::runtime_policy::OperatorFetchPolicyV1;
 use web_fetch_contracts::site_crawl::{
-    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, WebSiteCrawlV1,
+    OperatorSiteCrawlPolicyV1, SiteCrawlFailureV1, SiteCrawlFailureV2, WebSiteCrawlV1,
+    WebSiteCrawlV2,
 };
 use web_fetch_contracts::{
     WebOwnerLifecycleFailureV1 as Lifecycle, WebPageFetchFailureV1, WebPublicPageFetchV1,
     WebPublicPdfFetchV1,
 };
 
-// Candidate @2 lifecycle is compiled and tested, but not exported or
-// dispatched until the route, ValidateOnly and registration are ready.
-pub mod crawl_effect;
+mod crawl_effect;
 
 const QUEUE: &str = "alegria-web-owner-v1";
 
-fn contracts() -> [OperationContract; 4] {
+fn contracts() -> [OperationContract; 5] {
     [
         WebPublicPageFetchV1::contract(),
         WebPublicPdfFetchV1::contract(),
         WebSiteCrawlV1::contract(),
         ObserveAvailabilityV1::contract(),
+        WebSiteCrawlV2::contract(),
     ]
 }
 
@@ -149,6 +149,20 @@ fn terminal(failure: Lifecycle) -> ActivityError {
     ActivityError::application(ApplicationFailure::non_retryable(std::io::Error::other(
         message,
     )))
+}
+
+fn inventory_failure(failure: SiteCrawlFailureV2) -> ActivityError {
+    match failure {
+        SiteCrawlFailureV2::Capture(SiteCrawlFailureV1::Owner(
+            Lifecycle::GovernanceOrReadPending,
+        )) => ActivityError::application(ApplicationFailure::new(std::io::Error::other(
+            Lifecycle::GovernanceOrReadPending.temporal_message(),
+        ))),
+        SiteCrawlFailureV2::Capture(SiteCrawlFailureV1::Owner(failure)) => terminal(failure),
+        other => ActivityError::application(ApplicationFailure::non_retryable(
+            std::io::Error::other(failure_message("web.owner.site_crawl_failed", &other)),
+        )),
+    }
 }
 
 fn workflow_error(_: impl std::fmt::Display) -> WorkflowTermination {
@@ -361,6 +375,27 @@ impl WebActivities {
                 .clone()
                 .ok_or_else(|| terminal(Lifecycle::HistoryUnverified))?,
         };
+        if invocation.checked_dispatch.operation == WebSiteCrawlV2::contract().reference {
+            // The inventory path attests this exact invocation, recovers
+            // committed bytes first and verifies any previous round before
+            // acquiring its own one-use permit. Never fall through to @1.
+            let effect = crawl_effect::CrawlEffectV2 {
+                pool: &self.pool,
+                routes: &self.routes,
+                checkpoint: temporal_web_fetch::checkpoint::CrawlCheckpointReaderV2 {
+                    history: temporal_owner_history::OwnerHistoryReader::new(
+                        &self.client,
+                        &self.namespace,
+                        &self.routes,
+                    ),
+                    archive_root: &self.archive_root,
+                },
+            };
+            return effect
+                .execute(invocation, &execution)
+                .await
+                .map_err(inventory_failure);
+        }
         let proof = temporal_owner_history::attest_owner_invocation_with_producers(
             &self.client,
             &self.namespace,
@@ -596,6 +631,8 @@ async fn run_worker() -> Result<()> {
           AND NOT r.rolsuper AND NOT r.rolbypassrls AND NOT r.rolcreaterole AND NOT r.rolcreatedb
           AND NOT r.rolreplication AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid))
          AND has_function_privilege(current_user,'pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea)','EXECUTE')
+         AND has_function_privilege(current_user,'pipeline.begin_web_crawl_effect_v2(uuid,text,text,text,text,text,bytea,bytea,boolean)','EXECUTE')
+         AND has_function_privilege(current_user,'pipeline.read_web_crawl_checkpoint_v2(uuid,text,text,text,bytea,bytea)','EXECUTE')
          AND has_function_privilege(current_user,'pipeline.confirm_web_owner_effect_v1(text,uuid,bytea)','EXECUTE')
          AND NOT has_any_column_privilege(current_user,'pipeline.web_owner_policies_v1','INSERT')
          AND NOT has_any_column_privilege(current_user,'pipeline.web_owner_attempts_v1','SELECT')
@@ -690,7 +727,10 @@ mod tests {
 
     #[test]
     fn two_independent_routes_share_the_queue_but_not_effects() {
-        let [page, pdf, crawl, probe] = contracts();
+        let [page, pdf, crawl, probe, inventory] = contracts();
+        assert_eq!(inventory.effects, crawl.effects);
+        assert_ne!(inventory.reference, crawl.reference);
+        assert_eq!(contract(&inventory.reference).unwrap(), inventory);
         assert_ne!(page.reference, pdf.reference);
         assert_ne!(page.outputs, pdf.outputs);
         assert_eq!(page.effects, pdf.effects);

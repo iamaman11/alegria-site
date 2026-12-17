@@ -1250,6 +1250,13 @@
       ]
     },
     {
+      "id": "KGEN-E02-1",
+      "decision": "KEEP",
+      "operations": [
+        "web.site.crawl@2"
+      ]
+    },
+    {
       "id": "KGEN-K09-1",
       "decision": "KEEP",
       "operations": [
@@ -1292,6 +1299,7 @@
     "acquisition.evaluate_dom_blocks@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.html.section@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.pdf.parse@1": "app/rust/crates/acquisition/src/operations.rs",
+    "web.site.crawl@2": "app/rust/crates/web_fetch_contracts/src/site_crawl.rs",
     "web.site.crawl@1": "app/rust/crates/web_fetch_contracts/src/site_crawl.rs",
     "semantic.layer_route@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
     "semantic.entity_spans@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
@@ -1905,7 +1913,7 @@
           "from_actions": [
             "E01"
           ],
-          "example": "Стартовые адреса и бюджет обхода. Указать непосещённый остаток."
+          "example": "Укажите стартовый URL, границы и бюджет, в первом раунде resume_from = null. Проверьте непосещённый остаток. Для продолжения передайте result_ref выбранного результата в resume_from и разрешите новый бюджет."
         }
       },
       "E03": {

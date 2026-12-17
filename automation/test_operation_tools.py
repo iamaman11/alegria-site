@@ -168,7 +168,7 @@ impl Operation for Example {
 
     def test_public_web_requires_complete_success_and_same_native_checkout(self):
         selected = set(self.data["declared_rust_contracts"])
-        public = ["web.public_page.fetch@1", "web.public_pdf.fetch@1", "web.site.crawl@1",
+        public = ["web.public_page.fetch@1", "web.public_pdf.fetch@1", "web.site.crawl@1", "web.site.crawl@2",
                   "monitoring.availability.observe@2", "evidence.raw_source.register@1"]
         sha = "a" * 40
         checkout = f"time [command]/usr/bin/git log -1 --format=%H\ntime {sha}\n"
@@ -201,7 +201,7 @@ impl Operation for Example {
         self.assertEqual(tested, sha)
         self.assertEqual(set(observed), set(public))
         self.assertEqual(set(observed[public[0]]), {"native", "web"})
-        self.assertEqual(coverage(self.data, observed)["signals"]["independent_result"], 5)
+        self.assertEqual(coverage(self.data, observed)["signals"]["independent_result"], len(public))
         self.assertEqual(coverage(self.data, run(log, "skipped")[1])["with_result"], 0)
         for bad in ("", log.replace(sha, "b" * 40), log.replace("1 passed", "0 passed"),
                     log.replace("=PASS", "=FAIL"), log.replace("time CI_GATE", "ignored", 1),

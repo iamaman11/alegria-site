@@ -110,6 +110,8 @@ pub fn validate_web_owner_request(
         WebPublicPdfFetchV1::contract()
     } else if request.operation == WebSiteCrawlV1::contract().reference {
         WebSiteCrawlV1::contract()
+    } else if request.operation == WebSiteCrawlV2::contract().reference {
+        WebSiteCrawlV2::contract()
     } else if request.operation == ObserveAvailabilityV1::contract().reference {
         ObserveAvailabilityV1::contract()
     } else {
@@ -118,7 +120,11 @@ pub fn validate_web_owner_request(
     let payload = request
         .single_external_payload(&contract, b"{}")
         .map_err(|_| WebPreflightError::InvalidEnvelope)?;
-    decode_web_request(&request.operation, payload, &request.scope)?;
+    if request.operation == WebSiteCrawlV2::contract().reference {
+        decode_crawl_request_v2(payload, &request.scope)?;
+    } else {
+        decode_web_request(&request.operation, payload, &request.scope)?;
+    }
     OwnerValidationResultV1::accepted(request).map_err(|_| WebPreflightError::InvalidEnvelope)
 }
 
@@ -130,6 +136,7 @@ pub fn web_owner_schemas(
         typed_owner_schema::<WebPublicPageFetchV1>()?,
         typed_owner_schema::<WebPublicPdfFetchV1>()?,
         typed_owner_schema::<WebSiteCrawlV1>()?,
+        crawl_owner_schema_v2()?,
         typed_owner_schema::<ObserveAvailabilityV1>()?,
     ];
     Ok(entries
@@ -138,8 +145,7 @@ pub fn web_owner_schemas(
         .collect())
 }
 
-/// Candidate schema for the next crawl revision, deliberately excluded
-/// from the installed Web schema map until the durable route is complete.
+/// Native inventory contract. V1 remains available for historical reads.
 pub fn crawl_owner_schema_v2() -> Result<PinnedOwnerOperationSchemaV3, OwnerSchemaErrorV3> {
     typed_owner_schema::<WebSiteCrawlV2>()
 }
@@ -245,6 +251,20 @@ pub fn decode_crawl_checkpoint_v2(
     Ok((request, result))
 }
 
+// SDKs emit DTO field order. The native JSON command path serializes
+// object keys in sorted order. Admit exactly these two compact encodings,
+// keeping the admitted bytes unchanged throughout SQL and History checks.
+fn canonical_request_bytes(request: &SiteCrawlRequestV2, bytes: &[u8]) -> bool {
+    if serde_json::to_vec(request).ok().as_deref() == Some(bytes) {
+        return true;
+    }
+    let Ok(mut sorted) = serde_json::to_value(request) else {
+        return false;
+    };
+    sorted.sort_all_objects();
+    serde_json::to_vec(&sorted).ok().as_deref() == Some(bytes)
+}
+
 fn decode_canonical_crawl_request_v2(
     bytes: &[u8],
 ) -> Result<SiteCrawlRequestV2, CrawlContinuationErrorV2> {
@@ -258,14 +278,14 @@ fn decode_canonical_crawl_request_v2(
         .resume_from
         .as_ref()
         .is_some_and(|reference| !reference.is_well_formed())
-        || serde_json::to_vec(&request).ok().as_deref() != Some(bytes)
+        || !canonical_request_bytes(&request, bytes)
     {
         return Err(invalid());
     }
     Ok(request)
 }
 
-/// Candidate @2 request decoder for the native read-before-permit path.
+/// Revision-two request decoder for the native read-before-permit path.
 /// This does not register the operation or authorize a network effect.
 pub fn decode_crawl_request_v2(
     bytes: &[u8],
@@ -402,6 +422,51 @@ pub fn select_web_capture_v1(
             })
         }
     }
+}
+
+/// Select only an archived HTML response from this authenticated round.
+/// Pending targets, historical discoveries and non-page responses have no
+/// registrable bytes. The PG owner independently rereads the private archive.
+pub fn select_crawl_capture_v2(
+    source: &[u8],
+    result: &[u8],
+    scope: &RunScope,
+    url: &str,
+    hash: &str,
+) -> Result<SelectedWebCaptureV1, WebPreflightError> {
+    let invalid = || WebPreflightError::InvalidInput;
+    let (request, round) = decode_crawl_checkpoint_v2(source, result).map_err(|_| invalid())?;
+    check_scope(&request.crawl.seed.tenant_id, scope)?;
+    round.validate_round(&request).map_err(|_| invalid())?;
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        || round.page_evidence.len() != round.pages.len()
+        || url.is_empty()
+    {
+        return Err(invalid());
+    }
+    let mut matching = round.pages.into_iter().filter(|p| p.target.url == url);
+    let page = matching.next().ok_or_else(invalid)?;
+    let mut evidence = round
+        .page_evidence
+        .iter()
+        .filter(|e| e.target == page.target);
+    if matching.next().is_some()
+        || page.body_bytes == 0
+        || page.content_hash != hash
+        || !round.inventory.attempt_order.contains(&page.target)
+        || round.non_pages.iter().any(|e| e.target == page.target)
+        || !evidence.next().is_some_and(|e| e.status_code == 200)
+        || evidence.next().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(SelectedWebCaptureV1::Crawl {
+        tenant_id: round.tenant_id,
+        page,
+    })
 }
 
 #[cfg(test)]
@@ -554,6 +619,68 @@ mod tests {
                 page: captured.clone(),
             }
         );
+        use crate::site_crawl::{CrawlPageEvidenceV2, CrawlPageOutcomeV1};
+        let spec = SiteCrawlRequestV2 {
+            crawl: serde_json::from_value(crawl()).unwrap(),
+            resume_from: None,
+        };
+        let input = serde_json::to_vec(&spec).unwrap();
+        let mut frontier = CrawlFrontierV1::new_inventory(spec.crawl.clone()).unwrap();
+        let (root, _) = frontier.next_request().unwrap().unwrap();
+        frontier
+            .complete(
+                &root,
+                10,
+                1,
+                CrawlPageOutcomeV1::Captured {
+                    final_url: url.into(),
+                    links: vec![],
+                },
+            )
+            .unwrap();
+        let mut inventory = SiteCrawlInventoryResultV2 {
+            tenant_id: "tenant-a".into(),
+            resume_from: None,
+            pages: vec![captured.clone()],
+            non_pages: vec![],
+            progress: frontier.progress(),
+            stop: frontier.stop_reason().unwrap(),
+            inventory: frontier.finish_inventory().unwrap(),
+            page_evidence: vec![CrawlPageEvidenceV2 {
+                target: root,
+                status_code: 200,
+                redirect_hops: vec![],
+                document_base_url: url.into(),
+                canonical_declarations: vec![],
+            }],
+        };
+        let bytes = encode_crawl_result_v2(&inventory).unwrap();
+        assert_eq!(
+            select_crawl_capture_v2(&input, &bytes, &scope(), url, &hash).unwrap(),
+            SelectedWebCaptureV1::Crawl {
+                tenant_id: "tenant-a".into(),
+                page: captured.clone()
+            }
+        );
+        assert!(select_web_capture_v1(&crawl_request, &bytes, "tenant-a", url, &hash).is_err());
+        assert!(select_crawl_capture_v2(
+            &input,
+            &bytes,
+            &scope(),
+            "https://example.org/other",
+            &hash
+        )
+        .is_err());
+        assert!(select_crawl_capture_v2(&input, &bytes, &scope(), url, &"d".repeat(64)).is_err());
+        inventory.page_evidence[0].status_code = 404;
+        assert!(select_crawl_capture_v2(
+            &input,
+            &encode_crawl_result_v2(&inventory).unwrap(),
+            &scope(),
+            url,
+            &hash
+        )
+        .is_err());
         result.pages.push(captured);
         result.progress.attempted_pages = 2;
         result.progress.observed_body_bytes = 20;
@@ -667,6 +794,12 @@ mod tests {
             resume_from: None,
         };
         let bytes = serde_json::to_vec(&request).unwrap();
+        let mut native = serde_json::to_value(&request).unwrap();
+        native.sort_all_objects();
+        assert_eq!(
+            decode_crawl_request_v2(&serde_json::to_vec(&native).unwrap(), &scope()),
+            Ok(request.clone())
+        );
         assert_eq!(decode_crawl_request_v2(&bytes, &scope()), Ok(request));
         let mut wrong_scope = scope();
         wrong_scope.tenant_id = "other".into();
@@ -707,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn crawl_v2_contract_pins_distinct_dtos_without_installing_a_route() {
+    fn crawl_v2_contract_pins_distinct_dtos_and_keeps_legacy_decoder_separate() {
         let legacy = WebSiteCrawlV1::contract();
         let candidate = WebSiteCrawlV2::contract();
         assert_eq!(candidate.reference.id, legacy.reference.id);
@@ -721,7 +854,7 @@ mod tests {
         pinned.validate(&candidate).unwrap();
         assert!(pinned.validate(&legacy).is_err());
         assert_eq!(pinned.schema.failure.revision, 2);
-        assert!(!web_owner_schemas()
+        assert!(web_owner_schemas()
             .unwrap()
             .contains_key(&candidate.reference));
         assert_eq!(
@@ -733,11 +866,12 @@ mod tests {
     #[test]
     fn schemas_pin_each_real_input_output_and_failure() {
         let catalog = web_owner_schemas().unwrap();
-        assert_eq!(catalog.len(), 4);
+        assert_eq!(catalog.len(), 5);
         for contract in [
             WebPublicPageFetchV1::contract(),
             WebPublicPdfFetchV1::contract(),
             WebSiteCrawlV1::contract(),
+            WebSiteCrawlV2::contract(),
             ObserveAvailabilityV1::contract(),
         ] {
             let pinned = &catalog[&contract.reference];

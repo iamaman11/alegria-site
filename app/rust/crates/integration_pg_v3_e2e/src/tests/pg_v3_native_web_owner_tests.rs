@@ -35,7 +35,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
     use web_fetch_contracts::operation_owner_schema_json::web_owner_schemas;
     use web_fetch_contracts::availability::{AvailabilityObservationV1, AvailabilityRequestV1, AvailabilityStatusV1, ObserveAvailabilityV1};
-    use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1};
+    use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1,WebSiteCrawlV2,SiteCrawlRequestV2,SiteCrawlInventoryResultV2};
     use temporalio_client::WorkflowDescribeOptions;
     use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPdfSnapshotV1, WebPublicPageFetchV1, WebPublicPdfFetchV1};
 
@@ -50,9 +50,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert!(export.status.success(),"Web owner catalog export failed");
     let mut document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
     let entries=document["entries"].as_array().unwrap();
-    assert_eq!(entries.len(),4);
+    assert_eq!(entries.len(),5);
     let schemas=web_owner_schemas().unwrap();
-    let contracts=[WebPublicPageFetchV1::contract(),WebPublicPdfFetchV1::contract(),WebSiteCrawlV1::contract(),ObserveAvailabilityV1::contract()];
+    let contracts=[WebPublicPageFetchV1::contract(),WebPublicPdfFetchV1::contract(),WebSiteCrawlV1::contract(),ObserveAvailabilityV1::contract(),WebSiteCrawlV2::contract()];
     let mut routes=BTreeMap::new();
     for contract in &contracts {
         let entry=entries.iter().find(|e|e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
@@ -120,6 +120,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql"),
         include_str!("../../../../../db/migrations/20261217_0007_web_crawl_checkpoint_fence.sql"),
         include_str!("../../../../../db/migrations/20261217_0008_web_crawl_effect_v2.sql"),
+        include_str!("../../../../../db/migrations/20261217_0011_crawl_inventory_registration.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -205,7 +206,10 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         serde_json::to_vec(&SiteCrawlRequestV1 {
             seed:page.clone(),max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
         }).unwrap(),
-        serde_json::to_vec(&AvailabilityRequestV1 {probe:page}).unwrap(),
+        serde_json::to_vec(&AvailabilityRequestV1 {probe:page.clone()}).unwrap(),
+        serde_json::to_vec(&SiteCrawlRequestV2 {crawl:SiteCrawlRequestV1{
+            seed:page,max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
+        },resume_from:None}).unwrap(),
     ];
     let mut sql_fixtures = Vec::new();
     for (contract,source_bytes) in contracts.into_iter().zip(payloads) {
@@ -383,7 +387,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
 
-    for run in sql_fixtures {
+    // Revision two has a separate durable claim and checkpoint case below.
+    for run in sql_fixtures.into_iter().filter(|run|run.plan.nodes[0].operation!=WebSiteCrawlV2::contract().reference) {
         let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
         let operation=run.plan.nodes[0].operation.id.as_str();
         let parent_run=Uuid::new_v4().to_string();
@@ -886,9 +891,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     }
     eprintln!("CI_PG_WEB_BOTH_OPERATIONS_ONE_PERMIT_RECEIPT=PASS");
 
-    // SQL-only checkpoint and one-use effect fixture. @2 has no installed
-    // native route; SQL claims and opaque receipts test the durable fence,
-    // not successful Web capture or Temporal History.
+    // SQL-only checkpoint and one-use effect fixture. Live capture and
+    // Temporal History are exercised separately in the public HTTPS path.
     {
         use web_fetch_contracts::site_crawl::{
             CrawlContinuationRefV2, SiteCrawlRequestV2, WebSiteCrawlV2,
@@ -1319,6 +1323,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         (web_contract.clone(),serde_json::to_vec(&capture_request).unwrap()),
         (pdf_contract.clone(),serde_json::to_vec(&pdf_request).unwrap()),
         (crawl_contract.clone(),serde_json::to_vec(&crawl_request).unwrap()),
+        (WebSiteCrawlV2::contract(),serde_json::to_vec(&SiteCrawlRequestV2{crawl:crawl_request.clone(),resume_from:None}).unwrap()),
         (availability_contract.clone(),serde_json::to_vec(&AvailabilityRequestV1{probe:capture_request.clone()}).unwrap()),
     ];
     let mut capture_runs=BTreeSet::new();
@@ -1396,7 +1401,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                 (snapshot.source_url,snapshot.final_url,snapshot.content_hash,snapshot.body_bytes,
                     Some(snapshot.captured_at_utc),None)
             } else {
-                let crawl:SiteCrawlResultV1=serde_json::from_slice(payload).unwrap();
+                let crawl:SiteCrawlResultV1=if contract.reference==WebSiteCrawlV2::contract().reference {
+                    let inventory:SiteCrawlInventoryResultV2=serde_json::from_slice(payload).unwrap();
+                    let input:SiteCrawlRequestV2=serde_json::from_slice(&request_bytes).unwrap();
+                    inventory.validate_round(&input).unwrap();
+                    assert_eq!(inventory.pages.len(),inventory.page_evidence.len());
+                    assert!(inventory.page_evidence.iter().any(|e|e.target.depth==0 && e.status_code==200));
+                    SiteCrawlResultV1{tenant_id:inventory.tenant_id,pages:inventory.pages,
+                        progress:inventory.progress,stop:inventory.stop}
+                } else {serde_json::from_slice(payload).unwrap()};
                 assert_eq!(crawl.tenant_id,tenant);
                 assert!(!crawl.pages.is_empty(),"live crawl must capture at least the seed");
                 assert!(crawl.pages.len()<=usize::from(crawl_request.max_pages));
@@ -1656,7 +1669,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert_eq!(attempts,1);
     eprintln!("LIVE_TEMPORAL_WEB_MONITORING_PROJECTION=PASS one_probe two_metrics exact_sql_receipt independent_child_readback both_replays");
 
-    assert_eq!(capture_runs.len(),4);
-    assert_eq!(registration_runs.len(),3);
+    assert_eq!(capture_runs.len(),5);
+    assert_eq!(registration_runs.len(),4);
     assert!(capture_runs.is_disjoint(&registration_runs));
 }

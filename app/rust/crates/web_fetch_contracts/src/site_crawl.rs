@@ -559,7 +559,7 @@ impl Operation for WebSiteCrawlV1 {
     }
 }
 
-/// Source contract only. Installation requires the exact durable owner
+/// Inventory route. Installation requires the exact durable owner
 /// admission, receipt readback and native route; this grants no network access.
 pub struct WebSiteCrawlV2;
 
@@ -570,7 +570,10 @@ impl Operation for WebSiteCrawlV2 {
 
     fn contract() -> OperationContract {
         let mut contract = WebSiteCrawlV1::contract();
-        contract.reference.revision = 2;
+        contract.reference = OperationRef {
+            id: "web.site.crawl".into(),
+            revision: 2,
+        };
         contract.inputs = BTreeMap::from([(
             PortId::from("seed"),
             ArtifactSchema {

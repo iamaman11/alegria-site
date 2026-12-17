@@ -270,6 +270,10 @@ export const outputView = z.strictObject({
   outputs: z.array(z.strictObject({
     operation: operationRefSchema, schema: artifact, source: savedSource,
     byte_length: z.number().int().positive(), json_text: z.string().optional(),
+    result_ref: z.strictObject({
+      dispatch_key: z.string().regex(/^[0-9a-f]{64}$/),
+      result_content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+    }).optional(),
   })).min(1),
 });
 
@@ -281,9 +285,9 @@ function matchesOutputs(result: unknown, requestId: string, selection: unknown) 
   const { outputs } = view.data;
   if (selection === undefined) {
     const seen = new Set<string>();
-    for (const {source, json_text} of outputs) {
+    for (const {source, json_text, result_ref} of outputs) {
       const key = source.step + ":" + source.port;
-      if (source.request_id !== requestId || json_text !== undefined || seen.has(key)) return false;
+      if (source.request_id !== requestId || json_text !== undefined || result_ref !== undefined || seen.has(key)) return false;
       seen.add(key);
     }
     return true;

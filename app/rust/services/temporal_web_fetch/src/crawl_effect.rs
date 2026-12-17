@@ -1,4 +1,4 @@
-//! Native candidate @2 effect lifecycle. The composition root supplies
+//! Native @2 effect lifecycle. The composition root supplies
 //! authenticated History, the trusted archive and the existing owner DB.
 //! No route is exported or installed by this module.
 
@@ -124,9 +124,7 @@ impl EffectRow {
     }
 }
 
-/// Candidate native entrypoint; it is deliberately not yet wired into
-/// the installed @1 worker or exported catalog. It runs the same native
-/// crawl capture and immutable receipt path, not an alternate executor.
+/// Inventory lifecycle on the native Web worker and its immutable receipt path.
 pub struct CrawlEffectV2<'a> {
     pub pool: &'a PgPool,
     pub checkpoint: CrawlCheckpointReaderV2<'a>,

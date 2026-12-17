@@ -37,7 +37,8 @@ use temporalio_sdk::{
 };
 use uuid::Uuid;
 use web_fetch_contracts::operation_owner_schema_json::{
-    decode_web_request, encode_web_owner_receipt_v1, select_web_capture_v1, SelectedWebCaptureV1,
+    decode_web_request, encode_web_owner_receipt_v1, select_crawl_capture_v2,
+    select_web_capture_v1, SelectedWebCaptureV1,
 };
 
 pub(crate) use source_section_contracts::raw_source_registration::RAW_SOURCE_REGISTER_ID as OPERATION_ID;
@@ -325,8 +326,10 @@ impl RawSourceOwner {
         let invocation = observed.invocation();
         let checked = &invocation.checked_dispatch;
         let result = observed.result();
+        let inventory = checked.operation
+            == web_fetch_contracts::site_crawl::WebSiteCrawlV2::contract().reference;
         if checked.operation.id.as_str() != row.capture_operation
-            || checked.operation.revision != 1
+            || (!inventory && checked.operation.revision != 1)
             || checked.scope.tenant_id != tenant
             || checked.scope.run_id != row.capture_run_id.to_string()
             || checked.instance.as_str() != row.capture_instance
@@ -371,6 +374,16 @@ impl RawSourceOwner {
             || result.receipt_bytes != receipt_bytes
         {
             return Err(terminal(Failure::CaptureMismatch));
+        }
+        if inventory {
+            return select_crawl_capture_v2(
+                &source.artifact.payload,
+                &row.capture_result,
+                &checked.scope,
+                &input.source_url,
+                &input.content_hash,
+            )
+            .map_err(|_| terminal(Failure::CaptureMismatch));
         }
         let request =
             decode_web_request(&checked.operation, &source.artifact.payload, &checked.scope)
