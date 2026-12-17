@@ -133,9 +133,9 @@ fn urls(pages: &[ImpactedPageV2]) -> BTreeSet<(String, String)> {
 #[test]
 fn graph_stage4_exact_editorial_impacts_and_two_revision_delta() {
     use GraphNodeKindV1 as K;
-    let input: Scenario = serde_json::from_str(include_str!(
-        "../../../integration_graph_fixtures/fixtures/stage4_dependencies.json"
-    ))
+    let input: Scenario = editorial_core::operation_owner_schema_json::decode_cms_port(
+        include_bytes!("../../../integration_graph_fixtures/fixtures/stage4_dependencies.json"),
+    )
     .unwrap();
     for site in ["travel", "parts"] {
         let rename = |s: &str| {
