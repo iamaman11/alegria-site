@@ -2666,10 +2666,16 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     "pairs_v2"=>{
                         let actual:SourceSimilarityPairsV2=serde_json::from_slice(&output.payload).unwrap();
                         assert_eq!(actual,SourceSimilarityPairsV2::from_matrix(&native_report));
-                        let stored:Vec<u8>=sqlx::query_scalar(
-                            "SELECT report_bytes FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
+                        let stored:(Vec<u8>,Vec<u8>,String,String)=sqlx::query_as(
+                            "SELECT input_bytes,report_bytes,analysis_revision,dispatch_key FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
                             .bind(run_id).fetch_one(&pg.pool).await.unwrap();
-                        assert_eq!(stored,serde_json::to_vec(&native_report).unwrap());
+                        assert_eq!(stored.0,serde_json::to_vec(&native_matrix).unwrap());
+                        assert_eq!(stored.1,serde_json::to_vec(&native_report).unwrap());
+                        assert_eq!(stored.2,native_report.analysis_revision);
+                        assert_eq!(stored.3,receipt.owner_results[&"one".into()].dispatch_execution_key);
+                        // V2 writes the same immutable matrix revision as V1.
+                        // Exact revision reads select the first recorded receipt.
+                        native_matrix_locator=Some((run_id,stored.3));
                     }
                     "matrix_native"=>{
                         let actual:truth_domain::vector_similarity::SourceMatrixReportV1=serde_json::from_slice(&output.payload).unwrap();
@@ -2683,7 +2689,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         assert_eq!(row.1,output.payload);
                         assert_eq!(row.2,actual.analysis_revision);
                         assert_eq!(row.3,owner.dispatch_execution_key);
-                        native_matrix_locator=Some((run_id,row.3));
+                        let (first_run,first_dispatch)=native_matrix_locator.as_ref().unwrap();
+                        assert_ne!(&run_id,first_run);
+                        assert_ne!(&row.3,first_dispatch);
+                        let receipts:i64=sqlx::query_scalar(
+                            "SELECT count(*) FROM pipeline.source_matrix_receipts_v1 WHERE analysis_revision=$1 AND run_id IN ($2,$3)")
+                            .bind(&actual.analysis_revision).bind(first_run).bind(run_id)
+                            .fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(receipts,2);
                     }
                     "semantic"|"semantic_excluded"|"index_inspection"|"hybrid"|"lexical"=>{
                         let actual:SourceSearchCandidatesV1=serde_json::from_slice(&output.payload).unwrap();

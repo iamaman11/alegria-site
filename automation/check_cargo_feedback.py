@@ -971,6 +971,32 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
                 "CI_GATE_A_OPERATION=web.site.crawl@1 evidence=live_accepted",
             ], successful=True)
 
+    def test_gate_a_semantic_requires_peer_clustering_observations(self) -> None:
+        operations = (
+            "semantic.entity_spans@1", "semantic.layer_route@1",
+            "semantic.editorial_topics@1", "semantic.operational_entities@1",
+            "semantic.canonicalize_mentions@1", "semantic.seo_signals@1",
+            "semantic.commercial_signals@1", "knowledge.canonical_enrich@1",
+            "knowledge.vector_similarity.analyze@1", "knowledge.peers.cluster@1",
+        )
+        lines = [
+            f"CI_GATE_A_OPERATION={op} evidence={kind}\n"
+            for op in operations for kind in (GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE)
+        ]
+        observed = gate_a_fixture_observations("semantic_pure_native_v2", lines, successful=True)
+        self.assertEqual(observed["status"], "passed_fixture_suite")
+        self.assertEqual({row["operation"] for row in observed["operations"]}, set(operations))
+        for kind in (GATE_A_POSITIVE_PURE, GATE_A_NEGATIVE_PURE):
+            missing = [line for line in lines if line != (
+                "CI_GATE_A_OPERATION=knowledge.peers.cluster@1 evidence=" + kind + "\n"
+            )]
+            with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+                gate_a_fixture_observations("semantic_pure_native_v2", missing, successful=True)
+        wrong = [line.replace("knowledge.peers.cluster@1", "knowledge.source_vectors.analyze@2")
+                 for line in lines]
+        with self.assertRaisesRegex(ValueError, "pure evidence incomplete"):
+            gate_a_fixture_observations("semantic_pure_native_v2", wrong, successful=True)
+
     def test_gate_a_seo_design_quality_monitoring_requires_exact_matrix_observations(self) -> None:
         operations = [
             "cms.review.decision.check@1",
