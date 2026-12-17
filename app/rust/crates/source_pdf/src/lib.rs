@@ -6,7 +6,9 @@ use source_section_contracts::{
 
 #[cfg(all(feature = "media", any(unix, windows)))]
 pub mod media;
+mod regions;
 pub mod registration;
+pub use regions::PdfTextRegion;
 
 // The immutable input must fit the existing 512 KiB JSON artifact envelope
 // even when each byte uses four encoded characters. Larger documents need
@@ -135,6 +137,13 @@ pub struct AnchoredPdfSections {
     pub document: DocumentSectionsV1,
     pub anchors: Vec<PageAnchor>,
     pub unavailable_pages: Vec<u32>,
+    #[serde(default)]
+    pub page_failures: Vec<PdfParseFailureV1>,
+    #[serde(default)]
+    pub regions: Vec<PdfTextRegion>,
+    /// Text can be complete even when the location in user space is unknown.
+    #[serde(default)]
+    pub pages_without_regions: Vec<u32>,
     pub complete: bool,
     pub content_hash: String,
 }
@@ -149,6 +158,9 @@ pub fn parse_anchored(input: &PdfSnapshotV1) -> Result<AnchoredPdfSections, PdfP
 fn parse_pages(bytes: &[u8], partial: bool) -> Result<AnchoredPdfSections, PdfParseFailureV1> {
     let mut anchors = Vec::new();
     let mut unavailable_pages = Vec::new();
+    let mut page_failures = Vec::new();
+    let mut pages_without_regions = Vec::new();
+    let mut regions = Vec::new();
     let doc = lopdf::Document::load_mem_with_options(
         bytes,
         lopdf::LoadOptions {
@@ -181,40 +193,58 @@ fn parse_pages(bytes: &[u8], partial: bool) -> Result<AnchoredPdfSections, PdfPa
         let page = (index + 1) as u32;
         // The upstream content reader can fall back to raw bytes on a
         // decoding error. Validate every referenced stream first instead.
-        let mut page_bytes = 0usize;
-        for stream_id in doc.get_page_contents(page_id) {
-            let stream = doc
-                .get_object(stream_id)
-                .and_then(lopdf::Object::as_stream)
-                .map_err(|_| PdfParseFailureV1::UnreadablePage { page })?;
-            let remaining = (MAX_PDF_STREAM_BYTES_V1 - page_bytes)
-                .min(MAX_PDF_TOTAL_PAGE_BYTES_V1 - total_page_bytes);
-            let decoded = stream
-                .decompressed_content_with_limit(remaining)
+        let read = (|| {
+            let mut page_bytes = 0usize;
+            for stream_id in doc.get_page_contents(page_id) {
+                let stream = doc
+                    .get_object(stream_id)
+                    .and_then(lopdf::Object::as_stream)
+                    .map_err(|_| PdfParseFailureV1::UnreadablePage { page })?;
+                let remaining = (MAX_PDF_STREAM_BYTES_V1 - page_bytes)
+                    .min(MAX_PDF_TOTAL_PAGE_BYTES_V1 - total_page_bytes);
+                let decoded =
+                    stream
+                        .decompressed_content_with_limit(remaining)
+                        .map_err(|error| {
+                            if decompression_limit(&error) {
+                                PdfParseFailureV1::PageStreamLimitExceeded { page }
+                            } else {
+                                PdfParseFailureV1::UnreadablePage { page }
+                            }
+                        })?;
+                page_bytes += decoded.len();
+                total_page_bytes += decoded.len();
+            }
+            doc.extract_text_with_limit(&[page], MAX_PDF_STREAM_BYTES_V1)
                 .map_err(|error| {
                     if decompression_limit(&error) {
                         PdfParseFailureV1::PageStreamLimitExceeded { page }
                     } else {
                         PdfParseFailureV1::UnreadablePage { page }
                     }
-                })?;
-            page_bytes += decoded.len();
-            total_page_bytes += decoded.len();
+                })
+        })();
+        let text = match read {
+            Ok(text) => text,
+            Err(e @ PdfParseFailureV1::UnreadablePage { .. }) if partial => {
+                unavailable_pages.push(page);
+                page_failures.push(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if partial && !text.trim().is_empty() {
+            match regions::locate(&doc, page_id, page, &text, 1024 - regions.len()) {
+                Some(items) => regions.extend(items),
+                None => pages_without_regions.push(page),
+            }
         }
-        let text = doc
-            .extract_text_with_limit(&[page], MAX_PDF_STREAM_BYTES_V1)
-            .map_err(|error| {
-                if decompression_limit(&error) {
-                    PdfParseFailureV1::PageStreamLimitExceeded { page }
-                } else {
-                    PdfParseFailureV1::UnreadablePage { page }
-                }
-            })?;
         let mut offset = text.len() - text.trim_start().len();
         let text = text.trim().to_owned();
         if text.is_empty() {
             if partial {
                 unavailable_pages.push(page);
+                page_failures.push(PdfParseFailureV1::EmptyPage { page });
                 continue;
             }
             return Err(PdfParseFailureV1::EmptyPage { page });
@@ -246,6 +276,9 @@ fn parse_pages(bytes: &[u8], partial: bool) -> Result<AnchoredPdfSections, PdfPa
         anchors,
         complete: unavailable_pages.is_empty(),
         unavailable_pages,
+        page_failures,
+        regions,
+        pages_without_regions,
         content_hash: primitives::hash::blake3_hex(bytes),
     })
 }
