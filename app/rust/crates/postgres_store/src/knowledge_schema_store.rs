@@ -43,6 +43,7 @@ use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
     SourceFragmentDecisionReadV1, SourceFragmentDecisionResultV1, SourceFragmentDecisionV1,
 };
+use truth_domain::source_search_review::{ReviewSourceSearchV2, ReviewedSourceSearchV2};
 use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
@@ -892,20 +893,52 @@ pub async fn review_source_search(
     request: &SourceSearchCandidatesV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<ReviewedSourceSearchV1, Failure> {
+    let tenant = run.tenant_id;
+    let (reads, assessed_at) = read_source_search_assessments(
+        pool,
+        request,
+        run,
+        "SELECT pipeline.review_source_search_v1($1,$2,$3,$4,$5)",
+    )
+    .await?;
+    request.review(reads, assessed_at, tenant)
+}
+
+pub async fn review_source_search_v2(
+    pool: &PgPool,
+    request: &SourceSearchCandidatesV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<ReviewedSourceSearchV2, Failure> {
+    let tenant = run.tenant_id;
+    let (reads, assessed_at) = read_source_search_assessments(
+        pool,
+        request,
+        run,
+        "SELECT pipeline.review_source_search_v2($1,$2,$3,$4,$5)",
+    )
+    .await?;
+    ReviewSourceSearchV2::reconcile(request, reads, assessed_at, tenant)
+}
+
+async fn read_source_search_assessments(
+    pool: &PgPool,
+    request: &SourceSearchCandidatesV1,
+    run: KnowledgeSchemaRun<'_>,
+    query: &'static str,
+) -> Result<(Vec<SourceAssessmentRead>, u64), Failure> {
     request.validate(run.tenant_id)?;
-    let Json(state): Json<SourceSearchReviewState> =
-        sqlx::query_scalar("SELECT pipeline.review_source_search_v1($1,$2,$3,$4,$5)")
-            .bind(run.run_id)
-            .bind(run.parent_run)
-            .bind(run.parent_start)
-            .bind(run.input_bytes)
-            .bind(run.instance)
-            .fetch_one(pool)
-            .await
-            .map_err(db_error)?;
+    let Json(state): Json<SourceSearchReviewState> = sqlx::query_scalar(query)
+        .bind(run.run_id)
+        .bind(run.parent_run)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .bind(run.instance)
+        .fetch_one(pool)
+        .await
+        .map_err(db_error)?;
     let assessed_at = state.assessed_at_utc_seconds;
     let reads = resolve_source_assessments(request.assessment_requests(), state, run.tenant_id)?;
-    request.review(reads, assessed_at, run.tenant_id)
+    Ok((reads, assessed_at))
 }
 
 type SourceAssessmentRead = (

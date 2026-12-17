@@ -18,30 +18,18 @@ pub fn matches_source_text(text: &str, digest: &str) -> bool {
     !text.trim().is_empty() && blake3::hash(text.as_bytes()).to_hex().as_str() == digest
 }
 
-/// Create the native text index and the exact-filter indexes during an
-/// admitted index effect, never as a side effect of search.
-pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> Result<()> {
+pub async fn prepare_keyword_indexes<'a>(
+    client: &Qdrant,
+    collection: &str,
+    fields: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
     let schema = client
         .collection_info(collection)
         .await?
         .result
         .context("missing Qdrant source collection")?
         .payload_schema;
-    for field in [
-        "kind",
-        "source_indexed",
-        "tenant_id",
-        "site_key",
-        "topic_key",
-        "model",
-        "dimension",
-        "mode",
-        "item_key",
-        "source_key",
-        "snapshot_ref",
-        "section_id",
-        "text_hash",
-    ] {
+    for field in fields {
         if let Some(installed) = schema.get(field) {
             ensure!(
                 installed.data_type() == PayloadSchemaType::Keyword,
@@ -57,6 +45,33 @@ pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> R
             .await?;
         super::ensure_completed_grpc_update(response)?;
     }
+    Ok(())
+}
+
+/// Create the native text index and the exact-filter indexes during an
+/// admitted index effect, never as a side effect of search.
+pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> Result<()> {
+    prepare_keyword_indexes(client, collection, [
+        "kind",
+        "source_indexed",
+        "tenant_id",
+        "site_key",
+        "topic_key",
+        "model",
+        "dimension",
+        "mode",
+        "item_key",
+        "source_key",
+        "snapshot_ref",
+        "section_id",
+        "text_hash",
+    ]).await?;
+    let schema = client
+        .collection_info(collection)
+        .await?
+        .result
+        .context("missing Qdrant source collection")?
+        .payload_schema;
     if let Some(installed) = schema.get(SOURCE_TEXT_FIELD) {
         use qdrant_client::qdrant::payload_index_params::IndexParams;
         ensure!(
