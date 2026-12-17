@@ -142,7 +142,13 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
     use seo_steps::site_plan_author::{AuthorSitePlan,SitePlanEditsV1,PageEditV1,AuthoredPageKindV1,AuthoredIntentV1};
-    assert_eq!(schemas.len(), 27);
+    assert_eq!(schemas.len(), 29);
+    for contract in [
+        seo_steps::graph_impact::DetectPublishingRebuildImpactV2::contract(),
+        seo_steps::owner_pure_operations::graph_links::RecommendInternalLinksV2::contract(),
+    ] {
+        schemas[&contract.reference].validate(&contract).unwrap();
+    }
     let ia_input = br#"{"scope":{"market":"alegria-site","locale":"ru-RU","country_code":"ES","visa_type":"tourist","applicant_profile":"standard"},"keyword_clusters":[]}"#;
     use seo_steps::site_reconcile_operation::{ReconcileSite, SiteChangesV1, SiteReconcileInputV1, SiteSnapshotV1};
     let ia_request: IaBuildInputV1 = serde_json::from_slice(ia_input).unwrap();
