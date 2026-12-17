@@ -1,5 +1,7 @@
 //! Shared restricted native observation transaction. No arbitrary SQL input.
-use planning_contracts::site_state::{SiteStateRequestV1, SiteStateSnapshotV1};
+use planning_contracts::site_state::{
+    SiteOverview, SiteOverviewQuery, SiteStateRequestV1, SiteStateSnapshotV1,
+};
 use sqlx::{types::Json, PgPool, Postgres, Transaction};
 use truth_domain::observation_contract::{
     KnowledgeEvidencePageV1, KnowledgeEvidenceQueryV1, ObservationFailureV1 as Failure,
@@ -48,6 +50,57 @@ pub async fn read_site_state(
     result.0.validate_for(request)?;
     tx.commit().await.map_err(read_error)?;
     Ok(result.0)
+}
+
+pub async fn read_site_overview(
+    pool: &PgPool,
+    request: &SiteOverviewQuery,
+    run: ObservationRun<'_>,
+) -> Result<SiteOverview, Failure> {
+    let context = request.context(&request.tenant_id)?;
+    let mut tx = read_transaction(pool).await?;
+    let Json(result): Json<SiteOverview> =
+        sqlx::query_scalar("SELECT pipeline.read_site_state_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(run.run_id)
+            .bind(run.instance)
+            .bind(&request.tenant_id)
+            .bind(context)
+            .bind(run.parent_run)
+            .bind(run.plan_hash)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(read_error)?;
+    let mut seen = std::collections::BTreeSet::new();
+    if result.request != *request
+        || !result.history_required
+        || result.historical_coverage_complete
+        || result.observed_at.is_empty()
+        || result.attempts.len() > usize::from(request.page.limit)
+        || result.attempts.iter().any(|a| {
+            Uuid::parse_str(&a.request_id).is_err()
+                || !seen.insert(&a.request_id)
+                || a.operations.is_empty()
+                || a.operations.len() > 64
+                || request
+                    .object
+                    .as_ref()
+                    .is_some_and(|k| a.object.as_ref() != Some(k))
+                || request
+                    .operation
+                    .as_ref()
+                    .is_some_and(|id| !a.operations.iter().any(|r| r.id.as_str() == id))
+        })
+        || result
+            .next_after
+            .as_ref()
+            .is_some_and(|cursor| result.attempts.last().map(|r| &r.request_id) != Some(cursor))
+    {
+        return Err(Failure::EvidenceInvalid);
+    }
+    tx.commit().await.map_err(read_error)?;
+    Ok(result)
 }
 
 pub async fn query_knowledge_evidence(

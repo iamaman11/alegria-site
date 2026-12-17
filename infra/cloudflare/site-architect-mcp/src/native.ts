@@ -69,6 +69,7 @@ const archivePageSelectionSchema = z.strictObject({
   offset: z.number().int().min(0).max(4_294_967_295),
   limit: z.number().int().min(1).max(250),
 });
+const attemptLabel = z.strictObject({site_key:z.string(),topic_key:z.string(),object:z.string()});
 const emptyPayload = z.strictObject({});
 const typedInput = z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), z.json());
 
@@ -79,8 +80,9 @@ export const nativePayloadSchemas = {
   get_operation: z.strictObject({ operation: operationRefSchema }),
   validate: pureRecipeSchema.extend({ mode: z.enum(["structure", "owners"]).optional(),
     schedule: scheduleTimingSchema.optional() }),
-  execute: z.strictObject({ operation: operationRefSchema, input: typedInput }),
+  execute: z.strictObject({ operation: operationRefSchema, input: typedInput, work:attemptLabel.optional(), installed_scope:z.literal(true).optional() }),
   execute_dag: z.strictObject({
+    work:attemptLabel.optional(),
     steps: pureRecipeSchema.shape.steps.optional(), schedule: scheduleTimingSchema.optional(),
     target: z.literal("schedule").optional(), control: z.enum(["resume", "update"]).optional(),
   }).refine(args => args.target === "schedule" || args.control !== undefined

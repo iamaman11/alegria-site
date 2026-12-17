@@ -13,7 +13,7 @@ const MAX_ROWS: usize = 1024;
 const MAX_PAIRS: usize = 2016;
 // Sparse sets can span a full knowledge window. Bound actual comparisons
 // separately, preserving the worst-case cost of the old dense 1024-row set.
-const MAX_CONFLICT_ROWS: usize = 10_000;
+pub const MAX_CONFLICT_ROWS: usize = 12_288;
 const MAX_COMPARISONS: usize = MAX_ROWS * (MAX_ROWS - 1) / 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -501,7 +501,20 @@ pub struct WindowPolicy {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReviewExample {
+    pub claim_key: String,
+    pub predicate_key: String,
+    pub snapshot_ref: String,
+    pub excerpt: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WindowReport {
+    /// Diagnostic sample only. The comparison and coverage use all frozen rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<ReviewExample>,
     pub snapshot: crate::knowledge_editions::SnapshotRef,
     pub edition: crate::knowledge_editions::Edition,
     pub schema_key: String,
@@ -551,6 +564,23 @@ impl WindowReview {
             conversions: vec![],
         };
         let conflicts = compare_page(&set, self.pair_offset, 64);
+        let examples = set
+            .data
+            .claims
+            .iter()
+            .take(5)
+            .map(|row| {
+                let c = &row.claim;
+                let excerpt: String = c.evidence.quote.chars().take(120).collect();
+                ReviewExample {
+                    claim_key: c.claim_key.clone(),
+                    predicate_key: c.predicate_key.clone(),
+                    snapshot_ref: c.evidence.source.snapshot_ref.clone(),
+                    truncated: excerpt.len() != c.evidence.quote.len(),
+                    excerpt,
+                }
+            })
+            .collect();
         let coverage = self.policy.as_ref().map(|p| {
             let assessment = assess_with_limit(
                 &CoverageInput {
@@ -583,6 +613,7 @@ impl WindowReview {
             }
         });
         Ok(WindowReport {
+            examples,
             snapshot: snapshot.clone(),
             edition: edition.clone(),
             schema_key: self.schema_key.clone(),
@@ -680,7 +711,7 @@ mod tests {
                 stale == 0
             );
         }
-        for count in [65, 1025, 10_000] {
+        for count in [65, 1025, 9_999, 10_000, 10_001, 10_011, 12_288] {
             reference.count = count;
             while data.claims.len() < count as usize - 1 {
                 let mut row = data.claims[0].clone();
@@ -696,6 +727,12 @@ mod tests {
                 .evaluate_window(&reference, &edition, data.clone(), 0)
                 .unwrap();
             assert_eq!(report.snapshot, reference);
+            assert_eq!(report.examples.len(), 5);
+            assert_eq!(report.examples[0].claim_key, data.claims[0].claim.claim_key);
+            assert!(report
+                .examples
+                .iter()
+                .all(|e| e.excerpt.chars().count() <= 120));
             assert_eq!(report.conflicts.conflicts, 1);
             assert!(report.conflicts.comparison_complete);
             assert!(serde_json::to_vec(&report).unwrap().len() < 4096);
@@ -709,7 +746,7 @@ mod tests {
 
     #[test]
     fn large_sparse_review_checks_both_ends_and_rejects_missing_interior() {
-        for size in [1025, 10_000] {
+        for size in [1025, 10_000, 10_011] {
             let mut i = input();
             let last = i.set.data.claims.pop().unwrap();
             for n in 1..size - 1 {

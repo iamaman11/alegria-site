@@ -246,3 +246,24 @@ need release verification. Workers VPC is currently in beta.
 The Rust stdio MCP catalog and 5 installed contract owners
 remain the only authoring/source-of-truth implementations. This Worker does
 not fork that catalog, create another scheduler, or claim 52 operations ready.
+
+### Reproduce the stage 2.5 catalog measurements
+
+Use the trusted native catalog built at the inspected commit. Save the raw
+`--list-pure-operations` result to `list.json`. Select the exact references in
+stage 2 of the current action matrix. For each, save one unmodified
+`--get-pure-operation` result per line in `details.jsonl`. From this directory run
+
+```sh
+node --experimental-strip-types test/stage-two-catalog.mjs list.json details.jsonl "$(git rev-parse HEAD)"
+```
+
+The report covers the 22 task views, the 23 stage-two actions, the 20 changes
+from #237 and the other 16 exact versions. It checks pins, schema fingerprints,
+an invalid port, repeatable output descriptions, structural edges and response
+sizes. Projection time excludes transport. The test starts no workflows.
+Worker transport tests use a controlled native reply. The PostgreSQL site-plan
+integration suite separately checks signed HTTP, policy admission, Temporal
+History, duplicate delivery, scoped reservations and exact owner bytes.
+See the [operator guide](../../../docs/OPS_SITE_ARCHITECT_OPERATOR_V1.md)
+for named requests, explicit continuations and the limits of each observation.

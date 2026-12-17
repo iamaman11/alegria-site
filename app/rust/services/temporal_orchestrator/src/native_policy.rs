@@ -14,6 +14,7 @@ pub(super) struct NativePolicy {
     context: String,
     #[cfg(feature = "native-policy")]
     principal: String,
+    pub(super) work: Option<String>,
 }
 
 impl NativePolicy {
@@ -72,6 +73,7 @@ impl NativePolicy {
                 pool,
                 context,
                 principal,
+                work: None,
             }))
         }
     }
@@ -101,6 +103,18 @@ impl NativePolicy {
             let run_id = uuid::Uuid::parse_str(&run.plan.scope.run_id)
                 .map_err(|_| PureApplicationError::InvalidRequestId)?;
             let bytes = serde_json::to_vec(run).map_err(|_| PureApplicationError::PolicyDenied)?;
+            // The descriptive label and the immutable authorization share one
+            // transaction. Never leave session-local state on a pooled connection.
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|_| PureApplicationError::PolicyUnavailable)?;
+            sqlx::query("SELECT set_config('site_architect.work',$1,true)")
+                .bind(self.work.as_deref().unwrap_or(""))
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| PureApplicationError::PolicyUnavailable)?;
             let admitted: bool = sqlx::query_scalar(
                 "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)",
             )
@@ -108,7 +122,7 @@ impl NativePolicy {
             .bind(&self.context)
             .bind(&self.principal)
             .bind(bytes)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|error| {
                 if matches!(
@@ -123,6 +137,9 @@ impl NativePolicy {
                     PureApplicationError::PolicyOutcomeUnknown
                 }
             })?;
+            tx.commit()
+                .await
+                .map_err(|_| PureApplicationError::PolicyOutcomeUnknown)?;
             if !admitted {
                 return Err(PureApplicationError::PolicyAlreadyRecorded);
             }

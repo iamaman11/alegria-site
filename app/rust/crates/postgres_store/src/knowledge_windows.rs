@@ -160,7 +160,7 @@ impl FrozenReview {
         let request = q.review.as_ref().ok_or(Failure::ReceiptInvalid)?;
         let edition = q.window.edition.as_ref().ok_or(Failure::ReceiptInvalid)?;
         if self.claims.len() as u64 != reference.count
-            || reference.count > 10_000
+            || reference.count > truth_domain::knowledge_review::MAX_CONFLICT_ROWS as u64
             || self.schema.scope != q.window.scope
             || self.sources.len() > self.claims.len()
         {

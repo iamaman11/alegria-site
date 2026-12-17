@@ -218,6 +218,103 @@ impl Operation for ReadSiteState {
     }
 }
 
+/// Topic-scoped overview. Attempts are reservations, never proof of effects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteOverviewQuery {
+    pub tenant_id: String,
+    pub site_key: String,
+    pub topic_key: String,
+    pub operation: Option<String>,
+    pub object: Option<String>,
+    pub since: Option<u64>,
+    pub before: Option<u64>,
+    pub page: ObservationPageV1,
+}
+
+impl SiteOverviewQuery {
+    pub fn context(&self, tenant: &str) -> Result<String, ObservationFailureV1> {
+        if self.tenant_id != tenant
+            || tenant.is_empty()
+            || !self.page.valid()
+            || self.operation.iter().chain(self.object.iter()).any(|x| {
+                x.is_empty() || x.len() > 128 || x.trim() != x || x.chars().any(char::is_control)
+            })
+            || self.since.zip(self.before).is_some_and(|(s, b)| s >= b)
+            || self
+                .since
+                .iter()
+                .chain(self.before.iter())
+                .any(|x| *x > 253402300799)
+        {
+            return Err(ObservationFailureV1::InvalidInput);
+        }
+        TopicContextIdentity::new(&self.site_key, &self.topic_key)
+            .map(|x| x.context_key().to_string())
+            .map_err(|_| ObservationFailureV1::InvalidInput)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptSummary {
+    pub request_id: String,
+    pub issued_at: String,
+    pub operations: Vec<OperationRef>,
+    pub object: Option<String>,
+    pub revoked: bool,
+    pub expired: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteOverview {
+    pub request: SiteOverviewQuery,
+    pub observed_at: String,
+    pub project_revision: Option<u64>,
+    pub topic_revision: Option<u64>,
+    /// Absent when the policy does not allow the corresponding read.
+    pub authored_snapshots: Option<u64>,
+    pub captured_pages: Option<u64>,
+    pub open_questions: Option<u64>,
+    pub confirmed_claims: Option<u64>,
+    /// Observed explicit fact editions, never inferred from project locales.
+    pub fact_editions: Option<Vec<truth_domain::knowledge_editions::Edition>>,
+    pub attempts: Vec<AttemptSummary>,
+    pub next_after: Option<String>,
+    pub history_required: bool,
+    pub historical_coverage_complete: bool,
+}
+
+pub struct ReadSiteOverview;
+impl Operation for ReadSiteOverview {
+    type Input = SiteOverviewQuery;
+    type Output = SiteOverview;
+    type Failure = ObservationFailureV1;
+    fn contract() -> OperationContract {
+        let mut contract = ReadSiteState::contract();
+        contract.reference = OperationRef {
+            id: "site.state.read".into(),
+            revision: 2,
+        };
+        contract.inputs = BTreeMap::from([(
+            "input".into(),
+            ArtifactSchema {
+                id: "site.state.read.request".into(),
+                revision: 2,
+            },
+        )]);
+        contract.outputs = BTreeMap::from([(
+            "output".into(),
+            ArtifactSchema {
+                id: "site.state.overview".into(),
+                revision: 2,
+            },
+        )]);
+        contract
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

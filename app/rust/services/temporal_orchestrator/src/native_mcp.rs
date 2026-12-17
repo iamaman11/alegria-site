@@ -205,6 +205,136 @@ struct CompareRequest {
     second_request_id: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorkLabel {
+    site_key: String,
+    topic_key: String,
+    object: String,
+}
+impl WorkLabel {
+    // A name cannot relabel a typed operation in another topic. Do not
+    // interpret arbitrary authored documents as scope declarations.
+    fn matches_input(&self, payload: &Value) -> bool {
+        let context = format!("topic|{}|{}", self.site_key, self.topic_key);
+        if payload.pointer("/operation/id").and_then(Value::as_str)
+            == Some("evidence.raw_source.register")
+        {
+            return payload
+                .pointer("/input/context_key")
+                .and_then(Value::as_str)
+                == Some(context.as_str());
+        }
+        let Some(path) = scope_path(payload) else {
+            return true;
+        };
+        if path == "/input" && payload["operation"]["id"] != "site.state.read" {
+            return true;
+        }
+        let Some(scope) = payload.pointer(path) else {
+            return true;
+        };
+        scope.get("context_key").is_none_or(|v| v == &context)
+            && scope.get("site_key").is_none_or(|v| v == &self.site_key)
+            && scope.get("topic_key").is_none_or(|v| v == &self.topic_key)
+    }
+
+    fn valid(&self) -> bool {
+        let key = |s: &str| {
+            (1..=64).contains(&s.len())
+                && s.as_bytes()[0].is_ascii_alphanumeric()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+        };
+        key(&self.site_key)
+            && key(&self.topic_key)
+            && (1..=128).contains(&self.object.len())
+            && self.object.trim() == self.object
+            && !self.object.chars().any(char::is_control)
+    }
+}
+
+// A single reviewed scope location per exact owner DTO. Never search
+// recursively for a tenant field in authored documents or evidence.
+fn scope_path(payload: &Value) -> Option<&'static str> {
+    let op = payload.get("operation")?;
+    Some(
+        match (op.get("id")?.as_str()?, op.get("revision")?.as_u64()?) {
+            (
+                "site.project.list"
+                | "site.topic.list"
+                | "web.public_pdf.fetch"
+                | "web.public_page.fetch",
+                1,
+            )
+            | ("site.state.read", 2) => "/input",
+            ("web.site.crawl", 2) => "/input/crawl/seed",
+            (
+                "knowledge.verified.search"
+                | "evidence.sources.read"
+                | "knowledge.research_questions.query",
+                2,
+            ) => "/input/window/scope",
+            ("evidence.authored_source.import", 2) => "/input/request/material/scope",
+            ("evidence.source_policy.commit", 2) => "/input/request/policy/scope",
+            ("knowledge.schema.commit", 2) => "/input/request/schema/scope",
+            ("knowledge.entities.commit", 2) => "/input/request/dictionary/scope",
+            ("knowledge.candidate.commit", 2) => "/input/request/claim/scope",
+            (
+                "knowledge.expert_decision.record"
+                | "knowledge.research_question.commit"
+                | "knowledge.verified.commit",
+                2,
+            ) => "/input/request/scope",
+            (
+                "evidence.sources.read"
+                | "evidence.source_policy.read"
+                | "knowledge.admissibility.assess"
+                | "knowledge.candidate.read"
+                | "knowledge.entities.read"
+                | "knowledge.evidence.query"
+                | "knowledge.expert_decisions.query"
+                | "knowledge.schema.read"
+                | "knowledge.source_fragment_decision.read"
+                | "knowledge.source_fragment_decision.record"
+                | "knowledge.verified.read",
+                1,
+            ) => "/input/scope",
+            _ => return None,
+        },
+    )
+}
+
+fn bind_scope(payload: &mut Value, tenant: &str, label: Option<&WorkLabel>) -> bool {
+    let Some(path) = scope_path(payload) else {
+        return false;
+    };
+    if let Some(parent) = path.strip_suffix("/scope") {
+        if let Some(label) = label {
+            let topic = if payload["operation"]["id"] == "knowledge.evidence.query" {
+                json!({"context_key":format!("topic|{}|{}",label.site_key,label.topic_key)})
+            } else {
+                json!({"site_key":label.site_key,"topic_key":label.topic_key})
+            };
+            let Some(obj) = payload.pointer_mut(parent).and_then(Value::as_object_mut) else {
+                return false;
+            };
+            if obj.get("scope").is_some_and(|v| v != &topic) {
+                return false;
+            }
+            obj.insert("scope".into(), topic);
+        }
+    }
+    let Some(obj) = payload.pointer_mut(path).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if obj.contains_key("tenant_id") {
+        return false;
+    }
+    obj.insert("tenant_id".into(), json!(tenant));
+    true
+}
+
 async fn dispatch(
     command: &SignedNativeMcpCommandV1,
     policy: Option<&NativePolicy>,
@@ -217,6 +347,40 @@ async fn dispatch(
         Ok(value) if value.is_object() => value,
         _ => return invalid(),
     };
+    let mut scoped_policy = policy.cloned();
+    let mut work = None;
+    if let Some(value) = payload.as_object_mut().unwrap().remove("work") {
+        if !matches!(command.action, Execute | ExecuteDag)
+            || payload.get("schedule").is_some()
+            || payload.get("target").is_some()
+        {
+            return invalid();
+        }
+        let Ok(label) = serde_json::from_value::<WorkLabel>(value) else {
+            return invalid();
+        };
+        if !label.valid() || !label.matches_input(&payload) {
+            return invalid();
+        }
+        // Pure operations can use a stable name without a policy.
+        // Effect admission still requires a policy in the execution path.
+        if let Some(p) = scoped_policy.as_mut() {
+            p.work = Some(json!(label).to_string());
+        }
+        work = Some(label);
+    }
+    let policy = scoped_policy.as_ref();
+    if let Some(value) = payload.as_object_mut().unwrap().remove("installed_scope") {
+        if command.action != Execute || value != json!(true) {
+            return invalid();
+        }
+        let Ok(tenant) = direct_pure::installed_tenant() else {
+            return not_ready();
+        };
+        if !bind_scope(&mut payload, tenant.as_str(), work.as_ref()) {
+            return invalid();
+        }
+    }
     let resume_schedule = command.action == ExecuteDag
         && payload == json!({"target": "schedule", "control": "resume"});
     let update_schedule = command.action == ExecuteDag
@@ -949,5 +1113,47 @@ mod tests {
         };
         let (status, _) = handle(State(Arc::new(config)), Bytes::from_static(b"{}")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[cfg(test)]
+mod installed_input_tests {
+    use super::*;
+    #[test]
+    fn only_known_empty_scope_can_be_filled() {
+        let mut p = json!({"operation":{"id":"knowledge.verified.search","revision":2},"input":{"window":{"scope":{"site_key":"a"}}}});
+        assert!(bind_scope(&mut p, "alpha", None));
+        assert!(!bind_scope(&mut p, "second", None));
+        assert_eq!(p["input"]["window"]["scope"]["tenant_id"], "alpha");
+        p["operation"]["revision"] = json!(1);
+        p["input"]["window"]["scope"] = json!({});
+        assert!(!bind_scope(&mut p, "alpha", None));
+        let mut label = WorkLabel {
+            site_key: "shop".into(),
+            topic_key: "support".into(),
+            object: "delivery-de".into(),
+        };
+        assert!(label.valid());
+        let mut read = json!({"operation":{"id":"evidence.sources.read","revision":1},
+            "input":{"scope":{"site_key":"shop","topic_key":"support"}}});
+        assert!(label.matches_input(&read));
+        assert!(bind_scope(&mut read, "alpha", None));
+        read["input"]["scope"]["site_key"] = json!("other");
+        assert!(!label.matches_input(&read));
+        assert!(
+            !label.matches_input(&json!({"operation":{"id":"evidence.raw_source.register"},
+            "input":{"context_key":"topic|shop|other"}}))
+        );
+        let mut decision = json!({"operation":{"id":"knowledge.expert_decision.record","revision":2},
+            "input":{"edition":{"market":"de"},"request":{"reason":"explicit","conclusion":"reject"}}});
+        assert!(bind_scope(&mut decision, "alpha", Some(&label)));
+        assert_eq!(
+            decision["input"]["request"],
+            json!({"scope":{"tenant_id":"alpha","site_key":"shop","topic_key":"support"},
+            "reason":"explicit","conclusion":"reject"})
+        );
+        assert!(!bind_scope(&mut decision, "alpha", Some(&label)));
+        label.site_key = "shop|other".into();
+        assert!(!label.valid());
     }
 }
