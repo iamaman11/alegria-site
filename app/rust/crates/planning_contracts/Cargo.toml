@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 chrono = { workspace = true }
 contracts = { path = "../contracts" }
-operation_protocol = { path = "../operation_protocol" }
+operation_protocol = { path = "../operation_protocol", features = ["mcp-schema"] }
 planning_domain = { path = "../planning_domain" }
 primitives = { path = "../primitives" }
 truth_domain = { path = "../truth_domain" }

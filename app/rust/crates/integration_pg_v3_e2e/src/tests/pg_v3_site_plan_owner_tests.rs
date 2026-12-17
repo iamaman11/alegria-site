@@ -7438,8 +7438,16 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             assert_eq!(observed["result"]["receipt"],observation["receipt"]);
             // Exercise a new effectful single operation over signed HTTP.
             let read_id=Uuid::new_v4().to_string();
+            let work=json!({"site_key":"furniture-shop","topic_key":"warranty","object":"schema-recovery"});
+            let mut short=serde_json::from_slice::<Value>(&schema_read(KnowledgeSchemaVersionV1::Current)).unwrap();
+            short.as_object_mut().unwrap().remove("scope");
             let request=json!({"operation":ReadKnowledgeSchema::contract().reference,
-                "input":serde_json::from_slice::<Value>(&schema_read(KnowledgeSchemaVersionV1::Current)).unwrap()});
+                "work":work,"installed_scope":true,"input":short});
+            let mut forged=request.clone();
+            forged["input"]["scope"]=json!({"tenant_id":"other"});
+            let refused=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,
+                &read_id,forged).await;
+            assert_eq!(refused["status"],"invalid");
             let accepted=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,
                 &read_id,request.clone()).await;
             assert_eq!(accepted["status"],"accepted");
@@ -7479,6 +7487,39 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             assert_eq!(malformed["status"],"invalid");
             assert!(malformed.get("result").is_none());
             eprintln!("CI_NATIVE_PAID_ARCHIVE_DENIAL=PASS exact_nonpaid_history wrong_step invalid_page");
+            // Simulate a fresh client knowing only the task and its object.
+            // Find the original pre-Start reservation, then read the exact
+            // completed output. No second schema operation is authorized.
+            {
+                let overview_id=Uuid::new_v4().to_string();
+                let query=json!({"operation":ReadSiteOverview::contract().reference,
+                    "installed_scope":true,"work":work,
+                    "input":{"site_key":"furniture-shop","topic_key":"warranty",
+                        "operation":"knowledge.schema.read","object":"schema-recovery","page":{"limit":10}}});
+                let started=signed_call(&pg.pool,address,&key,NativeMcpAction::Execute,&overview_id,query).await;
+                assert_eq!(started["status"],"accepted","{started}");
+                let handle=client.get_workflow_handle::<UntypedWorkflow>(
+                    operation_dag_parent_workflow_id_v2(&overview_id));
+                let completed=timeout(Duration::from_secs(90),
+                    handle.get_result(WorkflowGetResultOptions::default())).await.unwrap().unwrap();
+                let receipt:OperationDagReceiptV1=completed.to_value(&PayloadConverter::serde_json());
+                Box::pin(observe_native_receipt(&client,&receipt)).await;
+                let page:SiteOverview=serde_json::from_slice(&receipt.artifacts[&"result".into()].payload).unwrap();
+                assert_eq!(page.attempts.len(),1);
+                let recovered=&page.attempts[0].request_id;
+                assert_eq!(recovered,&read_id);
+                let index=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                    recovered,json!({"view":"outputs"})).await;
+                let locator=&index["result"]["outputs"][0]["source"];
+                assert_eq!(&locator["request_id"],recovered);
+                let selected=signed_call(&pg.pool,address,&key,NativeMcpAction::GetRun,
+                    recovered,json!({"output":{"step":locator["step"],"port":locator["port"]}})).await;
+                let output=&selected["result"]["outputs"][0];
+                assert_eq!(output["json_text"].as_str().unwrap().as_bytes(),
+                    read_receipt.artifacts[&"result".into()].payload.as_slice());
+                assert!(output["result_ref"]["dispatch_key"].is_string());
+                eprintln!("CI_NAMED_WORK_RECOVERY=PASS one_reservation exact_readback forged_scope_refused");
+            }
             let counts:(i64,i64)=sqlx::query_as(
                 "SELECT (SELECT count(*) FROM pipeline.operation_dag_one_step_request_grants_v1 WHERE run_id=$1),
                         (SELECT count(*) FROM pipeline.operation_dag_one_step_request_approvals_v1 WHERE run_id=$1)")
