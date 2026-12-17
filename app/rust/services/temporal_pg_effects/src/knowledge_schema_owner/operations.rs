@@ -25,8 +25,8 @@ use postgres_store::{
         query_expert_decisions, query_research_questions, read, read_admissibility, read_candidate,
         read_dictionary, read_source_catalog, read_source_fragment_decision, read_source_matrix,
         read_source_policy, read_verified_knowledge, record_candidate_expert_decision,
-        record_source_fragment_decision, review_source_search, search_verified_knowledge,
-        KnowledgeSchemaRun,
+        record_source_fragment_decision, review_source_search, review_source_search_v2,
+        search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
         commit_page_route, commit_site_project, commit_site_topic, list_site_projects,
@@ -50,6 +50,7 @@ use truth_domain::source_fragment_decisions::{
     ReadSourceFragmentDecision, RecordSourceFragmentDecision,
 };
 use truth_domain::source_policy::{CommitSourcePolicy, ReadSourcePolicy};
+use truth_domain::source_search_review::ReviewSourceSearchV2;
 use truth_domain::vector_rerank::PrepareSourceRerank;
 use truth_domain::vector_similarity::ReadSourceMatrix;
 use truth_domain::vector_sources::{PrepareSourceEmbeddings, ReviewSourceSearch};
@@ -173,6 +174,8 @@ knowledge_operations! {
         "pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text)";
     ReviewSourceSearch: Reader => read(review_source_search),
         "pipeline.review_source_search_v1(uuid,text,bytea,bytea,text)";
+    ReviewSourceSearchV2: Reader => read(review_source_search_v2),
+        "pipeline.review_source_search_v2(uuid,text,bytea,bytea,text)";
     ReadSourceMatrix: Reader => read(read_source_matrix),
         "pipeline.read_source_matrix_revision_v1(uuid,text,bytea,bytea,text)";
 

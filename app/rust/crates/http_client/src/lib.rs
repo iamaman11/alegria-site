@@ -68,6 +68,23 @@ pub fn google_read_client(timeout: Duration) -> Result<Client, SingleJsonPostErr
         .map_err(|_| SingleJsonPostError::InvalidConfiguration)
 }
 
+// A managed deployment can supply the owner credential at its HTTPS proxy.
+// Apply this only to the exact single-send endpoints. Generic writes, public
+// page fetches and credentials for other APIs keep their own transport.
+fn voyage_post(method: ProviderMethod, url: &reqwest::Url) -> bool {
+    method == ProviderMethod::Post
+        && url.scheme() == "https"
+        && url.host_str() == Some("api.voyageai.com")
+        && url.query().is_none()
+        && matches!(
+            url.path(),
+            "/v1/embeddings"
+                | "/v1/contextualizedembeddings"
+                | "/v1/multimodalembeddings"
+                | "/v1/rerank"
+        )
+}
+
 impl SingleProviderRequest {
     /// The endpoint must be fixed by the trusted provider adapter. Query
     /// parameters may contain encoded target URLs but never credentials.
@@ -112,7 +129,7 @@ impl SingleProviderRequest {
             return Err(Error::InvalidConfiguration);
         }
         // Google read requests and their OAuth exchange must take the same
-        // managed HTTPS route. Keep writes and unrelated providers direct.
+        // managed HTTPS route.
         let client = if matches!(credential, ProviderCredential::GoogleReadBearer(_)) {
             if method == ProviderMethod::Put
                 || !matches!(
@@ -127,6 +144,10 @@ impl SingleProviderRequest {
                 return Err(Error::InvalidConfiguration);
             }
             google_read_client(timeout)?
+        } else if matches!(credential, ProviderCredential::Bearer(_)) && voyage_post(method, &url) {
+            single_send_builder(timeout)
+                .build()
+                .map_err(|_| Error::InvalidConfiguration)?
         } else {
             single_send_builder(timeout)
                 .no_proxy()
@@ -250,6 +271,43 @@ impl SingleJsonPost {
 #[cfg(test)]
 mod single_post_tests {
     use super::*;
+
+    #[test]
+    fn only_fixed_voyage_posts_use_the_managed_route() {
+        for operation in [
+            "embeddings",
+            "contextualizedembeddings",
+            "multimodalembeddings",
+            "rerank",
+        ] {
+            let endpoint = format!("https://api.voyageai.com/v1/{operation}");
+            let url = reqwest::Url::parse(&endpoint).unwrap();
+            assert!(voyage_post(ProviderMethod::Post, &url));
+            assert!(!voyage_post(ProviderMethod::Get, &url));
+            assert!(!voyage_post(ProviderMethod::Put, &url));
+            let prepared = SingleJsonPost::prepare_bearer(
+                &endpoint,
+                "fixture",
+                b"{}".to_vec(),
+                1024,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            assert_eq!(prepared.inner.request.url(), &url);
+            assert!(prepared.inner.request.headers()["authorization"].is_sensitive());
+        }
+        for endpoint in [
+            "http://api.voyageai.com/v1/rerank",
+            "https://api.voyageai.com.other.test/v1/rerank",
+            "https://api.voyageai.com/v1/rerank?x=1",
+            "https://api.voyageai.com/v1/batches",
+        ] {
+            assert!(!voyage_post(
+                ProviderMethod::Post,
+                &reqwest::Url::parse(endpoint).unwrap()
+            ));
+        }
+    }
 
     #[test]
     fn google_read_bearer_is_bound_to_read_hosts_and_methods() {

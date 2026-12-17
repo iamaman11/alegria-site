@@ -139,7 +139,21 @@ async fn knowledge_vector_native_acceptance(admitted:Option<VectorAcceptanceConf
         "knowledge.multimodal.search", "knowledge.multimodal.compute",
         contract.reference.id.as_str(),
     ]));
-    assert_eq!(entries.len(), actual_ids.len());
+    let actual_versions: BTreeSet<_> = entries.iter()
+        .map(|entry| {
+            let reference = &entry["contract"]["reference"];
+            (reference["id"].as_str().unwrap(), reference["revision"].as_u64().unwrap())
+        })
+        .collect();
+    let expected_versions: BTreeSet<_> = actual_ids.iter().map(|id| (*id, 1))
+        .chain([
+            ("knowledge.vector_candidates.search", 2),
+            ("knowledge.multimodal.search", 2),
+            ("knowledge.source_vectors.analyze", 2),
+        ])
+        .collect();
+    assert_eq!(actual_versions, expected_versions);
+    assert_eq!(entries.len(), actual_versions.len());
     let entry = &document["entries"][0];
     assert_eq!(entry["contract"], serde_json::to_value(&contract).unwrap());
     assert_eq!(entry["owner_schema"], serde_json::to_value(&schema).unwrap());

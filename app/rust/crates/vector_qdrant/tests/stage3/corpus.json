@@ -1,0 +1,304 @@
+{
+  "version": "242-holdout-1",
+  "license": "Synthetic fixtures. Vectors are fixed geometry for contract checks, with no claims about production model quality.",
+  "scope": {
+    "site": "north",
+    "revision": "r2",
+    "status": "active"
+  },
+  "documents": [
+    [
+      "p1",
+      "north",
+      "r2",
+      "en",
+      "charging",
+      "manual-12",
+      "oem-12",
+      "AB-12",
+      47,
+      "Charging is permitted below freezing only with the heated dock attached.",
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    [
+      "p2",
+      "north",
+      "r2",
+      "en",
+      "charging",
+      "manual-12",
+      "oem-12",
+      "AB-12",
+      48,
+      "The heated dock powers cold weather charging and reports a warning.",
+      [
+        0.98,
+        0.2,
+        0
+      ]
+    ],
+    [
+      "p3",
+      "north",
+      "r2",
+      "en",
+      "charging",
+      "mirror-12",
+      "oem-12",
+      "AB-12",
+      47,
+      "Charging is permitted below freezing only with the heated dock attached.",
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    [
+      "p4",
+      "north",
+      "r2",
+      "fr",
+      "charging",
+      "lab-12",
+      "lab-12",
+      "AB-12",
+      5,
+      "Sous zéro, la recharge exige un socle chauffant homologué.",
+      [
+        0.8,
+        0.6,
+        0
+      ]
+    ],
+    [
+      "p5",
+      "north",
+      "r2",
+      "en",
+      "charging",
+      "manual-120",
+      "oem-120",
+      "AB-120",
+      47,
+      "Do not attach the dock for AB-12. Charging is blocked below freezing.",
+      [
+        0.6,
+        0.8,
+        0
+      ]
+    ],
+    [
+      "p6",
+      "north",
+      "r1",
+      "en",
+      "charging",
+      "manual-12",
+      "oem-12",
+      "AB-12",
+      47,
+      "Charging is permitted below freezing only with the heated dock attached.",
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    [
+      "p7",
+      "south",
+      "r2",
+      "en",
+      "charging",
+      "manual-12",
+      "oem-12",
+      "AB-12",
+      47,
+      "Charging is permitted below freezing only with the heated dock attached.",
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    [
+      "p8",
+      "north",
+      "r2",
+      "ru",
+      "mounting",
+      "bracket-z",
+      "oem-z",
+      "ZX-9",
+      3,
+      "Монтаж кронштейна требует винтов с резьбой М6.",
+      [
+        0,
+        0,
+        1
+      ]
+    ],
+    [
+      "p9",
+      "north",
+      "r2",
+      "en",
+      "mounting",
+      "bracket-x",
+      "oem-x",
+      "ZX-90",
+      3,
+      "Use only M8 screws to install the bracket.",
+      [
+        0,
+        0.2,
+        0.98
+      ]
+    ]
+  ],
+  "queries": [
+    {
+      "key": "exact-code",
+      "text": "AB-12",
+      "mode": "exact",
+      "expected": [
+        "p1",
+        "p2",
+        "p3",
+        "p4"
+      ],
+      "forbidden": [
+        "p5",
+        "p6",
+        "p7"
+      ]
+    },
+    {
+      "key": "ru-exception",
+      "text": "Можно ли пополнить запас энергии на морозе без подогреваемой подставки?",
+      "mode": "hybrid",
+      "vector": [
+        1,
+        0,
+        0
+      ],
+      "expected": [
+        "p1",
+        "p4"
+      ],
+      "forbidden": [
+        "p6",
+        "p7"
+      ]
+    },
+    {
+      "key": "group-limit",
+      "text": "heated dock charging",
+      "mode": "hybrid",
+      "vector": [
+        1,
+        0,
+        0
+      ],
+      "groupLimit": 2,
+      "expectedGroups": [
+        "oem-12",
+        "lab-12"
+      ],
+      "forbidden": [
+        "p6",
+        "p7"
+      ]
+    },
+    {
+      "key": "mounting",
+      "text": "резьба винтов для крепления кронштейна",
+      "mode": "hybrid",
+      "vector": [
+        0,
+        0,
+        1
+      ],
+      "expected": [
+        "p8"
+      ],
+      "forbidden": [
+        "p6",
+        "p7"
+      ]
+    }
+  ],
+  "peers": [
+    [
+      "a",
+      "synonym one",
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    [
+      "b",
+      "synonym two",
+      [
+        0.96,
+        0.28,
+        0
+      ]
+    ],
+    [
+      "c",
+      "different intent with common template",
+      [
+        0.8,
+        0.6,
+        0
+      ]
+    ],
+    [
+      "d",
+      "different product",
+      [
+        0,
+        1,
+        0
+      ]
+    ],
+    [
+      "e",
+      "outlier",
+      [
+        0,
+        0,
+        1
+      ]
+    ]
+  ],
+  "expectedPeerPolicy": {
+    "thresholdBps": 9500,
+    "minGroupSize": 2,
+    "groups": [
+      [
+        "a",
+        "b"
+      ]
+    ],
+    "outside": [
+      "c",
+      "d",
+      "e"
+    ],
+    "pairs": [
+      [
+        "a",
+        "b"
+      ]
+    ]
+  }
+}
