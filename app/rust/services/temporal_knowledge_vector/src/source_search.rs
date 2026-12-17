@@ -9,6 +9,7 @@ use truth_domain::operation_owner_schema_json::{
     decode_source_matrix_report, decode_source_search_policy, decode_source_text_search,
     encode_source_matrix_report, encode_source_search_matches, encode_source_similarity_pairs,
 };
+use truth_domain::source_catalog::SourceSnapshotRefV1;
 use truth_domain::source_similarity_pairs::{AnalyzeSourcePairs, SourceSimilarityPairsV2};
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_similarity::AnalyzeSourceMatrix;
@@ -109,25 +110,44 @@ impl VectorActivities {
         let tenant = &checked.scope.tenant_id;
         let bytes = &bound.artifact.payload;
         let run = Uuid::parse_str(&checked.scope.run_id).map_err(|_| denied())?;
-        let statement = if matrix {
-            decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
-            "SELECT pipeline.authorize_source_matrix_v1($1,$2,$3,$4,$5)"
-        } else if discovery {
-            decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
-            "SELECT pipeline.authorize_source_discovery_v1($1,$2,$3,$4,$5)"
+        let revisions = if matrix || discovery {
+            let statement = if matrix {
+                decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
+                "SELECT pipeline.authorize_source_matrix_v1($1,$2,$3,$4,$5)"
+            } else {
+                decode_source_discovery(bytes, tenant).map_err(|_| denied())?;
+                "SELECT pipeline.authorize_source_discovery_v1($1,$2,$3,$4,$5)"
+            };
+            sqlx::query(statement)
+                .bind(run)
+                .bind(&invocation.parent.run_id)
+                .bind(proof.parent_start_bytes())
+                .bind(bytes)
+                .bind(checked.instance.as_str())
+                .execute(&self.pool)
+                .await
+                .map_err(|_| terminal("knowledge.source_search.policy_denied"))?;
+            Vec::new()
         } else {
             decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
-            "SELECT pipeline.authorize_source_text_search_v1($1,$2,$3,$4,$5)"
-        };
-        sqlx::query(statement)
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT * FROM pipeline.source_text_scope_v1($1,$2,$3,$4,$5)",
+            )
             .bind(run)
             .bind(&invocation.parent.run_id)
             .bind(proof.parent_start_bytes())
             .bind(bytes)
             .bind(checked.instance.as_str())
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
-            .map_err(|_| terminal("knowledge.source_search.policy_denied"))?;
+            .map_err(|_| terminal("knowledge.source_search.policy_denied"))?
+            .into_iter()
+            .map(|(source_key, snapshot_ref)| SourceSnapshotRefV1 {
+                source_key,
+                snapshot_ref,
+            })
+            .collect()
+        };
         let (collection, bytes, matrix_report) = if matrix {
             let request = decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
             // Only a receipt of this exact admitted dispatch can be read on
@@ -183,7 +203,7 @@ impl VectorActivities {
                 discover_source_vectors(&qdrant, &request, tenant).await
             } else {
                 let request = decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
-                search_source_text(&qdrant, &request, tenant).await
+                search_source_text(&qdrant, &request, &revisions, tenant).await
             }
             .map_err(|_| terminal("knowledge.source_search.retrieval_failed"))?;
             matches.validate(tenant).map_err(|_| denied())?;
@@ -318,16 +338,28 @@ impl VectorActivities {
             "topic|{}|{}",
             reference.scope.site_key, reference.scope.topic_key
         );
-        sqlx::query("SELECT pipeline.authorize_source_vector_search_v1($1,$2,$3,$4,$5,$6)")
-            .bind(run)
-            .bind(&invocation.parent.run_id)
-            .bind(proof.parent_start_bytes())
-            .bind(checked.instance.as_str())
-            .bind(&context)
-            .bind(&query.artifact.payload)
-            .execute(&self.pool)
-            .await
-            .map_err(|_| terminal("knowledge.source_vectors.policy_denied"))?;
+        let revisions: Vec<_> = sqlx::query_as::<_, (String, String)>(
+            "SELECT * FROM pipeline.source_vector_scope_v1($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(run)
+        .bind(&invocation.parent.run_id)
+        .bind(proof.parent_start_bytes())
+        .bind(checked.instance.as_str())
+        .bind(&context)
+        .bind(&query.artifact.payload)
+        .bind(
+            policy.freshness
+                == truth_domain::vector_sources::SourceSearchFreshnessV1::IncludeHistorical,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| terminal("knowledge.source_vectors.policy_denied"))?
+        .into_iter()
+        .map(|(source_key, snapshot_ref)| SourceSnapshotRefV1 {
+            source_key,
+            snapshot_ref,
+        })
+        .collect();
         let collection = source_vector_collection(reference.profile);
         let qdrant =
             knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
@@ -339,7 +371,7 @@ impl VectorActivities {
         .await
         .map_err(|_| terminal("knowledge.source_vectors.reference_unavailable"))?;
         let request = SourceVectorSearchV1 { query, policy };
-        let matches = search_source_vectors(&qdrant, &collection, &request, tenant)
+        let matches = search_source_vectors(&qdrant, &collection, &request, &revisions, tenant)
             .await
             .map_err(|_| terminal("knowledge.source_vectors.retrieval_failed"))?;
         let bytes = encode_source_search_matches(&matches)

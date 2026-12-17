@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{ensure, Context, Result};
 use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::operations::FactSourceV1;
+use truth_domain::source_catalog::SourceSnapshotRefV1;
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1,
     EmbeddingProfileV1, EmbeddingReferenceV1,
@@ -235,12 +236,36 @@ fn exclude_hits(filter: &mut Filter, keys: &[String]) {
     );
 }
 
+/// Keep the key and revision paired. Independent match-any predicates
+/// would admit the Cartesian product of unrelated catalog entries.
+fn restrict_revisions(filter: &mut Filter, revisions: &[SourceSnapshotRefV1]) -> Result<()> {
+    ensure!(revisions.len() <= 1024, "search revision bound exceeded");
+    if revisions.is_empty() {
+        // Qdrant treats an empty should list as unrestricted.
+        filter
+            .must_not
+            .push(Condition::matches("source_indexed", "true".to_owned()));
+    } else {
+        filter.must.push(
+            Filter::should(revisions.iter().map(|revision| {
+                Condition::from(Filter::must([
+                    Condition::matches("source_key", revision.source_key.clone()),
+                    Condition::matches("snapshot_ref", revision.snapshot_ref.clone()),
+                ]))
+            }))
+            .into(),
+        );
+    }
+    Ok(())
+}
+
 /// The installed owner supplies the collection. Caller controls only its
 /// typed query and bounded hit count, never an arbitrary Qdrant filter.
 pub async fn search_source_vectors(
     client: &Qdrant,
     collection: &str,
     query: &SourceVectorSearchV1,
+    revisions: &[SourceSnapshotRefV1],
     tenant: &str,
 ) -> Result<SourceSearchCandidatesV1> {
     query.validate(tenant)?;
@@ -257,6 +282,7 @@ pub async fn search_source_vectors(
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
+    restrict_revisions(&mut filter, revisions)?;
     exclude_hits(&mut filter, &query.policy.exclude);
     let vector = &query.query.items[0].vector;
     let norm = vector
@@ -332,6 +358,7 @@ pub async fn search_source_vectors(
 pub async fn search_source_text(
     client: &Qdrant,
     request: &SourceTextSearchV1,
+    revisions: &[SourceSnapshotRefV1],
     tenant: &str,
 ) -> Result<SourceSearchCandidatesV1> {
     use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};
@@ -407,6 +434,7 @@ pub async fn search_source_text(
             .map(|(key, value)| Condition::matches(key, value))
             .collect::<Vec<_>>(),
     );
+    restrict_revisions(&mut filter, revisions)?;
     exclude_hits(&mut filter, exclude);
     let points = search_source_text_grouped(
         client,

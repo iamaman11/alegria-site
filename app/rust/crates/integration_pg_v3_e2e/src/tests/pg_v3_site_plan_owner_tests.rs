@@ -938,6 +938,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0013_site_work_overview.sql",include_str!("../../../../../db/migrations/20261217_0013_site_work_overview.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
         ("20261217_0014_stage3_retrieval.sql",include_str!("../../../../../db/migrations/20261217_0014_stage3_retrieval.sql")),
+        ("20261217_0015_stage3_search_scope.sql",include_str!("../../../../../db/migrations/20261217_0015_stage3_search_scope.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1112,6 +1113,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
              pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb),
              pipeline.authorize_source_vector_search_v1(uuid,text,bytea,text,text,bytea),
              pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text),
+             pipeline.source_vector_scope_v1(uuid,text,bytea,text,text,bytea,boolean),
+             pipeline.source_text_scope_v1(uuid,text,bytea,bytea,text),
              pipeline.authorize_source_discovery_v1(uuid,text,bytea,bytea,text),
              pipeline.authorize_source_matrix_v1(uuid,text,bytea,bytea,text),
              pipeline.load_source_matrix_receipt_v1(uuid,text,bytea,bytea,text,text),
@@ -1645,6 +1648,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             "pipeline.begin_knowledge_rerank_v1(uuid,text,text,text,text,bytea,bytea,boolean)",
             "pipeline.confirm_knowledge_rerank_v1(uuid,text,uuid,text,bytea,bigint,bigint)",
             "pipeline.authorize_source_text_search_v1(uuid,text,bytea,bytea,text)",
+            "pipeline.source_vector_scope_v1(uuid,text,bytea,text,text,bytea,boolean)",
+            "pipeline.source_text_scope_v1(uuid,text,bytea,bytea,text)",
             "pipeline.authorize_multimodal_read_v1(uuid,text,bytea,text,bytea)",
             "pipeline.authorize_multimodal_search_v1(uuid,text,bytea,text,bytea,bytea)",
             "pipeline.authorize_source_discovery_v1(uuid,text,bytea,bytea,text)",
@@ -2429,6 +2434,37 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         };
         use truth_domain::vector_embedding_contract::EmbeddingIdentityV1;
         let document_profile=EmbeddingProfileV1 {mode:EmbeddingModeV1::Document,..embedding_fixture_reference.profile};
+        // Fixture receipts for one current revision and a superseded sibling.
+        // Leave the native owner authorization and the catalog functions intact.
+        let seeded=sqlx::query("WITH scope AS (
+    SELECT run_id,context_key,tenant_id FROM pipeline.operation_dag_business_runs_v1
+    WHERE context_key=$1 AND tenant_id=$2 ORDER BY issued_at LIMIT 1
+), docs AS (
+    INSERT INTO kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key,material,summary)
+    SELECT context_key,'ci-search-projection',rev,jsonb_build_object('text','Independent warranty projection fixture'),
+        jsonb_build_object('scope',jsonb_build_object('tenant_id',tenant_id),
+            'source_key','ci-search-projection','snapshot_key',rev)
+    FROM scope CROSS JOIN (VALUES ('rev-1'),('rev-old')) v(rev)
+    RETURNING context_key,source_key,snapshot_key
+), observations AS (
+    INSERT INTO pipeline.authored_source_receipts_v1
+        (run_id,instance,dispatch_key,input_sha256,context_key,source_key,snapshot_key,observed_at_utc_seconds)
+    SELECT run_id,snapshot_key,encode(public.digest(snapshot_key,'sha256'),'hex'),repeat('a',64),
+        context_key,source_key,snapshot_key,floor(extract(epoch FROM statement_timestamp()))::bigint
+            - CASE WHEN snapshot_key='rev-old' THEN 300 ELSE 10 END
+    FROM docs JOIN scope USING(context_key)
+), policy AS (
+    INSERT INTO kb.source_policy_revisions_v1(context_key,source_kind,source_key,revision,policy_doc,recorded_by)
+    SELECT context_key,'authored','ci-search-projection',1,
+        jsonb_build_object('status','enabled','freshness_ttl_days',30),'ci'
+    FROM scope RETURNING context_key,source_kind,source_key,revision
+)
+INSERT INTO pipeline.source_policy_receipts_v1
+    (run_id,instance,dispatch_key,input_sha256,context_key,source_kind,source_key,revision)
+SELECT run_id,'ci-search-policy',repeat('c',64),repeat('d',64),context_key,source_kind,source_key,revision
+FROM policy JOIN scope USING(context_key)")
+            .bind(topic.context_key()).bind(tenant).execute(&pg.pool).await.unwrap();
+        assert_eq!(seeded.rows_affected(),1);
         let source_text="Independent warranty projection fixture";
         let mut search_identity=EmbeddingIdentityV1 {
             key:"fixture".into(),text_hash:blake3::hash(source_text.as_bytes()).to_hex().to_string(),
@@ -3125,6 +3161,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         changed=lexical.clone();changed.scope.tenant_id="foreign".into();
         assert!(authorize(serde_json::to_vec(&changed).unwrap()).execute(&vector_owner_pg).await.is_err());
         authorize(input.clone()).execute(&vector_owner_pg).await.unwrap();
+        let eligible:Vec<(String,String)>=sqlx::query_as(
+            "SELECT * FROM pipeline.source_text_scope_v1($1,$2,$3,$4,$5)")
+            .bind(run).bind(&parent_run).bind(&parent).bind(&input).bind(instance)
+            .fetch_all(&vector_owner_pg).await.unwrap();
+        assert_eq!(eligible,vec![("authored:ci-search-projection".into(),"rev-1".into())]);
         authorize(input).execute(&vector_owner_pg).await.unwrap();
         let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
             .bind(run).fetch_one(&pg.pool).await.unwrap();

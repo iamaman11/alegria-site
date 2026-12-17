@@ -162,3 +162,19 @@ dictionary rebuild or an alias-switching operator. Apply this runbook to a
 disposable corpus first. Keep text/BM25 available while a new profile is
 loading, and require a separate authorized provider budget to produce new
 embeddings. See the [benchmark and acceptance limits](V6_Voyage_Retrieval_Policy.md#stage-3-retrieval-evidence-for-242).
+
+### Stage 3 — допуск редакций до ранжирования
+
+Перед обновлением knowledge_vector применить миграцию
+`20261217_0015_stage3_search_scope.sql` и выдать только роли владельца
+EXECUTE на `pipeline.source_text_scope_v1(uuid,text,bytea,bytea,text)` и
+`pipeline.source_vector_scope_v1(uuid,text,bytea,text,text,bytea,boolean)`.
+Внутренняя `pipeline.search_revisions_v1` остаётся закрытой.
+Авторизация проверяется внутри обеих точек входа. Для текущей выдачи
+нужны действующая политика, TTL и единственная последняя редакция.
+Предел составляет 1024 записи каталога до фильтрации. Превышение вызывает
+отказ без частичной выдачи. Пустой допуск исключает все точки.
+Пары source_key и snapshot_ref ограничивают Dense, BM25 и обе ветви RRF.
+Инспекция продолжает считать физические точки. Повторная проверка в PG
+обязательна для точного текста и изменений между чтением и выдачей.
+Это не фильтр товарного кода, языка или семейства документов.
