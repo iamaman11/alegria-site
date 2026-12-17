@@ -40,11 +40,11 @@ def simple(points, query):
             candidates.append((-overlap, doc["payload"]["key"]))
     return [key for _,key in sorted(candidates)[:5]]
 
-def provider(query, mode):
+def ranked_payloads(query, mode, limit):
     filt = conditions(query)
     text = {"query": {"text": query["text"]}, "using": "source_text", "limit": 16, "filter": filt}
     dense = {"query": query.get("vector"), "limit": 16, "filter": filt}
-    payload = {"limit": 5, "filter": filt, "with_payload": True}
+    payload = {"limit": limit, "filter": filt, "with_payload": True}
     if query["mode"] != "exact":
         if mode == "bm25":
             payload.update(query=text["query"], using=text["using"])
@@ -52,7 +52,37 @@ def provider(query, mode):
             payload["query"] = dense["query"]
         else:
             payload.update(prefetch=[dense, text], query={"fusion": "rrf"})
-    return [hit["payload"]["key"] for hit in request("POST", base + "/points/query", payload)["result"]["points"]]
+    return [hit["payload"] for hit in request("POST", base + "/points/query", payload)["result"]["points"]]
+
+
+def provider(query, mode, limit=5):
+    return [hit["key"] for hit in ranked_payloads(query, mode, limit)]
+
+
+def verify_citations():
+    """Reopen ranked locators against the original fixture, including mirror provenance."""
+    sections = {(r[1], r[2], r[5], r[8]): (r[0], r[9]) for r in fixture["documents"]}
+    assert len(sections) == len(fixture["documents"])
+    for mode in ("bm25", "dense", "hybrid"):
+        checked = relevant = 0
+        for query in fixture["queries"]:
+            if "expected" not in query:
+                continue
+            hits = ranked_payloads(query, mode, 5)
+            assert len({hit["key"] for hit in hits}) == len(hits)
+            for hit in hits:
+                locator = (hit["site"], hit["revision"], hit["source"], hit["page"])
+                key, quote = sections[locator]
+                assert key == hit["key"] and key not in query["forbidden"]
+                assert all(hit[k] == v for k, v in fixture["scope"].items())
+                assert hit["source_text"].endswith(quote)
+                checked += 1
+                relevant += int(key in query["expected"])
+        assert checked > 0
+        print(mode, "fixture locator and quote matches", checked, "relevant", relevant)
+
+
+
 
 def grouped_current_sources():
     query = next(query for query in fixture["queries"] if query["key"] == "group-limit")
@@ -128,6 +158,85 @@ def compare_rrf():
     print("RRF independent rank and scores, empty branch, error branch", "pass")
 
 
+KEYWORDS = ("key", "site", "revision", "language", "topic", "source", "family", "code", "status")
+
+
+def prepare_indexes(path):
+    for field in KEYWORDS:
+        request("PUT", path + "/index?wait=true", {"field_name": field, "field_schema": "keyword"})
+    request("PUT", path + "/index?wait=true", {
+        "field_name": "source_text",
+        "field_schema": {"type": "text", "tokenizer": "word", "lowercase": True, "scoring": True},
+    })
+
+
+def verify_cutover(points):
+    """Exercise an isolated alias without touching the service's own collections."""
+    alias = collection + "_read"
+    candidate = collection + "_candidate"
+    candidate_base = "/collections/" + candidate
+    alias_base = "/collections/" + alias
+    delete = {"delete_alias": {"alias_name": alias}}
+
+    def switch(target, initial=False):
+        actions = [] if initial else [delete]
+        actions.append({"create_alias": {"collection_name": target, "alias_name": alias}})
+        result = request("POST", "/collections/aliases", {"actions": actions})
+        assert result["result"]
+
+    def complete(path, expected):
+        schema = request("GET", path)["result"]["payload_schema"]
+        if any(schema.get(k, {}).get("data_type") != "keyword" for k in KEYWORDS):
+            return False
+        if schema.get("source_text", {}).get("data_type") != "text":
+            return False
+        count = request("POST", path + "/points/count", {"exact": True})["result"]["count"]
+        if count != len(expected):
+            return False
+        rows = request("POST", path + "/points", {
+            "ids": [p["id"] for p in expected], "with_payload": True, "with_vector": True,
+        })["result"]
+        by_id = {row["id"]: row for row in rows}
+        return len(by_id) == len(expected) and all(
+            p["id"] in by_id and by_id[p["id"]]["payload"] == p["payload"]
+            and len(by_id[p["id"]]["vector"]) == len(p["vector"])
+            and all(math.isclose(a, b, abs_tol=1e-6)
+                    for a, b in zip(by_id[p["id"]]["vector"], p["vector"]))
+            for p in expected
+        )
+
+    def cutover(expected):
+        if not complete(candidate_base, expected):
+            return False
+        switch(candidate)
+        return True
+
+    next_points = [{**p, "payload": {**p["payload"], "generation": "candidate"}} for p in points]
+    request("PUT", candidate_base, {"vectors": {"size": 3, "distance": "Dot"}})
+    try:
+        switch(collection, initial=True)
+        try:
+            assert complete(alias_base, points)
+            target = candidate_base + "/points?wait=true"
+            prepare_indexes(candidate_base)
+            request("PUT", target, {"points": next_points[:-1]})
+            assert not cutover(next_points) and complete(alias_base, points)
+            damaged = {**next_points[-1], "vector": [1.0, 0.0, 0.0]}
+            request("PUT", target, {"points": [damaged]})
+            assert not cutover(next_points) and complete(alias_base, points)
+            for _ in range(2):
+                request("PUT", target, {"points": next_points})
+            switched = cutover(next_points)
+            assert switched and complete(alias_base, next_points)
+            switch(collection)
+            assert complete(alias_base, points)
+            print("alias cutover: incomplete and corrupt refused, retry, switch and rollback passed")
+        finally:
+            request("POST", "/collections/aliases", {"actions": [delete]})
+    finally:
+        request("DELETE", candidate_base)
+
+
 def main():
     points = []
     for row in fixture["documents"]:
@@ -138,9 +247,7 @@ def main():
             "family":group,"code":code,"page":page,"source_text":prefix+clause,"status":"active"}})
     request("PUT", base, {"vectors":{"size":3,"distance":"Dot"}})
     try:
-        for field in ("key","site","revision","language","topic","source","family","code","status"):
-            request("PUT", base+"/index?wait=true", {"field_name":field,"field_schema":"keyword"})
-        request("PUT", base+"/index?wait=true", {"field_name":"source_text","field_schema":{"type":"text","tokenizer":"word","lowercase":True,"scoring":True}})
+        prepare_indexes(base)
         request("PUT", base+"/points?wait=true", {"points":points})
         snapshot = request("POST", base + "/snapshots?wait=true")["result"]
         print("server", request("GET", "/")["version"], "points", len(points),
@@ -168,6 +275,8 @@ def main():
                 "precision_at_5":found/(queries*5),"precision_returned":found/returned,
                 "recall_at_5":found/expected,"n":len(latencies),
                 "p95_ms":round(sorted(latencies)[math.ceil(len(latencies)*.95)-1],3),"voyage_calls":0}))
+        verify_citations()
+        verify_cutover(points)
         grouped_current_sources()
         nested_conditions()
         compare_rrf()

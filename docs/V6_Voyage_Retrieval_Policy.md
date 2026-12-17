@@ -551,10 +551,14 @@ through the returned catalog input. Grouping and pair analysis are separate
 calls. The user chooses which evidence to rely on, whether two materials
 are duplicates and whether any editorial or page change is needed.
 
-The scoring fixture does not exercise a live PDF import, end-to-end
-citation accuracy on all seven labels, Qdrant alias switching, or the
-published MCP presentation. Native source V1 now restricts dense and lexical ranking to paired
-source and snapshot keys admitted by PostgreSQL. V1 cannot select a
+The scoring fixture reopens citations by site, revision, source and page.
+A payload check against the original clause measures locator fidelity
+separately from relevance. It also checks a disposable Qdrant alias:
+a missing point and a corrupt vector prevent cutover, repeated upserts
+preserve cardinality, and the previous generation remains readable after
+rollback. This does not certify a production deployment, live PDF ingestion
+or the installed MCP route. Native source V1 now restricts dense and lexical ranking to paired
+source and snapshot keys and their registered section IDs admitted by PostgreSQL. V1 cannot select a
 market or language, so a labelled authored observation alone cannot
 establish eligibility. Review rechecks freshness and exact content. The benchmark's exact
 product-code, nested revision, language and family filters use the
@@ -563,6 +567,21 @@ source projection stores those fields or applies them in its native route.
 The controlled rerank tests check bounded requests, provider result
 identity and reuse. Live provider accuracy, incremental rerank lift,
 availability and billed cost are Gate A measurements.
+
+### Separate live measurement on the Stage 3 queries
+
+Using the nine long-form fixture documents with Voyage 4 Large (256
+dimensions, separate document and query roles), both semantic queries
+retrieved all three labels in total. Rerank 3 was given all seven eligible
+RRF candidates per query, so promotion from below rank five was possible.
+Before and after reranking, the two queries together had precision@5 of
+0.30 and recall@5 of 1.0. The additional calls used 5,849 and 5,807 tokens
+and took 328 and 261 ms respectively. At USD 0.05 per million tokens the
+incremental list cost was USD 0.0005828. Two latency observations are
+insufficient for a provider p95. The result supports keeping rerank opt-in.
+The [earlier five-candidate measurement](https://github.com/iamaman11/alegria-site/issues/242#issuecomment-7809191348)
+also tested short clauses. These provider calls are separate from the
+offline runner, which never sends documents outside the configured Qdrant.
 
 ### Provider and index decisions
 
