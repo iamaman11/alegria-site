@@ -428,6 +428,7 @@ async fn knowledge_a13_source_vector_exact_grpc_readback() {
     Box::pin(verify_source_vector_readback()).await;
 }
 
+#[cfg(feature = "e2e")]
 async fn verify_source_vector_readback() {
     use vector_qdrant::{
         connect_qdrant, ensure_default_dense_collection, ensure_dense_collection,
