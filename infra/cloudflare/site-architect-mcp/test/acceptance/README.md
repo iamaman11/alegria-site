@@ -53,8 +53,20 @@ Provision the fixture scopes and permissions as an operator before running:
 | A | Two accessible projects with titles matching `site_title_filter`, `site` and `similar_site`, each with a crawl-enabled topic. `crawl.first` and `crawl.other` are short E02 inputs. Use an admitted link-bearing public seed with a page limit of one for the former and an admitted one-page seed for the latter. Keep the two scopes distinct and use only the operator-approved hosts. |
 | B | `sources.page` and `sources.pdf` each contain `input` for E01's short form and `expected_quote` from the first section. Enable web capture, registration, reading and authored import in the chosen topic. Use actual publicly reachable HTTPS sources with readable and stable contents, along with `authored_source`. |
 | C | `compatibility.editions` contains at least three items spanning two markets sharing a language and two languages sharing a market. Each item contains an `edition`, `verified_count` and `question_count` from the isolated fixture. Optionally supply `compatibility.question` with the short K08 input to record a new question in one edition before reopening the session. Include that question in the expected count. |
+| C-schema | Select explicitly in `cases`. Supply `schema_revisions.earlier` and `later` as two schema bodies with the same unused key, different predicates and revisions 1 and 2. Omit scope and edition. Enable K02 and K03 in the topic. |
 | D | `reviews` contains six items in ascending size. Each has `scope`, the short `input` for K12 review, `count`, the expected number of comparisons `pair_count`, and optionally the two expected claim keys `expected_pair`. Prepare fixture sets of 100, 1,025, 9,999, 10,000, 10,001 and 10,011 rows using [the sparse SQL fixture](../../../../../app/rust/crates/integration_pg_v3_e2e/src/tests/verified_review_capacity.sql) as a model. Count rows and self-join by subject separately in the isolated database to derive the expected first and last claim keys. |
 | E | Use a fresh topic with E03 text import allowed, `authored_source` as shown, and the independent observer service. |
+| D-boundaries | Select explicitly in `cases`. Supply `review_boundaries.expired`, `missing`, and `oversized` as full K12 review inputs. Generate the first two references from a successful K12 review using `psql -XqAt -v ON_ERROR_STOP=1 -v snapshot_id=... -f test/acceptance/window-boundary-fixtures.sql` as the isolated fixture installer. Keep scope, edition and review schema identical to the originating selection. For `oversized`, seed an edition under 12,288 rows whose projected JSON is over 16 MiB. Verify the input size independently, for example by summing just the evidence excerpt bytes when those bytes already exceed the limit. |
+
+For E, set `STAGE25_RECEIPT_GATE_SERVICE` to a fixture installer connection when
+testing loss after native admission and before the owner commits. Run against
+an exclusive disposable database. The test briefly holds a PostgreSQL table
+lock, waits until the owner's insert is blocked, loses the reply, and verifies
+the running state in a new session before releasing the lock. The independent
+observer records counts on both sides of the commit.
+Set `STAGE25_OBSERVE_DEBITS=1` when the observer also has SELECT access to
+`pipeline.knowledge_vector_paid_dispatches_v2` to check the absence of paid
+dispatches for the authored import.
 
 Run the cases independently so one external failure does not hide other
 results. The report counts tool calls, internal reads, polling, response

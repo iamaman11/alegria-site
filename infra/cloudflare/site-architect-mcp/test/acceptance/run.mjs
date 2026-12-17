@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "./mcp.mjs";
-import { shortInput } from "../../src/work.ts";
+import { holdReceiptInsert } from "./receipt-gate.mjs";
 import matrix from "../../../../../app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json" with { type: "json" };
 
 const config = JSON.parse(await readFile(process.argv[2], "utf8"));
@@ -98,8 +98,14 @@ async function catalog() {
     assert.equal(invalid.diagnostic.code, "unknown_port");
     const readOutputs = async () => expectStatus(await session.call("get_operation", { operation, view: "outputs" }), "available");
     assert.deepEqual(await readOutputs(), await readOutputs());
-    // This detects Worker shape support. It does not attest that an owner accepts a concrete input.
-    row.short_shape_supported = shortInput(operation, {}, work(config.site, "matrix", row.action)) !== undefined;
+    // Newer Workers advertise the form. Older Workers expose it through
+    // their input adapter. Neither check is an owner execution.
+    if (typeof brief.short_form === "string") {
+      row.short_shape_supported = brief.short_form !== "full_input";
+    } else {
+      const { shortInput } = await import("../../src/work.ts");
+      row.short_shape_supported = shortInput(operation, {}, work(config.site, "matrix", row.action)) !== undefined;
+    }
     row.short_example = brief.short_example !== null;
     row.catalog = "passed";
   }
@@ -219,6 +225,47 @@ async function review() {
   return { observed, limitations: ["full row-by-row comparison, live changes and expiry/tampering checks remain open"] };
 }
 
+async function reviewBoundaries() {
+  const { expired, missing, oversized } = config.review_boundaries;
+  const session = await newSession();
+  const operation = { id: "knowledge.verified.search", revision: 2 };
+  const locator = (label) => work(config.site, "границы снимка", label);
+  const expiredRun = locator("истёк");
+  expectStatus(await session.call("execute", {
+    request_id: expiredRun, operation, input: expired,
+  }), "accepted");
+  const reopened = await newSession();
+  await complete(reopened, expiredRun);
+  const stale = await summary(reopened, expiredRun);
+  assert.equal(stale.expired, true);
+  assert.equal(stale.next_action, "restart_expired_selection");
+  assert.deepEqual(stale.sample, []);
+  assert.equal(stale.comparison, undefined);
+  assert.equal(stale.more, false);
+
+  const cases = [
+    { attempt: "пропущенная строка", input: missing, code: "knowledge.schema.revision_conflict" },
+    { attempt: "свыше 16 МиБ", input: oversized, code: "knowledge.schema.result_too_large" },
+  ];
+  const refused = [];
+  for (const { attempt, input, code } of cases) {
+    const request_id = locator(attempt);
+    expectStatus(await session.call("execute", { request_id, operation, input }), "accepted");
+    const outcome = await waitFor(reopened, request_id);
+    assert.equal(outcome.status, "temporal_failed", JSON.stringify(outcome.failure_observations));
+    assert.ok(outcome.failure_observations.some(({ diagnostic }) => diagnostic?.code === code),
+      JSON.stringify(outcome.failure_observations));
+    const result = await reopened.call("get_run", { request_id, summary: true });
+    if (result.status === "observed") {
+      assert.equal(result.result.status, "temporal_failed");
+      assert.equal(result.result.comparison, undefined);
+      assert.equal(result.result.sample, undefined);
+    }
+    refused.push({ attempt, code });
+  }
+  return { status: "passed", expired: { exposed_rows: stale.sample.length, complete: false }, refused };
+}
+
 async function compatibility() {
   const { editions, question } = config.compatibility;
   assert.equal(new Set(editions.map(({edition}) => edition.market)).size, 2);
@@ -250,23 +297,65 @@ async function compatibility() {
     limitations: ["schema revision, prior decisions, and blocked writes still require owner evidence"] };
 }
 
+async function schemaRevisions() {
+  const { earlier, later } = config.schema_revisions;
+  assert.equal(earlier.schema_key, later.schema_key);
+  assert.deepEqual([earlier.revision, later.revision], [1, 2]);
+  assert.notDeepEqual(earlier.predicates, later.predicates, "the newer schema must change a predicate");
+  const session = await newSession();
+  const save = "knowledge.schema.commit@2";
+  const locator = (label) => work(config.site, "редакция схемы", label);
+  const input = (schema) => ({ request: { expected_revision: schema.revision - 1, schema } });
+  await run(session, locator("первая"), save, input(earlier));
+  await run(session, locator("вторая"), save, input(later));
+  const reopened = await newSession();
+  const stale = locator("устаревшая запись");
+  expectStatus(await start(reopened, stale, save, input({
+    ...later, predicates: earlier.predicates,
+  })), "accepted");
+  const result = await waitFor(reopened, stale);
+  assert.equal(result.status, "temporal_failed");
+  assert.ok(result.failure_observations.some(({ diagnostic }) =>
+    diagnostic?.code === "knowledge.schema.revision_conflict",
+  ), JSON.stringify(result.failure_observations));
+
+  for (const [label, expected, version] of [
+    ["чтение первой", earlier, { kind: "exact", revision: 1 }],
+    ["чтение текущей", later, { kind: "current" }],
+  ]) {
+    const request = locator(label);
+    await run(reopened, request, "knowledge.schema.read@1", { schema_key: expected.schema_key, version });
+    const { result: { kind, schema } } = await summary(reopened, request);
+    assert.equal(kind, "found");
+    const { scope, ...body } = schema;
+    assert.equal(scope.site_key, config.site.site_key);
+    assert.equal(scope.topic_key, config.site.topic_key);
+    assert.deepEqual(body, expected);
+  }
+  return { status: "passed", revisions_read: [1, 2], stale_write: "revision_conflict" };
+}
+
 async function writeRecovery() {
   assert.ok(process.env.STAGE25_OBSERVER_SERVICE, "configure the read-only PostgreSQL observer");
-  function counts(requestId) {
-    assert.match(requestId, /^[0-9a-f-]{36}$/);
+  const observeDebits = process.env.STAGE25_OBSERVE_DEBITS === "1";
+  function observe(sql, variables = []) {
     const result = execFileSync("psql", ["-XqAt", "-w", "-v", "ON_ERROR_STOP=1",
-      "-v", "request=" + requestId, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
-      input: `BEGIN READ ONLY;
-        SELECT json_build_object(
-          'runs', (SELECT count(*) FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=:'request'::uuid),
-          'governance', (SELECT count(*) FROM pipeline.operation_dag_run_governance_v2 WHERE canonical_run_id=:'request'::uuid),
-          'receipts', (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=:'request'::uuid)
-        );
-        COMMIT;`,
+      ...variables, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
+      input: "BEGIN READ ONLY;\n" + sql + "\nCOMMIT;",
       encoding: "utf8",
       timeout: 5000,
     });
     return JSON.parse(result);
+  }
+  function counts(requestId) {
+    assert.match(requestId, /^[0-9a-f-]{36}$/);
+    return observe(`SELECT json_build_object(
+          'runs', (SELECT count(*) FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=:'request'::uuid),
+          'governance', (SELECT count(*) FROM pipeline.operation_dag_run_governance_v2 WHERE canonical_run_id=:'request'::uuid),
+          'receipts', (SELECT count(*) FROM pipeline.authored_source_receipts_v1 WHERE run_id=:'request'::uuid)
+          ${observeDebits ? `, 'paid_dispatches',
+            (SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=:'request'::uuid)` : ""}
+        );`, ["-v", "request=" + requestId]);
   }
   const session = await newSession();
   const operation = "evidence.authored_source.import@2";
@@ -278,9 +367,47 @@ async function writeRecovery() {
   const second = await newSession();
   const absent = await second.call("get_run", { request_id: before, view: "diagnostics" });
   assert.notEqual(absent.status, "observed");
-  const neverStarted = { runs: 0, governance: 0, receipts: 0 };
+  const ledger = observeDebits ? { paid_dispatches: 0 } : {};
+  const neverStarted = { runs: 0, governance: 0, receipts: 0, ...ledger };
   assert.deepEqual(counts(disconnected.request_id), neverStarted);
-  const once = { runs: 1, governance: 1, receipts: 1 };
+  const once = { runs: 1, governance: 1, receipts: 1, ...ledger };
+  let precommit;
+  if (process.env.STAGE25_RECEIPT_GATE_SERVICE) {
+    const pending = work(config.site, "условия", "ответ потерян до фиксации");
+    const release = await holdReceiptInsert(process.env.STAGE25_RECEIPT_GATE_SERVICE);
+    let lost;
+    try {
+      client.dropNextExecution("after", async (id) => {
+        const deadline = performance.now() + 15_000;
+        while (performance.now() < deadline) {
+          const waiting = observe(`SELECT count(*) FROM pg_locks
+            WHERE relation = 'pipeline.authored_source_receipts_v1'::regclass
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND mode = 'RowExclusiveLock' AND NOT granted;`);
+          const state = counts(id);
+          if (waiting === 1 && state.runs === 1 && state.receipts === 0) {
+            precommit = state;
+            return;
+          }
+          await delay(100);
+        }
+      });
+      lost = await start(second, pending, operation, config.authored_source);
+      expectStatus(lost, "start_outcome_unknown");
+      assert.ok(precommit, "the owner must be waiting before committing its receipt");
+      if (observeDebits) assert.equal(precommit.paid_dispatches, 0);
+      const reopened = await newSession();
+      const running = expectStatus(await reopened.call("get_run", {
+        request_id: pending, view: "diagnostics",
+      }), "observed");
+      assert.equal(running.status, "temporal_running");
+      assert.deepEqual(counts(lost.request_id), precommit);
+    } finally {
+      await release();
+    }
+    await complete(await newSession(), pending);
+    assert.deepEqual(counts(lost.request_id), once);
+  }
   let committed = false;
   client.dropNextExecution("after", async (id) => {
     const deadline = performance.now() + 30_000;
@@ -315,17 +442,20 @@ async function writeRecovery() {
   assert.deepEqual(counts(disconnected.request_id), neverStarted);
   assert.deepEqual(counts(submitted.request_id), once);
   return { before: { mcp: observedFailure(absent), sql: neverStarted },
+    ...(precommit ? { before_owner_commit: { waiting_for_receipt: precommit, after_release: once } } : {}),
     after: { mcp: "same output in new session", repeated_delivery: duplicate.status, sql: once },
     same_example_read: {
       full_by_uuid: { mcp_calls: 1, bytes: rawMetrics.bytes, elapsed_ms: rawMetrics.elapsed_ms },
       summary_by_name: { mcp_calls: 1, bytes: summaryMetrics.bytes, elapsed_ms: summaryMetrics.elapsed_ms },
     },
-    limitations: ["loss between ingress and owner commit, and debits, remain open"] };
+    limitations: [...(precommit ? [] : ["loss between ingress and owner commit"]),
+      ...(observeDebits ? [] : ["debits require separate evidence"])] };
 }
 
-const cases = { catalog, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery };
+const cases = { catalog, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery,
+  "C-schema": schemaRevisions, "D-boundaries": reviewBoundaries };
 try {
-  for (const name of config.cases ?? Object.keys(cases)) {
+  for (const name of config.cases ?? ["catalog", "A", "B", "C", "D", "E"]) {
     assert.ok(Object.hasOwn(cases, name), "unknown case");
     const offset = client.measurements.length;
     const started = performance.now();
