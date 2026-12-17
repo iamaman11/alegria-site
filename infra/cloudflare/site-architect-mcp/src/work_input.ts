@@ -127,7 +127,7 @@ export function bindPrevious(target:OperationRef,input:Input,found:SelectedOutpu
     if(review) {
       const current=reviewInput.safeParse(input.review);
       if(!current.success || !review.conflicts.next_offset || current.data.schema_key!==review.schema_key ||
-        current.data.schema_revision!==review.schema_revision || JSON.stringify(s)!==JSON.stringify(review.snapshot) ||
+        current.data.schema_revision!==review.schema_revision ||
         !sameEdition(w.data.edition, review.edition)) return;
       return checkedInput({...input, window:{...w.data,snapshot:s,offset:0},
         review:{...current.data,pair_offset:review.conflicts.next_offset}});

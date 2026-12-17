@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { nativeResultData, operationKey as opKey, type NativeResponse } from "./native.ts";
 import { filters, key } from "./work_contracts.ts";
-import { crawl, overviewPage, snapshot, usesWindow } from "./work_results.ts";
+import { crawl, overviewPage, summaryWindow, usesWindow } from "./work_results.ts";
 import { refusal, type RunReader, type SelectedOutput } from "./work_selection.ts";
 
 type Filter = z.infer<typeof filters>;
@@ -59,15 +59,14 @@ export function summarize(found: SelectedOutput, filter: Filter, now: number,
       unavailable:observed.filter(a=>["unknown","unchecked"].includes(a.status)).map(a=>a.number),
       history_reads:statuses.size,next_action:"select_by_overview_and_number_before_any_retry"};
   } else if(usesWindow(id)){
-    const data=z.object({expired:z.boolean(),snapshot,rows:z.array(z.json()),next_offset:z.number().nullish(),
-      review:z.object({examples:z.array(z.json()).optional(),stale_count:z.number(),edition:z.json(),
-        conflicts:z.record(z.string(),z.json()),coverage:z.json().nullish()}).nullish()}).safeParse(doc);
+    const data=summaryWindow.safeParse(doc);
     if(!data.success) return refusal(selected.request_id,"invalid_window","get_run");
     const {snapshot:s,expired,review,rows,next_offset}=data.data;
     const stale=expired || s.expires_at<=now;
     const {pairs,...stats}=review?.conflicts ?? {};
     detail={site:s.scope.site_key,topic:s.scope.topic_key,total:s.count,expires_at:s.expires_at,expired:stale,
-      more:!!(review?review.conflicts.next_offset:next_offset),sample:stale?[]:(review?.examples ?? rows.slice(0,5)),
+      more:!stale && !!(review?review.conflicts.next_offset:next_offset),
+      sample:stale?[]:(review?.examples ?? rows).slice(0,5),
       ...(review && !stale?{edition:review.edition,stale_count:review.stale_count,comparison:stats,
         ...(review.coverage === undefined ? {} : {coverage: review.coverage}), examples_of_pairs:Array.isArray(pairs)?pairs.slice(0,5):[]}:{}),
       next_action:stale?"restart_expired_selection":"inspect_evidence_or_continue"};

@@ -15,10 +15,29 @@ export const capture=z.object({source_url:z.string().min(1),content_hash:digest}
 export const snapshot=z.object({scope:z.object({tenant_id:z.string(),site_key:key,topic_key:key}),
   snapshot_id:z.string().uuid(),count:z.number().int().nonnegative().safe(),sha256:digest,
   expires_at:z.number().int().positive().safe()});
-export const knowledge=z.object({expired:z.literal(false),snapshot,review:z.object({
-  snapshot,edition:z.json(),schema_key:key,schema_revision:z.number().int().safe().positive(),
-  conflicts:z.object({next_offset:z.number().int().positive().nullable()})}).nullish(),
-  next_offset:z.number().int().positive().safe().nullish()});
+const offset = z.number().int().positive().safe();
+const review = z.object({
+  snapshot, edition:z.json(), schema_key:key, schema_revision:z.number().int().safe().positive(),
+  conflicts:z.object({next_offset:offset.nullish()}).catchall(z.json()),
+});
+const windowResult = z.object({
+  expired:z.boolean(), snapshot, next_offset:offset.nullish(), review:review.nullish(),
+});
+
+// Both selection and presentation must refer to the same frozen set. Zod
+// parses both references with the same keys, independent of wire key order.
+function matchesWindow(page: z.infer<typeof windowResult>) {
+  return !page.review || JSON.stringify(page.snapshot) === JSON.stringify(page.review.snapshot);
+}
+
+export const knowledge = windowResult.extend({expired:z.literal(false)}).refine(matchesWindow);
+export const summaryWindow = windowResult.extend({
+  rows:z.array(z.json()),
+  review:review.extend({
+    examples:z.array(z.json()).optional(), stale_count:z.number().int().nonnegative(),
+    coverage:z.json().nullish(),
+  }).nullish(),
+}).refine(matchesWindow);
 export const overviewPage=z.object({
   request:z.object({site_key:key,topic_key:key,operation:z.string().nullish(),
     object:z.string().nullish(),since:z.number().nullish(),before:z.number().nullish()}),

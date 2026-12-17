@@ -261,3 +261,36 @@ test("handoff preserves the exact E06 citation and K12 edition with scope and re
   assert.equal(factSummary.owner_verified,false);
   assert.equal(verified.row.json_text, JSON.stringify(report));
 });
+
+test("expired pages and reviews never advertise a usable continuation", async () => {
+  const review = {snapshot,edition,schema_key:"rates",schema_revision:1,examples:["old"],
+    stale_count:0,conflicts:{next_offset:6,pairs:[]}};
+  for (const expired of [true,false]) {
+    const frozen = expired ? snapshot : {...snapshot,expires_at:1};
+    for (const operation of [read,search,op("knowledge.research_questions.query")]) {
+      const output = await found(operation,{snapshot:frozen,expired,rows:["old"],next_offset:4,
+        ...(operation === search ? {review:{...review,snapshot:frozen}} : {})});
+      const result = body(await summary(output,denied));
+      assert.equal(result.expired,true);
+      assert.equal(result.more,false);
+      assert.deepEqual(result.sample,[]);
+      assert.equal(result.comparison,undefined);
+      assert.equal(result.next_action,"restart_expired_selection");
+    }
+  }
+});
+
+test("a review cannot describe or continue a different selection", async () => {
+  const policy={schema_key:"rates",schema_revision:1};
+  const input=shortInput(search,{edition,review:policy},work)!;
+  for (const mismatch of [{sha256:"f".repeat(64)}, {count:5},
+    {scope:{...snapshot.scope,site_key:"other"}}]) {
+    const output=await found(search,{snapshot,expired:false,rows:[],review:{
+      ...policy,snapshot:{...snapshot,...mismatch},edition,examples:["foreign"],stale_count:0,
+      conflicts:{comparison_complete:true,next_offset:6,pairs:[]}}});
+    const result=await summary(output,denied);
+    assert.equal(result.status,"invalid");
+    assert.equal(result.diagnostic?.code,"invalid_window");
+    assert.equal(bindPrevious(search,input,output,work),undefined);
+  }
+});
