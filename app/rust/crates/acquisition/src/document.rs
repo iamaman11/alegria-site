@@ -15,6 +15,15 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 pub use table::TableCell;
 
+/// Literal, untrusted DOM href. The parser does not resolve or fetch it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentLink {
+    pub href: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
@@ -41,6 +50,8 @@ pub struct DocumentSections {
     pub section_offsets: Vec<usize>,
     #[serde(default)]
     pub cells: Vec<TableCell>,
+    #[serde(default)]
+    pub links: Vec<DocumentLink>,
 }
 fn contract(reference: OperationRef, input: ArtifactSchema, output: &str) -> OperationContract {
     let revision = reference.revision;
@@ -82,6 +93,7 @@ impl PureAcquisitionOperation for SectionDocument {
             document: DocumentSectionsV1 { sections: vec![] },
             section_offsets: vec![],
             cells: vec![],
+            links: vec![],
             complete: !input.snapshot_ref.trim().is_empty(),
         };
         let mut push = |heading: &str, level: usize, text: &str, mut offset: usize| {
@@ -107,6 +119,9 @@ impl PureAcquisitionOperation for SectionDocument {
             Format::Text => push("", 0, &input.content, 0),
             Format::Html => {
                 let doc = scraper::Html::parse_document(&input.content);
+                let mut links_complete = true;
+                let mut href_bytes = 0;
+                let mut link = None;
                 let mut grid = table::Grid::default();
                 let mut offset = 0;
                 let mut ignored_depth = 0usize;
@@ -143,6 +158,25 @@ impl PureAcquisitionOperation for SectionDocument {
                     }
                     grid.observe(e, open, offset + block.len());
                     match e.name() {
+                        "a" if open => {
+                            if let Some(href) = e.attr("href") {
+                                href_bytes += href.len();
+                                if href_bytes <= 32768 && result.links.len() < 512 {
+                                    link = Some((href.to_owned(), offset + block.len()));
+                                } else {
+                                    links_complete = false;
+                                }
+                            }
+                        }
+                        "a" => {
+                            if let Some((href, byte_start)) = link.take() {
+                                result.links.push(DocumentLink {
+                                    href,
+                                    byte_start,
+                                    byte_end: offset + block.len(),
+                                });
+                            }
+                        }
                         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !grid.in_table() => {
                             if open {
                                 if !block.trim().is_empty() || block.contains('\t') {
@@ -195,7 +229,10 @@ impl PureAcquisitionOperation for SectionDocument {
                     .into_iter()
                     .filter(|c| c.byte_end <= emitted)
                     .collect();
-                result.complete &= emitted == offset;
+                result
+                    .links
+                    .retain(|l| l.byte_start <= l.byte_end && l.byte_end <= emitted);
+                result.complete &= emitted == offset && links_complete;
             }
         }
         result.complete &= result
@@ -348,7 +385,7 @@ fn explicit_headers_spans_multibyte_units_and_caveats_are_addressable() {
             content: s.into(),
         })
     };
-    let r=parse("<h2>Серия Д</h2><p>До 2029</p><table><tr><th rowspan='2'>Тип</th><th colspan='2'>Масса</th></tr><tr><th scope='col' id='a'>Нетто (кг)</th><th>Брутто (г)</th></tr><tr><td>A</td><td headers='a'>12</td><td>13200</td></tr></table><aside>Кроме Д2</aside>");
+    let r=parse("<h2>Серия Д</h2><p>До <a href='/dates'>2029</a></p><table><tr><th rowspan='2'>Тип</th><th colspan='2'>Масса</th></tr><tr><th scope='col' id='a'>Нетто (кг)</th><th>Брутто (г)</th></tr><tr><td>A</td><td headers='a'>12</td><td>13200</td></tr></table><aside>Кроме Д2</aside>");
     assert!(r.complete);
     let text: String = r
         .document
@@ -357,6 +394,9 @@ fn explicit_headers_spans_multibyte_units_and_caveats_are_addressable() {
         .map(|s| s.content_md.as_str())
         .collect();
     let slice = |n: usize| &text[r.cells[n].byte_start..r.cells[n].byte_end];
+    let link = &r.links[0];
+    assert_eq!(link.href, "/dates");
+    assert_eq!(&text[link.byte_start..link.byte_end], "2029");
     assert_eq!(slice(2), "Нетто (кг)");
     assert_eq!(slice(5), "12");
     assert_eq!(r.cells[2].column, 1);
