@@ -59,29 +59,46 @@ def provider(query, mode, limit=5):
     return [hit["key"] for hit in ranked_payloads(query, mode, limit)]
 
 
-def verify_citations():
-    """Reopen ranked locators against the original fixture, including mirror provenance."""
+def check_ranking(mode, query, hits):
+    """Distinguish a measured lexical miss from a broken fixed-vector contract."""
+    keys = set(hits)
+    expected = set(query["expected"])
+    assert len(keys) == len(hits) <= 5, (mode, query["key"], hits)
+    assert not keys.intersection(query["forbidden"]), (mode, query["key"], hits)
+    if query["mode"] == "exact":
+        assert keys == expected, (mode, query["key"], hits)
+    elif mode in ("dense", "hybrid"):
+        assert expected <= keys, (mode, query["key"], hits)
+
+
+def verify_citations(points):
+    """Verify every returned locator against the original UTF-8 bytes."""
+    originals = {p["payload"]["key"]: p["payload"] for p in points}
     sections = {(r[1], r[2], r[5], r[8]): (r[0], r[9]) for r in fixture["documents"]}
-    assert len(sections) == len(fixture["documents"])
+    assert len(sections) == len(originals) == len(points)
     for mode in ("bm25", "dense", "hybrid"):
         checked = relevant = 0
         for query in fixture["queries"]:
             if "expected" not in query:
                 continue
             hits = ranked_payloads(query, mode, 5)
-            assert len({hit["key"] for hit in hits}) == len(hits)
+            check_ranking(mode, query, [hit["key"] for hit in hits])
             for hit in hits:
                 locator = (hit["site"], hit["revision"], hit["source"], hit["page"])
                 key, quote = sections[locator]
-                assert key == hit["key"] and key not in query["forbidden"]
+                assert hit == originals[key], (mode, locator)
                 assert all(hit[k] == v for k, v in fixture["scope"].items())
-                assert hit["source_text"].endswith(quote)
+                raw = hit["source_text"].encode("utf-8")
+                fragment = quote.encode("utf-8")
+                start = len(originals[key]["source_text"].encode("utf-8")) - len(fragment)
+                assert start >= 0 and raw[start:] == fragment
+                if key == "p1" and query["key"] == "ru-exception":
+                    assert start > 4096
+                    print(mode, "exception", locator, "UTF-8 range", start, len(raw))
                 checked += 1
                 relevant += int(key in query["expected"])
         assert checked > 0
         print(mode, "fixture locator and quote matches", checked, "relevant", relevant)
-
-
 
 
 def grouped_current_sources():
@@ -145,7 +162,10 @@ def compare_rrf():
             for rank, point in enumerate(query(branch)):
                 scores[point["id"]] = scores.get(point["id"], 0) + 1 / (2 + rank)
         expected = sorted(scores, key=lambda identifier: (-scores[identifier], identifier))
-        actual = sorted(fusion([dense, text_branch]), key=lambda point: (-point["score"], point["id"]))
+        actual = fusion([dense, text_branch])
+        # Ties may arrive in either order. Never sort away a ranking inversion.
+        assert all(a["score"] >= b["score"] for a, b in zip(actual, actual[1:]))
+        actual.sort(key=lambda point: (-point["score"], point["id"]))
         assert [point["id"] for point in actual] == expected, (actual, expected)
         assert all(math.isclose(point["score"], scores[point["id"]], rel_tol=1e-6) for point in actual)
     assert not query({**lexical, "query": {"text": "unmatched-rare-xyz"}})
@@ -238,6 +258,8 @@ def verify_cutover(points):
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError("Run acceptance with Python assertions enabled")
     points = []
     for row in fixture["documents"]:
         key, site, revision, lang, topic, source, group, code, page, clause, vector = row
@@ -264,18 +286,18 @@ def main():
                     start=time.perf_counter_ns()
                     hits=simple(points, query) if mode=="text" else provider(query,mode)
                     latencies.append((time.perf_counter_ns()-start)/1e6)
+                    check_ranking(mode, query, hits)
                 queries += 1
                 relevant=set(hits) & set(query["expected"])
                 found+=len(relevant)
                 returned+=len(hits)
                 expected+=len(query["expected"])
-                assert not (set(hits) & set(query["forbidden"])), (mode,query["key"],hits)
                 print(mode,query["key"],hits,len(relevant))
             print(mode, json.dumps({"found":found,"expected":expected,"returned":returned,
                 "precision_at_5":found/(queries*5),"precision_returned":found/returned,
                 "recall_at_5":found/expected,"n":len(latencies),
                 "p95_ms":round(sorted(latencies)[math.ceil(len(latencies)*.95)-1],3),"voyage_calls":0}))
-        verify_citations()
+        verify_citations(points)
         verify_cutover(points)
         grouped_current_sources()
         nested_conditions()

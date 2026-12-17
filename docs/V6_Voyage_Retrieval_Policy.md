@@ -490,6 +490,13 @@ topics, two sites, two revisions and three languages. The long manual is
 represented by synthetic extracted text and page metadata. Duplicate
 mirrors count as redundant when the target is independent evidence.
 The exact-code query uses an exact keyword filter in every ranker.
+Each measured request checks the five-result bound, distinct IDs and forbidden
+matches. The exact-code result must equal its reference set. The fixed dense
+and hybrid vectors must retrieve every required section. Lexical misses
+remain visible in the scores. The citation check reopens the original section
+and checks its complete payload and UTF-8 byte interval, including the clause
+at bytes [17000, 17072) on synthetic page 47. This measures locator integrity.
+End-to-end PDF extraction and model quality require separate evidence.
 
 ```bash
 python3 automation/measure_stage3_retrieval.py
