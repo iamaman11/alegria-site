@@ -628,7 +628,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
              pipeline.confirm_operation_dag_one_step_start_v1(uuid,uuid,text,text) TO {reserver};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text),
              pipeline.finish_site_plan_commit_v1(uuid,bytea,integer,integer,integer,text[]) TO {writer},{foreign};
-         GRANT EXECUTE ON FUNCTION pipeline.read_site_identity_for_run_v1(uuid,text,text,text,text,text,bytea,bytea),pipeline.read_site_state_for_run_v1(uuid,text,text,text,text,text,bytea,bytea),
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_state_for_run_v1(uuid,text,text,text,text,text,bytea,bytea),
              pipeline.read_knowledge_evidence_for_run_v1(uuid,text,text,text,text,text,bytea,bytea)
              TO {reader},{foreign_reader};
          GRANT USAGE ON SCHEMA site,monitoring,system TO {writer};
@@ -964,6 +964,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
         ("20261218_0001_stage4_graph_reads.sql",include_str!("../../../../../db/migrations/20261218_0001_stage4_graph_reads.sql")),
         ("20261218_0002_graph_workspace_lineage.sql",include_str!("../../../../../db/migrations/20261218_0002_graph_workspace_lineage.sql")),
+        ("20261219_0001_site_identity.sql",include_str!("../../../../../db/migrations/20261219_0001_site_identity.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1052,6 +1053,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     // Disposable fixture grants only. Production role provisioning remains explicit.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT EXECUTE ON FUNCTION pipeline.prepare_site_plan_commit_v1(uuid,text,text,text,bytea,bytea,text) TO {writer},{foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_identity_for_run_v1(uuid,text,text,text,text,text,bytea,bytea) TO {reader},{foreign_reader};
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
          GRANT EXECUTE ON FUNCTION pipeline.begin_publishing_owner_v1(uuid,text,text,text,bytea,text,jsonb),
              pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publication_owner};
@@ -6966,6 +6968,9 @@ FROM policy JOIN scope USING(context_key)")
     let identity=serde_json::json!({"tenant_id":tenant,"site_key":"ci-repairs","settings":{
         "title":"Catalog","purpose":"Maintain appliances","audience":"Home owners",
         "visitor_tasks":["Find a repair guide"],"markets":["GB"],"locales":["en"]}});
+    let mut invalid_creation=identity.clone();
+    invalid_creation["expected_revision"]=serde_json::json!(0);
+    assert!(serde_json::from_value::<SiteIdentitySpec>(invalid_creation).is_err());
     let mut conflicting=identity.clone();
     conflicting["settings"]["purpose"]=serde_json::json!("Another purpose");
     let edit=serde_json::json!({"tenant_id":tenant,"site_key":"ci-repairs","expected_revision":1,"markets":["CA"]});

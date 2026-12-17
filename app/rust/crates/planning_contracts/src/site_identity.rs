@@ -194,15 +194,34 @@ impl Operation for EditSiteProject {
 mod tests {
     use super::*;
     use crate::site_state::SiteOverviewQuery;
-    use serde_json::{from_value, json};
 
     fn spec() -> SiteIdentitySpec {
-        from_value(json!({
-            "tenant_id":"tenant","site_key":"guides",
-            "settings":{"title":"Guides","purpose":"Help visitors","audience":"Travelers",
-            "visitor_tasks":["Find a route"],"markets":["GB","FR"],"locales":["en","fr"]}
-        }))
-        .unwrap()
+        SiteIdentitySpec {
+            tenant_id: "tenant".into(),
+            site_key: "guides".into(),
+            settings: SiteSettings {
+                title: "Guides".into(),
+                purpose: "Help visitors".into(),
+                audience: "Travelers".into(),
+                visitor_tasks: vec!["Find a route".into()],
+                markets: vec!["GB".into(), "FR".into()],
+                locales: vec!["en".into(), "fr".into()],
+            },
+        }
+    }
+
+    fn patch() -> SiteSettingsPatch {
+        SiteSettingsPatch {
+            tenant_id: "tenant".into(),
+            site_key: "guides".into(),
+            expected_revision: 1,
+            title: None,
+            purpose: None,
+            audience: None,
+            visitor_tasks: None,
+            locales: None,
+            markets: None,
+        }
     }
 
     #[test]
@@ -210,43 +229,31 @@ mod tests {
         let input = spec();
         input.validate("tenant").unwrap();
         assert_eq!(input.validate("other"), Err(Failure::AdmissionDenied));
-        for (field, invalid) in [
-            ("markets", json!([])),
-            ("markets", json!(["GB", "GB"])),
-            ("visitor_tasks", json!([""])),
-            ("visitor_tasks", json!(vec!["task"; 17])),
-            ("locales", json!(["en-"])),
-            ("audience", json!(" readers")),
-            ("title", json!("a\nb")),
-        ] {
-            let mut value = serde_json::to_value(&input).unwrap();
-            value["settings"][field] = invalid;
-            assert_eq!(
-                from_value::<SiteIdentitySpec>(value)
-                    .unwrap()
-                    .validate("tenant"),
-                Err(Failure::InvalidInput)
-            );
+        let cases: [fn(&mut SiteSettings); 7] = [
+            |s| s.markets.clear(),
+            |s| s.markets = vec!["GB".into(), "GB".into()],
+            |s| s.visitor_tasks = vec![String::new()],
+            |s| s.visitor_tasks = vec!["task".into(); 17],
+            |s| s.locales = vec!["en-".into()],
+            |s| s.audience = " readers".into(),
+            |s| s.title = "a\nb".into(),
+        ];
+        for invalidate in cases {
+            let mut bad = input.clone();
+            invalidate(&mut bad.settings);
+            assert_eq!(bad.validate("tenant"), Err(Failure::InvalidInput));
         }
-        let mut bad = serde_json::to_value(input).unwrap();
-        bad["expected_revision"] = json!(0);
-        assert!(from_value::<SiteIdentitySpec>(bad).is_err());
     }
 
     #[test]
     fn edit_requires_a_real_field_and_positive_incrementable_revision() {
-        let mut v = json!({"tenant_id":"tenant","site_key":"guides","expected_revision":1});
-        let check = |v: serde_json::Value| {
-            from_value::<SiteSettingsPatch>(v)
-                .unwrap()
-                .validate("tenant")
-        };
-        assert!(check(v.clone()).is_err());
-        v["purpose"] = json!("Updated");
-        check(v.clone()).unwrap();
-        for rev in [0, i64::MAX] {
-            v["expected_revision"] = json!(rev);
-            assert!(check(v.clone()).is_err());
+        let mut edit = patch();
+        assert!(edit.validate("tenant").is_err());
+        edit.purpose = Some("Updated".into());
+        edit.validate("tenant").unwrap();
+        for rev in [0, i64::MAX as u64] {
+            edit.expected_revision = rev;
+            assert!(edit.validate("tenant").is_err());
         }
         assert_eq!(
             CreateSiteProject::contract().outputs,
@@ -272,9 +279,10 @@ mod tests {
         snapshot.site_key = "elsewhere".into();
         assert!(input.check_snapshot(&snapshot).is_err());
         snapshot.site_key = input.site_key;
-        let patch: SiteSettingsPatch = from_value(json!({"tenant_id":"tenant","site_key":"guides",
-            "expected_revision":1,"markets":["CA"]}))
-        .unwrap();
+        let patch = SiteSettingsPatch {
+            markets: Some(vec!["CA".into()]),
+            ..patch()
+        };
         snapshot.revision = 2;
         assert!(patch.check_snapshot(&snapshot).is_err());
         snapshot.settings.markets = vec!["CA".into()];
@@ -285,8 +293,19 @@ mod tests {
 
     #[test]
     fn overview_without_topic_is_exact_and_rejects_topic_filters() {
-        let mut q: SiteOverviewQuery =
-            from_value(json!({"tenant_id":"tenant","site_key":"guides"})).unwrap();
+        let mut q = SiteOverviewQuery {
+            tenant_id: "tenant".into(),
+            site_key: "guides".into(),
+            topic_key: None,
+            operation: None,
+            object: None,
+            since: None,
+            before: None,
+            page: truth_domain::observation_contract::ObservationPageV1 {
+                after: None,
+                limit: 10,
+            },
+        };
         assert_eq!(q.context("tenant").unwrap(), "site|guides");
         assert!(q.context("other").is_err());
         q.object = Some("page".into());
