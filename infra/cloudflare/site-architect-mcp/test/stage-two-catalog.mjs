@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { operationDetail } from "../src/native.ts";
+import { NATIVE_COMMAND_MAX_PAYLOAD_BYTES, operationDetail } from "../src/native.ts";
+import { canonicalBoundedJson } from "../src/admission.ts";
 import { browse, inspect } from "../src/operation_views.ts";
 import { executeWork } from "../src/work_contracts.ts";
 import { prepareExecution } from "../src/work.ts";
@@ -69,7 +70,7 @@ for(const action of actions){
     for (const [port, descriptor] of Object.entries(result.owner_schema.inputs)) {
       assert.equal(descriptor.format, "json_schema2020_12");
       const portInput = brief.input_shape === "port_objects" ? fixture.input[port] : fixture.input;
-      ownerInput[port] = portInput;
+      ownerInput[port] = canonicalBoundedJson(portInput, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
       const shape = z.fromJSONSchema(descriptor.json_schema).safeParse(portInput);
       assert.ok(shape.success, `${key}: ${shape.error?.message}`);
     }

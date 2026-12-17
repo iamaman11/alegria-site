@@ -12,8 +12,7 @@ use operation_protocol::{
     OwnerValidationRequestV1, OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4,
     TrustedRouteCatalog, OWNER_OPERATION_CHILD_TYPE_V1, OWNER_VALIDATION_CHILD_TYPE_V1,
 };
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, UntypedWorkflow,
     WorkflowFetchHistoryOptions, WorkflowGetResultOptions, WorkflowStartOptions,
@@ -109,10 +108,33 @@ impl AlegriaFixtureValidationWorkflow {
 #[serde(deny_unknown_fields)]
 struct Fixture {
     operation: OperationRef,
-    inputs: std::collections::BTreeMap<PortId, Value>,
+    inputs: std::collections::BTreeMap<PortId, String>,
 }
 
-async fn validate(client: Client, fixture: Fixture) -> Result<Value> {
+#[derive(Serialize)]
+struct Accepted {
+    #[serde(flatten)]
+    owner_result: OwnerValidationResultV1,
+    run_id: String,
+    validation_child: String,
+    execution_children: u8,
+    activities: u8,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Evidence {
+    Accepted(Accepted),
+    Failed {
+        operation: OperationRef,
+        error: String,
+    },
+    TimedOut {
+        operation: OperationRef,
+    },
+}
+
+async fn validate(client: Client, fixture: Fixture) -> Result<Accepted> {
     let run_id = uuid::Uuid::new_v4().to_string();
     let routes = ROUTES.get().context("missing fixture catalog")?;
     let recipe = InlinePureRecipe {
@@ -123,14 +145,14 @@ async fn validate(client: Client, fixture: Fixture) -> Result<Value> {
                 .inputs
                 .into_iter()
                 .map(|(port, value)| {
-                    Ok((
+                    (
                         port,
                         InlinePureSource::Literal {
-                            payload: serde_json::to_vec(&value)?,
+                            payload: value.into_bytes(),
                         },
-                    ))
+                    )
                 })
-                .collect::<Result<_>>()?,
+                .collect(),
             after: BTreeSet::new(),
         }],
     };
@@ -189,11 +211,13 @@ async fn validate(client: Client, fixture: Fixture) -> Result<Value> {
         }
     }
     ensure!(completed, "missing ValidateOnly completion");
-    Ok(
-        json!({"status":"accepted","operation":result.operation,"owner":result.owner,
-        "request_hash":result.request_hash,"contract_hash":result.contract_hash,"run_id":run_id,
-        "validation_child":child_id,"execution_children":0,"activities":0}),
-    )
+    Ok(Accepted {
+        owner_result: result,
+        run_id,
+        validation_child: child_id,
+        execution_children: 0,
+        activities: 0,
+    })
 }
 
 #[tokio::main]
@@ -226,21 +250,31 @@ async fn main() -> Result<()> {
     let mut worker = Worker::new(&runtime, client.clone(), options)?;
     let shutdown = worker.shutdown_handle();
     let validate_fixtures = async {
-        let mut results = stream::iter(fixtures).map(|fixture| {
-            let client = client.clone();
-            async move {
-                let operation = fixture.operation.clone();
-                match tokio::time::timeout(Duration::from_secs(90), validate(client, fixture)).await {
-                    Ok(Ok(evidence)) => evidence,
-                    Ok(Err(error)) => json!({"status":"failed","operation":operation,"error":format!("{error:#}")}),
-                    Err(_) => json!({"status":"timed_out","operation":operation}),
+        let mut results = stream::iter(fixtures)
+            .map(|fixture| {
+                let client = client.clone();
+                async move {
+                    let operation = fixture.operation.clone();
+                    match tokio::time::timeout(Duration::from_secs(90), validate(client, fixture))
+                        .await
+                    {
+                        Ok(Ok(evidence)) => Evidence::Accepted(evidence),
+                        Ok(Err(error)) => Evidence::Failed {
+                            operation,
+                            error: format!("{error:#}"),
+                        },
+                        Err(_) => Evidence::TimedOut { operation },
+                    }
                 }
-            }
-        }).buffer_unordered(8);
+            })
+            .buffer_unordered(8);
         let mut failed = 0;
         while let Some(evidence) = results.next().await {
-            println!("{evidence}");
-            failed += usize::from(evidence["status"] != "accepted");
+            failed += usize::from(!matches!(&evidence, Evidence::Accepted(_)));
+            println!(
+                "{}",
+                serde_json::to_string(&evidence).expect("serialize fixture evidence")
+            );
         }
         shutdown();
         failed
