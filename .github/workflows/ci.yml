@@ -3888,7 +3888,7 @@ jobs:
        github.event.pull_request.base.ref == 'main' &&
        contains(github.event.pull_request.labels.*.name, 'public-web-acceptance'))
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       SQLX_OFFLINE: "true"
       EXPECTED_SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_source_sha }}
@@ -3973,6 +3973,27 @@ jobs:
 
   # Compiler objects can be written only from an accepted main merge.
   # This remains INSIDE the single CI workflow; PRs consume cache read-only.
+      - uses: actions/setup-node@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: "26"
+      - name: Verify the signed Worker with disposable projects and real HTTPS
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          mcp=infra/cloudflare/site-architect-mcp
+          npm ci --prefix "$mcp" --no-audit --no-fund
+          node --test "$mcp/test/acceptance/review-checks.test.mjs"
+          npm run build --prefix "$mcp"
+          (
+            cd app/rust
+            cp target/release/temporal_orchestrator target/release/parent-worker
+            cargo build --locked --release -p temporal_orchestrator --features native-policy --bin temporal_orchestrator
+            cp target/release/temporal_orchestrator target/release/temporal_orchestrator_native_policy
+            mv target/release/parent-worker target/release/temporal_orchestrator
+          )
+          bash "$mcp/test/acceptance/web-stand.sh"
+
   rust-cache-prime:
     cache-mode: write
     needs: [gate, select-image]

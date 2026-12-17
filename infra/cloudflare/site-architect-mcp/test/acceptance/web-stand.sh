@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
-bin="$root/app/rust/target/debug"
+bin="$root/app/rust/target/release"
 work=$(mktemp -d "$HOME/accept.XXXXXXXX")
 export WORKER_BUILD_ID=$(git -C "$root" rev-parse HEAD)
 export TEMPORAL_NAMESPACE="web-$(openssl rand -hex 6)"
