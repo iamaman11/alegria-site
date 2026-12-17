@@ -192,6 +192,25 @@ fn graph_stage4_exact_editorial_impacts_and_two_revision_delta() {
         assert_eq!(urls(&fact.confirmed), expected("fact"));
         assert_eq!(fact.hypotheses[0].page.id.key, rename("D"));
         assert!(fact.unknown.is_empty());
+        // A similarity candidate can add a hypothesis, never a dependency.
+        let confirmed_only = Fixture {
+            nodes: f.nodes.clone(),
+            edges: f
+                .edges
+                .iter()
+                .filter(|edge| edge.evidence == GraphEvidenceV1::Confirmed)
+                .cloned()
+                .collect(),
+        };
+        let without_candidates = evaluate(
+            &confirmed_only.snapshot(site, "without-candidates"),
+            SiteChangeV2::Fact {
+                basis: f.id(&rename("fact")),
+            },
+            4,
+        );
+        assert!(without_candidates.hypotheses.is_empty());
+        assert_eq!(without_candidates.confirmed, fact.confirmed);
         let file = SiteChangeV2::File {
             basis: f.id(&rename("file")),
         };

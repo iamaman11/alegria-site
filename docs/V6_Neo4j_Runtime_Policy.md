@@ -417,3 +417,59 @@ The native PostgreSQL and Temporal fixture is
 owner binaries and disposable services for the CI `pg_effect_site_plan`
 shard. The named checks and expected graph are in
 `graph_capability_probe_tests.rs` and `stage4_dependencies.json`.
+
+### Stage 4 signed MCP integration check · 2026-12-17
+
+The [PR #246 head](https://github.com/iamaman11/alegria-site/commit/59850fd27752bb1d0b0f2143c8201fb1eee345b1)
+included main `2e6cefdf`. Its Git tree matched the [CI merge build](https://github.com/iamaman11/alegria-site/actions/runs/50120771502)
+`3c975528`. The catalog audit covered 26 exports, 203 product versions and
+three internal versions. After excluding route build IDs, all 201 entries from
+[the preceding search build](https://github.com/iamaman11/alegria-site/actions/runs/50118071869)
+matched. Five new versions covered site preparation, neighborhood traversal,
+comparison, impact and link suggestions.
+
+The local stand used the Worker dry-run bundle with Miniflare and a test
+Access identity, signed HTTP to the native listener, PostgreSQL 18.7,
+Temporal 1.32.2, Neo4j Community and GDS 2026.10.2. The listener, parent
+and PostgreSQL worker were local debug builds. The graph and SEO workers
+came from SHA-256 checked CI archives. The disposable reader needed
+`EXECUTE` on both `review_source_search_v1` and `review_source_search_v2`
+for PostgreSQL startup. No external model calls or publishing were involved.
+
+**Fixture and checks.** Create projects `shop` and `twin` in one test
+workspace with topic `delivery`. In the first project, seed approved
+English page revisions `guide-r1`, `catalog-r1` and `other-r1` as CMS
+fixture data. Each has an image block. Only the first two use the same
+media revision. Save the original snapshot, materialize it in a separate
+two-step DAG via a produced binding, and reuse the saved projection for
+the four Neo4j queries. Change the fixture route from `/catalog/` to
+`/new-catalog/` before preparing the second revision.
+
+| Operation | Checked result | Largest MCP reply, bytes |
+|---|---|---:|
+| `graph.knowledge_history.prepare@1` | Complete empty history for the selected topic | 3,644 |
+| `graph.site.prepare@2` | Three page revisions, 19 nodes, 21 edges | 49,396 |
+| `graph.neighborhood.read@2` | Paths of one and two edges from the guide through its image block | 11,520 |
+| `graph.pagerank.analyze@1` | 19 scored nodes on the pinned projection | 10,242 |
+| `graph.communities.analyze@1` | Guide and catalog in one dependency component, other page outside it | 8,690 |
+| `graph.similarity.analyze@1` | Jaccard 0.5 between the guide and catalog page revisions over About edges | 20,153 |
+| `graph.revisions.compare@2` | Removed old route and added new route. Also read a pair of earlier v1 snapshots | 20,900 |
+| `publishing.rebuild_impact.detect@2` | Only the original guide and catalog revisions, both via the image block | 10,754 |
+| `planning.links.recommend@2` | One body link from the guide to the catalog, anchor “catalog”, with and without similarity | 7,358 |
+
+Each row used six non-polling tool calls including the invalid-port control,
+duplicate delivery and two output reads. The table measures the first
+successful scenario for each version, including MCP serialization.
+For multi-port operations the client sent one DAG step. Only the projection
+setup needed two steps. The saved impact result was identical before and
+after GDS ranking and the live route edit.
+
+For each of the nine versions, an unknown port failed structural validation.
+Malformed domain input failed in validation with zero execution children
+and no result receipt. Across 16 successful test requests, duplicate delivery
+reported `start_outcome_unknown`. Reading the original request in a new
+session returned the same output. Temporal listed one parent per request.
+All 16 outputs matched independently fetched child results. Offline SDK
+replay passed for 17 validation and 17 execution children, including the
+extra projection step. The check covers a local installation. Production
+Access, Windows installation and real site publication remain separate.
