@@ -262,3 +262,5 @@ impl OwnerPureOperation for RecommendInternalLinks {
         Ok(LinkPlanOutputV1 { links })
     }
 }
+
+pub mod graph_links;

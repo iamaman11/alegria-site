@@ -337,3 +337,65 @@ budget, implement the automatic bounded delivery as a shared internal runtime
 capability under the existing Temporal authority and exact provenance, with
 end-to-end evidence. Until then return the existing typed size failure;
 never silently truncate or label a partial corpus as whole-site coverage.
+
+## Stage 4 editorial operations (#243)
+
+The existing installed pair stays pinned to Neo4j Community or Enterprise
+2026.10.2 and GDS 2026.10.2. The real provider fixture observes Community,
+checks the explicit Cypher 25 query and the required functions and procedures,
+and rejects unavailable capabilities. The compatibility source is the vendor
+matrix linked in section 5. The local matrix refresh returned HTTP 403.
+
+| Operation | Owner | Authority and observable effect |
+|---|---|---|
+| `graph.knowledge_history.prepare@1` | `postgres_store` | `knowledge.history.read`. Returns immutable topic history with its evidence. |
+| `graph.site.prepare@2` | `postgres_store` | `site.graph.read`. Reads the owned topics in one MVCC statement and pins the exact result in the existing receipt. |
+| `graph.neighborhood.read@2` | `graph_neo4j` | `graph.traverse`. Reads a pinned projection and returns bounded paths and the evidence edges. |
+| `graph.pagerank.analyze@1` | `graph_neo4j` | `graph.analytics`. Computes directed centrality with the requested damping, relationship filter and bounded top K. |
+| `graph.communities.analyze@1` | `graph_neo4j` | `graph.analytics`. Computes WCC, Louvain or seeded Leiden membership. |
+| `graph.similarity.analyze@1` | `graph_neo4j` | `graph.analytics`. Computes bounded similarity of outgoing neighbor sets. |
+| `graph.revisions.compare@2` | `postgres_store` | `graph.history.read`. Reads both complete receipts and returns the delta and page addresses available in each revision. |
+| `publishing.rebuild_impact.detect@2` | `seo_steps` | Pure. Returns page revisions with exact incoming evidence paths, route moves, hypotheses and coverage limits. |
+| `planning.links.recommend@2` | `seo_steps` | Pure. Returns editorial suggestions. A matching GDS similarity result can order proposals within the supplied constraints. |
+
+Prepare the site with `graph.site.prepare@2`. Bind its output to the
+`snapshot` port of the rebuild or link operation and provide the typed
+`selection`. An earlier inline snapshot can be passed independently. For
+provider exploration, bind the same preparation to
+`graph.projection.materialize@1` and use the exact projected revision for
+the neighborhood or GDS operation. Materialization is a separate effect.
+Receipts and projection identities remain scoped to tenant, site and revision.
+
+The native neighborhood runs Cypher 25 `ACYCLIC` over the checked bounded
+edge set. The artifact records traversal direction, relation filters, and
+whether depth, result budget or the separate 256-path limit was reached.
+An isolated node returns a complete empty path list for that selection.
+When the path limit is exceeded the path list is omitted and the checked
+adjacency remains available. Increase the traversal depth or choose a
+narrower root and relation set when the corresponding boundary is reported.
+Refresh preparation and materialize the resulting revision when current
+state is needed. A stale or corrupted projection must be refreshed before
+reusing it.
+
+The dependency DTO partitions a checked body at 512 nodes and 512 edges.
+Each part carries the exact revision and snapshot hash. Reordering and
+identical duplicate delivery preserve the result. A missing part, mixed
+revision or conflicting part is refused. The existing Temporal input
+and result limits still apply. A stored PostgreSQL reference can be
+materialized as a large native graph. Its reference alone cannot be used
+as a pure impact or link snapshot. A bounded neighborhood cannot establish
+whole-site link absence.
+
+Run the service-independent and real provider checks from `app/rust`:
+
+```sh
+cargo test --locked -p projection_contracts -p postgres_store -p seo_steps --lib
+cargo test --locked -p integration_graph_fixtures -p integration_graph_e2e --features e2e -- --nocapture
+```
+
+The native PostgreSQL and Temporal fixture is
+`pg_v3_site_plan_native_commit_and_stale_snapshot` in
+`integration_pg_v3_e2e --features e2e`. It uses the prebuilt exact-source
+owner binaries and disposable services for the CI `pg_effect_site_plan`
+shard. The named checks and expected graph are in
+`graph_capability_probe_tests.rs` and `stage4_dependencies.json`.

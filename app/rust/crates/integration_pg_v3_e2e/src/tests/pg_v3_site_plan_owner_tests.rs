@@ -112,6 +112,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     use truth_domain::vector_similarity::{ReadSourceMatrix,SourceMatrixReadV1,SourceMatrixReadResultV1};
     use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1,PreparePageInventory,PreparePageInventoryV1,PrepareTopicGraph,PrepareSiteGraph,PrepareSiteGraphV1,CompareGraphRevisions,CompareGraphRevisionsV1,GraphRevisionPairV1,GraphRevisionComparisonV1,
         GraphSnapshotV1,GraphCorpusV1,GraphNodeKindV1,GraphRelationV1};
+    use postgres_store::knowledge_graph::stage4::{CompareGraphRevisionsV2, PrepareSiteGraphV2};
     use truth_domain::vector_sources::{PrepareSourceEmbeddings,ReviewSourceSearch};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
     use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
@@ -292,7 +293,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
+        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),PrepareSiteGraphV2::contract(),CompareGraphRevisionsV2::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
     assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
     for contract in knowledge_contracts {
@@ -373,6 +374,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<PrepareSiteGraph>(failure).unwrap()
         } else if contract.reference==CompareGraphRevisions::contract().reference {
             owner_schema::<CompareGraphRevisions>(failure).unwrap()
+        } else if contract.reference==PrepareSiteGraphV2::contract().reference {
+            owner_schema::<PrepareSiteGraphV2>(failure).unwrap()
+        } else if contract.reference==CompareGraphRevisionsV2::contract().reference {
+            owner_schema::<CompareGraphRevisionsV2>(failure).unwrap()
         } else if contract.reference==CommitSourcePolicy::contract().reference {
             owner_schema::<CommitSourcePolicy>(failure).unwrap()
         } else if contract.reference==ReadSourcePolicy::contract().reference {
@@ -491,6 +496,16 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     assert_eq!(author_route.task_queue,"alegria-seo-steps-pure-owner-v1");
     document["entries"].as_array_mut().unwrap().push(author_entry.clone());
     observation_routes.push((author_contract,author_route));
+    for operation in ["publishing.rebuild_impact.detect","planning.links.recommend"] {
+        let entry=author_document["entries"].as_array().unwrap().iter().find(|entry|
+            entry["contract"]["reference"]["id"]==operation && entry["contract"]["reference"]["revision"]==2
+        ).unwrap();
+        let contract:operation_protocol::OperationContract=serde_json::from_value(entry["contract"].clone()).unwrap();
+        assert_eq!(contract.idempotency,operation_protocol::IdempotencyPolicy::Pure);
+        assert!(contract.effects.is_empty());
+        observation_routes.push((contract,serde_json::from_value(entry["route"].clone()).unwrap()));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
     let graph_bin=PathBuf::from(env::var_os("INTEGRATION_GRAPH_OWNER_BIN").unwrap());
     let graph_export=Command::new(&graph_bin).arg("--export-trusted-catalog-v3")
         .env("WORKER_BUILD_ID",&build).output().unwrap();
@@ -498,6 +513,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     let graph_document:serde_json::Value=serde_json::from_slice(&graph_export.stdout).unwrap();
     let graph_entries=graph_document["entries"].as_array().unwrap();
     let graph_contracts=[MaterializeGraphProjection::contract(),ReadGraphNeighborhood::contract(),
+        projection_contracts::graph::stage4::ReadGraphNeighborhoodV2::contract(),
         AnalyzeGraphImpact::contract(),AnalyzeGraphPageRank::contract(),AnalyzeGraphCommunities::contract(),
         AnalyzeGraphSimilarity::contract(),DiscoverGraphLinkCandidates::contract()];
     assert_eq!(graph_entries.len(),graph_contracts.len());
@@ -934,6 +950,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0012_verified_window_capacity.sql",include_str!("../../../../../db/migrations/20261217_0012_verified_window_capacity.sql")),
         ("20261217_0013_site_work_overview.sql",include_str!("../../../../../db/migrations/20261217_0013_site_work_overview.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
+        ("20261218_0001_stage4_graph_reads.sql",include_str!("../../../../../db/migrations/20261218_0001_stage4_graph_reads.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -8740,6 +8757,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let mut graph_with_editions:Option<GraphSnapshotV1>=None;
         let mut topic_graph:Option<GraphSnapshotV1>=None;
         let mut site_graph:Option<GraphSnapshotV1>=None;
+        let mut site_graph_v2:Option<GraphSnapshotV1>=None;
         let site_query=PrepareSiteGraphV1 {scope:projection_contracts::graph::SiteGraphScopeV1 {
             tenant_id:tenant.into(),site_key:"furniture-shop".into(),
         }};
@@ -8762,6 +8780,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("knowledge_owner_invalid_wire",PrepareTopicGraph::contract(),b"{}".to_vec()),
             ("knowledge_owner_invalid_wire",PrepareSiteGraph::contract(),b"{}".to_vec()),
             ("knowledge_owner_invalid_wire",CompareGraphRevisions::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",PrepareSiteGraphV2::contract(),b"{}".to_vec()),
+            ("knowledge_owner_invalid_wire",CompareGraphRevisionsV2::contract(),b"{}".to_vec()),
             ("inventory_first",PreparePageInventory::contract(),inventory_bytes.clone()),
             ("inventory_foreign",PreparePageInventory::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
             ("graph_empty",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
@@ -8844,6 +8864,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("topic_graph_foreign",PrepareTopicGraph::contract(),serde_json::to_vec(&foreign_inventory).unwrap()),
             ("site_graph",PrepareSiteGraph::contract(),site_bytes.clone()),
             ("site_graph_repeat",PrepareSiteGraph::contract(),site_bytes.clone()),
+            ("site_graph_v2",PrepareSiteGraphV2::contract(),site_bytes.clone()),
+            ("site_graph_v2_repeat",PrepareSiteGraphV2::contract(),site_bytes.clone()),
+            ("graph_delta_v2_old_receipts",CompareGraphRevisionsV2::contract(),Vec::new()),
+            ("graph_delta_v2_identical",CompareGraphRevisionsV2::contract(),Vec::new()),
+            ("graph_delta_v2_mixed",CompareGraphRevisionsV2::contract(),Vec::new()),
             ("verified_revoked",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Current)),
             ("search_revoked",SearchVerifiedKnowledge::contract(),search_bytes.clone()),
             ("verified_old_after_revoke",ReadVerifiedKnowledge::contract(),verified_read(VerifiedKnowledgeSelectionV1::Exact {revision:2})),
@@ -8928,9 +8953,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 let mut next=query.clone();next.window.snapshot=Some(snapshot.clone());
                 serde_json::to_vec(&next).unwrap()
             } else if case=="knowledge_owner_invalid_wire" {bytes}
-            else if contract.reference==CompareGraphRevisions::contract().reference {
-                let observed=graph_final.as_ref().unwrap().projection.clone();
-                let mut baseline=if case=="graph_identical" {observed.clone()} else {graph_first.as_ref().unwrap().projection.clone()};
+            else if contract.reference.id==CompareGraphRevisions::contract().reference.id {
+                let v2_site_pair=matches!(case,"graph_delta_v2_identical"|"graph_delta_v2_mixed");
+                let observed=if v2_site_pair {site_graph_v2.as_ref()} else {graph_final.as_ref()}.unwrap().projection.clone();
+                let mut baseline=match case {
+                    "graph_identical"|"graph_delta_v2_identical"=>observed.clone(),
+                    "graph_delta_v2_mixed"=>site_graph.as_ref().unwrap().projection.clone(),
+                    _=>graph_first.as_ref().unwrap().projection.clone(),
+                };
                 if case=="graph_forged_manifest" {baseline.content_hash="0".repeat(64);}
                 serde_json::to_vec(&CompareGraphRevisionsV1(GraphRevisionPairV1 {baseline,observed})).unwrap()
             } else if case=="verified_as_of" {
@@ -8949,7 +8979,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 &contract.reference,&bytes).unwrap();
             let start=serde_json::to_vec(&run).unwrap();
             assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                .bind(run_id).bind(if contract.reference==PrepareSiteGraph::contract().reference {"site|furniture-shop"} else {topic.context_key()}).bind("ci-native-principal").bind(&start)
+                .bind(run_id).bind(if contract.reference.id==PrepareSiteGraph::contract().reference.id
+                    || matches!(case,"graph_delta_v2_identical"|"graph_delta_v2_mixed") {"site|furniture-shop"} else {topic.context_key()}).bind("ci-native-principal").bind(&start)
                 .fetch_one(&policy_start_pg).await.unwrap());
             let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
             let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -8962,8 +8993,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 continue;
             }
-            if case=="edition_policy_stale" || case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
+            if case=="edition_policy_stale" || case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" || case=="graph_delta_v2_mixed" {
                 assert!(completed.is_err());
+                if case=="graph_delta_v2_mixed" {
+                    eprintln!("CI_STAGE4_GRAPH_COMPARE=PASS mixed_snapshot_models_refused");
+                }
                 continue;
             }
             let receipt:OperationDagReceiptV1=completed.unwrap_or_else(|error| panic!("native knowledge/graph case {case} failed: {error:?}")).to_value(&PayloadConverter::serde_json());
@@ -9107,11 +9141,18 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     }
                 }
                 eprintln!("KNOWLEDGE_WINDOW_PASS={case}");
-            } else if contract.reference==CompareGraphRevisions::contract().reference {
-                let delta:GraphRevisionComparisonV1=serde_json::from_slice(
-                    &receipt.artifacts[&"result".into()].payload).unwrap();
-                assert_eq!(delta.revisions.observed,graph_final.as_ref().unwrap().projection);
-                assert_eq!(delta.identical,case=="graph_identical");
+            } else if contract.reference.id==CompareGraphRevisions::contract().reference.id {
+                let payload=&receipt.artifacts[&"result".into()].payload;
+                let delta:GraphRevisionComparisonV1=if contract.reference.revision==2 {
+                    let report:projection_contracts::graph::stage4::GraphRevisionDiffV2=serde_json::from_slice(payload).unwrap();
+                    assert_eq!(report.coverage,projection_contracts::graph::GraphCoverageV1::WholeRevision);
+                    report.delta
+                } else {
+                    serde_json::from_slice(payload).unwrap()
+                };
+                let expected=if case=="graph_delta_v2_identical" {site_graph_v2.as_ref()} else {graph_final.as_ref()}.unwrap();
+                assert_eq!(delta.revisions.observed,expected.projection);
+                assert_eq!(delta.identical,matches!(case,"graph_identical"|"graph_delta_v2_identical"));
                 // The knowledge-only corpus cannot invent page dependencies.
                 assert!(delta.page_reviews.is_empty());
                 if delta.identical {
@@ -9122,7 +9163,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     assert!(delta.added_edges.iter().any(|e|e.relation==GraphRelationV1::Revokes));
                 }
                 eprintln!("CI_GRAPH_REVISION_COMPARE=PASS case={case} native_temporal exact_receipts");
-            } else if contract.reference==PrepareSiteGraph::contract().reference {
+            } else if contract.reference.id==PrepareSiteGraph::contract().reference.id {
                 let snapshot:GraphSnapshotV1=serde_json::from_slice(
                     &receipt.artifacts[&"result".into()].payload).unwrap();
                 snapshot.validate(tenant).unwrap();
@@ -9137,6 +9178,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 match case {
                     "site_graph"=>site_graph=Some(snapshot),
                     "site_graph_repeat"=>assert_eq!(site_graph.as_ref(),Some(&snapshot)),
+                    "site_graph_v2"=>{
+                        assert!(snapshot.nodes.iter().any(|node|node.id.kind==GraphNodeKindV1::DependencySchema));
+                        assert!(snapshot.nodes.iter().any(|node|node.id.kind==GraphNodeKindV1::Route));
+                        assert!(snapshot.edges.iter().any(|edge|edge.relation==GraphRelationV1::HasRoute));
+                        assert_ne!(site_graph.as_ref().unwrap().projection, snapshot.projection);
+                        site_graph_v2=Some(snapshot);
+                    }
+                    "site_graph_v2_repeat"=>assert_eq!(site_graph_v2.as_ref(),Some(&snapshot)),
                     _=>panic!("unknown site graph case"),
                 }
                 eprintln!("CI_SITE_GRAPH=PASS case={case} native_temporal owned_topics exact_scope");
@@ -9477,13 +9526,13 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
             // Replay one representative successful run per source contract.
             if matches!(case,
-                "graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta"
+                "graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta"|"site_graph_v2"|"graph_delta_v2_old_receipts"
                 |"question_open"|"question_current"|"fragment_first"|"fragment_current"
                 |"commit"|"exact"|"expert"|"history_all"|"admission_eligible"
                 |"verified_first"|"verified_current"|"search_current"
                 |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence"|"edition_import_ch"|"edition_competing_confirm") {
                 verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
-                if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
+                if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta"|"site_graph_v2"|"graph_delta_v2_old_receipts") {
                     gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
                 }
             }
@@ -9529,6 +9578,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             .execute(&pg.pool).await.is_err());
         assert!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pipeline.knowledge_graph_receipts_v1")
             .fetch_one(&schema_reader_pg).await.is_err());
+        Box::pin(verify_stage4_pure_children(
+            &client,&temporal,&routes,&author_bin,&files.history,tenant,site_graph_v2.as_ref().unwrap(),
+        )).await;
         let graph_url=pg.database_url.replacen(
             "postgres://postgres:postgres_password@",
             &format!("postgres://{graph_owner}:{password}@"),1);
@@ -9836,6 +9888,88 @@ async fn verify_publication_owner_history(
 // constraints explicitly and owns all Bolt access; the PG harness does not
 // compile a Neo4j driver or reproduce any schema DDL.
 #[allow(clippy::too_many_arguments)]
+async fn verify_stage4_pure_children(
+    client:&Client,temporal:&TemporalHarness,routes:&operation_protocol::TrustedRouteCatalog,
+    owner_bin:&std::path::Path,history_path:&std::path::Path,tenant:&str,
+    snapshot:&projection_contracts::graph::GraphSnapshotV1,
+) {
+    use operation_protocol::{
+        compile_unadmitted_inline_recipe,operation_dag_parent_workflow_id_v2,
+        InlinePureRecipe,InlinePureRecipeStep,InlinePureSource,
+        OPERATION_DAG_PARENT_QUEUE_V2,OPERATION_DAG_PARENT_TYPE_V2,OperationDagReceiptV1,OperationRef,
+    };
+    use projection_contracts::graph::{GraphEvidenceV1,GraphNodeKindV1,GraphRelationV1};
+    use serde_json::json;
+    use temporalio_common::data_converters::{PayloadConverter,RawValue};
+
+    let route=snapshot.edges.iter().find(|edge|edge.relation==GraphRelationV1::HasRoute
+        && edge.evidence==GraphEvidenceV1::Confirmed && edge.from.kind==GraphNodeKindV1::PageRevision).unwrap();
+    let cases=[
+        ("publishing.rebuild_impact.detect",json!({
+            "max_hops":4,
+            "change":{"kind":"route","page":route.from,"old_url":route.to.key,"new_url":"/stage4-alternate/"}
+        })),
+        ("planning.links.recommend",json!({
+            "source":route.from,
+            "paragraph":{"block_key":"fixture-p1","text":"Read more about the warranty.","zone":"body"},
+            "candidates":[],"max_proposals":2
+        })),
+    ];
+    for (operation,input) in cases {
+        let reference=OperationRef{id:operation.into(),revision:2};
+        for valid in [true,false] {
+            let payload=if valid {serde_json::to_vec(&input).unwrap()} else {b"{}".to_vec()};
+            let run_id=Uuid::new_v4().to_string();
+            let recipe=InlinePureRecipe {steps:vec![InlinePureRecipeStep {
+                id:"evaluate".into(),operation:reference.clone(),after:Default::default(),
+                inputs:[
+                    ("snapshot".into(),InlinePureSource::Literal {payload:serde_json::to_vec(snapshot).unwrap()}),
+                    ("selection".into(),InlinePureSource::Literal {payload}),
+                ].into_iter().collect(),
+            }]};
+            let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id,&recipe).unwrap();
+            let parent=operation_dag_parent_workflow_id_v2(&run_id);
+            let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
+                RawValue::from_value(&run,&PayloadConverter::serde_json()),
+                WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,parent).build()).await.unwrap();
+            let result=timeout(Duration::from_secs(90),
+                handle.get_result(WorkflowGetResultOptions::default())).await.unwrap();
+            if valid {
+                let receipt:OperationDagReceiptV1=result.unwrap().to_value(&PayloadConverter::serde_json());
+                let json:serde_json::Value=serde_json::from_slice(&receipt.artifacts[&"produced:evaluate:output".into()].payload).unwrap();
+                assert_eq!(json["revision"],serde_json::to_value(&snapshot.projection).unwrap());
+                if operation=="publishing.rebuild_impact.detect" {
+                    assert_eq!(json["route_change"]["page"]["url"],route.to.key);
+                    assert_eq!(json["route_change"]["new_url"],"/stage4-alternate/");
+                } else {
+                    assert_eq!(json["proposals"],json!([]));
+                    assert_eq!(json["limitation"],"no_eligible_target");
+                }
+            } else {
+                assert!(result.is_err());
+            }
+            let events=handle.fetch_history(WorkflowFetchHistoryOptions::builder().build()).into_events().await.unwrap();
+            let children=events.iter().filter_map(|event|match &event.attributes {
+                Some(Attributes::ChildWorkflowExecutionStartedEventAttributes(a))=>a.workflow_execution.as_ref(),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert_eq!(children.len(),if valid {2} else {1});
+            assert!(children[0].workflow_id.starts_with("alegria-owner-validate-v1-"));
+            let reader=connect_client(&temporal.temporal_url,format!("stage4-readback-{run_id}"),&temporal.namespace).await.unwrap();
+            for execution in children {
+                let child=reader.get_workflow_handle::<UntypedWorkflow>(execution.workflow_id.clone());
+                let history=child.fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                assert!(scheduled_temporal_activities(&history).is_empty());
+                fs::write(history_path,history).unwrap();
+                let replay=Command::new(owner_bin).arg("--replay-history").arg(history_path).output().unwrap();
+                assert!(replay.status.success(),"stage4 pure replay failed: {}",String::from_utf8_lossy(&replay.stderr));
+                assert!(String::from_utf8_lossy(&replay.stdout).contains("CI_TEMPORAL_SEO_STEPS_PURE_OWNER_REPLAY=PASS"));
+            }
+            eprintln!("CI_STAGE4_PURE_TEMPORAL=PASS operation={operation}@2 valid={valid} separate_readback replay_no_activity");
+        }
+    }
+}
+
 async fn verify_native_graph_composition(
     pool:&sqlx::PgPool,policy:&sqlx::PgPool,client:&Client,temporal:&TemporalHarness,
     routes:&operation_protocol::TrustedRouteCatalog,bin:&std::path::Path,build:&str,
@@ -9851,7 +9985,7 @@ async fn verify_native_graph_composition(
         owner_child_workflow_id_v2,OPERATION_DAG_PARENT_QUEUE_V2,OPERATION_DAG_PARENT_TYPE_V2,
     };
     use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1};
-    use projection_contracts::graph::*;
+    use projection_contracts::graph::{*, stage4::{GraphNeighborhoodV2,ReadGraphNeighborhoodV2}};
     use std::collections::{BTreeMap,BTreeSet};
     use temporalio_common::data_converters::{PayloadConverter,RawValue};
     use testcontainers::{core::{IntoContainerPort,WaitFor},runners::AsyncRunner,GenericImage,ImageExt};
@@ -9901,6 +10035,8 @@ async fn verify_native_graph_composition(
             ("selection".into(),literal(serde_json::to_vec(&neighborhood).unwrap())),
         ])),
     ]};
+    let mut independent_read_v2=independent_read.clone();
+    independent_read_v2.steps[0].operation=ReadGraphNeighborhoodV2::contract().reference;
     let expected_snapshot=select_neighborhood(saved,&GraphNeighborhoodQueryV1 {
         projection:saved.projection.clone(),selection:neighborhood.clone(),
     },tenant).unwrap();
@@ -9960,7 +10096,7 @@ async fn verify_native_graph_composition(
     };
     let rank=analytics_recipe(AnalyzeGraphPageRank::contract().reference,serde_json::to_vec(&rank_selection).unwrap());
     let similarity=analytics_recipe(AnalyzeGraphSimilarity::contract().reference,serde_json::to_vec(&similarity_selection).unwrap());
-    let mut cases=vec![("saved_projection",independent_projection),("stored_projection",stored_projection),("saved_read",independent_read),
+    let mut cases=vec![("saved_projection",independent_projection),("stored_projection",stored_projection),("saved_read",independent_read),("saved_read_v2",independent_read_v2),
         ("saved_impact",independent_impact),("composed",composed),("pagerank",rank),("similarity",similarity)];
     for (name,algorithm) in [
         ("wcc",GraphCommunityAlgorithmV1::Wcc),("louvain",GraphCommunityAlgorithmV1::Louvain),
@@ -10010,7 +10146,7 @@ async fn verify_native_graph_composition(
         *invalid.steps[0].inputs.get_mut(&operation_protocol::PortId::from(port)).unwrap()=literal(b"{}".to_vec());
         Some(("invalid_input",invalid))
     }).collect::<Vec<_>>();
-    assert_eq!(invalid_operations.len(),7);
+    assert_eq!(invalid_operations.len(),8);
     cases.extend(invalid_cases);
     let mut replayed_validation=BTreeSet::new();
     for (name,recipe) in cases {
@@ -10107,6 +10243,13 @@ async fn verify_native_graph_composition(
                 &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
             assert_eq!(&actual,if name=="composed" {&current_snapshot} else {&expected_snapshot});
         }
+        if name=="saved_read_v2" {
+            let actual:GraphNeighborhoodV2=serde_json::from_slice(
+                &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
+            assert_eq!(actual.dependency_snapshot.assemble(tenant).unwrap(),expected_snapshot);
+            assert!(!actual.path_limit_reached);
+            assert!(!actual.paths.is_empty());
+        }
         if name=="saved_impact" || name=="composed" {
             let actual:GraphRevisionImpactResultV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:impact:output".into()].payload).unwrap();
@@ -10150,7 +10293,7 @@ async fn verify_native_graph_composition(
             "composed"=>&["project","read","impact"],
             "saved_projection"|"stored_projection"|"page_projection"=>&["project"],
             "saved_links"=>&["links"],
-            "saved_read"=>&["read"],
+            "saved_read"|"saved_read_v2"=>&["read"],
             "saved_impact"=>&["impact"],
             _=>&["analytics"],
         };
