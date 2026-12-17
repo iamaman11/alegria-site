@@ -465,9 +465,21 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 _ => None,
             }).collect();
             assert!(children.iter().any(|id| id.starts_with("alegria-owner-validate-v1-")));
+            for child_id in &children {
+                let child_history = client.get_workflow_handle::<UntypedWorkflow>(child_id.clone())
+                    .fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                let file = secret("peer-cluster-history", std::str::from_utf8(&child_history).unwrap());
+                let replay = Command::new(&owner_bin).arg("--replay-history").arg(&file)
+                    .env("WORKER_BUILD_ID", &build_id)
+                    .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+                    .env_remove("DATABASE_URL").output().unwrap();
+                fs::remove_file(file).unwrap();
+                assert!(replay.status.success(), "peer clustering replay {}", String::from_utf8_lossy(&replay.stderr));
+            }
             if index == 7 {
                 assert!(completed.is_err());
                 assert_eq!(children.len(), 1);
+                gate_a_invalid_input_refused(&cluster_contract.reference, &history);
             } else {
                 assert_eq!(children.len(), 2);
                 let result: OperationDagReceiptV1 = completed.unwrap().to_value(&PayloadConverter::serde_json());
@@ -485,25 +497,19 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                         .to_value(&PayloadConverter::serde_json());
                     assert_eq!(fresh.artifacts[&"result".into()].payload, result.artifacts[&"result".into()].payload);
                 }
+                assert_eq!(result.owner_results.len(), 1);
+                let proof = &result.produced_evidence[&"result".into()];
+                assert!(children.contains(&proof.child_workflow_id));
+                assert!(!proof.child_workflow_id.starts_with("alegria-owner-validate-v1-"));
+                let owner_result = result.owner_results.values().next().unwrap();
+                assert_eq!(proof.payload_hash, owner_content_hash(&result.artifacts[&"result".into()].payload));
+                assert_eq!(proof.result_hash, operation_protocol::canonical_owner_result_hash(owner_result).unwrap());
+                assert_eq!(proof.receipt_hash, owner_content_hash(&owner_result.receipt_bytes));
+                gate_a_pure_child_readback(
+                    &client, &cluster_contract.reference, &proof.child_workflow_id, owner_result,
+                ).await;
                 prior_cluster = Some(report);
             }
-            for child_id in children {
-                let child_history = client.get_workflow_handle::<UntypedWorkflow>(child_id)
-                    .fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
-                let file = secret("peer-cluster-history", std::str::from_utf8(&child_history).unwrap());
-                let replay = Command::new(&owner_bin).arg("--replay-history").arg(&file)
-                    .env("WORKER_BUILD_ID", &build_id)
-                    .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
-                    .env_remove("DATABASE_URL").output().unwrap();
-                fs::remove_file(file).unwrap();
-                assert!(replay.status.success(), "peer clustering replay {}", String::from_utf8_lossy(&replay.stderr));
-            }
-            let evidence = if index == 7 {
-                "invalid_input_validate_only_no_execution"
-            } else {
-                "one_node_typed_result_child_readback_both_replays"
-            };
-            eprintln!("CI_GATE_A_OPERATION=knowledge.peers.cluster@1 evidence={evidence}");
             eprintln!("CI_STAGE3_PEER_CLUSTER=PASS validate native result readback replay run={index}");
             continue;
         }
