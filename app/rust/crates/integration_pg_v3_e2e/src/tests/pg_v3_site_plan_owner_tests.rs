@@ -2443,7 +2443,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     INSERT INTO kb.authored_source_snapshots_v1(context_key,source_key,snapshot_key,material,summary)
     SELECT context_key,'ci-search-projection',rev,jsonb_build_object('text','Independent warranty projection fixture'),
         jsonb_build_object('scope',jsonb_build_object('tenant_id',tenant_id),
-            'source_key','ci-search-projection','snapshot_key',rev)
+            'source_key','ci-search-projection','snapshot_key',rev,'section_count',1)
     FROM scope CROSS JOIN (VALUES ('rev-1'),('rev-old')) v(rev)
     RETURNING context_key,source_key,snapshot_key
 ), observations AS (
@@ -2469,14 +2469,19 @@ FROM policy JOIN scope USING(context_key)")
         let mut search_identity=EmbeddingIdentityV1 {
             key:"fixture".into(),text_hash:blake3::hash(source_text.as_bytes()).to_hex().to_string(),
             source:Some(truth_domain::operations::FactSourceV1 {
-                source_key:"authored:ci-search-projection".into(),snapshot_ref:"rev-1".into(),section_id:"section-1".into(),
+                source_key:"authored:ci-search-projection".into(),snapshot_ref:"rev-1".into(),section_id:"0".into(),
             }),context:None,
         };
         search_identity.key=source_point_id(&schema_scope,document_profile,&search_identity).unwrap();
         let indexed_source=search_identity.source.clone().unwrap();
+        // Same scope, active snapshot, text and score, but not a registered section.
+        let mut unregistered=search_identity.clone();
+        unregistered.source.as_mut().unwrap().section_id="99".into();
+        unregistered.key=source_point_id(&schema_scope,document_profile,&unregistered).unwrap();
         let mut points=Vec::new();
         for (scope,identity,active) in [
             (schema_scope.clone(),search_identity.clone(),true),
+            (schema_scope.clone(),unregistered,true),
             (KnowledgeScopeV1 {tenant_id:"ci-foreign-vector".into(),..schema_scope.clone()},search_identity.clone(),true),
             (schema_scope.clone(),search_identity.clone(),false),
         ] {
@@ -2484,7 +2489,7 @@ FROM policy JOIN scope USING(context_key)")
             let source=identity.source.as_ref().unwrap();
             // Search validates the physical paid point address, not just
             // the logical section key. Distinct test copies have distinct origins.
-            let origin=blake3::hash(format!("ci-source-projection:{}:{active}",scope.tenant_id).as_bytes()).to_hex().to_string();
+            let origin=blake3::hash(format!("ci-source-projection:{}:{active}:{}",scope.tenant_id,source.section_id).as_bytes()).to_hex().to_string();
             let point_id=truth_domain::vector_embedding_contract::embedding_result_point_id(&origin,0).unwrap();
             points.push(serde_json::json!({
                 "id":point_id,"vector":embedding_fixture_result.items[0].vector,
@@ -2741,7 +2746,7 @@ FROM policy JOIN scope USING(context_key)")
                         assert_eq!(actual.profile,document_profile);
                         let index=actual.index_observation.as_ref().unwrap();
                         assert!(index.collection_present);
-                        assert_eq!(index.active_points,1);
+                        assert_eq!(index.active_points,2);
                         assert_eq!(index.sections.len(),1);
                         assert_eq!(index.sections[0].expected,expected_section);
                         assert_eq!((index.sections[0].active_points,index.sections[0].inactive_points),(1,1));
@@ -3161,11 +3166,11 @@ FROM policy JOIN scope USING(context_key)")
         changed=lexical.clone();changed.scope.tenant_id="foreign".into();
         assert!(authorize(serde_json::to_vec(&changed).unwrap()).execute(&vector_owner_pg).await.is_err());
         authorize(input.clone()).execute(&vector_owner_pg).await.unwrap();
-        let eligible:Vec<(String,String)>=sqlx::query_as(
+        let eligible:Vec<(String,String,Vec<String>)>=sqlx::query_as(
             "SELECT * FROM pipeline.source_text_scope_v1($1,$2,$3,$4,$5)")
             .bind(run).bind(&parent_run).bind(&parent).bind(&input).bind(instance)
             .fetch_all(&vector_owner_pg).await.unwrap();
-        assert_eq!(eligible,vec![("authored:ci-search-projection".into(),"rev-1".into())]);
+        assert_eq!(eligible,vec![("authored:ci-search-projection".into(),"rev-1".into(),vec!["0".into()])]);
         authorize(input).execute(&vector_owner_pg).await.unwrap();
         let paid:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.knowledge_vector_paid_dispatches_v2 WHERE run_id=$1")
             .bind(run).fetch_one(&pg.pool).await.unwrap();

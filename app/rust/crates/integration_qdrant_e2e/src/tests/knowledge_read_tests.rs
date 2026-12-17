@@ -673,11 +673,12 @@ async fn verify_source_vector_readback() {
         policy:SourceVectorSearchPolicyV1 {limit:10,mode:SourceVectorSearchModeV1::Semantic,freshness:truth_domain::vector_sources::SourceSearchFreshnessV1::CurrentLatest,exclude:vec![],inspect:vec![]},
     };
     let collection=source_vector_collection(request.profile);
-    use truth_domain::source_catalog::SourceSnapshotRefV1;
-    let revisions=[SourceSnapshotRefV1 {source_key:source.source_key.clone(),snapshot_ref:source.snapshot_ref.clone()}];
+    use knowledge_vector_core::source_retrieval::AdmittedSourceSections;
+    let revisions=[AdmittedSourceSections {section_ids:vec!["1".into(),"2".into(),"3".into()],source_key:source.source_key.clone(),snapshot_ref:source.snapshot_ref.clone()}];
     let crossed=[
-        SourceSnapshotRefV1 {source_key:source.source_key.clone(),snapshot_ref:"rev-2".into()},
-        SourceSnapshotRefV1 {source_key:"https://other.example.test".into(),snapshot_ref:source.snapshot_ref.clone()},
+        AdmittedSourceSections {section_ids:vec!["99".into()],..revisions[0].clone()},
+        AdmittedSourceSections {snapshot_ref:"rev-2".into(),..revisions[0].clone()},
+        AdmittedSourceSections {source_key:"https://other.example.test".into(),..revisions[0].clone()},
     ];
     let before=Box::pin(search_source_vectors(&client,&collection,&search,&revisions,"tenant")).await.unwrap();
     assert!(before.hits.is_empty());

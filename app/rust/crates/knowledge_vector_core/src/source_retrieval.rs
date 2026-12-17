@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{ensure, Context, Result};
 use truth_domain::knowledge_model::KnowledgeScopeV1;
 use truth_domain::operations::FactSourceV1;
-use truth_domain::source_catalog::SourceSnapshotRefV1;
+
 use truth_domain::vector_embedding_contract::{
     embedding_result_point_id, ContextIdentityV1, EmbeddingIdentityV1, EmbeddingModeV1,
     EmbeddingProfileV1, EmbeddingReferenceV1,
@@ -236,10 +236,32 @@ fn exclude_hits(filter: &mut Filter, keys: &[String]) {
     );
 }
 
-/// Keep the key and revision paired. Independent match-any predicates
+/// Supplied only by the authorized owner, never by the search request.
+#[derive(Debug, Clone)]
+pub struct AdmittedSourceSections {
+    pub source_key: String,
+    pub snapshot_ref: String,
+    pub section_ids: Vec<String>,
+}
+
+impl From<(String, String, Vec<String>)> for AdmittedSourceSections {
+    fn from((source_key, snapshot_ref, section_ids): (String, String, Vec<String>)) -> Self {
+        Self {
+            source_key,
+            snapshot_ref,
+            section_ids,
+        }
+    }
+}
+
+/// Keep each section list paired with its source and revision. Independent match-any predicates
 /// would admit the Cartesian product of unrelated catalog entries.
-fn restrict_revisions(filter: &mut Filter, revisions: &[SourceSnapshotRefV1]) -> Result<()> {
+fn restrict_revisions(filter: &mut Filter, revisions: &[AdmittedSourceSections]) -> Result<()> {
     ensure!(revisions.len() <= 1024, "search revision bound exceeded");
+    ensure!(
+        revisions.iter().all(|r| !r.section_ids.is_empty()),
+        "missing admitted sections"
+    );
     if revisions.is_empty() {
         // Qdrant treats an empty should list as unrestricted.
         filter
@@ -251,6 +273,7 @@ fn restrict_revisions(filter: &mut Filter, revisions: &[SourceSnapshotRefV1]) ->
                 Condition::from(Filter::must([
                     Condition::matches("source_key", revision.source_key.clone()),
                     Condition::matches("snapshot_ref", revision.snapshot_ref.clone()),
+                    Condition::matches("section_id", revision.section_ids.clone()),
                 ]))
             }))
             .into(),
@@ -265,7 +288,7 @@ pub async fn search_source_vectors(
     client: &Qdrant,
     collection: &str,
     query: &SourceVectorSearchV1,
-    revisions: &[SourceSnapshotRefV1],
+    revisions: &[AdmittedSourceSections],
     tenant: &str,
 ) -> Result<SourceSearchCandidatesV1> {
     query.validate(tenant)?;
@@ -358,7 +381,7 @@ pub async fn search_source_vectors(
 pub async fn search_source_text(
     client: &Qdrant,
     request: &SourceTextSearchV1,
-    revisions: &[SourceSnapshotRefV1],
+    revisions: &[AdmittedSourceSections],
     tenant: &str,
 ) -> Result<SourceSearchCandidatesV1> {
     use vector_qdrant::source_text_search::{search_source_text_grouped, SourceTextQuery};

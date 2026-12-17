@@ -1,5 +1,6 @@
 //! Source-vector search uses previously computed vectors, never Voyage AI.
 use super::*;
+use knowledge_vector_core::source_retrieval::AdmittedSourceSections;
 use knowledge_vector_core::source_retrieval::{
     analyze_source_matrix, discover_source_vectors, search_source_text, search_source_vectors,
 };
@@ -9,7 +10,6 @@ use truth_domain::operation_owner_schema_json::{
     decode_source_matrix_report, decode_source_search_policy, decode_source_text_search,
     encode_source_matrix_report, encode_source_search_matches, encode_source_similarity_pairs,
 };
-use truth_domain::source_catalog::SourceSnapshotRefV1;
 use truth_domain::source_similarity_pairs::{AnalyzeSourcePairs, SourceSimilarityPairsV2};
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_similarity::AnalyzeSourceMatrix;
@@ -130,7 +130,7 @@ impl VectorActivities {
             Vec::new()
         } else {
             decode_source_text_search(bytes, tenant).map_err(|_| denied())?;
-            sqlx::query_as::<_, (String, String)>(
+            sqlx::query_as::<_, (String, String, Vec<String>)>(
                 "SELECT * FROM pipeline.source_text_scope_v1($1,$2,$3,$4,$5)",
             )
             .bind(run)
@@ -142,10 +142,7 @@ impl VectorActivities {
             .await
             .map_err(|_| terminal("knowledge.source_search.policy_denied"))?
             .into_iter()
-            .map(|(source_key, snapshot_ref)| SourceSnapshotRefV1 {
-                source_key,
-                snapshot_ref,
-            })
+            .map(AdmittedSourceSections::from)
             .collect()
         };
         let (collection, bytes, matrix_report) = if matrix {
@@ -338,7 +335,7 @@ impl VectorActivities {
             "topic|{}|{}",
             reference.scope.site_key, reference.scope.topic_key
         );
-        let revisions: Vec<_> = sqlx::query_as::<_, (String, String)>(
+        let revisions: Vec<_> = sqlx::query_as::<_, (String, String, Vec<String>)>(
             "SELECT * FROM pipeline.source_vector_scope_v1($1,$2,$3,$4,$5,$6,$7)",
         )
         .bind(run)
@@ -355,10 +352,7 @@ impl VectorActivities {
         .await
         .map_err(|_| terminal("knowledge.source_vectors.policy_denied"))?
         .into_iter()
-        .map(|(source_key, snapshot_ref)| SourceSnapshotRefV1 {
-            source_key,
-            snapshot_ref,
-        })
+        .map(AdmittedSourceSections::from)
         .collect();
         let collection = source_vector_collection(reference.profile);
         let qdrant =
