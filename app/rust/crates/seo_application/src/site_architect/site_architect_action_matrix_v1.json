@@ -3396,8 +3396,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "SiteGraphQuery",
-              "output": "SiteGraphSnapshot",
+              "input": "PrepareSiteGraphV1",
+              "output": "GraphSnapshotV1",
               "failure": "GraphSnapshotFailure"
             }
           },
@@ -3411,8 +3411,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "ScopedTraversalQuery",
-              "output": "NeighborhoodOrDependencies",
+              "input": "GraphNeighborhoodQueryV1",
+              "output": "GraphNeighborhoodV2",
               "failure": "GraphQueryFailure"
             }
           }
@@ -3548,8 +3548,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "ChangeAndDependencySnapshot",
-              "output": "ImpactReport",
+              "input": "SiteImpactRequestV2",
+              "output": "SiteImpactReportV2",
               "failure": "ImpactFailure"
             }
           },
@@ -3564,7 +3564,7 @@
             "readback": [],
             "ports": {
               "input": "GraphRevisionPair",
-              "output": "GraphRevisionDiff",
+              "output": "GraphRevisionDiffV2",
               "failure": "GraphDiffFailure"
             }
           }
@@ -3604,8 +3604,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "GraphAndEvidenceWithLinkPolicy",
-              "output": "LinkProposals",
+              "input": "EditorialLinkRequestV2",
+              "output": "EditorialLinkProposalsV2",
               "failure": "LinkPolicyFailure"
             }
           }

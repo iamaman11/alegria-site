@@ -1219,11 +1219,13 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 11);
+        assert_eq!(entries.len(), sample_operations().len() + 13);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),
             DetectPublishingRebuildImpact::contract(),
+            seo_steps::graph_impact::DetectPublishingRebuildImpactV2::contract(),
+            seo_steps::owner_pure_operations::graph_links::RecommendInternalLinksV2::contract(),
             CompareMonitoringPages::contract(),
             ProjectHttpProbe::contract(),
             ProjectPageSpeed::contract(),
@@ -1238,7 +1240,7 @@ mod tests {
             let entry = entries
                 .iter()
                 .find(|entry| {
-                    entry["contract"]["reference"]["id"] == contract.reference.id.as_str()
+                    entry["contract"]["reference"] == serde_json::to_value(&contract.reference).unwrap()
                 })
                 .unwrap();
             let schemas = seo_steps_owner_schemas().unwrap();

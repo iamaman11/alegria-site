@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use operation_protocol::owner_failure_diagnostic::OwnerFailureDiagnosticV1;
+use operation_protocol::owner_failure_diagnostic::{OwnerFailureDiagnosticV1, PublicOwnerFailure};
 use operation_protocol::{
     named_owner_schema,
     owner_schema_json::{infallible_owner_schema, typed_owner_schema},
@@ -20,6 +20,9 @@ use editorial_core::cms_review_contracts::{CheckCmsReviewDecision, CmsDecisionCh
 use editorial_core::operation_owner_schema_json::decode_cms_port;
 
 use crate::design_spec::ValidateDesignSiteSpec;
+use crate::graph_impact::{DetectPublishingRebuildImpactV2, SiteImpactRequestV2, SiteImpactSelectionV2};
+use crate::owner_pure_operations::graph_links::{EditorialLinkRequestV2, EditorialLinkSelectionV2, RecommendInternalLinksV2};
+use projection_contracts::graph::{GraphCoverageV1, GraphFailureV1, GraphSnapshotV1};
 #[cfg(test)]
 use crate::editorial_effect_contracts::{
     EditorialEffectFailureV1, GenerateEditorialDraft, SubmitManualEditorialDraft,
@@ -171,6 +174,55 @@ fn publishing(operation: &OperationRef, ports: &Ports, _: &str) -> NamedOutput {
     execute_publishing_pure_ports(operation, ports)
 }
 
+fn graph_port<T: DeserializeOwned>(ports: &Ports, key: &str) -> Result<T, SeoStepsPureWireError> {
+    let bytes = ports.get(&PortId::from(key)).ok_or(SeoStepsPureWireError::InvalidInput)?;
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(SeoStepsPureWireError::InputTooLarge);
+    }
+    decode_cms_port(bytes).map_err(|_| SeoStepsPureWireError::InvalidInput)
+}
+
+fn graph_failure(operation: &OperationRef, failure: GraphFailureV1) -> SeoStepsPureWireError {
+    let diagnostic = OwnerFailureDiagnosticV1 { code: failure.public_code().into(), item_index: None };
+    serde_json::to_vec(&failure).map_or(SeoStepsPureWireError::InvalidOutput, |failure_json| {
+        SeoStepsPureWireError::DiagnosedFailure { operation: operation.clone(), failure_json, diagnostic }
+    })
+}
+
+fn validate_graph_ports<T: DeserializeOwned>(
+    operation: &OperationRef,
+    ports: &Ports,
+    tenant: &str,
+    validate: fn(&T) -> Result<(), GraphFailureV1>,
+    whole_required: bool,
+) -> Result<(), SeoStepsPureWireError> {
+    validate(&graph_port(ports, "selection")?).map_err(|failure| graph_failure(operation, failure))?;
+    if ports.contains_key(&PortId::from("snapshot")) {
+        let snapshot: GraphSnapshotV1 = graph_port(ports, "snapshot")?;
+        snapshot.validate(tenant).map_err(|failure| graph_failure(operation, failure))?;
+        if snapshot.coverage == GraphCoverageV1::StoredRevision
+            || (whole_required && snapshot.coverage != GraphCoverageV1::WholeRevision)
+        {
+            return Err(graph_failure(operation, GraphFailureV1::ProjectionIncomplete));
+        }
+    }
+    Ok(())
+}
+
+fn execute_graph_impact(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
+    let input = SiteImpactRequestV2 { snapshot: graph_port(ports, "snapshot")?, selection: graph_port(ports, "selection")? };
+    let result = DetectPublishingRebuildImpactV2::evaluate_request(input, tenant)
+        .map_err(|failure| graph_failure(operation, failure))?;
+    Ok(("output", serialize_output(&result)?))
+}
+
+fn execute_graph_links(operation: &OperationRef, ports: &Ports, tenant: &str) -> NamedOutput {
+    let input = EditorialLinkRequestV2 { snapshot: graph_port(ports, "snapshot")?, selection: graph_port(ports, "selection")? };
+    let result = RecommendInternalLinksV2::evaluate_request(input, tenant)
+        .map_err(|failure| graph_failure(operation, failure))?;
+    Ok(("output", serialize_output(&result)?))
+}
+
 enum InputSource {
     External,
     ExternalOrProduced,
@@ -227,6 +279,24 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
         leaf::<PrepareOpportunityInput>(ExternalOrProduced),
         leaf::<BuildInformationArchitecture>(External),
         leaf::<RecommendInternalLinks>(External),
+        named_ports::<RecommendInternalLinksV2>(
+            || named_owner_schema!(RecommendInternalLinksV2, snapshot, selection),
+            Dispatch::Deferred {
+                validate: |ports, tenant| validate_graph_ports(
+                    &RecommendInternalLinksV2::contract().reference, ports, tenant, EditorialLinkSelectionV2::validate, true,
+                ),
+                execute: execute_graph_links,
+            },
+        ),
+        named_ports::<DetectPublishingRebuildImpactV2>(
+            || named_owner_schema!(DetectPublishingRebuildImpactV2, snapshot, selection),
+            Dispatch::Deferred {
+                validate: |ports, tenant| validate_graph_ports(
+                    &DetectPublishingRebuildImpactV2::contract().reference, ports, tenant, SiteImpactSelectionV2::validate, false,
+                ),
+                execute: execute_graph_impact,
+            },
+        ),
         leaf::<RedactEditorialPii>(External),
         leaf::<AssessEditorialContentContract>(External),
         leaf::<AssessEditorialDraftQuality>(External),
@@ -817,7 +887,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 27);
+        assert_eq!(schemas.len(), 29);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
@@ -836,6 +906,8 @@ mod tests {
                 PrepareOpportunityInput::contract(),
                 BuildInformationArchitecture::contract(),
                 RecommendInternalLinks::contract(),
+                RecommendInternalLinksV2::contract(),
+                DetectPublishingRebuildImpactV2::contract(),
                 ReconcileSite::contract(),
                 AuthorSitePlan::contract(),
                 CheckCmsReviewDecision::contract(),

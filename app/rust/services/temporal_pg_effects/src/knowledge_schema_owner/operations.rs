@@ -15,7 +15,8 @@ use planning_contracts::site_project::{
 };
 use postgres_store::{
     knowledge_graph::{
-        compare_saved_graph_revisions, prepare_knowledge_graph, prepare_page_inventory,
+        compare_saved_graph_revisions, compare_saved_graph_revisions_v2, prepare_knowledge_graph,
+        prepare_page_inventory, stage4::{prepare_site_graph_v2, CompareGraphRevisionsV2, PrepareSiteGraphV2},
         prepare_site_graph, prepare_topic_graph, CompareGraphRevisions, PrepareKnowledgeGraph,
         PreparePageInventory, PrepareSiteGraph, PrepareTopicGraph,
     },
@@ -186,6 +187,10 @@ knowledge_operations! {
     PrepareSiteGraph: Reader => keyed(prepare_site_graph),
         "pipeline.prepare_site_graph_v1(uuid,text,bytea,bytea,text)";
     CompareGraphRevisions: Reader => read(compare_graph_revisions),
+        "pipeline.read_graph_revision_pair_v1(uuid,text,bytea,bytea,text)";
+    PrepareSiteGraphV2: Reader => keyed(prepare_site_graph_v2),
+        "pipeline.prepare_site_graph_v1(uuid,text,bytea,bytea,text)";
+    CompareGraphRevisionsV2: Reader => read(compare_saved_graph_revisions_v2),
         "pipeline.read_graph_revision_pair_v1(uuid,text,bytea,bytea,text)";
 
     // Policies, decisions and verified material
