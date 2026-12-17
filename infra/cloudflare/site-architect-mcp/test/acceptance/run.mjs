@@ -335,18 +335,96 @@ async function schemaRevisions() {
   return { status: "passed", revisions_read: [1, 2], stale_write: "revision_conflict" };
 }
 
-async function writeRecovery() {
+function observe(sql, variables = []) {
   assert.ok(process.env.STAGE25_OBSERVER_SERVICE, "configure the read-only PostgreSQL observer");
-  const observeDebits = process.env.STAGE25_OBSERVE_DEBITS === "1";
-  function observe(sql, variables = []) {
-    const result = execFileSync("psql", ["-XqAt", "-w", "-v", "ON_ERROR_STOP=1",
-      ...variables, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
-      input: "BEGIN READ ONLY;\n" + sql + "\nCOMMIT;",
-      encoding: "utf8",
-      timeout: 5000,
-    });
-    return JSON.parse(result);
+  return JSON.parse(execFileSync("psql", ["-XqAt", "-w", "-v", "ON_ERROR_STOP=1",
+    ...variables, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
+    input: "BEGIN READ ONLY;\n" + sql + "\nCOMMIT;",
+    encoding: "utf8",
+    timeout: 5000,
+  }));
+}
+
+async function heldWrites() {
+  const session = await newSession();
+  const reopened = await newSession();
+  const edition = { market: "ch", language: "de" };
+  const schema_key = config.run_name + "-fit";
+  const claim_key = config.run_name + "-width";
+  const subject = { entity_key: "standard", entity_type: "part" };
+  const quote = "The component width is 40 mm.";
+  const reason = "Acceptance fixture for component fit.";
+  const locator = (label) => work(config.site, "основание совместимости", label);
+  const save = async (label, key, input, previous) => {
+    const request = locator(label);
+    const result = await run(session, request, key, input, previous);
+    return { request, id: result.request_id };
+  };
+  await save("схема", "knowledge.schema.commit@2", { edition, request: {
+    expected_revision: 0, schema: { schema_key, revision: 1, entity_types: ["part"], units: [],
+      applicability_dimensions: [], predicates: [{ key: "width", subject_type: "part",
+        value_type: { kind: "integer" }, cardinality: "single", applicability_dimensions: [], global_allowed: true }] },
+  } });
+  await save("словарь", "knowledge.entities.commit@2", { edition, request: {
+    expected_revision: 0, dictionary: { schema_key, schema_revision: 1, revision: 1,
+      entities: [{ identity: subject, label: "Component", aliases: [] }], relations: [] },
+  } });
+  const source = await save("источник", "evidence.authored_source.import@2", { edition, request: {
+    kind: "text", material: { origin: "author_statement", origin_reference: "Component " + config.run_name,
+      observed_at_utc_seconds: Math.floor(Date.now() / 1000), permission: "internal_research", text: quote },
+  } });
+  const sections = await save("раздел", "evidence.sources.read@1", {}, source.request);
+  const { result: sectionList } = await summary(reopened, sections.request);
+  assert.equal(sectionList.kind, "sections");
+  const [section] = sectionList.sections;
+  assert.ok(section.source.source_key.startsWith("authored:"));
+  const policy = { source: { kind: "authored", key: section.source.source_key.slice("authored:".length) },
+    revision: 1, status: "enabled",
+    authority: { authority_class: "official_publisher", trust_level: 4, independence_group_key: "manufacturer" },
+    freshness_ttl_days: 90, reason };
+  const setPolicy = (label, expected_revision, body) => save(label, "evidence.source_policy.commit@2",
+    { edition, request: { expected_revision, policy: body } });
+  await setPolicy("включить источник", 0, policy);
+  const candidate = await save("кандидат", "knowledge.candidate.commit@2", { edition, request: {
+    expected_revision: 0, revision: 1, dictionary_revision: 1,
+    claim: { claim_key, schema_key, schema_revision: 1, subject, predicate_key: "width",
+      value: { kind: "integer", value: 40 }, applicability: { kind: "global" }, validity: { kind: "timeless" },
+      evidence: { source: section.source, section_content_hash: section.text_hash, quote,
+        byte_start: 0, byte_end: Buffer.byteLength(quote) } },
+  } });
+  assert.equal((await summary(reopened, candidate.request)).result.kind, "committed");
+  const decision = (expected, conclusion) => save("решение " + conclusion, "knowledge.expert_decision.record@2",
+    { edition, request: { claim_key, candidate_revision: 1, expected_decision_revision: expected,
+      decision_revision: expected + 1, conclusion, reason, additional_evidence: [] } });
+  async function held(label, decision_revision, source_policy_revision, finding) {
+    const record = await save(label, "knowledge.verified.commit@2", { edition, request: {
+      claim_key, expected_revision: 0, revision: 1, reason,
+      change: { kind: "confirm", candidate_revision: 1, decision_revision, source_policy_revision },
+    } });
+    const { result } = await summary(reopened, record.request);
+    assert.equal(result.kind, "held");
+    assert.ok(result.report.findings.some((entry) => entry === finding || entry.kind === finding),
+      JSON.stringify(result.report.findings));
+    const writes = observe(`SELECT count(*) FROM kb.verified_knowledge_revisions_v1
+      WHERE run_id=:'attempt'::uuid;`, ["-v", "attempt=" + record.id]);
+    assert.equal(writes, 0);
+    return { finding, writes };
   }
+  const missing = await held("решения нет", 1, 1, "decision_not_found");
+  const rejected = await decision(0, "reject");
+  const declined = await held("решение отрицательное", 1, 1, "expert_did_not_confirm");
+  await decision(1, "confirm");
+  const { result: original } = await summary(reopened, rejected.request);
+  assert.equal(original.decision.conclusion, "reject");
+  assert.equal(original.decision.decision_revision, 1);
+  await setPolicy("отозвать источник", 1, { ...policy, revision: 2, status: "withdrawn" });
+  const withdrawn = await held("источник отозван", 2, 2, "source_withdrawn");
+  return { status: "passed", prior_decision: original.decision.conclusion,
+    held: [missing, declined, withdrawn] };
+}
+
+async function writeRecovery() {
+  const observeDebits = process.env.STAGE25_OBSERVE_DEBITS === "1";
   function counts(requestId) {
     assert.match(requestId, /^[0-9a-f-]{36}$/);
     return observe(`SELECT json_build_object(
@@ -453,7 +531,7 @@ async function writeRecovery() {
 }
 
 const cases = { catalog, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery,
-  "C-schema": schemaRevisions, "D-boundaries": reviewBoundaries };
+  "C-schema": schemaRevisions, "C-held": heldWrites, "D-boundaries": reviewBoundaries };
 try {
   for (const name of config.cases ?? ["catalog", "A", "B", "C", "D", "E"]) {
     assert.ok(Object.hasOwn(cases, name), "unknown case");
