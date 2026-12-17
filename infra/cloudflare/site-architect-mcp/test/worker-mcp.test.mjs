@@ -303,6 +303,11 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       const taskIndex = (await call("list_operations", {guide:"tasks"}, "native")).structuredContent.result.result;
       assert.equal(taskIndex.status, "product_review_only");
       assert.ok(taskIndex.tasks.U02);
+      assert.deepEqual((await call("list_operations", {}, "native")).structuredContent.result.result,taskIndex);
+      assert.ok((await call("list_operations", {full:true}, "native")).structuredContent.result.result.operations);
+      const brief=(await call("get_operation",{operation,view:"brief"},"native")).structuredContent.result.result;
+      assert.deepEqual(brief.operation,operation);
+      assert.equal(brief.effect_verified,false);
       const task = (await call("list_operations", {guide:"U02"}, "native")).structuredContent.result.result;
       assert.ok(task.targets.S04);
       const target = (await call("list_operations", {guide:"S04"}, "native")).structuredContent.result.result;
@@ -451,6 +456,12 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       assert.equal(lost.isError, true);
       assert.equal(lost.structuredContent.result.status, "start_outcome_unknown");
       assert.equal(lost.structuredContent.result.request_id, request_id);
+      const name={site_key:"shop",topic_key:"support",object:"Delivery",attempt:"morning"};
+      const uncertain=await call("execute",{request_id:name,operation,input},"lost");
+      assert.equal(uncertain.structuredContent.result.status,"start_outcome_unknown");
+      const history=await call("get_run",{request_id:name},"native");
+      assert.equal(history.structuredContent.result.request_id,uncertain.structuredContent.result.request_id);
+      assert.equal(history.structuredContent.result.result.status,"temporal_failed");
       const wrong = await call("execute_dag", { request_id, steps }, "wrong_request");
       assert.equal(wrong.structuredContent.result.status, "start_outcome_unknown");
       const invalid = await call("validate", { steps }, "false_validation");

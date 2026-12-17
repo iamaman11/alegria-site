@@ -1,7 +1,8 @@
+import { example, locator } from "./work.ts";
 // Read-only views of already authenticated native responses. No second catalog,
 // routing decisions, input defaults or synthetic authorization.
 import { z } from "zod";
-import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnosticRun,
+import { readiness, artifact, declarationSchema, diagnosticRun,
   operationRefSchema, operationDetail, nativePayloadSchemas, portName, type NativeResponse } from "./native.ts";
 
 import { intended, taskCard, productGuide, type CatalogObservation } from "./product_guide.ts";
@@ -29,7 +30,7 @@ export const inspection = nativePayloadSchemas.get_operation.extend({
 
 export const diagnosis = z.strictObject({
   operation: operationRefSchema.optional(),
-  request_id: nativeRequestIdSchema.optional(),
+  request_id: locator.optional(),
 }).refine(x => !(x.operation && x.request_id), "Inspect either an operation or a run");
 
 type Ref = z.infer<typeof operationRefSchema>;
@@ -157,8 +158,8 @@ indexPhrases("seo.serp_snapshot.persist", "save serp snapshot", "сохрани�
 indexPhrases("web.public_page.fetch", "fetch public page", "загрузить публичную страницу");
 indexPhrases("web.public_pdf.fetch", "fetch public pdf", "скачать pdf", "загрузить pdf");
 indexPhrases("knowledge.verified.search", "проверить факты", "проверить знания", "найти факты", "check facts", "verify facts", "find facts");
-indexPhrases("evidence.sources.read", "найти источники", "показать источники", "find sources", "read sources");
-indexPhrases("web.site.crawl", "resume crawl", "continue crawl", "продолжить обход", "crawl site", "обойти сайт", "сканировать сайт");
+indexPhrases("evidence.sources.read", "условия доставки", "delivery terms", "найти источники", "показать источники", "find sources", "read sources");
+indexPhrases("web.site.crawl", "продолжи обход каталога производителя", "resume manufacturer catalog crawl", "resume crawl", "continue crawl", "продолжить обход", "crawl site", "обойти сайт", "сканировать сайт");
 
 function matches(item: ReturnType<typeof overview>, options: Options, words: string[], taskId?: string) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
@@ -247,6 +248,7 @@ export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof
     });
     const target = intended(id);
     return {...reply,result:{view,operation:operation.contract.reference,owner:operation.contract.owner,
+      short_example:example(operation.contract.reference) ?? null,
       target:target?.ref ?? null, reviewed:taskCard(id,revision) ?? null,
       start_mode:state.native_start_mode ?? "not_assessed",
       route:state.evidence?.route_pin ?? "not_assessed",

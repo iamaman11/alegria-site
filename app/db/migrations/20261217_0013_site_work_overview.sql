@@ -106,7 +106,7 @@ CREATE OR REPLACE FUNCTION pipeline.read_site_state_for_run_v1(
 SET search_path=pg_catalog SET row_security=off AS $observation$
 DECLARE v_input JSONB;v_selector JSONB;v_context TEXT;v_scope TEXT;
     v_limit INTEGER;v_after TEXT;v_result JSONB;v_invalid BOOLEAN;
-    v_matches BIGINT;
+    v_matches BIGINT; v_rights TEXT[];
 BEGIN
     IF current_setting('transaction_isolation')<>'read committed'
        OR current_setting('transaction_read_only')<>'off'
@@ -132,6 +132,14 @@ BEGIN
         PERFORM pipeline.require_site_architect_single_external_v2(
             p_run,p_parent_run,p_parent,p_input,p_instance,v_context,
             'site.state.read','postgres_store','postgres.site_state.read','site.state.read.request',2,2);
+        -- Site discovery does not confer source/knowledge read access.
+        SELECT p.allowed_effects INTO v_rights
+        FROM pipeline.operation_dag_business_runs_v1 b
+        JOIN pipeline.site_architect_execution_policies_v1 p
+          ON p.tenant_id=b.tenant_id AND p.context_key=b.context_key AND p.start_role=b.issued_by
+          AND p.principal_id=b.policy_principal_id AND p.revision=b.policy_revision AND p.enabled
+        WHERE b.run_id=p_run;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Overview authorization revoked' USING ERRCODE='AV001'; END IF;
         WITH actor AS (
             SELECT * FROM pipeline.operation_dag_business_runs_v1 WHERE run_id=p_run
         ), candidates AS NOT MATERIALIZED (
@@ -157,16 +165,25 @@ BEGIN
             SELECT DISTINCT ON (question_key) commit_doc FROM kb.research_question_revisions_v1
             WHERE context_key=v_context ORDER BY question_key,revision DESC
         ), facts AS (
-            SELECT DISTINCT ON (claim_key,edition_key) commit_doc FROM kb.verified_knowledge_revisions_v1
+            SELECT DISTINCT ON (claim_key,edition_key) commit_doc,edition_key FROM kb.verified_knowledge_revisions_v1
             WHERE context_key=v_context ORDER BY claim_key,edition_key,revision DESC
         )
         SELECT jsonb_build_object('request',v_input,'observed_at',transaction_timestamp(),
             'project_revision',(SELECT max(revision) FROM site.site_project_revisions_v1
                 WHERE site_context='site|'||(v_input->>'site_key') AND workspace_context=(SELECT context_key FROM actor)),
             'topic_revision',(SELECT max(revision) FROM site.site_topic_revisions_v1 WHERE topic_context=v_context),
-            'authored_snapshots',(SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=v_context),
-            'open_questions',(SELECT count(*) FROM questions WHERE commit_doc->>'state'='open'),
-            'confirmed_claims',(SELECT count(*) FROM facts WHERE commit_doc#>>'{change,kind}'='confirm'),
+            'authored_snapshots',CASE WHEN 'postgres.evidence.sources.read'=ANY(v_rights) THEN
+                (SELECT count(*) FROM kb.authored_source_snapshots_v1 WHERE context_key=v_context) END,
+            'captured_pages',CASE WHEN 'postgres.evidence.sources.read'=ANY(v_rights) THEN
+                (SELECT count(DISTINCT page_id) FROM pipeline.raw_source_registration_receipts_v1
+                    WHERE context_key=v_context AND tenant_id=p_tenant) END,
+            'fact_editions',CASE WHEN 'postgres.knowledge.verified.search'=ANY(v_rights) THEN
+                (SELECT coalesce(jsonb_agg(edition_key ORDER BY edition_key),'[]'::jsonb) FROM
+                   (SELECT DISTINCT edition_key FROM facts WHERE edition_key<>'{}'::jsonb) e) END,
+            'open_questions',CASE WHEN 'postgres.knowledge.research_questions.query'=ANY(v_rights)
+                THEN (SELECT count(*) FROM questions WHERE commit_doc->>'state'='open') END,
+            'confirmed_claims',CASE WHEN 'postgres.knowledge.verified.search'=ANY(v_rights)
+                THEN (SELECT count(*) FROM facts WHERE commit_doc#>>'{change,kind}'='confirm') END,
             'attempts',coalesce((SELECT jsonb_agg(jsonb_build_object('request_id',run_id,'issued_at',issued_at,
                 'operations',discovery_operations,'object',discovery_object,'revoked',revoked_at IS NOT NULL,
                 'expired',expires_at<=transaction_timestamp()) ORDER BY issued_at DESC,run_id DESC) FROM visible),'[]'::jsonb),

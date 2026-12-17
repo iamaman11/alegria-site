@@ -273,9 +273,13 @@ pub struct SiteOverview {
     pub observed_at: String,
     pub project_revision: Option<u64>,
     pub topic_revision: Option<u64>,
-    pub authored_snapshots: u64,
-    pub open_questions: u64,
-    pub confirmed_claims: u64,
+    /// Absent when the policy does not allow the corresponding read.
+    pub authored_snapshots: Option<u64>,
+    pub captured_pages: Option<u64>,
+    pub open_questions: Option<u64>,
+    pub confirmed_claims: Option<u64>,
+    /// Observed explicit fact editions, never inferred from project locales.
+    pub fact_editions: Option<Vec<truth_domain::knowledge_editions::Edition>>,
     pub attempts: Vec<AttemptSummary>,
     pub next_after: Option<String>,
     pub history_required: bool,

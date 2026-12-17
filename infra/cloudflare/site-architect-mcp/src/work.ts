@@ -1,5 +1,6 @@
 // Named requests are stable even if the first response is lost. A name is a
 // locator, never an authorization. All actual reads use the signed native client.
+import { intended } from "./product_guide.ts";
 import { z } from "zod";
 import type { VerifiedSubject } from "./admission.ts";
 import {nativeRequestIdSchema, operationRefSchema, outputView, type NativeResponse, type NativePayload} from "./native.ts";
@@ -7,9 +8,13 @@ import {nativeRequestIdSchema, operationRefSchema, outputView, type NativeRespon
 export const key = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const label = z.string().min(1).max(128).refine(s=>s.trim()===s && !/\p{Cc}/u.test(s) && new TextEncoder().encode(s).length<=128);
 export const workSchema = z.strictObject({site_key:key, topic_key:key, object:label, attempt:label});
-export const locator = z.union([nativeRequestIdSchema,workSchema]);
+export const locator = z.union([nativeRequestIdSchema,workSchema,z.strictObject({lookup:label})]);
 export type Locator = z.infer<typeof locator>;
-export const previous = z.strictObject({run:locator, step:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional()});
+// Position refers to one immutable overview output, never a live "latest" list.
+export const resultLocator = z.union([locator,z.strictObject({
+  overview:locator, number:z.number().int().min(1).max(50),
+})]);
+export const previous = z.strictObject({run:resultLocator, step:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional()});
 export type Previous = z.infer<typeof previous>;
 type Ref = z.infer<typeof operationRefSchema>;
 type Input = Record<string,z.infer<ReturnType<typeof z.json>>>;
@@ -17,7 +22,9 @@ type Read = (id:string,args:NativePayload<"get_run">)=>Promise<NativeResponse>;
 
 export async function identity(subject:VerifiedSubject, ref:Locator) {
   if(typeof ref==="string") return ref;
-  const data = JSON.stringify(["work-v1",subject.issuer,subject.resource,subject.subject,
+  const data = JSON.stringify("lookup" in ref
+    ? ["discovery-v1",subject.issuer,subject.resource,subject.subject,ref.lookup]
+    : ["work-v1",subject.issuer,subject.resource,subject.subject,
     ref.site_key,ref.topic_key,ref.object,ref.attempt]);
   const raw = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(data)));
   const hex = [...raw.slice(0,16)].map(b=>b.toString(16).padStart(2,"0")).join("");
@@ -26,7 +33,7 @@ export async function identity(subject:VerifiedSubject, ref:Locator) {
 }
 
 export function workFields(ref:Locator) {
-  if(typeof ref==="string") return {};
+  if(typeof ref==="string" || "lookup" in ref) return {};
   const {site_key,topic_key,object}=ref;
   return {work:{site_key,topic_key,object}};
 }
@@ -46,7 +53,9 @@ export async function readOne(read:Read,id:string,step?:string) {
   if(selected.status!=="observed" || selected.result.view!=="outputs") return {error:selected};
   const page=outputView.parse(selected.result);
   const row=page.outputs[0]!;
-  if(page.parent_workflow_run_id!==overview.result.parent_workflow_run_id ||
+  if(page.outputs.length!==1 || page.request_id!==id || overview.result.request_id!==id ||
+    item.source.request_id!==id || row.source.request_id!==id || row.source.step!==item.source.step ||
+    row.source.port!==item.source.port || page.parent_workflow_run_id!==overview.result.parent_workflow_run_id ||
     row.operation.id!==item.operation.id || row.operation.revision!==item.operation.revision ||
     row.byte_length!==item.byte_length || row.schema.id!==item.schema.id || row.schema.revision!==item.schema.revision ||
     !row.json_text || !row.result_ref) return {error:refusal(id,"inconsistent_output","get_run")};
@@ -55,8 +64,8 @@ export async function readOne(read:Read,id:string,step?:string) {
 }
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
-const progress=z.object({queued_pages:z.number().int().nonnegative()});
-const crawl=z.object({progress,stop:z.string(),inventory:z.object({pending_order:z.array(z.unknown()),skipped_links:z.json()}),
+const progress=z.object({queued_pages:z.number().int().nonnegative()}).passthrough();
+const crawl=z.object({progress,stop:z.enum(["frontier_exhausted","page_limit","time_limit","byte_limit"]),inventory:z.object({pending_order:z.array(z.unknown()),skipped_links:z.json()}),
   pages:z.array(z.unknown()),non_pages:z.array(z.unknown())});
 const capture=z.object({source_url:z.string().min(1),content_hash:digest});
 const snapshot=z.object({scope:z.object({tenant_id:z.string(),site_key:key,topic_key:key}),
@@ -69,11 +78,100 @@ const knowledge=z.object({expired:z.literal(false),snapshot,review:z.object({
 const opKey=(r:Ref)=>r.id+"@"+r.revision;
 type Found = Extract<Awaited<ReturnType<typeof readOne>>,{row:unknown}>;
 
+const overviewPage=z.object({
+  request:z.object({site_key:key,topic_key:key,operation:z.string().nullish(),
+    object:z.string().nullish(),since:z.number().nullish(),before:z.number().nullish()}),
+  attempts:z.array(z.object({request_id:nativeRequestIdSchema,object:z.string().nullable(),
+    operations:z.array(operationRefSchema),issued_at:z.string(),revoked:z.boolean(),expired:z.boolean()})).max(50),
+  history_required:z.literal(true),historical_coverage_complete:z.literal(false),
+  next_after:nativeRequestIdSchema.nullable(),
+}).passthrough();
+export function inScope(work:Locator, prior:z.infer<typeof resultLocator>) {
+  const name=typeof prior==="object" && "overview" in prior ? prior.overview : prior;
+  return typeof work==="string" || typeof name==="string" || "lookup" in work || "lookup" in name ||
+    (work.site_key===name.site_key && work.topic_key===name.topic_key);
+}
+
+export async function resolveRun(read:Read, subject:VerifiedSubject, ref:z.infer<typeof resultLocator>, target?:Locator) {
+  if(typeof ref==="string" || !("overview" in ref)) return identity(subject,ref);
+  const found=await readOne(read,await identity(subject,ref.overview));
+  if("error" in found || opKey(found.row.operation)!=="site.state.read@2") return;
+  const result=overviewPage.safeParse(found.doc);
+  if(!result.success || (target && !inScope(target,{...result.data.request,object:"lookup",attempt:"lookup"}))) return;
+  return result.data.attempts[ref.number-1]?.request_id;
+}
+
+const sourceRef=z.object({source_key:z.string().min(1),snapshot_ref:z.string().min(1)});
+function sourceFrom(found:Found,work:z.infer<typeof workSchema>,number:unknown) {
+  const from=opKey(found.row.operation);
+  if(from==="evidence.sources.read@2"){
+    const selection=z.object({snapshot,expired:z.literal(false),rows:z.array(z.object({
+      source:z.object({reference:sourceRef})}))}).safeParse(found.doc);
+    if(!selection.success || selection.data.snapshot.scope.site_key!==work.site_key ||
+      selection.data.snapshot.scope.topic_key!==work.topic_key || selection.data.snapshot.expires_at<=Date.now()/1000) return;
+    const rows=selection.data.rows;
+    if(number===undefined && rows.length===1) return rows[0]!.source.reference;
+    if(typeof number==="number" && Number.isSafeInteger(number) && number>0) return rows[number-1]?.source.reference;
+  } else if(from==="evidence.raw_source.register@1" && number===undefined){
+    const result=z.object({capture:z.object({context_key:z.string(),content_hash:digest}),
+      final_url:z.string(),page_id:z.number().int().safe().positive()}).safeParse(found.doc);
+    if(!result.success || result.data.capture.context_key!=="topic|"+work.site_key+"|"+work.topic_key) return;
+    const {final_url,page_id,capture}=result.data;
+    return {source_key:final_url,snapshot_ref:"pg-page:"+page_id+":"+capture.content_hash};
+  } else if(from==="evidence.authored_source.import@2" && number===undefined){
+    const result=z.object({source:z.object({scope:z.object({site_key:key,topic_key:key}),
+      source_key:z.string(),snapshot_key:z.string()})}).safeParse(found.doc);
+    if(!result.success) return;
+    const {scope,source_key,snapshot_key}=result.data.source;
+    if(scope.site_key===work.site_key && scope.topic_key===work.topic_key)
+      return {source_key:"authored:"+source_key,snapshot_ref:snapshot_key};
+  }
+}
+
 // Do not accept caller-controlled hashes, continuation queues or file paths.
 // Each downstream owner independently verifies the selected source.
 export function bindPrevious(target:Ref,input:Input,found:Found,work:Locator):Input|undefined {
   const {row,doc}=found;
   const from=opKey(row.operation),to=opKey(target);
+  if(from===to && from==="site.topic.list@1"){
+    const page=z.object({next_after:key,site_key:key}).safeParse(doc);
+    if(page.success && input.site_key===page.data.site_key && Object.keys(input).every(k=>k==="limit" || k==="site_key"))
+      return {...input,after:page.data.next_after};
+    return;
+  }
+  if(from===to && from==="site.project.list@1"){
+    const page=z.object({next_after:key}).safeParse(doc);
+    if(page.success && Object.keys(input).every(k=>k==="limit")) return {...input,after:page.data.next_after};
+    return;
+  }
+  if(from===to && from==="site.state.read@2"){
+    const page=overviewPage.safeParse(doc);
+    const limit=z.strictObject({limit:z.number().int()}).safeParse(input.page);
+    if(!page.success || !limit.success || !page.data.next_after) return;
+    const q=page.data.request;
+    if(Object.keys(input).some(k=>k!=="page" && input[k]!==q[k as keyof typeof q])) return;
+    return {...q as Input,page:{...limit.data,after:page.data.next_after}};
+  }
+  if(typeof work!=="string" && "lookup" in work) return;
+  if(to==="evidence.sources.read@1" && typeof work!=="string"){
+    const args=z.strictObject({scope:z.strictObject({site_key:z.literal(work.site_key),topic_key:z.literal(work.topic_key)}),
+      number:z.number().int().positive().optional(),limit:z.number().int().positive()}).safeParse(input);
+    if(!args.success) return;
+    const {scope,number,limit}=args.data;
+    if(from===to && number===undefined){
+      const page=z.object({kind:z.literal("sections"),source:z.object({reference:sourceRef}),next_offset:z.number().int().positive()}).safeParse(doc);
+      if(page.success) return {scope,selection:{kind:"list_sections",snapshot:page.data.source.reference,offset:page.data.next_offset,limit}};
+      return;
+    }
+    const source=sourceFrom(found,work,number);
+    if(source) return {scope,selection:{kind:"list_sections",snapshot:source,offset:0,limit}};
+    return;
+  }
+  if(to==="evidence.sources.read@2" && from!==to && typeof work!=="string"){
+    const source=sourceFrom(found,work,undefined);
+    if(source && Object.keys(input).length===1 && input.window) return {...input,...source};
+    return;
+  }
   if(from==="web.site.crawl@2" && to===from) {
     const data=crawl.safeParse(doc);
     if(!data.success || !data.data.progress.queued_pages || data.data.stop==="frontier_exhausted" ||
@@ -108,10 +206,14 @@ export function bindPrevious(target:Ref,input:Input,found:Found,work:Locator):In
   return;
 }
 
-export function summary(found:Found):NativeResponse {
+export const filters=z.strictObject({title:label.optional(),domain:label.optional(),
+  status:z.string().regex(/^[a-z_]{1,64}$/).optional()});
+export async function summary(found:Found, read:Read, filter:z.infer<typeof filters>={}):Promise<NativeResponse> {
   const {selected,row,doc}=found;
   const id=opKey(row.operation);
-  let detail:Record<string,unknown>={detail:"use_exact_output",source:row.source};
+  if((filter.status && id!=="site.state.read@2") || ((filter.domain || filter.title) && id!=="site.project.list@1"))
+    return refusal(selected.request_id,"wrong_summary_filter","get_run");
+  let detail:Record<string,unknown>={source:row.source,result:doc};
   if(id==="web.site.crawl@2"){
     const r=crawl.safeParse(doc);
     if(!r.success) return refusal(selected.request_id,"invalid_crawl","get_run");
@@ -119,10 +221,30 @@ export function summary(found:Found):NativeResponse {
     detail={progress,stop,pages:pages.length,non_pages:non_pages.length,skipped:inventory.skipped_links,
       remaining:inventory.pending_order.length,scope:"admitted_frontier_only",
       next_action:inventory.pending_order.length?"resume_with_new_authorized_budget":"inspect_skips"};
-  } else if(id==="site.state.read@2" || id==="site.project.list@1") {
-    const r=z.record(z.string(),z.json()).parse(doc);
-    const {request:_,...observed}=r;
-    detail={...observed,next_action:id==="site.state.read@2"?"check_attempt_history_before_retry":"select_project"};
+  } else if(id==="site.project.list@1"){
+    const r=z.object({sites:z.array(z.object({site_key:key,title:z.string(),revision:z.number().safe(),
+      locales:z.array(z.string())})),next_after:key.nullable()}).safeParse(doc);
+    if(!r.success) return refusal(selected.request_id,"invalid_project_list","get_run");
+    const sites=r.data.sites.filter(x=>!filter.title || x.title.toLowerCase().includes(filter.title.toLowerCase()));
+    detail={sites,more:!!r.data.next_after,scope:"this_page",domain_binding:"unavailable",
+      next_action:"choose_by_site_key_and_locale"};
+  } else if(id==="site.state.read@2"){
+    const result=overviewPage.safeParse(doc);
+    if(!result.success) return refusal(selected.request_id,"invalid_overview","get_run");
+    const {attempts,request,next_after,...rest}=result.data;
+    const observed=[];
+    // Limit History fan-out even for large advanced pages. Keep the original
+    // positions when a status filter is applied and disclose missing History.
+    for(const [index,{request_id,...attempt}] of attempts.entries()){
+      const reply=index<10?await read(request_id,{view:"diagnostics"}):null;
+      const status=!reply?"unchecked":reply.status==="observed" && typeof reply.result.status==="string"
+        ?reply.result.status:"unknown";
+      observed.push({...attempt,number:index+1,status,effect:"unverified"});
+    }
+    detail={...rest,site:request.site_key,topic:request.topic_key,more:!!next_after,
+      attempts:observed.filter(a=>!filter.status || a.status===filter.status),
+      unavailable:observed.filter(a=>["unknown","unchecked"].includes(a.status)).map(a=>a.number),
+      history_reads:Math.min(10,attempts.length),next_action:"select_by_overview_and_number_before_any_retry"};
   } else if(id==="knowledge.verified.search@2" || id==="evidence.sources.read@2" || id==="knowledge.research_questions.query@2"){
     const data=z.object({expired:z.boolean(),snapshot,rows:z.array(z.unknown()),next_offset:z.number().nullish(),
       review:z.object({examples:z.array(z.unknown()).optional(),stale_count:z.number(),edition:z.json(),
@@ -132,7 +254,7 @@ export function summary(found:Found):NativeResponse {
     const stale=expired || s.expires_at<=Date.now()/1000;
     const {pairs,...stats}=review?.conflicts ?? {};
     detail={site:s.scope.site_key,topic:s.scope.topic_key,total:s.count,expires_at:s.expires_at,expired:stale,
-      more:!!(review?.conflicts.next_offset ?? next_offset),sample:stale?[]:(review?.examples ?? rows.slice(0,5)),
+      more:!!(review?review.conflicts.next_offset:next_offset),sample:stale?[]:(review?.examples ?? rows.slice(0,5)),
       ...(review && !stale?{edition:review.edition,stale_count:review.stale_count,comparison:stats,
         coverage:review.coverage,examples_of_pairs:Array.isArray(pairs)?pairs.slice(0,5):[]}:{}),
       next_action:stale?"restart_expired_selection":"inspect_evidence_or_continue"};
@@ -148,15 +270,25 @@ export function summary(found:Found):NativeResponse {
 // edition, policy, budget and which observation to trust.
 export function shortInput(ref:Ref,input:Input,work:Locator):Input|undefined {
   const operation=opKey(ref);
-  const scope=typeof work==="string"?undefined:{site_key:work.site_key,topic_key:work.topic_key};
-  if(operation==="site.project.list@1") return {limit:20,...input};
+  const scope=typeof work==="string" || "lookup" in work ?undefined:{site_key:work.site_key,topic_key:work.topic_key};
+  if(operation==="site.project.list@1" || operation==="site.topic.list@1") return {limit:20,...input};
+  if(typeof work!=="string" && "lookup" in work) return;
   if(operation==="site.state.read@2"){
     if(!scope || "site_key" in input || "topic_key" in input) return;
     return {...scope,page:{limit:10},...input};
   }
+  if(operation==="evidence.sources.read@1" && scope && !("scope" in input)) return {scope,limit:3,...input};
   if(operation==="web.site.crawl@2") return {crawl:input};
   if(operation==="web.public_page.fetch@1" || operation==="web.public_pdf.fetch@1") return input;
-  if(!scope || !["knowledge.verified.search@2","knowledge.research_questions.query@2","evidence.sources.read@2"].includes(operation)) return;
+  if(!scope) return;
+  if(!["knowledge.verified.search@2","knowledge.research_questions.query@2","evidence.sources.read@2"].includes(operation)){
+    const target=intended(ref.id);
+    // For the remaining E/K owners the trusted adapter only fills scope.
+    // Keep every authored decision, revision, permission and edition explicit.
+    if(target?.ref===operation && target.action.stage===2 && target.operation.effect!=="P"
+        && operation!=="evidence.raw_source.register@1") return input;
+    return;
+  }
   if("window" in input) return;
   const {edition,limit,review,...rest}=input;
   const window={scope,...(edition?{edition}:{}),limit:limit??5,offset:0};
@@ -170,4 +302,26 @@ export function shortInput(ref:Ref,input:Input,work:Locator):Input|undefined {
   if(review!==undefined) return;
   return operation==="knowledge.research_questions.query@2"
     ? {window,open_only:true,include_history:false,...rest} : {window,...rest};
+}
+
+export function example(ref:Ref) {
+  const operation=opKey(ref);
+  const request_id={site_key:"shop",topic_key:"delivery",object:"rates",attempt:"morning"};
+  const edition={market:"ch",language:"de"};
+  const seed={source_url:"https://shop.example/",allowed_hosts:["shop.example"],
+    max_response_bytes:262144,max_redirects:2,timeout_seconds:10};
+  const command=(input:Input)=>({request_id,operation:ref,short:true,input});
+  switch(operation){
+    case "site.project.list@1": return {...command({}),request_id:{lookup:"my-projects"}};
+    case "site.topic.list@1": return {...command({site_key:"shop"}),request_id:{lookup:"shop-topics"}};
+    case "site.state.read@2": return command({operation:"web.site.crawl"});
+    case "web.site.crawl@2": return command({seed,max_pages:10,max_depth:2,max_total_bytes:1048576,max_total_seconds:60});
+    case "web.public_page.fetch@1": return command(seed);
+    case "web.public_pdf.fetch@1": return command({...seed,source_url:"https://shop.example/rates.pdf"});
+    case "evidence.authored_source.import@2": return command({edition,request:{kind:"text",material:{
+      origin:"author_statement",origin_reference:"Delivery policy",observed_at_utc_seconds:1797465600,
+      permission:"internal_research",text:"Delivery within three days."}}});
+    case "evidence.sources.read@2": case "knowledge.research_questions.query@2": return command({edition});
+    case "knowledge.verified.search@2": return command({edition,review:{schema_key:"rates",schema_revision:1}});
+  }
 }
