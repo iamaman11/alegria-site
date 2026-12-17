@@ -59,9 +59,11 @@ pub async fn prepare_site_graph_v2(
 }
 
 pub(super) fn version(snapshot: &GraphSnapshotV1) -> u8 {
-    if snapshot.nodes.iter().any(|node| {
-        node.id.kind == GraphNodeKindV1::DependencySchema && node.id.key == DEPENDENCY_SCHEMA_V2
-    }) {
+    if snapshot
+        .nodes
+        .iter()
+        .any(|node| node.id.kind == GraphNodeKindV1::Entity && node.id.key == DEPENDENCY_SCHEMA_V2)
+    {
         2
     } else {
         1
@@ -92,48 +94,27 @@ pub(super) fn add_dependencies(
     pages: &BTreeMap<String, InventoryPage>,
     page_ids: &BTreeMap<String, GraphNodeIdV1>,
 ) -> Result<(), Failure> {
-    site_identity(
-        site,
-        GraphNodeKindV1::DependencySchema,
-        DEPENDENCY_SCHEMA_V2,
-    )?;
-    // A recommendation can suppress duplicate suggestions, but can never
-    // prove a material dependency or navigation observed in HTML.
-    let planned: Vec<_> = site
-        .edges
-        .iter()
-        .filter(|edge| {
-            edge.relation == GraphRelationV1::LinksTo && edge.evidence == GraphEvidenceV1::Candidate
-        })
-        .cloned()
-        .collect();
-    for edge in planned {
-        site.edges.remove(&edge);
-        site.relate_origin(
-            &edge.from,
-            &edge.to,
-            GraphRelationV1::PlannedLink,
-            edge.evidence,
-            edge.origin,
-        )?;
-    }
-
+    site_identity(site, GraphNodeKindV1::Entity, DEPENDENCY_SCHEMA_V2)?;
     for page in pages.values() {
         let locale = site_identity(site, GraphNodeKindV1::Locale, &page.locale)?;
         let route = route_node(site, &page.canonical_path)?;
         let market = page
             .market
             .as_deref()
-            .map(|value| site_identity(site, GraphNodeKindV1::Market, value))
+            .map(|value| site_identity(site, GraphNodeKindV1::Entity, &format!("market:{value}")))
             .transpose()?;
-        let lifecycle = site_identity(site, GraphNodeKindV1::Lifecycle, &page.lifecycle_state)?;
+        let lifecycle = site_identity(
+            site,
+            GraphNodeKindV1::Entity,
+            &format!("lifecycle:{}", page.lifecycle_state),
+        )?;
         if let Some(revision) = &page.current_revision {
             let page_id = page_revision(page, &revision.revision_id);
-            site.relate(&page_id, &route, GraphRelationV1::HasRoute)?;
-            site.relate(&page_id, &locale, GraphRelationV1::InLocale)?;
-            site.relate(&page_id, &lifecycle, GraphRelationV1::HasLifecycle)?;
+            site.relate(&page_id, &route, GraphRelationV1::About)?;
+            site.relate(&page_id, &locale, GraphRelationV1::About)?;
+            site.relate(&page_id, &lifecycle, GraphRelationV1::About)?;
             if let Some(market) = &market {
-                site.relate(&page_id, market, GraphRelationV1::InMarket)?;
+                site.relate(&page_id, market, GraphRelationV1::About)?;
             }
             add_block_dependencies(site, &page_id, &page.current_blocks, page_ids)?;
         }
@@ -157,14 +138,14 @@ pub(super) fn add_dependencies(
             site.relate_origin(
                 &page_id,
                 &observed_route,
-                GraphRelationV1::HasRoute,
+                GraphRelationV1::About,
                 GraphEvidenceV1::Confirmed,
                 origin.clone(),
             )?;
-            site.relate(&page_id, &locale, GraphRelationV1::InLocale)?;
-            site.relate(&page_id, &lifecycle, GraphRelationV1::HasLifecycle)?;
+            site.relate(&page_id, &locale, GraphRelationV1::About)?;
+            site.relate(&page_id, &lifecycle, GraphRelationV1::About)?;
             if let Some(market) = &market {
-                site.relate(&page_id, market, GraphRelationV1::InMarket)?;
+                site.relate(&page_id, market, GraphRelationV1::About)?;
             }
             add_block_dependencies(site, &page_id, &page.published_blocks, page_ids)?;
         }
@@ -178,7 +159,7 @@ pub(super) fn add_dependencies(
             site.relate_origin(
                 &page_id,
                 &target_route,
-                GraphRelationV1::ReferencesRoute,
+                GraphRelationV1::LinksTo,
                 GraphEvidenceV1::Confirmed,
                 origin.clone(),
             )?;
@@ -203,7 +184,7 @@ fn route_node(site: &mut HistoryGraph, path: &str) -> Result<GraphNodeIdV1, Fail
     {
         return Err(Failure::ReceiptInvalid);
     }
-    site_identity(site, GraphNodeKindV1::Route, path)
+    site_identity(site, GraphNodeKindV1::Entity, path)
 }
 
 fn site_identity(
@@ -245,8 +226,8 @@ fn add_block_dependencies(
         }
         let block_id = site.insert_node(GraphNodeV1 {
             id: GraphNodeIdV1 {
-                kind: GraphNodeKindV1::Block,
-                key: block.block_key.clone(),
+                kind: GraphNodeKindV1::Entity,
+                key: format!("block:{}", block.block_key),
                 revision: digest(&(page, &block.block_key))?,
             },
             origin: origin.clone(),
@@ -308,7 +289,7 @@ fn add_block_dependencies(
                 site.relate_origin(
                     page,
                     target,
-                    GraphRelationV1::AuthoredLink,
+                    GraphRelationV1::LinksTo,
                     GraphEvidenceV1::Confirmed,
                     origin.clone(),
                 )?;

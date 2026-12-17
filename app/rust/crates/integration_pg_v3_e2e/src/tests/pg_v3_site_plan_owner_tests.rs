@@ -9179,9 +9179,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     "site_graph"=>site_graph=Some(snapshot),
                     "site_graph_repeat"=>assert_eq!(site_graph.as_ref(),Some(&snapshot)),
                     "site_graph_v2"=>{
-                        assert!(snapshot.nodes.iter().any(|node|node.id.kind==GraphNodeKindV1::DependencySchema));
-                        assert!(snapshot.nodes.iter().any(|node|node.id.kind==GraphNodeKindV1::Route));
-                        assert!(snapshot.edges.iter().any(|edge|edge.relation==GraphRelationV1::HasRoute));
+                        assert!(snapshot.nodes.iter().any(|node|node.id.key==projection_contracts::graph::stage4::DEPENDENCY_SCHEMA_V2));
+                        assert!(snapshot.nodes.iter().any(|node|projection_contracts::graph::stage4::is_route(&node.id)));
+                        assert!(snapshot.edges.iter().any(|edge|edge.relation==GraphRelationV1::About && projection_contracts::graph::stage4::is_route(&edge.to)));
                         assert_ne!(site_graph.as_ref().unwrap().projection, snapshot.projection);
                         site_graph_v2=Some(snapshot);
                     }
@@ -9902,7 +9902,7 @@ async fn verify_stage4_pure_children(
     use serde_json::json;
     use temporalio_common::data_converters::{PayloadConverter,RawValue};
 
-    let route=snapshot.edges.iter().find(|edge|edge.relation==GraphRelationV1::HasRoute
+    let route=snapshot.edges.iter().find(|edge|edge.relation==GraphRelationV1::About && projection_contracts::graph::stage4::is_route(&edge.to)
         && edge.evidence==GraphEvidenceV1::Confirmed && edge.from.kind==GraphNodeKindV1::PageRevision).unwrap();
     let cases=[
         ("publishing.rebuild_impact.detect",json!({

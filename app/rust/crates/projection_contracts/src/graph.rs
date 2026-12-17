@@ -133,11 +133,6 @@ pub enum GraphNodeKindV1 {
     Design,
     Media,
     Locale,
-    Route,
-    Block,
-    DependencySchema,
-    Market,
-    Lifecycle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -174,11 +169,6 @@ impl GraphNodeKindV1 {
             Self::Design => "design",
             Self::Media => "media",
             Self::Locale => "locale",
-            Self::Route => "route",
-            Self::Block => "block",
-            Self::DependencySchema => "dependency_schema",
-            Self::Market => "market",
-            Self::Lifecycle => "lifecycle",
         }
     }
 
@@ -206,11 +196,6 @@ impl GraphNodeKindV1 {
             "design" => Ok(Self::Design),
             "media" => Ok(Self::Media),
             "locale" => Ok(Self::Locale),
-            "route" => Ok(Self::Route),
-            "block" => Ok(Self::Block),
-            "dependency_schema" => Ok(Self::DependencySchema),
-            "market" => Ok(Self::Market),
-            "lifecycle" => Ok(Self::Lifecycle),
             _ => Err(GraphFailureV1::InvalidSnapshot),
         }
     }
@@ -267,13 +252,6 @@ pub enum GraphRelationV1 {
     RelatedTo,
     Revokes,
     Supersedes,
-    HasRoute,
-    InLocale,
-    ReferencesRoute,
-    PlannedLink,
-    AuthoredLink,
-    InMarket,
-    HasLifecycle,
 }
 
 impl GraphRelationV1 {
@@ -290,13 +268,6 @@ impl GraphRelationV1 {
             Self::RelatedTo => "related_to",
             Self::Revokes => "revokes",
             Self::Supersedes => "supersedes",
-            Self::HasRoute => "has_route",
-            Self::InLocale => "in_locale",
-            Self::ReferencesRoute => "references_route",
-            Self::PlannedLink => "planned_link",
-            Self::AuthoredLink => "authored_link",
-            Self::InMarket => "in_market",
-            Self::HasLifecycle => "has_lifecycle",
         }
     }
 
@@ -313,13 +284,6 @@ impl GraphRelationV1 {
             "related_to" => Ok(Self::RelatedTo),
             "revokes" => Ok(Self::Revokes),
             "supersedes" => Ok(Self::Supersedes),
-            "has_route" => Ok(Self::HasRoute),
-            "in_locale" => Ok(Self::InLocale),
-            "references_route" => Ok(Self::ReferencesRoute),
-            "planned_link" => Ok(Self::PlannedLink),
-            "authored_link" => Ok(Self::AuthoredLink),
-            "in_market" => Ok(Self::InMarket),
-            "has_lifecycle" => Ok(Self::HasLifecycle),
             _ => Err(GraphFailureV1::InvalidSnapshot),
         }
     }

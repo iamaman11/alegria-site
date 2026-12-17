@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{ArtifactSchema, Operation, OperationContract, OperationRef};
 use projection_contracts::graph::{
-    stage4::{page_addresses, DependencyInputV2},
+    stage4::{is_route, lifecycle_key, market_key, page_addresses, DependencyInputV2},
     GraphCoverageV1, GraphEdgeV1, GraphFailureV1, GraphNodeIdV1, GraphNodeKindV1, GraphRelationV1,
     GraphRevisionV1, GraphSimilarityPairV1, GraphSimilarityResultV1, GraphSimilaritySelectionV1,
     GraphSnapshotV1,
@@ -236,24 +236,23 @@ impl RecommendInternalLinksV2 {
         let mut lifecycle = BTreeMap::new();
         for edge in &snapshot.edges {
             match edge.relation {
-                GraphRelationV1::PlannedLink
-                | GraphRelationV1::AuthoredLink
-                | GraphRelationV1::LinksTo
-                    if edge.from.key == source.id.key =>
-                {
-                    existing_targets.insert(&edge.to.key);
-                }
-                GraphRelationV1::ReferencesRoute if edge.from.key == source.id.key => {
-                    existing_routes.insert(&edge.to.key);
-                }
-                GraphRelationV1::InMarket if edge.to.kind == GraphNodeKindV1::Market => {
-                    markets.insert(&edge.from, edge.to.key.as_str());
-                }
-                GraphRelationV1::HasLifecycle if edge.to.kind == GraphNodeKindV1::Lifecycle => {
-                    lifecycle.insert(&edge.from, edge.to.key.as_str());
+                GraphRelationV1::LinksTo if edge.from.key == source.id.key => {
+                    if is_route(&edge.to) {
+                        existing_routes.insert(&edge.to.key);
+                    } else {
+                        existing_targets.insert(&edge.to.key);
+                    }
                 }
                 GraphRelationV1::About if edge.to.kind == GraphNodeKindV1::Topic => {
                     topics.entry((&edge.from, &edge.to)).or_insert(edge);
+                }
+                GraphRelationV1::About => {
+                    if let Some(market) = market_key(&edge.to) {
+                        markets.insert(&edge.from, market);
+                    }
+                    if let Some(state) = lifecycle_key(&edge.to) {
+                        lifecycle.insert(&edge.from, state);
+                    }
                 }
                 _ => {}
             }

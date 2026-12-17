@@ -192,6 +192,32 @@ pub fn site_path(value: &str) -> bool {
         && value.len() <= 256
 }
 
+/// Stage 4 subtypes use existing graph wire kinds so a retained operation's
+/// sealed descriptor and historic result bytes stay identical.
+pub fn is_route(id: &GraphNodeIdV1) -> bool {
+    id.kind == GraphNodeKindV1::Entity && site_path(&id.key)
+}
+
+pub fn block_key(id: &GraphNodeIdV1) -> Option<&str> {
+    entity_subtype(id, "block:")
+}
+
+pub fn market_key(id: &GraphNodeIdV1) -> Option<&str> {
+    entity_subtype(id, "market:")
+}
+
+pub fn lifecycle_key(id: &GraphNodeIdV1) -> Option<&str> {
+    entity_subtype(id, "lifecycle:")
+}
+
+fn entity_subtype<'a>(id: &'a GraphNodeIdV1, prefix: &str) -> Option<&'a str> {
+    if id.kind == GraphNodeKindV1::Entity {
+        id.key.strip_prefix(prefix)
+    } else {
+        None
+    }
+}
+
 pub fn page_addresses(
     snapshot: &GraphSnapshotV1,
 ) -> Result<BTreeMap<GraphNodeIdV1, GraphPageAddressV2>, GraphFailureV1> {
@@ -203,19 +229,15 @@ pub fn page_addresses(
         {
             continue;
         }
-        let previous = match edge.relation {
-            GraphRelationV1::HasRoute
-                if edge.to.kind == GraphNodeKindV1::Route && site_path(&edge.to.key) =>
-            {
-                routes.insert(&edge.from, &edge.to.key)
-            }
-            GraphRelationV1::InLocale if edge.to.kind == GraphNodeKindV1::Locale => {
-                locales.insert(&edge.from, &edge.to.key)
-            }
-            GraphRelationV1::HasRoute | GraphRelationV1::InLocale => {
-                return Err(GraphFailureV1::InvalidSnapshot)
-            }
-            _ => continue,
+        if edge.relation != GraphRelationV1::About {
+            continue;
+        }
+        let previous = if is_route(&edge.to) {
+            routes.insert(&edge.from, &edge.to.key)
+        } else if edge.to.kind == GraphNodeKindV1::Locale {
+            locales.insert(&edge.from, &edge.to.key)
+        } else {
+            continue;
         };
         if previous.is_some_and(|key| key != &edge.to.key) {
             return Err(GraphFailureV1::InvalidSnapshot);

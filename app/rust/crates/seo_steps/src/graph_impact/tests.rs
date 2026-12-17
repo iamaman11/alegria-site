@@ -76,10 +76,10 @@ impl Fixture {
     fn page(&mut self, key: &str, url: &str, revision: &str, locale: &str) {
         use GraphEvidenceV1::Confirmed;
         self.node(GraphNodeKindV1::PageRevision, key, revision);
-        self.node(GraphNodeKindV1::Route, url, "route-1");
+        self.node(GraphNodeKindV1::Entity, url, "route-1");
         self.node(GraphNodeKindV1::Locale, locale, "locale-1");
-        self.connect(key, url, GraphRelationV1::HasRoute, Confirmed);
-        self.connect(key, locale, GraphRelationV1::InLocale, Confirmed);
+        self.connect(key, url, GraphRelationV1::About, Confirmed);
+        self.connect(key, locale, GraphRelationV1::About, Confirmed);
     }
 
     fn snapshot(&self, site: &str, revision: &str) -> GraphSnapshotV1 {
@@ -158,15 +158,19 @@ fn graph_stage4_exact_editorial_impacts_and_two_revision_delta() {
         }
         for (key, kind) in [
             ("fact", K::Knowledge),
-            ("block", K::Block),
-            ("translation", K::Block),
+            ("block", K::Entity),
+            ("translation", K::Entity),
             ("file", K::Media),
-            ("section-1", K::Block),
-            ("section-2", K::Block),
+            ("section-1", K::Entity),
+            ("section-2", K::Entity),
             ("template", K::Template),
             ("other-template", K::Template),
         ] {
-            f.node(kind, &rename(key), "1");
+            let key = rename(key);
+            f.node(kind, &key, "1");
+            if kind == K::Entity {
+                f.nodes.get_mut(&key).unwrap().id.key = format!("block:{key}");
+            }
         }
         for (basis, consumer, relation, evidence) in &input.basis_to_consumer {
             f.connect(&rename(consumer), &rename(basis), *relation, *evidence);
@@ -199,6 +203,7 @@ fn graph_stage4_exact_editorial_impacts_and_two_revision_delta() {
             .find(|row| row.page.id.key == rename("A"))
             .unwrap();
         assert_eq!(a.paths.len(), 2);
+        assert!(a.paths.iter().all(|path| path.block_keys.len() == 1));
         for path in &a.paths {
             assert_eq!(path.direction, GraphDirectionV1::Incoming);
             assert!(path.edges.iter().all(|edge| baseline.edges.contains(edge)));
@@ -334,10 +339,10 @@ fn graph_stage4_editorial_links_exclude_ineligible_targets() {
     let mut f = Fixture::new();
     f.node(GraphNodeKindV1::Topic, "travel", "1");
     for (kind, key) in [
-        (GraphNodeKindV1::Market, "gb"),
-        (GraphNodeKindV1::Market, "us"),
-        (GraphNodeKindV1::Lifecycle, "published"),
-        (GraphNodeKindV1::Lifecycle, "deprecated"),
+        (GraphNodeKindV1::Entity, "market:gb"),
+        (GraphNodeKindV1::Entity, "market:us"),
+        (GraphNodeKindV1::Entity, "lifecycle:published"),
+        (GraphNodeKindV1::Entity, "lifecycle:deprecated"),
     ] {
         f.node(kind, key, "1");
     }
@@ -353,18 +358,22 @@ fn graph_stage4_editorial_links_exclude_ineligible_targets() {
         f.connect(key, "travel", GraphRelationV1::About, Confirmed);
         f.connect(
             key,
-            if key == "foreign" { "us" } else { "gb" },
-            GraphRelationV1::InMarket,
+            if key == "foreign" {
+                "market:us"
+            } else {
+                "market:gb"
+            },
+            GraphRelationV1::About,
             Confirmed,
         );
         f.connect(
             key,
             if key == "withdrawn" {
-                "deprecated"
+                "lifecycle:deprecated"
             } else {
-                "published"
+                "lifecycle:published"
             },
-            GraphRelationV1::HasLifecycle,
+            GraphRelationV1::About,
             Confirmed,
         );
     }

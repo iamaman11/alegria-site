@@ -20,7 +20,7 @@
     ["template","B","uses_template","confirmed"],
     ["template","C","uses_template","confirmed"],
     ["other-template","D","uses_template","confirmed"],
-    ["/ru/guide","C","references_route","confirmed"]
+    ["/ru/guide","C","links_to","confirmed"]
   ],
   "expected": {
     "fact":[["/ru/guide","guide-ru-3"],["/en/guide","guide-en-2"]],

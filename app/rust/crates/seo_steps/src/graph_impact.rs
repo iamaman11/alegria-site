@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{ArtifactSchema, Operation, OperationContract, OperationRef};
 use projection_contracts::graph::{
-    stage4::{page_addresses, site_path, DependencyInputV2},
+    stage4::{block_key, is_route, page_addresses, site_path, DependencyInputV2},
     GraphCoverageV1, GraphDirectionV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1,
     GraphNodeKindV1, GraphRelationV1, GraphRevisionV1, GraphSnapshotV1,
 };
@@ -90,6 +90,7 @@ pub struct ImpactPathV2 {
     /// Ordered from the changed basis outward. Edges retain the stored
     /// direction (consumer to basis) and the original owner locator.
     pub edges: Vec<GraphEdgeV1>,
+    pub block_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -220,7 +221,8 @@ impl DetectPublishingRebuildImpactV2 {
                     .iter()
                     .find(|edge| {
                         edge.from == page.id
-                            && edge.relation == GraphRelationV1::HasRoute
+                            && edge.relation == GraphRelationV1::About
+                            && is_route(&edge.to)
                             && edge.to.key == *old_url
                             && edge.evidence == GraphEvidenceV1::Confirmed
                     })
@@ -241,7 +243,9 @@ impl DetectPublishingRebuildImpactV2 {
         let mut incoming = BTreeMap::<_, Vec<_>>::new();
         for edge in &snapshot.edges {
             if edge.relation.is_dependency()
-                || (basis.kind == Kind::Route && edge.relation == GraphRelationV1::ReferencesRoute)
+                || (is_route(&basis)
+                    && edge.to == basis
+                    && edge.relation == GraphRelationV1::LinksTo)
             {
                 incoming.entry(&edge.to).or_default().push(edge);
             }
@@ -369,6 +373,10 @@ impl<'a> ImpactSearch<'a> {
                     .push(ImpactPathV2 {
                         direction: GraphDirectionV1::Incoming,
                         edges: path.iter().map(|edge| (**edge).clone()).collect(),
+                        block_keys: path
+                            .iter()
+                            .filter_map(|edge| block_key(&edge.to).map(str::to_owned))
+                            .collect(),
                     });
             } else {
                 self.unknown.insert(ImpactLimitationV2::MissingPageMetadata);
