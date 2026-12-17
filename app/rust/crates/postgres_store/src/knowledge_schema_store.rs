@@ -43,11 +43,11 @@ use truth_domain::source_fragment_decisions::{
     RecordedSourceFragmentDecisionV1, SourceFragmentDecisionReadResultV1,
     SourceFragmentDecisionReadV1, SourceFragmentDecisionResultV1, SourceFragmentDecisionV1,
 };
-use truth_domain::source_search_review::{ReviewSourceSearchV2, ReviewedSourceSearchV2};
 use truth_domain::source_policy::{
     RecordedSourcePolicyV1, SourcePolicyCommitV1, SourcePolicyReadResultV1, SourcePolicyReadV1,
     SourcePolicyReceiptV1,
 };
+use truth_domain::source_search_review::{ReviewSourceSearchV2, ReviewedSourceSearchV2};
 use truth_domain::vector_embedding_contract::EmbeddingRequestV1;
 use truth_domain::vector_rerank::{PrepareSourceRerankV1, RerankRequestV1};
 use truth_domain::vector_similarity::{

@@ -51,21 +51,26 @@ pub async fn prepare_keyword_indexes<'a>(
 /// Create the native text index and the exact-filter indexes during an
 /// admitted index effect, never as a side effect of search.
 pub async fn prepare_source_text_indexes(client: &Qdrant, collection: &str) -> Result<()> {
-    prepare_keyword_indexes(client, collection, [
-        "kind",
-        "source_indexed",
-        "tenant_id",
-        "site_key",
-        "topic_key",
-        "model",
-        "dimension",
-        "mode",
-        "item_key",
-        "source_key",
-        "snapshot_ref",
-        "section_id",
-        "text_hash",
-    ]).await?;
+    prepare_keyword_indexes(
+        client,
+        collection,
+        [
+            "kind",
+            "source_indexed",
+            "tenant_id",
+            "site_key",
+            "topic_key",
+            "model",
+            "dimension",
+            "mode",
+            "item_key",
+            "source_key",
+            "snapshot_ref",
+            "section_id",
+            "text_hash",
+        ],
+    )
+    .await?;
     let schema = client
         .collection_info(collection)
         .await?

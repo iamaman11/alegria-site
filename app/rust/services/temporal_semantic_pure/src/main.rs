@@ -20,9 +20,9 @@ use operation_protocol::{
 };
 use seo_application::operation_adapter::knowledge_wire::{
     canonical_enrichment_contract, decode_peer_cluster, execute_canonical_enrichment,
-    execute_peer_cluster, execute_peer_similarity, peer_cluster_contract, peer_cluster_owner_schema,
-    peer_similarity_contract, peer_similarity_owner_schema, validate_enrichment_port,
-    validate_peer_port,
+    execute_peer_cluster, execute_peer_similarity, peer_cluster_contract,
+    peer_cluster_owner_schema, peer_similarity_contract, peer_similarity_owner_schema,
+    validate_enrichment_port, validate_peer_port,
 };
 use seo_application::operation_adapter::{
     commercial_signal_extraction_registry, execute_semantic_operation, execute_signal_operation,
@@ -232,8 +232,13 @@ fn verify_validation(
             validate_peer_port(port, &artifact.payload, &request.scope.tenant_id)?;
         }
     } else if request.operation == peer_cluster_contract().reference {
-        ensure!(kind == WorkerKind::Semantic, "foreign peer clustering owner");
-        let input = request.external_inputs.get(&PortId::from("input"))
+        ensure!(
+            kind == WorkerKind::Semantic,
+            "foreign peer clustering owner"
+        );
+        let input = request
+            .external_inputs
+            .get(&PortId::from("input"))
             .context("peer clustering input port is absent")?;
         decode_peer_cluster(&input.payload, &request.scope.tenant_id)?;
     } else if is_canonical_enrichment(&request.operation) {

@@ -767,14 +767,24 @@ pub fn stage_three_vector_read_schemas(
     use crate::scoped_vector_candidates::SearchEntityVectorCandidates;
     use crate::source_similarity_pairs::AnalyzeSourcePairs;
     Ok(vec![
-        (SearchEntityVectorCandidates::contract(), typed_owner_schema::<SearchEntityVectorCandidates>()?),
-        (SearchScopedMultimodal::contract(), typed_owner_schema::<SearchScopedMultimodal>()?),
-        (AnalyzeSourcePairs::contract(), typed_owner_schema::<AnalyzeSourcePairs>()?),
+        (
+            SearchEntityVectorCandidates::contract(),
+            typed_owner_schema::<SearchEntityVectorCandidates>()?,
+        ),
+        (
+            SearchScopedMultimodal::contract(),
+            typed_owner_schema::<SearchScopedMultimodal>()?,
+        ),
+        (
+            AnalyzeSourcePairs::contract(),
+            typed_owner_schema::<AnalyzeSourcePairs>()?,
+        ),
     ])
 }
 
 pub fn decode_entity_vector_query(
-    bytes: &[u8], tenant: &str,
+    bytes: &[u8],
+    tenant: &str,
 ) -> Result<crate::scoped_vector_candidates::EntityVectorQueryV2, EmbeddingFailureV1> {
     let request: crate::scoped_vector_candidates::EntityVectorQueryV2 =
         decode_stage_three_read(bytes)?;
@@ -783,7 +793,8 @@ pub fn decode_entity_vector_query(
 }
 
 pub fn decode_scoped_multimodal_search(
-    bytes: &[u8], tenant: &str,
+    bytes: &[u8],
+    tenant: &str,
 ) -> Result<crate::scoped_multimodal_search::ScopedMultimodalSearchV2, EmbeddingFailureV1> {
     let request: crate::scoped_multimodal_search::ScopedMultimodalSearchV2 =
         decode_stage_three_read(bytes)?;
@@ -929,11 +940,17 @@ pub fn encode_vector_search_catalog(
             "native_effect_admission": "local_policy_v1",
         }],
     });
-    let entries = document["entries"].as_array_mut().ok_or(KnowledgeFailureV1::WireInvalid)?;
-    for (contract, schema) in stage_three_vector_read_schemas().map_err(|_| KnowledgeFailureV1::WireInvalid)? {
+    let entries = document["entries"]
+        .as_array_mut()
+        .ok_or(KnowledgeFailureV1::WireInvalid)?;
+    for (contract, schema) in
+        stage_three_vector_read_schemas().map_err(|_| KnowledgeFailureV1::WireInvalid)?
+    {
         let versioned_route = operation_protocol::PinnedOwnerRouteV1 {
             operation: contract.reference.clone(),
-            contract_hash: contract.fingerprint().map_err(|_| KnowledgeFailureV1::WireInvalid)?,
+            contract_hash: contract
+                .fingerprint()
+                .map_err(|_| KnowledgeFailureV1::WireInvalid)?,
             ..route.clone()
         };
         entries.push(serde_json::json!({
@@ -944,8 +961,7 @@ pub fn encode_vector_search_catalog(
             "native_effect_admission": "local_policy_v1",
         }));
     }
-    serde_json::to_string(&document)
-        .map_err(|_| KnowledgeFailureV1::WireInvalid)
+    serde_json::to_string(&document).map_err(|_| KnowledgeFailureV1::WireInvalid)
 }
 
 #[derive(Debug, Serialize)]

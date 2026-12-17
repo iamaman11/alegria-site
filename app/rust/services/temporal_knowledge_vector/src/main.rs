@@ -854,7 +854,9 @@ async fn run_worker() -> Result<()> {
         );
         bundle.verify_caller_schema(&contract.reference, &schema)?;
     }
-    for (contract, schema) in truth_domain::operation_owner_schema_json::stage_three_vector_read_schemas()? {
+    for (contract, schema) in
+        truth_domain::operation_owner_schema_json::stage_three_vector_read_schemas()?
+    {
         ensure!(
             bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
                 && bundle.routes.trusted_snapshot_for([&contract.reference])?

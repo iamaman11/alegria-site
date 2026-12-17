@@ -148,7 +148,8 @@ pub fn peer_cluster_contract() -> OperationContract {
 }
 
 pub fn peer_cluster_owner_schema(
-) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3> {
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3>
+{
     operation_protocol::owner_schema_json::typed_owner_schema::<
         truth_domain::peer_clustering::ClusterPeers,
     >()

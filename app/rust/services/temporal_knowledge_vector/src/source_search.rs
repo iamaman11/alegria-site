@@ -46,7 +46,8 @@ pub(super) fn matrix_contract() -> OperationContract {
 }
 
 pub(super) fn is_matrix(operation: &OperationRef) -> bool {
-    operation == &matrix_contract().reference || operation == &AnalyzeSourcePairs::contract().reference
+    operation == &matrix_contract().reference
+        || operation == &AnalyzeSourcePairs::contract().reference
 }
 
 impl VectorActivities {
@@ -167,7 +168,11 @@ impl VectorActivities {
             } else {
                 saved.clone()
             };
-            (source_vector_collection(report.profile), payload, Some(saved))
+            (
+                source_vector_collection(report.profile),
+                payload,
+                Some(saved),
+            )
         } else {
             let qdrant =
                 knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)

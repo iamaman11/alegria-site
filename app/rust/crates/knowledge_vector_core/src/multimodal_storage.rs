@@ -7,8 +7,8 @@ use anyhow::{ensure, Context, Result};
 use truth_domain::scoped_multimodal_search::{ScopedMultimodalMatchesV2, ScopedMultimodalSearchV2};
 use truth_domain::vector_embedding_contract::EmbeddingModeV1;
 use truth_domain::vector_multimodal::{
-    MultimodalHitV1, MultimodalIdentityV1, MultimodalMatchesV1, MultimodalReferenceV1, MultimodalRequestV1,
-    MultimodalSearchInputV1, MultimodalSearchV1,
+    MultimodalHitV1, MultimodalIdentityV1, MultimodalMatchesV1, MultimodalReferenceV1,
+    MultimodalRequestV1, MultimodalSearchInputV1, MultimodalSearchV1,
 };
 use vector_qdrant::{Condition, DenseEmbeddingPoint, Distance, Filter, Qdrant};
 
@@ -139,7 +139,10 @@ pub async fn search_confirmed(
         .await?
         .pop()
         .context("missing multimodal query vector")?;
-    search_batch(client, search, &query, tenant, |item| search.selection.includes(item)).await
+    search_batch(client, search, &query, tenant, |item| {
+        search.selection.includes(item)
+    })
+    .await
 }
 
 /// Search only the exact allowed media addresses inside confirmed manifests.
@@ -154,14 +157,29 @@ pub async fn search_scoped_media(
         .await?
         .pop()
         .context("missing multimodal query vector")?;
-    let eligible_items = search.documents.iter().flat_map(|doc| &doc.items)
-        .filter(|item| request.includes(item)).count();
+    let eligible_items = search
+        .documents
+        .iter()
+        .flat_map(|doc| &doc.items)
+        .filter(|item| request.includes(item))
+        .count();
     let selected = MultimodalSearchV1 {
-        documents: search.documents.iter().filter(|doc| doc.items.iter().any(|item| request.includes(item))).cloned().collect(),
+        documents: search
+            .documents
+            .iter()
+            .filter(|doc| doc.items.iter().any(|item| request.includes(item)))
+            .cloned()
+            .collect(),
         ..search.clone()
     };
-    let hits = search_batch(client, &selected, &query, tenant, |item| request.includes(item)).await?;
-    ensure!(hits.len() == eligible_items.min(search.limit as usize), "incomplete scoped media result");
+    let hits = search_batch(client, &selected, &query, tenant, |item| {
+        request.includes(item)
+    })
+    .await?;
+    ensure!(
+        hits.len() == eligible_items.min(search.limit as usize),
+        "incomplete scoped media result"
+    );
     Ok(ScopedMultimodalMatchesV2 {
         scope: search.query.scope.clone(),
         profile: search.query.profile,
@@ -329,7 +347,10 @@ impl MultimodalCorpusSearch {
             limit: self.input.policy.limit,
         };
         search.validate(tenant)?;
-        let hits = search_batch(client, &search, &self.query, tenant, |item| search.selection.includes(item)).await?;
+        let hits = search_batch(client, &search, &self.query, tenant, |item| {
+            search.selection.includes(item)
+        })
+        .await?;
         let count = search.documents.len() as u64;
         let items: u64 = search
             .documents
