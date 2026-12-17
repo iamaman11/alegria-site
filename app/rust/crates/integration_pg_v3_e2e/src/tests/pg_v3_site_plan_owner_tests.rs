@@ -93,7 +93,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         PlannedPageV1, PlanningScopeV1, SitePlanCommitFailureV1, SitePlanReceiptV1,
         SiteReconcileInputV1, SiteSnapshotV1,
     };
-    use planning_contracts::site_state::{ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
+    use planning_contracts::site_state::{ReadSiteOverview, SiteOverviewQuery, SiteOverview, ReadSiteState, SiteStateRequestV1, SiteStateSnapshotV1};
     use planning_contracts::page_route::{CommitPageRoute,ReadPageRoute,PageRouteSelectorV1,PageRouteCommitV1,PageRouteActionV1,PageRouteStateV1,PageRouteReceiptV1};
     use planning_contracts::site_inventory::{ReadSiteInventory,SiteInventoryRequestV1,SiteInventoryPageV1};
     use planning_contracts::site_plan_read::{ReadSitePlan,SitePlanReadV1};
@@ -157,8 +157,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     assert!(read_export.status.success(),"observation catalog export failed");
     let read_doc:serde_json::Value=serde_json::from_slice(&read_export.stdout).unwrap();
     let mut observation_routes=Vec::new();
-    let read_contracts=[ReadSiteState::contract(),QueryKnowledgeEvidence::contract()];
-    assert_eq!(read_doc["entries"].as_array().unwrap().len(),2);
+    let read_contracts=[ReadSiteState::contract(),QueryKnowledgeEvidence::contract(),ReadSiteOverview::contract()];
+    assert_eq!(read_doc["entries"].as_array().unwrap().len(),read_contracts.len());
     for contract in &read_contracts {
         let entry=read_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
@@ -167,6 +167,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ).unwrap();
         let schema=if contract.reference==ReadSiteState::contract().reference {
             owner_schema::<ReadSiteState>(failure).unwrap()
+        } else if contract.reference==ReadSiteOverview::contract().reference {
+            owner_schema::<ReadSiteOverview>(failure).unwrap()
         } else { owner_schema::<QueryKnowledgeEvidence>(failure).unwrap() };
         assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
@@ -6824,6 +6826,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             tenant_id:tenant.into(),scope:topic_scope.clone(),
             page:ObservationPageV1 {after:None,limit:10},
         }).unwrap(),"site_topic"),
+        (ReadSiteOverview::contract(),serde_json::to_vec(&SiteOverviewQuery {
+            tenant_id:tenant.into(),site_key:"furniture-shop".into(),topic_key:"warranty".into(),
+            operation:Some("site.state.read".into()),object:None,since:None,before:None,
+            page:ObservationPageV1 {after:None,limit:10},
+        }).unwrap(),"site_overview"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Candidate)).unwrap(),"candidate"),
         (QueryKnowledgeEvidence::contract(),serde_json::to_vec(&evidence_request(EvidenceKindV1::Rule)).unwrap(),"rule"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"schema_missing"),
@@ -6838,7 +6845,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let is_topic=case.starts_with("topic_");
         let is_workspace_read=case.starts_with("workspace_read_");
         let is_schema=case.starts_with("schema_");
-        let context=if is_project || is_topic || is_workspace_read {workspace} else if case=="site_topic" || is_schema {topic.context_key()} else {context};
+        let context=if is_project || is_topic || is_workspace_read {workspace} else if matches!(case,"site_topic"|"site_overview") || is_schema {topic.context_key()} else {context};
         let run_id=Uuid::new_v4();
         let run_scope=RunScope {tenant_id:tenant.into(),run_id:run_id.to_string()};
         let input_schema=contract.inputs[&"input".into()].clone();
@@ -7041,6 +7048,15 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 assert!(postgres_store::knowledge_schema_store::read(
                     &schema_reader_pg,&input,schema_run(b"{}")).await.is_err());
             }
+        } else if case=="site_overview" {
+            let input:SiteOverviewQuery=serde_json::from_slice(&bytes).unwrap();
+            let observed:SiteOverview=serde_json::from_slice(&output.payload).unwrap();
+            assert!(observed.history_required && !observed.historical_coverage_complete);
+            assert!(!observed.attempts.is_empty());
+            let sql=postgres_store::scoped_observation::read_site_overview(&reader_pg,&input,read_run(&bytes)).await.unwrap();
+            assert_eq!(sql.attempts[0].request_id,observed.attempts[0].request_id);
+            assert!(postgres_store::scoped_observation::read_site_overview(&foreign_reader_pg,&input,read_run(&bytes)).await.is_err());
+            assert!(postgres_store::scoped_observation::read_site_overview(&reader_pg,&input,read_run(b"{}")).await.is_err());
         } else if case.starts_with("site_") {
             let input:SiteStateRequestV1=serde_json::from_slice(&bytes).unwrap();
             let observed:SiteStateSnapshotV1=serde_json::from_slice(&output.payload).unwrap();

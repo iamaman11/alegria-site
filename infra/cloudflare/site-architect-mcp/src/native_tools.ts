@@ -1,3 +1,4 @@
+import { bindPrevious, identity, locator, previous, readOne, refusal, shortInput, summary, workFields } from "./work.ts";
 import { inventorySelection } from "./site_inventory_view.ts";
 import { previewRun } from "./site_plan_view.ts";
 import { browse, diagnose, diagnosis, discovery, inspect, inspection } from "./operation_views.ts";
@@ -29,6 +30,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
   const invoke = <A extends NativeAction>(action: A, requestId: string, args: NativePayload<A>) =>
     readOrDispatch(action, requestId, args).then(output);
   const newReadId = () => crypto.randomUUID();
+  const readResult = (id:string,args:NativePayload<"get_run">) => readOrDispatch("get_run",id,args);
   const resultOutput = z.strictObject({ schema_revision: z.literal(1), result: nativeResponseSchema });
 
   server.registerTool("site_architect_list_operations", {
@@ -57,30 +59,57 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
     { steps, ...(mode === undefined ? {} : { mode }), ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_execute", {
-    description: "Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; owner_dto takes the input object directly, port_objects requires keys by port name. Monitoring projections with selection and observation require execute_dag with a produced observation in the same run. Effects require an installed policy. Check start_mode before execution. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",
-    inputSchema: nativePayloadSchemas.execute.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
+    description: "Use request_id as {site_key,topic_key,object,attempt} for a stable named attempt or an exact UUID. Keep the same name for reconciliation. Choose a new attempt for a new effect. short=true supplies installed tenant and paging for project list, site.state.read@2, source and knowledge windows, public fetch and crawl. For S04 pass optional operation, object, since, before in input. For verified search pass edition and optional review with schema_key and schema_revision. For crawl supply seed and explicit round limits. previous={run} binds the exact prior named result for crawl continuation, window paging, or registration of a captured page/PDF into a named project with input={}. Start one independent installed operation through Temporal with valid typed input (including previously obtained exact artifacts). Use get_operation for the input shape and limits; owner_dto takes the input object directly, port_objects requires keys by port name. Monitoring projections with selection and observation require execute_dag with a produced observation in the same run. Effects require an installed policy. Check start_mode before execution. Keep the request UUID and inspect get_run for the outcome; do not retry an uncertain Start blindly.",
+    inputSchema: nativePayloadSchemas.execute.pick({operation:true,input:true}).extend({
+      request_id:locator,short:z.literal(true).optional(),previous:previous.optional()
+    }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
-  }, async ({ request_id, operation, input }) => invoke("execute", request_id, { operation, input }));
+  }, async ({request_id:work,operation,input,short,previous})=>{
+    const id=await identity(subject,work);
+    const args=short?shortInput(operation,input,work):input;
+    if(!args) return output(refusal(id,"unsupported_short_input"));
+    let bound=args;
+    if(previous){
+      const prior=await identity(subject,previous.run);
+      if(id===prior || (typeof work!=="string" && typeof previous.run!=="string" &&
+        (work.site_key!==previous.run.site_key || work.topic_key!==previous.run.topic_key)))
+        return output(refusal(id,"incompatible_work_scope"));
+      const found=await readOne(readResult,prior,previous.step);
+      if("error" in found) return output(refusal(id,"prior_output_not_confirmed"));
+      const value=bindPrevious(operation,args,found,work);
+      if(!value) return output(refusal(id,"invalid_or_exhausted_selection"));
+      bound=value;
+    }
+    return invoke("execute",id,{operation,input:bound,...workFields(work),...(short?{installed_scope:true as const}:{})});
+  });
 
   server.registerTool("site_architect_execute_dag", {
     description: "Compose 1-64 independent operations through Temporal. Use {kind:'produced',step,port} within this run. Reuse an exact completed output with {kind:'saved',request_id,step,port} from a previous run (one_step for independent execute). It becomes an external input under the new run's policy. Do not copy intermediate artifacts into the chat or implement owner-to-owner calls. For graph analysis, prepare the required site/topic/knowledge/page inventory, materialize it, and bind its revision to the chosen analysis in one DAG when needed; reuse an exact existing revision for independent analysis. This is an example, not a mandatory recipe. Effects require an installed policy. Check start_mode before execution. Optional schedule creates a native Temporal Schedule with caller-defined timing; every firing is a fresh ordinary policy-bound run. Inspect with get_run target=schedule using the same stable request UUID. Resume an existing paused schedule using only request_id, target=schedule and control=resume; this does not replace timing or recipe. To change only the timing of a paused, idle schedule, use the same request_id, target=schedule, control=update and the new schedule timing. The schedule remains paused; resume explicitly. Historical occurrences remain readable.",
-    inputSchema: nativePayloadSchemas.execute_dag.safeExtend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
+    inputSchema: nativePayloadSchemas.execute_dag.safeExtend({request_id:locator,work:z.never().optional()})
+      .refine(x=>typeof x.request_id==="string" || (!x.schedule && !x.target),"Schedules require their stable UUID"), outputSchema: resultOutput,
     annotations: { readOnlyHint: false },
-  }, async ({ request_id, steps, schedule, target, control }) => invoke("execute_dag", request_id,
+  }, async ({ request_id, steps, schedule, target, control }) => invoke("execute_dag", await identity(subject,request_id),
     target === "schedule" ? { target, control, ...(schedule === undefined ? {} : { schedule }) }
-      : { steps, ...(schedule === undefined ? {} : { schedule }) }));
+      : { steps, ...workFields(request_id), ...(schedule === undefined ? {} : { schedule }) }));
 
   server.registerTool("site_architect_get_run", {
-    description: "Read a run by request_id. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. Add site_inventory={request_id,step,additional_pages?,links?} from planning.site_inventory.read to check URL conflicts and candidate cross-topic links ({from_page_key,to_page_key}) in observed inventory rows. Pass up to 15 additional_pages [{request_id,step}] in cursor order. Reads may be filtered or stale. No link writes. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
+    description: "Read by named request_id or UUID. summary=true reads one result with scope, progress and remaining work. For a graph add result_step. S04 lists reservations only. Check actual history before any retry. Use view=diagnostics for progress and failures. After completion use view=outputs for typed output references, then output={step,port} for one original JSON text. Reuse its source directly as a saved input in another DAG. Independent execute uses step one_step. Use site_plan_step for page/link changes from planning.site_changes@1. For a planning preview omit commit. Add site_inventory={request_id,step,additional_pages?,links?} from planning.site_inventory.read to check URL conflicts and candidate cross-topic links ({from_page_key,to_page_key}) in observed inventory rows. Pass up to 15 additional_pages [{request_id,step}] in cursor order. Reads may be filtered or stale. No link writes. With no selector, read the full observed Temporal receipt. Owner effects remain independently unverified. target=schedule returns status, next times and recent occurrence IDs. archive_page={step,offset,limit} reads confirmed paid demand (1–250) or competitor (1–100) rows from History and the immutable receipt. No new Start, retry or charge.",
     inputSchema: nativePayloadSchemas.get_run.safeExtend({
-      request_id: nativeRequestIdSchema,
+      request_id:locator,summary:z.literal(true).optional(),
+      result_step:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
       site_inventory: inventorySelection.optional(),
       site_plan_step: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
-    }).refine(args => !args.site_inventory || !!args.site_plan_step, "Inventory requires a plan view")
+    }).refine(args=>args.summary?!(args.view || args.target || args.archive_page || args.output || args.site_plan_step):!args.result_step,
+      "Choose one result view").refine(args => !args.site_inventory || !!args.site_plan_step, "Inventory requires a plan view")
     .refine(args => !args.site_plan_step || !(args.view || args.target || args.archive_page || args.output),
       "Choose one run view"), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ request_id, site_plan_step, site_inventory, ...selection }) => {
+  }, async ({ request_id:work,summary:brief,result_step,site_plan_step, site_inventory, ...selection }) => {
+    const request_id=await identity(subject,work);
+    if(brief){
+      const found=await readOne(readResult,request_id,result_step);
+      return output("error" in found?found.error:summary(found));
+    }
     const reply = await readOrDispatch("get_run", request_id,
       site_plan_step ? {output:{step:site_plan_step, port:"changes"}} : selection);
     if (!site_plan_step) return output(reply);
@@ -99,9 +128,9 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
 
   server.registerTool("site_architect_cancel_run", {
     description: "Request cooperative cancellation of the exact native Temporal run. With target=schedule, pause future firings while preserving schedule history; already started runs are not canceled. No arbitrary termination or OS command; independently inspect get_run after any uncertain result.",
-    inputSchema: nativePayloadSchemas.cancel_run.extend({ request_id: nativeRequestIdSchema }), outputSchema: resultOutput,
+    inputSchema: nativePayloadSchemas.cancel_run.extend({ request_id: locator }), outputSchema: resultOutput,
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async ({ request_id, target }) => invoke("cancel_run", request_id,
+  }, async ({ request_id, target }) => invoke("cancel_run", await identity(subject,request_id),
     target === undefined ? {} : { target }));
 
   server.registerTool("site_architect_diagnostics", {
@@ -118,7 +147,7 @@ export function registerNativeSiteArchitectTools(server: McpServer, subject: Ver
 
   server.registerTool("site_architect_compare_runs", {
     description: "Compare independently read completed parent Histories by exact plan hash and observed output bytes/schemas, not run-specific owner receipts. No owner attestation.",
-    inputSchema: nativePayloadSchemas.compare_runs, outputSchema: resultOutput,
+    inputSchema: z.strictObject({first_request_id:locator,second_request_id:locator}), outputSchema: resultOutput,
     annotations: { readOnlyHint: true },
-  }, async ({ first_request_id, second_request_id }) => invoke("compare_runs", newReadId(), { first_request_id, second_request_id }));
+  }, async ({ first_request_id, second_request_id }) => invoke("compare_runs", newReadId(), { first_request_id:await identity(subject,first_request_id), second_request_id:await identity(subject,second_request_id) }));
 }
