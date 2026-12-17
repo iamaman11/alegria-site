@@ -4,7 +4,10 @@ import { z } from "zod";
 import { readiness, artifact, declarationSchema, nativeRequestIdSchema, diagnosticRun,
   operationRefSchema, operationDetail, nativePayloadSchemas, portName, type NativeResponse } from "./native.ts";
 
+import { productGuide, type CatalogObservation } from "./product_guide.ts";
+
 export const discovery = z.strictObject({
+  guide: z.string().regex(/^(tasks|[A-Z][0-9]{2})$/).optional(),
   query: z.string().trim().min(1).max(128).optional(),
   owner: z.string().min(1).max(128).optional(),
   start_mode: z.enum(["pure", "installed_policy", "unavailable"]).optional(),
@@ -13,7 +16,8 @@ export const discovery = z.strictObject({
   idempotency: z.enum(["pure", "idempotent", "at_most_once"]).optional(),
   limit: z.number().int().min(1).max(50).optional(),
   after: operationRefSchema.optional(),
-});
+}).refine(options => options.guide === undefined || Object.keys(options).length === 1,
+  "Choose guide or catalog filters, not both");
 // Only the operation reference crosses the native boundary. The view and
 // optional port select part of that authenticated response for this chat.
 export const inspection = nativePayloadSchemas.get_operation.extend({
@@ -72,9 +76,10 @@ function paidSelectionKind(operation: Ref) {
 }
 function overview(row: z.infer<typeof declarationSchema>, state: z.infer<typeof readiness>) {
   const {reference, owner, inputs, outputs, effects, idempotency} = row.contract;
+  const startMode: CatalogObservation["start_mode"] = state.native_start_mode ?? "not_assessed";
   return { operation: reference, owner, inputs, outputs, effects, idempotency, ...compositionHint(row.contract),
     schema_pinned: row.owner_schema_hash !== null, route: state.evidence?.route_pin ?? "not_assessed",
-    start_mode: state.native_start_mode ?? "not_assessed", runtime: row.runtime_proof };
+    start_mode: startMode, runtime: row.runtime_proof };
 }
 
 // Optional search vocabulary for common tasks. Only installed declarations
@@ -174,6 +179,20 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
   const rows = z.array(declarationSchema).parse(reply.result.operations);
   const states = z.array(readiness).parse(reply.result.operation_readiness);
   const index = new Map(states.map(s => [key(s.operation), s]));
+  if (options.guide !== undefined) {
+    const catalog = new Map<string, CatalogObservation>(rows.map(row => {
+      const state = index.get(key(row.contract.reference))!;
+      const {operation, owner, effects, route, start_mode, runtime} = overview(row, state);
+      return [key(operation), {operation, owner, effects, route, start_mode, runtime,
+        contract_hash: row.contract_hash, owner_schema_hash: row.owner_schema_hash}];
+    }));
+    const guide = productGuide(options.guide, catalog);
+    return guide ? {...reply, result: guide} : {
+      action: reply.action, request_id: reply.request_id, schema_revision: 1,
+      status: "invalid", code: "invalid_payload",
+      diagnostic: {stage:"product_guide", code:"unknown_selection", next_action:"repeat_with_guide_tasks"},
+    };
+  }
   const words = options.query?.toLowerCase().split(/\s+/) ?? [];
   const taskId = taskPhrases.get(words.join(" "));
   // Keep the intended task ahead of incidental word matches, including

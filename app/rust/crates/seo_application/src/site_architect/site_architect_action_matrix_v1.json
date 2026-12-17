@@ -1250,6 +1250,20 @@
       ]
     },
     {
+      "id": "KGEN-E02-1",
+      "decision": "KEEP",
+      "operations": [
+        "web.site.crawl@2"
+      ]
+    },
+    {
+      "id": "KGEN-K09-1",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.expert_decision.record@2"
+      ]
+    },
+    {
       "id": "KGEN-K11-1",
       "decision": "KEEP",
       "operations": [
@@ -1285,6 +1299,7 @@
     "acquisition.evaluate_dom_blocks@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.html.section@1": "app/rust/crates/acquisition/src/operations.rs",
     "acquisition.pdf.parse@1": "app/rust/crates/acquisition/src/operations.rs",
+    "web.site.crawl@2": "app/rust/crates/web_fetch_contracts/src/site_crawl.rs",
     "web.site.crawl@1": "app/rust/crates/web_fetch_contracts/src/site_crawl.rs",
     "semantic.layer_route@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
     "semantic.entity_spans@1": "app/rust/crates/seo_domain/src/extraction/operations.rs",
@@ -1398,6 +1413,7 @@
     "evidence.source_policy.read@1": "app/rust/crates/truth_domain/src/source_policy.rs",
     "knowledge.candidate.commit@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.candidate.read@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
+    "knowledge.expert_decision.record@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
     "knowledge.expert_decision.record@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.expert_decisions.query@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
     "knowledge.admissibility.assess@1": "app/rust/crates/truth_domain/src/knowledge_candidate_store.rs",
@@ -1897,7 +1913,7 @@
           "from_actions": [
             "E01"
           ],
-          "example": "Стартовые адреса и бюджет обхода. Указать непосещённый остаток."
+          "example": "Укажите стартовый URL, границы и бюджет, в первом раунде resume_from = null. Проверьте непосещённый остаток. Для продолжения передайте result_ref выбранного результата в resume_from и разрешите новый бюджет."
         }
       },
       "E03": {
@@ -2508,7 +2524,7 @@
             "K03",
             "K12"
           ],
-          "example": "Сопоставимые условия, единицы и сроки полного набора. Пропущенная порция исключает вывод об отсутствии конфликта."
+          "example": "Сравни условия, единицы и сроки. Самостоятельная проверка K07 относится только к переданным строкам. Для вывода о сохранённых фактах используй review в K12 и проверь снимок, редакцию, comparison_complete и stale_count."
         }
       },
       "K08": {
@@ -2561,8 +2577,8 @@
         "acceptance": "Связать решение эксперта с идентичностью и рассмотренной версией. Устаревший предмет возвращается на проверку.",
         "stage": 2,
         "operations": {
-          "knowledge.expert_decision.record@1": {
-            "mode": "retain",
+          "knowledge.expert_decision.record@2": {
+            "mode": "revise",
             "owner": "postgres_store",
             "effect": "W",
             "authority": "knowledge.expert_decide",
@@ -2572,7 +2588,12 @@
             ],
             "readback": [
               "K13"
-            ]
+            ],
+            "ports": {
+              "input": "SaveExpertDecisionRequest",
+              "output": "RecordedCandidateExpertDecisionV1",
+              "failure": "KnowledgeSchemaFailureV1"
+            }
           }
         },
         "input_basis": {
@@ -2731,7 +2752,7 @@
             "K05",
             "K11"
           ],
-          "example": "Область, момент времени и курсор. Отделить кандидатов от подтверждённых фактов."
+          "example": "Для чтения укажи область, момент времени и курсор. Для проверки всех действующих подтверждённых фактов одной схемы задай в knowledge.verified.search@2 редакцию, window.offset=0, window.limit=1, include_history=false и review со schema_key, schema_revision, pair_offset=0 и необязательной policy. Продолжай с тем же window.snapshot и review.pair_offset из conflicts.next_offset. Истёкший снимок требует нового чтения."
         }
       },
       "K13": {

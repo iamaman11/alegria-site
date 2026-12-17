@@ -287,7 +287,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     ];
     use truth_domain::knowledge_editions::*;
     let knowledge_contracts=[
-        SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
+        SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
@@ -309,6 +309,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<SavePolicy>(failure).unwrap()
         } else if contract.reference==SaveCandidate::contract().reference {
             owner_schema::<SaveCandidate>(failure).unwrap()
+        } else if contract.reference==SaveExpertDecision::contract().reference {
+            owner_schema::<SaveExpertDecision>(failure).unwrap()
         } else if contract.reference==SaveQuestion::contract().reference {
             owner_schema::<SaveQuestion>(failure).unwrap()
         } else if contract.reference==SaveVerified::contract().reference {
@@ -921,8 +923,41 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261216_0002_stored_graph_transport.sql",include_str!("../../../../../db/migrations/20261216_0002_stored_graph_transport.sql")),
         ("20261217_0001_knowledge_editions.sql",include_str!("../../../../../db/migrations/20261217_0001_knowledge_editions.sql")),
         ("20261217_0002_knowledge_windows.sql",include_str!("../../../../../db/migrations/20261217_0002_knowledge_windows.sql")),
+        ("20261217_0003_knowledge_edition_lineage.sql",include_str!("../../../../../db/migrations/20261217_0003_knowledge_edition_lineage.sql")),
+        ("20261217_0004_edition_revision_keys.sql",include_str!("../../../../../db/migrations/20261217_0004_edition_revision_keys.sql")),
+        ("20261217_0005_graph_policy_edition.sql",include_str!("../../../../../db/migrations/20261217_0005_graph_policy_edition.sql")),
+        ("20261217_0006_claim_edition_keys.sql",include_str!("../../../../../db/migrations/20261217_0006_claim_edition_keys.sql")),
+        ("20261217_0009_knowledge_window_integrity.sql",include_str!("../../../../../db/migrations/20261217_0009_knowledge_window_integrity.sql")),
+        ("20261217_0010_verified_review.sql",include_str!("../../../../../db/migrations/20261217_0010_verified_review.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
     ] {
+        if name == "20261217_0004_edition_revision_keys.sql" {
+            // Exercise a populated upgrade, then apply the same migration
+            // normally to the empty database for all native scenarios.
+            let mut lineage = pg.pool.begin().await.unwrap();
+            let upgrade = migration.split_once("\nBEGIN;\n").unwrap().1
+                .trim_end().strip_suffix("COMMIT;").unwrap();
+            for statement in [
+                include_str!("knowledge_edition_lineage.sql"),
+                upgrade,
+                include_str!("knowledge_edition_writes.sql"),
+                include_str!("../../../../../db/migrations/20261217_0005_graph_policy_edition.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("../../../../../db/migrations/20261217_0006_claim_edition_keys.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("knowledge_claim_editions.sql"),
+                include_str!("../../../../../db/migrations/20261217_0009_knowledge_window_integrity.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("knowledge_window_integrity.sql"),
+                include_str!("../../../../../db/migrations/20261217_0010_verified_review.sql")
+                    .split_once("\nBEGIN;\n").unwrap().1.trim_end().strip_suffix("COMMIT;").unwrap(),
+                include_str!("verified_review.sql"),
+                "SET CONSTRAINTS ALL IMMEDIATE",
+            ] {
+                sqlx::raw_sql(statement).execute(&mut *lineage).await.unwrap();
+            }
+            lineage.rollback().await.unwrap();
+        }
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("migration {name} failed: {error:?}"));
     }
@@ -8569,6 +8604,59 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         let window=Window{scope:schema_scope.clone(),edition:None,snapshot:None,offset:0,limit:1};
         let edition=Edition{market:Some("ch".into()),language:Some("de".into())};
         let other_edition=Edition{market:Some("us".into()),language:Some("en".into())};
+        // A legacy schema at v4, dictionary at v2 and withdrawn policy
+        // at v2 already exist under these exact topic and source keys.
+        let local_schema=|ed:&Edition| serde_json::to_vec(&SaveSchemaRequest{
+            edition:Some(ed.clone()),
+            request:KnowledgeSchemaCommitRequestV1{expected_revision:0,schema:schema_v1.clone()},
+        }).unwrap();
+        let local_dict=|ed:&Edition,label:&str| serde_json::to_vec(&SaveDictionaryRequest{
+            edition:Some(ed.clone()),request:EntityDictionaryCommitRequestV1{
+                expected_revision:0,dictionary:EntityDictionaryV1{
+                    scope:schema_scope.clone(),schema_key:"warranty".into(),schema_revision:1,revision:1,
+                    entities:vec![AuthoredEntityV1{
+                        identity:candidate.claim.subject.clone(),label:label.into(),aliases:vec![],
+                    }],relations:vec![],
+                },
+            },
+        }).unwrap();
+        let local_policy=|ed:&Edition,ttl:u32| {
+            let mut request=policy.clone();
+            request.policy.freshness_ttl_days=ttl;
+            serde_json::to_vec(&SavePolicyRequest{edition:Some(ed.clone()),request}).unwrap()
+        };
+        let mut local_candidate=candidate.clone();
+        // Same claim and revision as the unlabelled candidate.
+        local_candidate.claim.schema_revision=1;local_candidate.dictionary_revision=1;
+        let mut cross_market_candidate=local_candidate.clone();
+        cross_market_candidate.claim.value=KnowledgeValueV1::Text {value:"pine".into()};
+        let mut local_decision=first_decision.clone();
+        local_decision.claim_key=local_candidate.claim.claim_key.clone();
+        local_decision.additional_evidence.clear();
+        let mut local_verified=verified.clone();
+        local_verified.claim_key=local_candidate.claim.claim_key.clone();
+        let review_query=ScopedKnowledgeQuery{
+            window:Window{edition:Some(edition.clone()),limit:1,..window.clone()},
+            claim_key:None,subject:None,predicate_key:None,as_of_utc_seconds:None,include_history:false,
+            review:Some(truth_domain::knowledge_review::WindowReview{
+                schema_key:"warranty".into(),schema_revision:1,pair_offset:0,
+                policy:Some(truth_domain::knowledge_review::WindowPolicy{
+                    policy_key:"table-spec".into(),policy_revision:1,claim_key:Some(local_candidate.claim.claim_key.clone()),
+                    as_of:truth_domain::knowledge_model::CalendarDateV1{year:2026,month:12,day:1},
+                    requirements:vec![truth_domain::knowledge_operations::CoverageRequirementV1{
+                        requirement_key:"table-material".into(),subject:local_candidate.claim.subject.clone(),
+                        predicate_key:"material".into(),applicability:FactApplicabilityV1::Global,
+                        expectation:truth_domain::knowledge_operations::CoverageExpectationV1::Required,
+                    }],observed_gaps:Default::default(),
+                }),
+            }),
+        };
+        let mut reviewed=None;
+        let local_search=|ed:&Edition|serde_json::to_vec(&ScopedKnowledgeQuery{review:None,
+            window:Window{edition:Some(ed.clone()),..window.clone()},
+            claim_key:Some(local_verified.claim_key.clone()),subject:None,predicate_key:None,
+            as_of_utc_seconds:None,include_history:false,
+        }).unwrap();
         let mut saved:Option<SnapshotRef>=None;
         let mut linked=question.clone();
         linked.question_key="check-width".into();linked.question="Is the cited width still valid?".into();
@@ -8579,11 +8667,12 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         cross_edition.request.revision=2;cross_edition.request.expected_revision=1;
         let mut closed=task.clone();closed.request.revision=2;closed.request.expected_revision=1;
         closed.request.state=ResearchQuestionStateV1::Resolved;closed.request.reason="No public claim needed".into();
-        let history=ScopedKnowledgeQuery{window:Window{limit:3,..window.clone()},claim_key:Some(candidate.claim.claim_key.clone()),
+        let history=ScopedKnowledgeQuery{review:None,window:Window{limit:3,..window.clone()},claim_key:Some(candidate.claim.claim_key.clone()),
             subject:None,predicate_key:None,as_of_utc_seconds:None,include_history:true};
         let query=ReviewTaskQuery{window:window.clone(),question_key:None,open_only:true,include_history:false};
         let mut graph_first:Option<GraphSnapshotV1>=None;
         let mut graph_final:Option<GraphSnapshotV1>=None;
+        let mut graph_with_editions:Option<GraphSnapshotV1>=None;
         let mut topic_graph:Option<GraphSnapshotV1>=None;
         let mut site_graph:Option<GraphSnapshotV1>=None;
         let site_query=PrepareSiteGraphV1 {scope:projection_contracts::graph::SiteGraphScopeV1 {
@@ -8731,8 +8820,35 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 window:Window{limit:3,..window.clone()},
                 source_key:Some(candidate.claim.evidence.source.source_key.clone()),
                 snapshot_ref:Some(candidate.claim.evidence.source.snapshot_ref.clone())}).unwrap()),
+            ("edition_policy_ch",SavePolicy::contract(),local_policy(&edition,30)),
+            ("edition_policy_us",SavePolicy::contract(),local_policy(&other_edition,90)),
+            ("edition_policy_stale",SavePolicy::contract(),local_policy(&edition,30)),
+            ("edition_schema_ch",SaveSchema::contract(),local_schema(&edition)),
+            ("edition_schema_us",SaveSchema::contract(),local_schema(&other_edition)),
+            ("edition_dict_ch",SaveDictionary::contract(),local_dict(&edition,"Tisch A")),
+            ("edition_dict_us",SaveDictionary::contract(),local_dict(&other_edition,"Table A")),
+            ("edition_candidate",SaveCandidate::contract(),serde_json::to_vec(&SaveCandidateRequest{
+                edition:Some(edition.clone()),request:local_candidate.clone()}).unwrap()),
+            ("edition_expert",SaveExpertDecision::contract(),serde_json::to_vec(&SaveExpertDecisionRequest{
+                edition:edition.clone(),request:local_decision.clone()}).unwrap()),
+            ("edition_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
+                edition:Some(edition.clone()),request:local_verified.clone()}).unwrap()),
+            ("edition_fact_ch",BrowseKnowledge::contract(),local_search(&edition)),
+            ("edition_review",BrowseKnowledge::contract(),serde_json::to_vec(&review_query).unwrap()),
+            ("edition_resume",BrowseKnowledge::contract(),vec![]),
+            ("graph_editions",PrepareKnowledgeGraph::contract(),graph_bytes.clone()),
+            ("edition_competing_candidate",SaveCandidate::contract(),serde_json::to_vec(&SaveCandidateRequest{
+                edition:Some(other_edition.clone()),request:cross_market_candidate.clone()}).unwrap()),
+            ("edition_competing_expert",SaveExpertDecision::contract(),serde_json::to_vec(&SaveExpertDecisionRequest{
+                edition:other_edition.clone(),request:local_decision.clone()}).unwrap()),
+            ("edition_competing_confirm",SaveVerified::contract(),serde_json::to_vec(&SaveVerifiedRequest{
+                edition:Some(other_edition.clone()),request:local_verified.clone()}).unwrap()),
+            ("edition_fact_us",BrowseKnowledge::contract(),local_search(&other_edition)),
         ] {
-            let bytes=if case=="edition_second" {
+            let bytes=if case=="edition_resume" {
+                let mut next=review_query.clone();next.window.snapshot=reviewed.clone();
+                serde_json::to_vec(&next).unwrap()
+            } else if case=="edition_second" {
                 let mut next=query.clone();next.window.snapshot=saved.clone();next.window.offset=1;
                 serde_json::to_vec(&next).unwrap()
             } else if case=="edition_expired" {
@@ -8781,7 +8897,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 verify_knowledge_owner_refusal(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 continue;
             }
-            if case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
+            if case=="edition_policy_stale" || case=="edition_wrong_revision" || case=="conflict" || case=="stale_expert" || case=="question_stale" || case=="fragment_stale" || case=="expert_missing_evidence" || case=="expert_forged_evidence" || case=="graph_foreign" || case=="inventory_foreign" || case=="topic_graph_foreign" || case=="graph_forged_manifest" {
                 assert!(completed.is_err());
                 continue;
             }
@@ -8793,6 +8909,78 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         let ResearchQuestionCommitResultV1::Recorded{record}=serde_json::from_slice(payload).unwrap()
                             else{panic!("new question revision expected")};
                         assert_eq!(record.commit,if case=="edition_saved"{task.request.clone()}else{closed.request.clone()});
+                    }
+                    "edition_policy_ch"|"edition_policy_us"=>{
+                        let row:truth_domain::source_policy::SourcePolicyReceiptV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.recorded.policy.revision,1);
+                        assert_eq!(row.recorded.policy.freshness_ttl_days,if case=="edition_policy_ch"{30}else{90});
+                    }
+                    "edition_schema_ch"|"edition_schema_us"=>{
+                        let row:KnowledgeSchemaCommitReceiptV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.schema,schema_v1);
+                        assert_eq!(row.previous_revision,0);
+                    }
+                    "edition_dict_ch"|"edition_dict_us"=>{
+                        let row:EntityDictionaryCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,EntityDictionaryCommitResultV1::Committed{receipt} if receipt.revision==1));
+                    }
+                    "edition_competing_candidate"=>{
+                        let row:KnowledgeCandidateCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,KnowledgeCandidateCommitResultV1::Committed{receipt}
+                            if receipt.candidate==cross_market_candidate));
+                    }
+                    "edition_competing_expert"=>{
+                        let row:RecordedCandidateExpertDecisionV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.decision,local_decision);
+                    }
+                    "edition_competing_confirm"=>{
+                        let row:VerifiedKnowledgeCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,VerifiedKnowledgeCommitResultV1::Held{report,findings}
+                            if report.basis_eligible() && findings.iter().any(|finding|
+                                matches!(finding,VerifiedKnowledgeFindingV1::CompetingKnowledge{claim_key,candidate_revision:1,
+                                    comparison:truth_domain::knowledge_model::ClaimComparisonV1::SingleValueConflict}
+                                    if claim_key==&local_candidate.claim.claim_key))));
+                    }
+                    "edition_candidate"=>{
+                        let row:KnowledgeCandidateCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,KnowledgeCandidateCommitResultV1::Committed{receipt}
+                            if receipt.candidate==local_candidate));
+                    }
+                    "edition_expert"=>{
+                        let row:RecordedCandidateExpertDecisionV1=serde_json::from_slice(payload).unwrap();
+                        assert_eq!(row.decision,local_decision);
+                    }
+                    "edition_confirm"=>{
+                        let row:VerifiedKnowledgeCommitResultV1=serde_json::from_slice(payload).unwrap();
+                        assert!(matches!(row,VerifiedKnowledgeCommitResultV1::Committed{receipt}
+                            if receipt.commit==local_verified && receipt.basis.is_some()));
+                    }
+                    "edition_review"|"edition_resume"=>{
+                        let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
+                        let report=page.review.unwrap();
+                        assert!(page.rows.is_empty() && page.next_offset.is_none() && !page.expired);
+                        assert_eq!(report.snapshot,page.snapshot);
+                        assert_eq!(report.snapshot.count,1);
+                        assert_eq!(report.edition,edition);
+                        assert!(report.conflicts.comparison_complete);
+                        assert_eq!((report.conflicts.conflicts,report.stale_count),(0,0));
+                        let coverage=report.coverage.unwrap();
+                        assert!(coverage.evaluation_complete && coverage.ready_for_admissibility_check);
+                        assert_eq!(coverage.policy_key,"table-spec");
+                        if case=="edition_review" {reviewed=Some(page.snapshot)}
+                        else {assert_eq!(Some(page.snapshot),reviewed)}
+                    }
+                    "edition_fact_ch"|"edition_fact_us"=>{
+                        let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
+                        if case=="edition_fact_ch" {
+                            assert_eq!(page.snapshot.count,1);
+                            assert_eq!(page.rows[0].candidate.as_ref(),Some(&local_candidate));
+                            assert_eq!(page.rows[0].edition.as_ref(),Some(&edition));
+                            assert!(!page.rows[0].source_changed && !page.rows[0].policy_changed);
+                        } else {
+                            assert_eq!(page.snapshot.count,0);
+                            assert!(page.rows.is_empty());
+                        }
                     }
                     "edition_history"=>{
                         let page:ClaimEvidencePage=serde_json::from_slice(payload).unwrap();
@@ -8807,6 +8995,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                     "edition_evidence"|"edition_read_ch"|"edition_read_us"|"edition_read_all"=>{
                         let page:SourceEvidencePage=serde_json::from_slice(payload).unwrap();
                         assert_eq!(page.rows[0].source.reference.snapshot_ref,candidate.claim.evidence.source.snapshot_ref);
+                        for row in &page.rows {
+                            let policy_revision=row.source.assessment.policy.as_ref().map(|p|p.policy.revision);
+                            assert_eq!(policy_revision,row.edition.is_none().then_some(withdrawn.policy.revision));
+                        }
                         if case=="edition_read_all"{
                             assert_eq!(page.snapshot.count,3);assert_eq!(page.rows.len(),3);
                             assert!(page.rows.iter().any(|r|r.edition.is_none()));
@@ -8951,6 +9143,22 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         graph_final=Some(snapshot);
                     }
                     "graph_repeat"=>assert_eq!(&snapshot,graph_final.as_ref().unwrap()),
+                    "graph_editions"=>{
+                        for kind in [GraphNodeKindV1::Knowledge,GraphNodeKindV1::KnowledgeCandidate,GraphNodeKindV1::ExpertDecision] {
+                            let original=graph_final.as_ref().unwrap().nodes.iter().filter(|n|n.id.kind==kind).count();
+                            let current=snapshot.nodes.iter().filter(|n|n.id.kind==kind).count();
+                            assert_eq!(current,original+1);
+                        }
+                        // Two revision-1 policies cite the very same source fragment.
+                        let policies=snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::SourcePolicyRevision)
+                            .map(|n|&n.id).collect::<Vec<_>>();
+                        assert_eq!(policies.len(),2);
+                        assert_eq!(policies[0].revision,policies[1].revision);
+                        assert_ne!(policies[0].key,policies[1].key);
+                        assert_eq!(snapshot.nodes.iter().filter(|n|n.id.kind==GraphNodeKindV1::SourceFragment).count(),1);
+                        assert_ne!(snapshot.projection,graph_final.as_ref().unwrap().projection);
+                        graph_with_editions=Some(snapshot);
+                    }
                     _=>panic!("unexpected graph history case"),
                 }
                 eprintln!("CI_KNOWLEDGE_GRAPH_HISTORY=PASS case={case}");
@@ -9208,7 +9416,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 |"question_open"|"question_current"|"fragment_first"|"fragment_current"
                 |"commit"|"exact"|"expert"|"history_all"|"admission_eligible"
                 |"verified_first"|"verified_current"|"search_current"
-                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence"|"edition_import_ch") {
+                |"edition_saved"|"edition_first"|"edition_history"|"edition_evidence"|"edition_import_ch"|"edition_competing_confirm") {
                 verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
                 if matches!(case,"graph_revoked"|"inventory_first"|"topic_graph"|"site_graph"|"graph_delta") {
                     gate_a_pg_evidence(&contract.reference,"native_read_scope_and_execution_replay");
@@ -9219,14 +9427,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             "SELECT (SELECT count(*) FROM kb.knowledge_candidate_revisions_v1 WHERE context_key=$1),
                     (SELECT count(*) FROM pipeline.knowledge_candidate_receipts_v1 WHERE context_key=$1)")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(count,(3,3));
+        assert_eq!(count,(5,5));
         let decisions:i64=sqlx::query_scalar("SELECT count(*) FROM kb.candidate_expert_decisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
-        assert_eq!(decisions,4);
+        assert_eq!(decisions,6);
         let revisions:Vec<i64>=sqlx::query_scalar(
             "SELECT revision FROM kb.verified_knowledge_revisions_v1 WHERE context_key=$1 ORDER BY revision")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
-        assert_eq!(revisions,vec![1,2,3]);
+        assert_eq!(revisions,vec![1,1,2,3]);
         let questions:i64=sqlx::query_scalar(
             "SELECT count(*) FROM kb.research_question_revisions_v1 WHERE context_key=$1")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
@@ -9239,7 +9447,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             "SELECT revision,snapshot_bytes FROM pipeline.knowledge_graph_receipts_v1 WHERE context_key=$1
              AND projection#>>'{corpus,kind}'='topic_knowledge_history' ORDER BY recorded_at")
             .bind(topic.context_key()).fetch_all(&pg.pool).await.unwrap();
-        assert_eq!(receipts.len(),4);
+        assert_eq!(receipts.len(),5);
+        assert_eq!(receipts[4].0,graph_with_editions.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[1].0,graph_first.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[2].0,graph_final.as_ref().unwrap().projection.revision);
         assert_eq!(receipts[2],receipts[3]);
@@ -9272,7 +9481,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         Box::pin(verify_native_graph_composition(
             &pg.pool,&policy_start_pg,&client,&temporal,&routes,&graph_bin,&build,
             &files.catalog,&files.history,&graph_url,&effect_url,tenant,topic.context_key(),
-            &schema_scope,graph_final.as_ref().unwrap(),inventory_first.as_ref().unwrap(),
+            &schema_scope,graph_final.as_ref().unwrap(),graph_with_editions.as_ref().unwrap(),
+            inventory_first.as_ref().unwrap(),
         )).await;
         eprintln!("CI_KNOWLEDGE_GRAPH_RECEIPT=PASS exact_output immutable same_revision no_direct_read");
         eprintln!("CI_SOURCE_FRAGMENT_DECISION=PASS independent_without_candidate exact_quote forged_rollback missing_rollback current_history stale");
@@ -9567,6 +9777,7 @@ async fn verify_native_graph_composition(
     catalog:&std::path::Path,history_path:&std::path::Path,graph_url:&str,history_url:&str,
     tenant:&str,context:&str,scope:&truth_domain::knowledge_model::KnowledgeScopeV1,
     saved:&projection_contracts::graph::GraphSnapshotV1,
+    current:&projection_contracts::graph::GraphSnapshotV1,
     inventory:&projection_contracts::graph::GraphSnapshotV1,
 ) {
     use operation_protocol::{
@@ -9630,6 +9841,13 @@ async fn verify_native_graph_composition(
     },tenant).unwrap();
     let expected=GraphRevisionImpactResultV1::from_snapshot(expected_snapshot.clone(),selection.clone(),tenant).unwrap();
     assert!(!expected.analysis.confirmed_in_snapshot.is_empty());
+    // Saved projections must remain reproducible. The composed recipe
+    // starts from a fresh read that also includes the new Swiss fact.
+    let current_snapshot=select_neighborhood(current,&GraphNeighborhoodQueryV1 {
+        projection:current.projection.clone(),selection:neighborhood.clone(),
+    },tenant).unwrap();
+    let current_impact=GraphRevisionImpactResultV1::from_snapshot(
+        current_snapshot.clone(),selection.clone(),tenant).unwrap();
     let independent_impact=InlinePureRecipe {steps:vec![
         step("impact",AnalyzeGraphImpact::contract().reference,BTreeMap::from([
             ("snapshot".into(),literal(serde_json::to_vec(&expected_snapshot).unwrap())),
@@ -9817,17 +10035,17 @@ async fn verify_native_graph_composition(
         if name=="saved_projection" || name=="stored_projection" || name=="composed" {
             let actual:GraphRevisionV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:project:output".into()].payload).unwrap();
-            assert_eq!(actual,saved.projection);
+            assert_eq!(&actual,if name=="composed" {&current.projection} else {&saved.projection});
         }
         if name=="saved_read" || name=="composed" {
             let actual:GraphSnapshotV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:read:output".into()].payload).unwrap();
-            assert_eq!(actual,expected_snapshot);
+            assert_eq!(&actual,if name=="composed" {&current_snapshot} else {&expected_snapshot});
         }
         if name=="saved_impact" || name=="composed" {
             let actual:GraphRevisionImpactResultV1=serde_json::from_slice(
                 &receipt.artifacts[&"produced:impact:output".into()].payload).unwrap();
-            assert_eq!(actual,expected);
+            assert_eq!(&actual,if name=="composed" {&current_impact} else {&expected});
         }
         if name=="pagerank" {
             let actual:GraphPageRankResultV1=serde_json::from_slice(

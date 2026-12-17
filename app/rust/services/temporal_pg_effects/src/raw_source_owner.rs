@@ -10,7 +10,7 @@ use operation_protocol::owner_failure_diagnostic::PublicOwnerFailure;
 use operation_protocol::{
     decode_unique_schema_json, enforce_json_budget, operation_dag_parent_workflow_id_v2,
     owner_child_workflow_id_v2, owner_content_hash, owner_schema_json::typed_owner_schema,
-    AdmittedArtifactV1, ArtifactBinding, Operation, OperationRef, OwnerInvocationV1, OwnerResultV1,
+    AdmittedArtifactV1, ArtifactBinding, Operation, OwnerInvocationV1, OwnerResultV1,
     OwnerValidationRequestV1, OwnerValidationResultV1, PinnedOwnerOperationSchemaV3,
     PinnedOwnerRouteV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     DAG_MAX_INPUT_BYTES, DAG_MAX_RESULT_BYTES, OWNER_OPERATION_CHILD_TYPE_V1,
@@ -22,7 +22,7 @@ use postgres_store::{
     },
     truth_review_effect_v3::{PG_EFFECT_TASK_QUEUE, PG_OWNER_TASK_QUEUE_V1},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use source_html::raw_source_registration::prepare_raw_source_registration_v1;
 use source_pdf::registration::prepare_raw_pdf_registration_v1;
 use source_section_contracts::raw_source_registration::{
@@ -37,7 +37,8 @@ use temporalio_sdk::{
 };
 use uuid::Uuid;
 use web_fetch_contracts::operation_owner_schema_json::{
-    decode_web_request, select_web_capture_v1, SelectedWebCaptureV1,
+    decode_web_request, encode_web_owner_receipt_v1, select_crawl_capture_v2,
+    select_web_capture_v1, SelectedWebCaptureV1,
 };
 
 pub(crate) use source_section_contracts::raw_source_registration::RAW_SOURCE_REGISTER_ID as OPERATION_ID;
@@ -77,6 +78,7 @@ pub(crate) fn catalog_document(build: &str) -> Result<serde_json::Value> {
             "route": route(build)?,
             "parameter_schema": {"type": "object", "additionalProperties": false},
             "owner_schema": schema()?,
+            "native_effect_admission": trusted_owner_catalog::NativeEffectAdmissionV1::LocalPolicyV1,
         }],
     }))
 }
@@ -164,15 +166,6 @@ struct CaptureRow {
     capture_sha256: String,
     capture_parent_sha256: String,
     capture_source_sha256: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WebReceipt {
-    dispatch_execution_key: String,
-    operation: OperationRef,
-    result_sha256: String,
-    result_content_hash: String,
 }
 
 #[derive(Serialize)]
@@ -334,8 +327,10 @@ impl RawSourceOwner {
         let invocation = observed.invocation();
         let checked = &invocation.checked_dispatch;
         let result = observed.result();
+        let inventory = checked.operation
+            == web_fetch_contracts::site_crawl::WebSiteCrawlV2::contract().reference;
         if checked.operation.id.as_str() != row.capture_operation
-            || checked.operation.revision != 1
+            || (!inventory && checked.operation.revision != 1)
             || checked.scope.tenant_id != tenant
             || checked.scope.run_id != row.capture_run_id.to_string()
             || checked.instance.as_str() != row.capture_instance
@@ -366,18 +361,30 @@ impl RawSourceOwner {
         .fetch_one(&mut **tx)
         .await
         .map_err(sql_error)?;
-        let receipt: WebReceipt = serde_json::from_slice(&result.receipt_bytes)
-            .map_err(|_| terminal(Failure::CaptureMismatch))?;
+        let receipt_bytes = encode_web_owner_receipt_v1(
+            &input.capture_dispatch_key,
+            &checked.operation,
+            &row.capture_sha256,
+            &row.capture_result,
+        )
+        .map_err(|_| terminal(Failure::CaptureMismatch))?;
         if parent_sha != row.capture_parent_sha256
             || source_sha != row.capture_source_sha256
             || result_sha != row.capture_sha256
             || output.payload != row.capture_result
-            || receipt.operation != checked.operation
-            || receipt.dispatch_execution_key != input.capture_dispatch_key
-            || receipt.result_sha256 != row.capture_sha256
-            || receipt.result_content_hash != owner_content_hash(&row.capture_result)
+            || result.receipt_bytes != receipt_bytes
         {
             return Err(terminal(Failure::CaptureMismatch));
+        }
+        if inventory {
+            return select_crawl_capture_v2(
+                &source.artifact.payload,
+                &row.capture_result,
+                &checked.scope,
+                &input.source_url,
+                &input.content_hash,
+            )
+            .map_err(|_| terminal(Failure::CaptureMismatch));
         }
         let request =
             decode_web_request(&checked.operation, &source.artifact.payload, &checked.scope)
@@ -682,6 +689,10 @@ mod tests {
         assert_eq!(
             document["entries"][0]["contract"],
             serde_json::to_value(RegisterRawSourceV1::contract()).unwrap()
+        );
+        assert_eq!(
+            document["entries"][0]["native_effect_admission"],
+            "local_policy_v1"
         );
         assert!(catalog_document("dev").is_err());
         let mut input = RawSourceCaptureV1 {

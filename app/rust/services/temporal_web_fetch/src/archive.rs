@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::crawl::NativeSiteCaptureV1;
-use web_fetch_contracts::runtime_policy::WebFetchTransportResultV1;
+use crate::crawl::{NativeCrawledNonPageV2, NativeCrawledPageV1, NativeSiteCaptureV1};
+use web_fetch_contracts::runtime_policy::{
+    crawl_non_page_reason_v2, WebFetchRedirectHopV1, WebFetchTransportResultV1,
+};
 use web_fetch_contracts::site_crawl::{
-    ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1, MAX_CRAWL_RESULT_BYTES_V1,
+    ArchivedCrawlNonPageV2, ArchivedCrawlPageV1, SiteCrawlFailureV1, SiteCrawlResultV1,
+    MAX_CRAWL_RESULT_BYTES_V1,
 };
 use web_https_transport::{NativePageCaptureV1, NativePdfCaptureV1, RobotsResponseEvidenceV1};
 
@@ -30,13 +33,15 @@ pub struct StoredPageBytesV1 {
 
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
-struct SourceEvidenceV1<'a> {
+struct SourceEvidenceV2<'a> {
     revision: u16,
     status_code: u16,
     content_type: &'a str,
     visited_urls: &'a [String],
     robots_by_url:
         &'a std::collections::BTreeMap<String, web_https_transport::RobotsResponseEvidenceV1>,
+    redirect_hops: &'a [WebFetchRedirectHopV1],
+    document_body_observed: bool,
 }
 
 fn invalid_data(description: &'static str) -> io::Error {
@@ -92,14 +97,6 @@ fn persist_document(
     robots_by_url: &std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
     kind: DocumentKind,
 ) -> io::Result<StoredPageBytesV1> {
-    if !trusted_archive_root.is_absolute()
-        || tenant_id.is_empty()
-        || tenant_id.len() > 128
-        || tenant_id.trim() != tenant_id
-        || tenant_id.chars().any(char::is_control)
-    {
-        return Err(invalid_data("operator archive root/tenant must be bounded"));
-    }
     let mime = result
         .content_type
         .split(';')
@@ -124,6 +121,51 @@ fn persist_document(
             "captured bytes do not match checked transport result",
         ));
     }
+    let body_bytes =
+        u32::try_from(bytes.len()).map_err(|_| invalid_data("snapshot byte length exceeds u32"))?;
+    let evidence =
+        persist_source_evidence(trusted_archive_root, tenant_id, result, robots_by_url, true)?;
+    let filename = format!("{digest}.{extension}");
+    let directory = trusted_archive_root.join(&evidence.relative_directory);
+    persist_immutable_bytes(&directory, &filename, &digest, bytes)?;
+    sync_archive_directory(&directory)?;
+    Ok(StoredPageBytesV1 {
+        relative_snapshot_key: evidence
+            .relative_directory
+            .join(filename)
+            .to_string_lossy()
+            .replace('\\', "/"),
+        content_hash: digest,
+        body_bytes,
+        relative_evidence_key: evidence.relative_evidence_key,
+        robots_evidence_hash: evidence.robots_evidence_hash,
+        redirect_chain_hash: evidence.redirect_chain_hash,
+    })
+}
+
+struct StoredSourceEvidence {
+    relative_directory: PathBuf,
+    relative_evidence_key: String,
+    robots_evidence_hash: String,
+    redirect_chain_hash: String,
+}
+
+/// One immutable evidence writer for HTML, PDF and header-only observations.
+fn persist_source_evidence(
+    trusted_archive_root: &Path,
+    tenant_id: &str,
+    result: &WebFetchTransportResultV1,
+    robots_by_url: &std::collections::BTreeMap<String, RobotsResponseEvidenceV1>,
+    document_body_observed: bool,
+) -> io::Result<StoredSourceEvidence> {
+    if !trusted_archive_root.is_absolute()
+        || tenant_id.is_empty()
+        || tenant_id.len() > 128
+        || tenant_id.trim() != tenant_id
+        || tenant_id.chars().any(char::is_control)
+    {
+        return Err(invalid_data("operator archive root/tenant must be bounded"));
+    }
     if result.robots_hashes_by_url.len() != robots_by_url.len()
         || result.robots_hashes_by_url.iter().any(|(url, hash)| {
             robots_by_url
@@ -141,18 +183,21 @@ fn persist_document(
     let redirect_bytes = serde_json::to_vec(&result.visited_urls)
         .map_err(|_| invalid_data("redirect chain serialization failed"))?;
     let redirect_chain_hash = blake3::hash(&redirect_bytes).to_hex().to_string();
-    let evidence = SourceEvidenceV1 {
-        revision: 1,
+    if !result.has_consistent_redirect_trace() {
+        return Err(invalid_data("redirect hops differ from checked URL chain"));
+    }
+    let evidence = SourceEvidenceV2 {
+        revision: 2,
         status_code: result.status_code,
         content_type: &result.content_type,
         visited_urls: &result.visited_urls,
         robots_by_url,
+        redirect_hops: &result.redirect_hops,
+        document_body_observed,
     };
     let evidence_bytes = serde_json::to_vec(&evidence)
         .map_err(|_| invalid_data("source evidence serialization failed"))?;
     let evidence_hash = blake3::hash(&evidence_bytes).to_hex().to_string();
-    let body_bytes =
-        u32::try_from(bytes.len()).map_err(|_| invalid_data("snapshot byte length exceeds u32"))?;
     let tenant_hash = blake3::hash(tenant_id.as_bytes()).to_hex().to_string();
     let rel_dir = PathBuf::from(ARCHIVE_DIRECTORY).join(&tenant_hash);
     let directory = trusted_archive_root.join(&rel_dir);
@@ -165,8 +210,6 @@ fn persist_document(
     create_private_directory(&trusted_archive_root.join(ARCHIVE_DIRECTORY))?;
     create_private_directory(&directory)?;
 
-    let filename = format!("{digest}.{extension}");
-    persist_immutable_bytes(&directory, &filename, &digest, bytes)?;
     let evidence_filename = format!("{evidence_hash}.evidence.json");
     persist_immutable_bytes(
         &directory,
@@ -176,18 +219,50 @@ fn persist_document(
     )?;
     sync_archive_directory(&directory)?;
 
-    let relative_snapshot_key = rel_dir.join(filename).to_string_lossy().replace('\\', "/");
     let relative_evidence_key = rel_dir
         .join(evidence_filename)
         .to_string_lossy()
         .replace('\\', "/");
-    Ok(StoredPageBytesV1 {
-        relative_snapshot_key,
-        content_hash: digest,
-        body_bytes,
+    Ok(StoredSourceEvidence {
+        relative_directory: rel_dir,
         relative_evidence_key,
         robots_evidence_hash,
         redirect_chain_hash,
+    })
+}
+
+pub(crate) fn persist_crawl_non_page_v2(
+    root: &Path,
+    tenant_id: &str,
+    item: NativeCrawledNonPageV2,
+) -> Result<ArchivedCrawlNonPageV2, SiteCrawlFailureV1> {
+    let capture = item.capture;
+    let transport = &capture.checked_transport;
+    let failure = || SiteCrawlFailureV1::Archive {
+        target: item.target.clone(),
+    };
+    if transport.decoded_body_bytes != 0
+        || transport.content_hash != blake3::hash(b"").to_hex().as_str()
+        || !matches!(transport.status_code, 200..=599)
+        || matches!(transport.status_code, 301 | 302 | 303 | 307 | 308)
+        || crawl_non_page_reason_v2(transport.status_code, &transport.content_type)
+            != Some(capture.reason)
+    {
+        return Err(failure());
+    }
+    let stored = persist_source_evidence(root, tenant_id, transport, &capture.robots_by_url, false)
+        .map_err(|_| failure())?;
+    Ok(ArchivedCrawlNonPageV2 {
+        target: item.target,
+        final_url: capture.checked_transport.final_url,
+        captured_at_unix_millis: item.captured_at_unix_millis,
+        status_code: capture.checked_transport.status_code,
+        content_type: capture.checked_transport.content_type,
+        reason: capture.reason,
+        redirect_hops: capture.checked_transport.redirect_hops,
+        evidence_key: stored.relative_evidence_key,
+        robots_evidence_hash: stored.robots_evidence_hash,
+        redirect_chain_hash: stored.redirect_chain_hash,
     })
 }
 
@@ -198,13 +273,32 @@ pub(crate) fn persist_captured_site_v1(
     trusted_archive_root: &Path,
     capture: NativeSiteCaptureV1,
 ) -> Result<SiteCrawlResultV1, SiteCrawlFailureV1> {
-    let mut pages = Vec::with_capacity(capture.pages.len());
-    for page in capture.pages {
-        let stored =
-            persist_captured_html_v1(trusted_archive_root, &capture.tenant_id, &page.capture)
-                .map_err(|_| SiteCrawlFailureV1::Archive {
-                    target: page.target.clone(),
-                })?;
+    let pages = persist_captured_pages(trusted_archive_root, &capture.tenant_id, capture.pages)?;
+    let result = SiteCrawlResultV1 {
+        tenant_id: capture.tenant_id,
+        pages,
+        progress: capture.progress,
+        stop: capture.stop,
+    };
+    let encoded = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
+    if encoded.len() > MAX_CRAWL_RESULT_BYTES_V1 {
+        return Err(SiteCrawlFailureV1::ResultTooLarge);
+    }
+    Ok(result)
+}
+
+pub(crate) fn persist_captured_pages(
+    root: &Path,
+    tenant_id: &str,
+    captured: Vec<NativeCrawledPageV1>,
+) -> Result<Vec<ArchivedCrawlPageV1>, SiteCrawlFailureV1> {
+    let mut pages = Vec::with_capacity(captured.len());
+    for page in captured {
+        let stored = persist_captured_html_v1(root, tenant_id, &page.capture).map_err(|_| {
+            SiteCrawlFailureV1::Archive {
+                target: page.target.clone(),
+            }
+        })?;
         pages.push(ArchivedCrawlPageV1 {
             target: page.target,
             final_url: page.capture.checked_transport.final_url,
@@ -217,17 +311,7 @@ pub(crate) fn persist_captured_site_v1(
             redirect_chain_hash: stored.redirect_chain_hash,
         });
     }
-    let result = SiteCrawlResultV1 {
-        tenant_id: capture.tenant_id,
-        pages,
-        progress: capture.progress,
-        stop: capture.stop,
-    };
-    let encoded = serde_json::to_vec(&result).map_err(|_| SiteCrawlFailureV1::ResultTooLarge)?;
-    if encoded.len() > MAX_CRAWL_RESULT_BYTES_V1 {
-        return Err(SiteCrawlFailureV1::ResultTooLarge);
-    }
-    Ok(result)
+    Ok(pages)
 }
 
 pub use web_capture_archive::{
@@ -361,7 +445,7 @@ mod tests {
         let absolute = temp.join(&first.relative_snapshot_key);
         assert_eq!(fs::read(&absolute).unwrap(), page.html_bytes);
         let evidence = temp.join(&first.relative_evidence_key);
-        assert!(fs::read(evidence).unwrap().starts_with(b"{\"revision\":1"));
+        assert!(fs::read(evidence).unwrap().starts_with(b"{\"revision\":2"));
         // Tamper detection also protects an existing path with a valid name.
         fs::write(&absolute, b"BAD").unwrap();
         assert!(persist_captured_html_v1(&temp, "tenant-a", &page).is_err());
@@ -463,6 +547,223 @@ mod tests {
     }
 
     #[test]
+    fn crawl_page_evidence_reads_exact_codes_and_canonical_from_immutable_archive() {
+        use crate::crawl::{
+            read_crawl_page_evidence_v2, verify_crawl_page_evidence_v2, NativeCrawledPageV1,
+        };
+        use web_fetch_contracts::operation_owner_schema_json::SelectedWebCaptureV1;
+        use web_fetch_contracts::site_crawl::{
+            CrawlDiscoveryV2, CrawlDispositionV2, CrawlInventoryV2, CrawlProgressV1,
+            CrawlSkippedLinksV2, CrawlStopV1, CrawlTargetV1, SiteCrawlInventoryResultV2,
+        };
+
+        let root = std::env::temp_dir().join(format!("crawl-evidence-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let mut page =
+            capture(b"<head><base href='/docs/'><link rel='canonical' href='fee'></head>");
+        let source = "https://www.example.com/";
+        let intermediate = "https://www.example.com/old";
+        let final_url = "https://www.example.com/new";
+        page.checked_transport.final_url = final_url.into();
+        page.checked_transport.status_code = 203;
+        page.checked_transport.validated_redirects = 2;
+        page.checked_transport.visited_urls =
+            vec![source.into(), intermediate.into(), final_url.into()];
+        page.checked_transport.redirect_hops = vec![
+            WebFetchRedirectHopV1 {
+                source_url: source.into(),
+                status_code: 301,
+                destination_url: intermediate.into(),
+            },
+            WebFetchRedirectHopV1 {
+                source_url: intermediate.into(),
+                status_code: 307,
+                destination_url: final_url.into(),
+            },
+        ];
+        for url in [source, intermediate, final_url] {
+            let robots = RobotsResponseEvidenceV1 {
+                status_code: 404,
+                body: Vec::new(),
+            };
+            page.checked_transport
+                .robots_hashes_by_url
+                .insert(url.into(), robots.digest());
+            page.robots_by_url.insert(url.into(), robots);
+        }
+        page.checked_transport.redirect_hops[0].status_code = 200;
+        assert!(persist_captured_html_v1(&root, "tenant-a", &page).is_err());
+        page.checked_transport.redirect_hops[0].status_code = 301;
+        let target = CrawlTargetV1 {
+            url: source.into(),
+            depth: 0,
+        };
+        let observed_body_bytes = page.html_bytes.len() as u32;
+        let batch = NativeSiteCaptureV1 {
+            tenant_id: "tenant-a".into(),
+            pages: vec![NativeCrawledPageV1 {
+                target: target.clone(),
+                capture: page,
+                captured_at_unix_millis: 1000,
+            }],
+            progress: CrawlProgressV1 {
+                attempted_pages: 1,
+                observed_body_bytes,
+                elapsed_millis: 100,
+                queued_pages: 0,
+            },
+            stop: CrawlStopV1::FrontierExhausted,
+        };
+        let crawl = persist_captured_site_v1(&root, batch).unwrap();
+        let evidence =
+            read_crawl_page_evidence_v2(&root, &crawl.tenant_id, &crawl.pages[0]).unwrap();
+        assert_eq!(evidence.status_code, 203);
+        assert_eq!(evidence.redirect_hops[0].status_code, 301);
+        assert_eq!(evidence.redirect_hops[1].status_code, 307);
+        assert_eq!(evidence.document_base_url, "https://www.example.com/docs/");
+        assert_eq!(
+            evidence.canonical_declarations[0].resolved_url.as_deref(),
+            Some("https://www.example.com/docs/fee")
+        );
+        let mut result = SiteCrawlInventoryResultV2 {
+            resume_from: None,
+            tenant_id: crawl.tenant_id,
+            pages: crawl.pages,
+            non_pages: Vec::new(),
+            progress: crawl.progress,
+            stop: crawl.stop,
+            inventory: CrawlInventoryV2 {
+                discoveries: vec![CrawlDiscoveryV2 {
+                    target: target.clone(),
+                    discovered_from: None,
+                    disposition: CrawlDispositionV2::Attempted,
+                }],
+                attempt_order: vec![target],
+                pending_order: Vec::new(),
+                skipped_links: CrawlSkippedLinksV2::default(),
+            },
+            page_evidence: vec![evidence],
+        };
+        verify_crawl_page_evidence_v2(&root, &result).unwrap();
+        result.page_evidence[0].redirect_hops[1].status_code = 308;
+        assert!(verify_crawl_page_evidence_v2(&root, &result).is_err());
+        result.page_evidence[0].redirect_hops[1].status_code = 307;
+        result.page_evidence[0].canonical_declarations[0].resolved_url = None;
+        assert!(verify_crawl_page_evidence_v2(&root, &result).is_err());
+
+        // Historic archive records remain readable, but cannot supply
+        // invented HTTP redirect codes for the new operation.
+        let mut historical = result.pages[0].clone();
+        let evidence_path = root.join(&historical.evidence_key);
+        let mut old: web_capture_archive::ReadSourceEvidenceV1 =
+            serde_json::from_slice(&fs::read(evidence_path).unwrap()).unwrap();
+        old.revision = 1;
+        old.redirect_hops = None;
+        old.document_body_observed = None;
+        let bytes = serde_json::to_vec(&old).unwrap();
+        let key = Path::new(&historical.evidence_key)
+            .parent()
+            .unwrap()
+            .join(format!("{}.evidence.json", blake3::hash(&bytes).to_hex()));
+        fs::write(root.join(&key), bytes).unwrap();
+        historical.evidence_key = key.to_string_lossy().replace('\\', "/");
+        let selected = SelectedWebCaptureV1::Crawl {
+            tenant_id: result.tenant_id.clone(),
+            page: historical.clone(),
+        };
+        let verified = read_selected_capture_v1(&root, &selected).unwrap();
+        assert!(verified.evidence().redirect_hops.is_none());
+        assert!(read_crawl_page_evidence_v2(&root, &result.tenant_id, &historical).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn non_page_archive_retains_verified_headers_without_a_body_snapshot() {
+        use crate::crawl::verify_crawl_page_evidence_v2;
+        use web_capture_archive::verify_crawl_non_page_v2;
+        use web_fetch_contracts::runtime_policy::CrawlNonPageReasonV2;
+        use web_fetch_contracts::site_crawl::{
+            CrawlDiscoveryV2, CrawlDispositionV2, CrawlInventoryV2, CrawlProgressV1,
+            CrawlSkippedLinksV2, CrawlStopV1, CrawlTargetV1, SiteCrawlInventoryResultV2,
+        };
+        use web_https_transport::NativeCrawlNonPageV2;
+
+        let root = std::env::temp_dir().join(format!("crawl-non-page-{}", uuid::Uuid::new_v4()));
+        create_private_directory(&root).unwrap();
+        let mut page = capture(b"");
+        let url = page.checked_transport.final_url.clone();
+        let robots = RobotsResponseEvidenceV1 {
+            status_code: 404,
+            body: Vec::new(),
+        };
+        page.checked_transport
+            .robots_hashes_by_url
+            .insert(url.clone(), robots.digest());
+        page.robots_by_url.insert(url.clone(), robots);
+        page.checked_transport.status_code = 404;
+        let capture = NativeCrawlNonPageV2 {
+            checked_transport: page.checked_transport,
+            reason: CrawlNonPageReasonV2::HttpNonSuccess,
+            robots_by_url: page.robots_by_url,
+        };
+        let observed = persist_crawl_non_page_v2(
+            &root,
+            "tenant-a",
+            NativeCrawledNonPageV2 {
+                target: CrawlTargetV1 { url, depth: 0 },
+                capture,
+                captured_at_unix_millis: 1000,
+            },
+        )
+        .unwrap();
+        let evidence_path = root.join(&observed.evidence_key);
+        assert!(evidence_path.is_file());
+        assert_eq!(
+            fs::read_dir(evidence_path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+        verify_crawl_non_page_v2(&root, "tenant-a", &observed).unwrap();
+        assert!(verify_crawl_non_page_v2(&root, "tenant-b", &observed).is_err());
+        let mut forged = observed.clone();
+        forged.status_code = 503;
+        assert!(verify_crawl_non_page_v2(&root, "tenant-a", &forged).is_err());
+        forged.status_code = 404;
+        forged.reason = CrawlNonPageReasonV2::OtherMediaType;
+        assert!(verify_crawl_non_page_v2(&root, "tenant-a", &forged).is_err());
+        let target = observed.target.clone();
+        let mut result = SiteCrawlInventoryResultV2 {
+            resume_from: None,
+            tenant_id: "tenant-a".into(),
+            pages: Vec::new(),
+            non_pages: vec![observed],
+            progress: CrawlProgressV1 {
+                attempted_pages: 1,
+                observed_body_bytes: 0,
+                elapsed_millis: 100,
+                queued_pages: 0,
+            },
+            stop: CrawlStopV1::FrontierExhausted,
+            inventory: CrawlInventoryV2 {
+                discoveries: vec![CrawlDiscoveryV2 {
+                    target: target.clone(),
+                    discovered_from: None,
+                    disposition: CrawlDispositionV2::Attempted,
+                }],
+                attempt_order: vec![target],
+                pending_order: Vec::new(),
+                skipped_links: CrawlSkippedLinksV2::default(),
+            },
+            page_evidence: Vec::new(),
+        };
+        verify_crawl_page_evidence_v2(&root, &result).unwrap();
+        result.non_pages.clear();
+        assert!(verify_crawl_page_evidence_v2(&root, &result).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn pdf_archive_reuses_writer_and_rejects_tampering_and_cross_tenant_reads() {
         use web_capture_archive::read_archived_pdf_v1;
         use web_fetch_contracts::WebPdfSnapshotV1;
@@ -543,7 +844,8 @@ mod tests {
         let evidence: serde_json::Value =
             serde_json::from_slice(&fs::read(temp.join(&first.relative_evidence_key)).unwrap())
                 .unwrap();
-        assert_eq!(evidence["revision"], 1);
+        assert_eq!(evidence["revision"], 2);
+        assert_eq!(evidence["redirect_hops"], serde_json::json!([]));
         assert_eq!(evidence["visited_urls"][0], "https://www.example.com/");
         assert_eq!(evidence["robots_by_url"].as_object().unwrap().len(), 1);
 

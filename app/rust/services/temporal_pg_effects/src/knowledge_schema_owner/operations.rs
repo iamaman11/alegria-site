@@ -197,6 +197,8 @@ knowledge_operations! {
         "pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean)";
     ReadKnowledgeCandidate: Reader => read(read_candidate),
         "pipeline.read_knowledge_candidate_v1(uuid,text,bytea,bytea,text)";
+    SaveExpertDecision: Writer => keyed(save_expert_decision),
+        "pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)";
     RecordCandidateExpertDecision: Writer => keyed(record_candidate_expert_decision),
         "pipeline.record_candidate_expert_decision_v1(uuid,text,bytea,bytea,text,text)";
     QueryExpertDecisions: Reader => read(query_expert_decisions),
@@ -265,6 +267,14 @@ async fn save_candidate(
     key: &str,
 ) -> Result<<SaveCandidate as Operation>::Output, Failure> {
     commit_candidate(pool, &input.request, run, key).await
+}
+async fn save_expert_decision(
+    pool: &PgPool,
+    input: &SaveExpertDecisionRequest,
+    run: KnowledgeSchemaRun<'_>,
+    key: &str,
+) -> Result<<SaveExpertDecision as Operation>::Output, Failure> {
+    record_candidate_expert_decision(pool, &input.request, run, key).await
 }
 async fn save_question(
     pool: &PgPool,

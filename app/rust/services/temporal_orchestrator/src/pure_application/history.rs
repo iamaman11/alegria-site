@@ -197,6 +197,12 @@ struct DiagnosticView<'a> {
 // A compact read and a saved DAG input must refer to the same History bytes.
 // Keep the original JSON text across JS boundaries (including 64-bit IDs).
 #[derive(Serialize)]
+struct OutputReference<'a> {
+    dispatch_key: &'a str,
+    result_content_hash: String,
+}
+
+#[derive(Serialize)]
 struct OutputView<'a> {
     operation: &'a OperationRef,
     schema: &'a ArtifactSchema,
@@ -204,6 +210,8 @@ struct OutputView<'a> {
     byte_length: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     json_text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result_ref: Option<OutputReference<'a>>,
 }
 
 #[derive(Serialize)]
@@ -304,6 +312,17 @@ impl PureRunObservation {
                         port,
                     },
                     byte_length: artifact.payload.len(),
+                    // A replay locator for the exact selected port. The owner
+                    // must still attest its receipt, tenant and History.
+                    result_ref: if selected.is_some() {
+                        let owner = self.receipt.as_ref()?.owner_results.get(&node.instance)?;
+                        Some(OutputReference {
+                            dispatch_key: &owner.dispatch_execution_key,
+                            result_content_hash: owner_content_hash(&artifact.payload),
+                        })
+                    } else {
+                        None
+                    },
                     json_text: if selected.is_some() {
                         Some(std::str::from_utf8(&artifact.payload).ok()?)
                     } else {

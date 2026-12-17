@@ -192,6 +192,12 @@ class ImpactFixtures(unittest.TestCase):
         ):
             self.assertEqual(self.impact(path)["scope"], "full")
 
+    def test_product_matrix_selects_cloud_mcp_guide_checks(self) -> None:
+        report = self.impact(
+            "app/rust/crates/seo_application/src/site_architect/site_architect_action_matrix_v1.json"
+        )
+        self.assertIn("cloudflare-static-build", report["selected_ci_jobs"])
+
     def test_windows_staging_regressions_do_not_compile_rust(self) -> None:
         for path in (
             "automation/check_windows_staging_rollback.py",

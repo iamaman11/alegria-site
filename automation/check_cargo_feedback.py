@@ -903,6 +903,7 @@ class ScopedCargoFeedbackTests(unittest.TestCase):
             "web.public_page.fetch@1": public,
             "web.public_pdf.fetch@1": public,
             "web.site.crawl@1": public,
+            "web.site.crawl@2": public,
             "monitoring.availability.observe@2": public,
             "evidence.raw_source.register@1": registration,
         }

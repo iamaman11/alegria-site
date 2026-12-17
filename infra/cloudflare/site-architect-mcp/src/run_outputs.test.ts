@@ -45,3 +45,13 @@ test("get_run selectors cannot mix outputs, diagnostics, archives or schedules",
   }
   assert.equal(nativePayloadSchemas.get_run.safeParse({output:{...output,tenant:"other"}}).success,false);
 });
+
+test("selected output carries the exact continuation locator only on detail reads", async () => {
+  const result_ref = {dispatch_key: "a".repeat(64), result_content_hash: "b".repeat(64)};
+  const full = {...row, json_text, result_ref};
+  const reply = await read({output}, [full]);
+  assert.equal(reply.status, "observed");
+  if (reply.status === "observed") assert.deepEqual(reply.result.outputs, [full]);
+  assert.equal((await read({view:"outputs"}, [{...row,result_ref}])).status, "unavailable");
+  assert.equal((await read({output}, [{...full,result_ref:{...result_ref,dispatch_key:"bad"}}])).status, "unavailable");
+});

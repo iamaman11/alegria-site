@@ -6,6 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
+/// A literal prefix and suffix around a contiguous run of decimal digits.
+/// These are authored search patterns, never an assertion of units or roles.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NumberPattern {
+    pub prefix: String,
+    pub suffix: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SectionWithOffsets {
@@ -14,6 +23,11 @@ pub struct SectionWithOffsets {
     pub text: String,
     /// Exact authored phrases, including exceptions, domain vocabulary and names.
     pub phrases: Vec<String>,
+    /// Exact case-sensitive terms separated by non-word characters.
+    #[serde(default)]
+    pub words: BTreeSet<String>,
+    #[serde(default)]
+    pub number_patterns: Vec<NumberPattern>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -60,8 +74,37 @@ impl PureExtractionOperation for LocateSpans {
             && !input.section_id.trim().is_empty()
             && !input.text.trim().is_empty()
             && input.text.len() <= 262144
-            && input.phrases.len() <= 128;
+            && input.phrases.len() + input.words.len() <= 128
+            && input.number_patterns.len() <= 32;
         if complete {
+            let word_char = |c: char| c.is_alphanumeric() || c == '_';
+            if input
+                .words
+                .iter()
+                .any(|w| w.is_empty() || w.len() > 512 || !w.chars().all(word_char))
+            {
+                complete = false;
+            }
+            if !input.words.is_empty() {
+                let mut start = 0;
+                for (i, c) in input
+                    .text
+                    .char_indices()
+                    .chain(std::iter::once((input.text.len(), ' ')))
+                {
+                    if word_char(c) {
+                        continue;
+                    }
+                    if start < i && input.words.contains(&input.text[start..i]) {
+                        ranges.insert((start, i));
+                        if ranges.len() > 2048 {
+                            complete = false;
+                            break;
+                        }
+                    }
+                    start = i + c.len_utf8();
+                }
+            }
             let mut start = 0;
             for token in input.text.split_whitespace() {
                 let offset = start + input.text[start..].find(token).unwrap();
@@ -79,11 +122,47 @@ impl PureExtractionOperation for LocateSpans {
                     complete = false;
                     continue;
                 }
-                for (offset, matched) in input.text.match_indices(phrase) {
-                    ranges.insert((offset, offset + matched.len()));
+                let mut start = 0;
+                // match_indices skips overlapping phrases, e.g. АА in ААА.
+                while let Some(found) = input.text[start..].find(phrase) {
+                    let offset = start + found;
+                    ranges.insert((offset, offset + phrase.len()));
+                    start = offset + phrase.chars().next().unwrap().len_utf8();
                     if ranges.len() > 2048 {
                         complete = false;
                         break 'phrases;
+                    }
+                }
+            }
+            let patterns: Vec<_> = input
+                .number_patterns
+                .iter()
+                .filter(|p| {
+                    let len = p.prefix.len() + p.suffix.len();
+                    (1..=512).contains(&len)
+                })
+                .collect();
+            complete &= patterns.len() == input.number_patterns.len();
+            let mut digits = None;
+            'numbers: for (i, c) in input
+                .text
+                .char_indices()
+                .chain(std::iter::once((input.text.len(), ' ')))
+            {
+                if c.is_ascii_digit() {
+                    digits.get_or_insert(i);
+                    continue;
+                }
+                let Some(start) = digits.take() else { continue };
+                for pattern in &patterns {
+                    if input.text[..start].ends_with(&pattern.prefix)
+                        && input.text[i..].starts_with(&pattern.suffix)
+                    {
+                        ranges.insert((start - pattern.prefix.len(), i + pattern.suffix.len()));
+                        if ranges.len() > 2048 {
+                            complete = false;
+                            break 'numbers;
+                        }
                     }
                 }
             }
@@ -200,6 +279,8 @@ fn no_automatic_meaning_even_when_a_duration_matches() {
         snapshot_ref: "rev".into(),
         section_id: "terms".into(),
         text: text.into(),
+        words: BTreeSet::new(),
+        number_patterns: vec![],
         phrases: vec!["Арго".into(), "недоступна".into(), "кроме".into()],
     });
     assert_eq!(
@@ -218,4 +299,42 @@ fn no_automatic_meaning_even_when_a_duration_matches() {
     assert!(result.complete);
     assert_eq!(result.alternatives[5], ["city", "company"]);
     assert!(result.alternatives[0].is_empty());
+}
+
+#[test]
+fn literal_patterns_retain_overlaps_and_never_promote_candidates() {
+    let mut input = SectionWithOffsets {
+        snapshot_ref: "manual/v2".into(),
+        section_id: "rule".into(),
+        text: "ААА не более 10 циклов, кроме серии до 20 циклов. До 12 дней.".into(),
+        phrases: vec!["АА".into()],
+        words: BTreeSet::from(["кроме".into(), "не".into()]),
+        number_patterns: vec![NumberPattern {
+            prefix: "".into(),
+            suffix: " циклов".into(),
+        }],
+    };
+    let output = LocateSpans::evaluate(&input);
+    let slices: Vec<_> = output
+        .spans
+        .iter()
+        .map(|s| &output.text[s.byte_start..s.byte_end])
+        .collect();
+    assert!(output.complete);
+    assert_eq!(
+        slices,
+        [
+            "АА",
+            "АА",
+            "не",
+            "10",
+            "10 циклов",
+            "кроме",
+            "20",
+            "20 циклов",
+            "12"
+        ]
+    );
+    input.number_patterns[0].suffix.clear();
+    assert!(!LocateSpans::evaluate(&input).complete);
 }

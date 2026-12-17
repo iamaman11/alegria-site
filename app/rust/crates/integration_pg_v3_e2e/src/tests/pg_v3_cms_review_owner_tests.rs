@@ -294,6 +294,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
         ("20261213_0012_monitoring_dataforseo_owner.sql",include_str!("../../../../../db/migrations/20261213_0012_monitoring_dataforseo_owner.sql")),
         ("20261213_0013_monitoring_dataforseo_fresh.sql",include_str!("../../../../../db/migrations/20261213_0013_monitoring_dataforseo_fresh.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
+        ("20261217_0007_web_crawl_checkpoint_fence.sql",include_str!("../../../../../db/migrations/20261217_0007_web_crawl_checkpoint_fence.sql")),
+        ("20261217_0008_web_crawl_effect_v2.sql",include_str!("../../../../../db/migrations/20261217_0008_web_crawl_effect_v2.sql")),
     ] {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("CMS/monitoring prerequisite migration {name} failed: {error}"));
@@ -363,6 +365,8 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
              pipeline.begin_google_owner_v2(uuid,text,text,text,bytea,text,bytea,jsonb,text),
              pipeline.confirm_google_owner_v2(uuid,text,uuid,bytea,text) TO {google_writer};
          GRANT EXECUTE ON FUNCTION pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
+              pipeline.begin_web_crawl_effect_v2(uuid,text,text,text,text,text,bytea,bytea,boolean),
+              pipeline.read_web_crawl_checkpoint_v2(uuid,text,text,text,bytea,bytea),
               pipeline.confirm_web_owner_effect_v1(text,uuid,bytea) TO {probe_writer};
          GRANT EXECUTE ON FUNCTION pipeline.admit_dataforseo_installed_v1(uuid,text,bytea,text,bytea,bigint,bytea,text),
               pipeline.begin_dataforseo_paid_owner_v2(uuid,bytea,text,bigint),

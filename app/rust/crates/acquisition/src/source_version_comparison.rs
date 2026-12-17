@@ -184,12 +184,15 @@ fn digest_valid(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn sections(version: &SourceVersionSnapshotV1) -> Option<BTreeMap<usize, SectionVersionRefV1>> {
+fn sections(
+    version: &SourceVersionSnapshotV1,
+    limit: usize,
+) -> Option<BTreeMap<usize, SectionVersionRefV1>> {
     if !identity_valid(&version.source_key)
         || !identity_valid(&version.snapshot_ref)
         || !digest_valid(&version.content_hash)
         || version.parser_revision == 0
-        || version.document.sections.len() > MAX_SECTIONS
+        || version.document.sections.len() > limit
     {
         return None;
     }
@@ -216,103 +219,109 @@ fn sections(version: &SourceVersionSnapshotV1) -> Option<BTreeMap<usize, Section
 
 impl PureAcquisitionOperation for CompareSourceVersions {
     fn evaluate(input: &Self::Input) -> Self::Output {
-        use SourceComparisonIssueV1 as Issue;
-        use SourceVersionComparisonResultV1 as Result;
+        compare_sections(input, MAX_SECTIONS)
+    }
+}
 
-        let invalid = |issue| Result::Invalid {
-            issues: vec![issue],
-        };
-        let Some(previous) = sections(&input.previous) else {
-            return invalid(Issue::InvalidPrevious);
-        };
-        let (source_key, observed_at) = match &input.current {
-            SourceComparisonObservationV1::Available { version } => {
-                (&version.source_key, version.observed_at_utc_seconds)
+pub(crate) fn compare_sections(
+    input: &SourceVersionComparisonInputV1,
+    limit: usize,
+) -> SourceVersionComparisonResultV1 {
+    use SourceComparisonIssueV1 as Issue;
+    use SourceVersionComparisonResultV1 as Result;
+
+    let invalid = |issue| Result::Invalid {
+        issues: vec![issue],
+    };
+    let Some(previous) = sections(&input.previous, limit) else {
+        return invalid(Issue::InvalidPrevious);
+    };
+    let (source_key, observed_at) = match &input.current {
+        SourceComparisonObservationV1::Available { version } => {
+            (&version.source_key, version.observed_at_utc_seconds)
+        }
+        SourceComparisonObservationV1::Unavailable {
+            source_key,
+            observed_at_utc_seconds,
+            ..
+        } => (source_key, *observed_at_utc_seconds),
+    };
+    if source_key != &input.previous.source_key {
+        return invalid(Issue::SourceMismatch);
+    }
+    if input.max_age_seconds == 0
+        || observed_at < input.previous.observed_at_utc_seconds
+        || observed_at > input.as_of_utc_seconds
+    {
+        return invalid(Issue::InvalidTimeWindow);
+    }
+    let freshness = if input.as_of_utc_seconds - observed_at <= input.max_age_seconds {
+        SuppliedObservationFreshnessV1::Fresh
+    } else {
+        SuppliedObservationFreshnessV1::Stale
+    };
+    let current = match &input.current {
+        SourceComparisonObservationV1::Available { version } => version,
+        SourceComparisonObservationV1::Unavailable { reason, .. } => {
+            return Result::Unavailable {
+                previous_snapshot_ref: input.previous.snapshot_ref.clone(),
+                reason: *reason,
+                observation_freshness: freshness,
+            };
+        }
+    };
+    let Some(observed) = sections(current, limit) else {
+        return invalid(Issue::InvalidCurrent);
+    };
+    if input.previous.snapshot_ref == current.snapshot_ref
+        && input.previous.content_hash != current.content_hash
+    {
+        return invalid(Issue::SnapshotIdentityConflict);
+    }
+    if input.previous.format != current.format
+        || input.previous.parser_revision != current.parser_revision
+    {
+        return invalid(Issue::IncompatibleParser);
+    }
+    let complete = input.previous.coverage == SectionCoverageV1::Complete
+        && current.coverage == SectionCoverageV1::Complete
+        && !previous.is_empty()
+        && !observed.is_empty();
+    let same_digest = input.previous.content_hash == current.content_hash;
+    let previous_complete =
+        input.previous.coverage == SectionCoverageV1::Complete && !previous.is_empty();
+    let current_complete = current.coverage == SectionCoverageV1::Complete && !observed.is_empty();
+    let orders: BTreeSet<_> = previous.keys().chain(observed.keys()).copied().collect();
+    let mut differences = Vec::new();
+    for order in orders {
+        let before = previous.get(&order);
+        let after = observed.get(&order);
+        // Missing from a partial observation is unknown, not absent.
+        if (before.is_none() && !previous_complete) || (after.is_none() && !current_complete) {
+            continue;
+        }
+        if before != after {
+            if input.previous.snapshot_ref == current.snapshot_ref {
+                return invalid(Issue::SnapshotIdentityConflict);
             }
-            SourceComparisonObservationV1::Unavailable {
-                source_key,
-                observed_at_utc_seconds,
-                ..
-            } => (source_key, *observed_at_utc_seconds),
-        };
-        if source_key != &input.previous.source_key {
-            return invalid(Issue::SourceMismatch);
+            differences.push(SectionPositionDifferenceV1 {
+                section_order: order,
+                previous: before.cloned(),
+                current: after.cloned(),
+            });
         }
-        if input.max_age_seconds == 0
-            || observed_at < input.previous.observed_at_utc_seconds
-            || observed_at > input.as_of_utc_seconds
-        {
-            return invalid(Issue::InvalidTimeWindow);
-        }
-        let freshness = if input.as_of_utc_seconds - observed_at <= input.max_age_seconds {
-            SuppliedObservationFreshnessV1::Fresh
+    }
+    Result::Compared {
+        previous_snapshot_ref: input.previous.snapshot_ref.clone(),
+        current_snapshot_ref: current.snapshot_ref.clone(),
+        declared_digest: if same_digest {
+            DeclaredDigestComparisonV1::Same
         } else {
-            SuppliedObservationFreshnessV1::Stale
-        };
-        let current = match &input.current {
-            SourceComparisonObservationV1::Available { version } => version,
-            SourceComparisonObservationV1::Unavailable { reason, .. } => {
-                return Result::Unavailable {
-                    previous_snapshot_ref: input.previous.snapshot_ref.clone(),
-                    reason: *reason,
-                    observation_freshness: freshness,
-                };
-            }
-        };
-        let Some(observed) = sections(current) else {
-            return invalid(Issue::InvalidCurrent);
-        };
-        if input.previous.snapshot_ref == current.snapshot_ref
-            && input.previous.content_hash != current.content_hash
-        {
-            return invalid(Issue::SnapshotIdentityConflict);
-        }
-        if input.previous.format != current.format
-            || input.previous.parser_revision != current.parser_revision
-        {
-            return invalid(Issue::IncompatibleParser);
-        }
-        let complete = input.previous.coverage == SectionCoverageV1::Complete
-            && current.coverage == SectionCoverageV1::Complete
-            && !previous.is_empty()
-            && !observed.is_empty();
-        let same_digest = input.previous.content_hash == current.content_hash;
-        let previous_complete =
-            input.previous.coverage == SectionCoverageV1::Complete && !previous.is_empty();
-        let current_complete =
-            current.coverage == SectionCoverageV1::Complete && !observed.is_empty();
-        let orders: BTreeSet<_> = previous.keys().chain(observed.keys()).copied().collect();
-        let mut differences = Vec::new();
-        for order in orders {
-            let before = previous.get(&order);
-            let after = observed.get(&order);
-            // Missing from a partial observation is unknown, not absent.
-            if (before.is_none() && !previous_complete) || (after.is_none() && !current_complete) {
-                continue;
-            }
-            if before != after {
-                if input.previous.snapshot_ref == current.snapshot_ref {
-                    return invalid(Issue::SnapshotIdentityConflict);
-                }
-                differences.push(SectionPositionDifferenceV1 {
-                    section_order: order,
-                    previous: before.cloned(),
-                    current: after.cloned(),
-                });
-            }
-        }
-        Result::Compared {
-            previous_snapshot_ref: input.previous.snapshot_ref.clone(),
-            current_snapshot_ref: current.snapshot_ref.clone(),
-            declared_digest: if same_digest {
-                DeclaredDigestComparisonV1::Same
-            } else {
-                DeclaredDigestComparisonV1::Different
-            },
-            observation_freshness: freshness,
-            section_comparison_complete: complete,
-            differences,
-        }
+            DeclaredDigestComparisonV1::Different
+        },
+        observation_freshness: freshness,
+        section_comparison_complete: complete,
+        differences,
     }
 }
 

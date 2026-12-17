@@ -19,6 +19,55 @@ use temporalio_common::protos::temporal::api::{
     history::v1::{history_event::Attributes, History},
 };
 
+/// Read-only, SDK-opaque History adapter for native owner business modules.
+/// The runtime composition root supplies the exact client, namespace, and
+/// trusted catalog; consumers receive only independently attested evidence.
+pub struct OwnerHistoryReader<'a> {
+    client: &'a temporalio_client::Client,
+    namespace: &'a str,
+    routes: &'a TrustedRouteCatalog,
+}
+
+impl<'a> OwnerHistoryReader<'a> {
+    pub fn new(
+        client: &'a temporalio_client::Client,
+        namespace: &'a str,
+        routes: &'a TrustedRouteCatalog,
+    ) -> Self {
+        Self {
+            client,
+            namespace,
+            routes,
+        }
+    }
+
+    /// The caller must be external-only; produced input remains subject to
+    /// the existing explicit producer attestation path.
+    pub async fn attest_external_invocation(
+        &self,
+        invocation: &OwnerInvocationV1,
+        execution: &TemporalExecutionIdentityV4,
+    ) -> Result<ObservedProducers> {
+        attest_owner_invocation_with_producers(
+            self.client,
+            self.namespace,
+            invocation,
+            execution,
+            self.routes,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn attest_completed(
+        &self,
+        parent: &TemporalExecutionIdentityV4,
+        child: &TemporalExecutionIdentityV4,
+    ) -> Result<ObservedCompletedOwnerV1> {
+        attest_completed_owner_v1(self.client, self.namespace, parent, child, self.routes).await
+    }
+}
+
 const MAX_EVENTS: usize = 10_000;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;

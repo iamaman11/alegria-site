@@ -7,5 +7,6 @@
 //! path, so the library alone is not a public MCP server.
 
 pub mod archive;
+pub mod checkpoint;
 pub mod crawl;
 pub mod page;

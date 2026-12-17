@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {browse, diagnose, diagnosis, discovery, inspect, inspection} from "./operation_views.ts";
 import {operationDetail, type NativeResponse} from "./native.ts";
+import { productGuide, type CatalogObservation } from "./product_guide.ts";
 
 const request_id = "d54eb078-c5e9-49ba-bc6e-c3a91fa778ca";
 const reference = (revision: number) => ({id:"demo.create", revision});
@@ -356,4 +357,76 @@ test("the shared paid selection port gets revision-specific guidance only", () =
   assert.equal(hint("dataforseo_rank",1),undefined);
   assert.equal(hint("dataforseo_rank",2,2),undefined);
   assert.equal(hint("other",1),undefined);
+});
+
+
+// The guide is a bounded projection of the canonical matrix, not an alias
+// resolver. Related history is not substituted for an undiscovered target.
+test("guide traverses tasks, joins exact catalog revisions and preserves unavailable evidence", () => {
+  const entry = (id: string, revision: number) => ({
+    ...declarations[0]!, contract: {...declarations[0]!.contract, reference:{id,revision}},
+  });
+  const reply: NativeResponse = {...catalog, result: {...catalog.result,
+    operations:[entry("site.state.read",1), entry("semantic.entity_spans",2)],
+    operation_readiness:[
+      {operation:{id:"semantic.entity_spans",revision:2},native_start_mode:"unavailable"},
+      {operation:{id:"site.state.read",revision:1},native_start_mode:"installed_policy"},
+    ]}};
+  const tasks = result(browse(reply,{guide:"tasks"}));
+  assert.ok(Object.hasOwn(tasks.tasks as object,"U02"));
+  assert.ok(Object.hasOwn(tasks.tasks as object,"U20"));
+  assert.deepEqual(tasks.final_operations,{});
+  const task = result(browse(reply,{guide:"U02"}));
+  const targets = task.targets as Record<string, Record<string, unknown>>;
+  assert.ok(targets.S04);
+  assert.equal(targets.S04.operations,undefined);
+  const target = result(browse(reply,{guide:"S04"}));
+  assert.equal(target.status,"product_review_only");
+  assert.equal(target.execution,"not_started");
+  const final = target.final_operations as Record<string, {catalog_presence:string;observed:unknown}>;
+  assert.deepEqual(final["site.state.read@2"]?.catalog_presence,"not_in_catalog");
+  assert.equal(final["site.state.read@2"]?.observed,null);
+  assert.equal(target.next_action,"target_revision_not_in_catalog_do_not_substitute");
+  const historical = target.related_contracts as Record<string, {catalog_presence:string}>;
+  assert.equal(historical["site.state.read@1"]?.catalog_presence,"declared");
+  const e04 = result(browse(reply,{guide:"E04"}));
+  const e04ops = e04.final_operations as Record<string, {observed?:{start_mode:string;runtime:string}}>;
+  assert.equal(e04ops["semantic.entity_spans@2"]?.observed?.start_mode,"unavailable");
+  assert.equal(e04ops["semantic.entity_spans@2"]?.observed?.runtime,"not_assessed");
+  assert.equal(discovery.safeParse({guide:"U02",query:"site"}).success,false);
+  assert.equal(discovery.safeParse({guide:"U02",limit:1}).success,false);
+  assert.equal(discovery.safeParse({guide:"__proto__"}).success,false);
+  const unknown = browse(reply,{guide:"U99"});
+  assert.equal(unknown.status,"invalid");
+  const failed: NativeResponse = {schema_revision:1,action:"list_operations",request_id,
+    status:"not_ready",code:"installation_unavailable"};
+  assert.equal(browse(failed,{guide:"tasks"}),failed);
+});
+
+test("guide traverses every canonical action with bounded responses and exact catalog presence", () => {
+  const installed = new Map<string, CatalogObservation>([["site.state.read@1", {
+    operation:{id:"site.state.read",revision:1},owner:"postgres_store",effects:[],
+    contract_hash:"c".repeat(64),owner_schema_hash:null,route:"not_present",
+    start_mode:"unavailable",runtime:"not_assessed",
+  }]]);
+  const index = productGuide("tasks",installed)!;
+  const actions = new Set<string>();
+  for (const id of Object.keys(index.tasks)) {
+    const task = productGuide(id,installed)!;
+    assert.ok(Object.keys(task.targets).length);
+    for (const action of Object.keys(task.targets)) actions.add(action);
+  }
+  let exact = 0;
+  for (const id of actions) {
+    const view = productGuide(id,installed)!;
+    assert.equal(view.execution,"not_started");
+    exact += Object.keys(view.final_operations).length;
+    for (const [ref,item] of Object.entries(view.final_operations)) {
+      assert.equal(item.catalog_presence,installed.has(ref)?"declared":"not_in_catalog");
+      assert.equal(item.observed,installed.get(ref) ?? null);
+    }
+    assert.ok(JSON.stringify(view).length < 50_000, id);
+  }
+  assert.equal(exact,index.final_count);
+  assert.equal(productGuide("__proto__",installed),undefined);
 });

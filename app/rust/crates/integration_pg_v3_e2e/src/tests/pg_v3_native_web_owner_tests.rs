@@ -35,7 +35,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     use temporalio_common::data_converters::{PayloadConverter, RawValue};
     use web_fetch_contracts::operation_owner_schema_json::web_owner_schemas;
     use web_fetch_contracts::availability::{AvailabilityObservationV1, AvailabilityRequestV1, AvailabilityStatusV1, ObserveAvailabilityV1};
-    use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1};
+    use web_fetch_contracts::site_crawl::{SiteCrawlRequestV1, SiteCrawlResultV1, WebSiteCrawlV1,WebSiteCrawlV2,SiteCrawlRequestV2,SiteCrawlInventoryResultV2};
     use temporalio_client::WorkflowDescribeOptions;
     use web_fetch_contracts::{WebFetchRequestV1, WebPageSnapshotV1, WebPdfSnapshotV1, WebPublicPageFetchV1, WebPublicPdfFetchV1};
 
@@ -50,9 +50,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert!(export.status.success(),"Web owner catalog export failed");
     let mut document:serde_json::Value=serde_json::from_slice(&export.stdout).unwrap();
     let entries=document["entries"].as_array().unwrap();
-    assert_eq!(entries.len(),4);
+    assert_eq!(entries.len(),5);
     let schemas=web_owner_schemas().unwrap();
-    let contracts=[WebPublicPageFetchV1::contract(),WebPublicPdfFetchV1::contract(),WebSiteCrawlV1::contract(),ObserveAvailabilityV1::contract()];
+    let contracts=[WebPublicPageFetchV1::contract(),WebPublicPdfFetchV1::contract(),WebSiteCrawlV1::contract(),ObserveAvailabilityV1::contract(),WebSiteCrawlV2::contract()];
     let mut routes=BTreeMap::new();
     for contract in &contracts {
         let entry=entries.iter().find(|e|e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
@@ -70,6 +70,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     let raw_document:serde_json::Value=serde_json::from_slice(&raw_export.stdout).unwrap();
     let raw_entry=&raw_document["entries"][0];
     let raw_contract=RegisterRawSourceV1::contract();
+    assert_eq!(raw_entry["native_effect_admission"],"local_policy_v1");
     assert_eq!(raw_entry["contract"],serde_json::to_value(&raw_contract).unwrap());
     let raw_route:PinnedOwnerRouteV1=serde_json::from_value(raw_entry["route"].clone()).unwrap();
     assert_eq!(raw_route.build_id,build);
@@ -118,6 +119,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         include_str!("../../../../../db/migrations/20261210_0003_site_topics_workspace_policy.sql"),
         include_str!("../../../../../db/migrations/20261210_0006_workspace_raw_source_lineage.sql"),
         include_str!("../../../../../db/migrations/20261213_0010_web_installed_policy.sql"),
+        include_str!("../../../../../db/migrations/20261217_0007_web_crawl_checkpoint_fence.sql"),
+        include_str!("../../../../../db/migrations/20261217_0008_web_crawl_effect_v2.sql"),
+        include_str!("../../../../../db/migrations/20261217_0011_crawl_inventory_registration.sql"),
     ].into_iter().enumerate() {
         sqlx::raw_sql(migration).execute(&pg.pool).await
             .unwrap_or_else(|error| panic!("Web prerequisite migration {index} failed: {error}"));
@@ -131,7 +135,9 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
          GRANT USAGE ON SCHEMA pipeline TO {role};
          GRANT EXECUTE ON FUNCTION
            pipeline.begin_web_owner_effect_v1(uuid,text,text,text,text,text,text,bytea,bytea),
-           pipeline.confirm_web_owner_effect_v1(text,uuid,bytea)
+           pipeline.confirm_web_owner_effect_v1(text,uuid,bytea),
+           pipeline.read_web_crawl_checkpoint_v2(uuid,text,text,text,bytea,bytea),
+           pipeline.begin_web_crawl_effect_v2(uuid,text,text,text,text,text,bytea,bytea,boolean)
          TO {role};"
     ))).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,$2)")
@@ -201,7 +207,10 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         serde_json::to_vec(&SiteCrawlRequestV1 {
             seed:page.clone(),max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
         }).unwrap(),
-        serde_json::to_vec(&AvailabilityRequestV1 {probe:page}).unwrap(),
+        serde_json::to_vec(&AvailabilityRequestV1 {probe:page.clone()}).unwrap(),
+        serde_json::to_vec(&SiteCrawlRequestV2 {crawl:SiteCrawlRequestV1{
+            seed:page,max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
+        },resume_from:None}).unwrap(),
     ];
     let mut sql_fixtures = Vec::new();
     for (contract,source_bytes) in contracts.into_iter().zip(payloads) {
@@ -344,7 +353,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
         VALUES($1::name,$2,$3,'ci-web',1,ARRAY['web.public_page.fetch_and_persist','web.site.crawl_and_persist',
-            'monitoring.availability.probe'],524288,4,600)")
+            'monitoring.availability.probe','evidence.raw_source.register'],524288,4,600)")
         .bind(&start_role).bind(&context).bind(&tenant).execute(&pg.pool).await.unwrap();
     let start_pool=sqlx::PgPool::connect(&dsn(&start_role)).await.unwrap();
     let business_pool=sqlx::PgPool::connect(&dsn(&business)).await.unwrap();
@@ -379,7 +388,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         .env("WORKER_BUILD_ID",&build).env("TEMPORAL_URL",&temporal.temporal_url)
         .env("TEMPORAL_NAMESPACE",&temporal.namespace).env_remove("DATABASE_URL").spawn().unwrap()};
 
-    for run in sql_fixtures {
+    // Revision two has a separate durable claim and checkpoint case below.
+    for run in sql_fixtures.into_iter().filter(|run|run.plan.nodes[0].operation!=WebSiteCrawlV2::contract().reference) {
         let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
         let operation=run.plan.nodes[0].operation.id.as_str();
         let parent_run=Uuid::new_v4().to_string();
@@ -418,6 +428,10 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert!(begin(b"changed input",&child_run).fetch_one(&owner_pool).await.is_err());
         let first=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
         assert_eq!(first.0,"started");
+        let recorded_revision:Option<i32>=sqlx::query_scalar("SELECT operation_revision
+            FROM pipeline.web_owner_attempts_v1 WHERE dispatch_key=$1")
+            .bind(&dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(recorded_revision,Some(if operation=="monitoring.availability.observe" {2} else {1}));
         let nonce=first.1.expect("one permit");
         assert!(first.2.is_none() && first.3.is_none());
         let second=begin(source,&child_run).fetch_one(&owner_pool).await.unwrap();
@@ -563,11 +577,11 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         }
         native.pinned_routes=vec![raw_route.clone()];
         let native_parent_id=operation_dag_parent_workflow_id_v2(&native_scope.run_id);
-        sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-            (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-            VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
-            .bind(native_id).bind(&tenant).bind(&context).bind(native.plan.hash.as_str())
-            .bind(&native_parent_id).execute(&business_pool).await.unwrap();
+        // A genuine installed Start cannot turn a fixture receipt into
+        // successful Web History. Only the owner may bind the exact Start.
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(native_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&native).unwrap())
+            .fetch_one(&start_pool).await.unwrap());
         assert!(pg_owner.child.try_wait().unwrap().is_none(),"native raw registration worker exited");
         let native_parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&native,&PayloadConverter::serde_json()),
@@ -581,16 +595,6 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
         }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
         assert_eq!(actual,serde_json::to_vec(&native).unwrap());
-        let native_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-            .bind(&actual).fetch_one(&pg.pool).await.unwrap();
-        sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-            (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-             parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-            .bind(native_id).bind(&tenant).bind(&context).bind(&native_parent_id)
-            .bind(&native_parent_run).bind(OPERATION_DAG_PARENT_TYPE_V2)
-            .bind(OPERATION_DAG_PARENT_QUEUE_V2).bind(native.plan.hash.as_str()).bind(&native_sha)
-            .execute(&governance_pool).await.unwrap();
         let failed=timeout(Duration::from_secs(90),
             native_parent.get_result(WorkflowGetResultOptions::default()))
             .await.expect("native raw registration did not terminate");
@@ -878,10 +882,294 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     }
     eprintln!("CI_PG_WEB_BOTH_OPERATIONS_ONE_PERMIT_RECEIPT=PASS");
 
+    // SQL-only checkpoint and one-use effect fixture. Live capture and
+    // Temporal History are exercised separately in the public HTTPS path.
+    {
+        use web_fetch_contracts::site_crawl::{
+            CrawlContinuationRefV2, SiteCrawlRequestV2, WebSiteCrawlV2,
+        };
+        let crawl=SiteCrawlRequestV1 {
+            seed:WebFetchRequestV1 {
+                tenant_id:tenant.clone(),source_url:"https://example.org/".into(),
+                allowed_hosts:BTreeSet::from(["example.org".into()]),
+                max_response_bytes:1024,max_redirects:1,timeout_seconds:5,
+            },
+            max_pages:2,max_depth:1,max_total_bytes:2048,max_total_seconds:10,
+        };
+        let make_run=|resume_from:Option<CrawlContinuationRefV2>| {
+            let contract=WebSiteCrawlV2::contract();
+            let scope=RunScope{tenant_id:tenant.clone(),run_id:Uuid::new_v4().to_string()};
+            let input=contract.inputs.keys().next().unwrap().clone();
+            let external=ExternalArtifact {
+                schema:contract.inputs[&input].clone(),scope:scope.clone(),
+                provenance:"ci:sql-only-checkpoint".into(),
+            };
+            let mut catalog=ContractCatalog::default();
+            catalog.register_contract(contract.clone()).unwrap();
+            let plan=ExecutionPlan {
+                schema_revision:PLAN_SCHEMA_REVISION,scope:scope.clone(),
+                allowed_effects:contract.effects.clone(),
+                external_artifacts:BTreeMap::from([("source".into(),external.clone())]),
+                pinned_contracts:Vec::new(),
+                nodes:vec![OperationNode{
+                    instance:"one_step".into(),operation:contract.reference.clone(),
+                    inputs:BTreeMap::from([(input,ArtifactBinding::External{artifact:"source".into()})]),
+                    outputs:BTreeMap::from([("sources".into(),"result".into())]),
+                    after:BTreeSet::new(),permitted_effects:contract.effects.clone(),
+                }],hash:PlanHash(String::new()),
+            }.seal(&catalog).unwrap();
+            OperationDagRunV6{
+                schema_revision:OPERATION_DAG_RUN_SCHEMA_REVISION_V6,plan,
+                admitted:BTreeMap::from([("source".into(),AdmittedArtifactV1{
+                    schema:external.schema,scope:scope.clone(),provenance:external.provenance,
+                    payload:serde_json::to_vec(&SiteCrawlRequestV2{
+                        crawl:crawl.clone(),resume_from,
+                    }).unwrap(),
+                })]),
+                owner_commands:BTreeMap::from([("one_step".into(),OwnerCommandWireV1{
+                    operation:contract.reference.clone(),owner:contract.owner.clone(),
+                    contract_hash:contract.fingerprint().unwrap(),command_bytes:b"{}".to_vec(),
+                })]),pinned_routes:Vec::new(),
+            }
+        };
+        let authorize=async |run:&OperationDagRunV6,scope_context:&str| {
+            let run_id=Uuid::parse_str(&run.plan.scope.run_id).unwrap();
+            let bytes=serde_json::to_vec(run).unwrap();
+            assert!(sqlx::query_scalar::<_,bool>(
+                "SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+                .bind(run_id).bind(scope_context).bind("ci-web").bind(&bytes)
+                .fetch_one(&start_pool).await.unwrap());
+            bytes
+        };
+        let other_context=format!("ci-web-crawl-other-{marker}");
+        sqlx::query("INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+            VALUES($1,$2,'tourist','BY')")
+            .bind(&other_context).bind(format!("Y{}",&marker[..8]))
+            .execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES($1,$2)")
+            .bind(&other_context).bind(&tenant).execute(&pg.pool).await.unwrap();
+        sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
+            (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds)
+            VALUES($1::name,$2,$3,'ci-web',1,ARRAY['web.site.crawl_and_persist'],524288,4,600)")
+            .bind(&start_role).bind(&other_context).bind(&tenant).execute(&pg.pool).await.unwrap();
+        for scope_context in [&context,&other_context] {
+            sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
+                (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,
+                 timeout_seconds,max_pages,max_depth,max_total_bytes,max_total_seconds,expires_at)
+                VALUES($1::name,$2,$3,'web.site.crawl',ARRAY['example.org'],1024,1,5,2,1,2048,10,
+                    clock_timestamp()+interval '10 minutes')")
+                .bind(&role).bind(&tenant).bind(scope_context).execute(&pg.pool).await.unwrap();
+        }
+
+        let prior=make_run(None);
+        let prior_bytes=authorize(&prior,&context).await;
+        let prior_id=Uuid::parse_str(&prior.plan.scope.run_id).unwrap();
+        let prior_parent=Uuid::new_v4().to_string();
+        let prior_child=Uuid::new_v4().to_string();
+        let prior_dispatch=operation_protocol::owner_content_hash(prior_child.as_bytes());
+        let prior_source=&prior.admitted.values().next().unwrap().payload;
+        let parent_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(&prior_bytes).fetch_one(&pg.pool).await.unwrap();
+        let source_sha:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(prior_source).fetch_one(&pg.pool).await.unwrap();
+        type Effect=(String,Option<Uuid>,Option<Vec<u8>>,Option<String>);
+        let effect=|run:Uuid,parent:&str,child:&str,dispatch:&str,bytes:&[u8],
+                    source:&[u8],subject:&str,claim:bool| {
+            sqlx::query_as::<_,Effect>("SELECT state,send_permit,result,result_hash
+                FROM pipeline.begin_web_crawl_effect_v2($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind(run).bind("one_step").bind(subject.to_owned()).bind(parent.to_owned())
+                .bind(child.to_owned()).bind(dispatch.to_owned()).bind(bytes.to_vec())
+                .bind(source.to_vec()).bind(claim)
+        };
+        let empty=(String::from("unclaimed"),None,None,None);
+        assert_eq!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,false).fetch_one(&owner_pool).await.unwrap(),empty);
+        assert!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,true).fetch_one(&reader_pool).await.is_err());
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.operation_dag_run_governance_v2
+            WHERE canonical_run_id=$1").bind(prior_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,0);
+        // Preclaim rollback does not burn an attempt or commit governance.
+        let mut tx=owner_pool.begin().await.unwrap();
+        let aborted=effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,true).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(aborted.0,"started");
+        assert!(aborted.1.is_some());
+        tx.rollback().await.unwrap();
+        let mut tx=owner_pool.begin().await.unwrap();
+        assert_eq!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,false).fetch_one(&mut *tx).await.unwrap(),empty);
+        let started=effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+            prior_source,&tenant,true).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(started.0,"started");
+        let nonce=started.1.unwrap();
+        assert_ne!(Some(nonce),aborted.1);
+        assert_eq!((started.2,started.3),(None,None));
+        tx.commit().await.unwrap();
+        let uncertain=(String::from("uncertain"),None,None,None);
+        for claim in [false,true] {
+            assert_eq!(effect(prior_id,&prior_parent,&prior_child,&prior_dispatch,&prior_bytes,
+                prior_source,&tenant,claim).fetch_one(&owner_pool).await.unwrap(),uncertain);
+        }
+        let revision:i32=sqlx::query_scalar("SELECT operation_revision FROM pipeline.web_owner_attempts_v1
+            WHERE dispatch_key=$1").bind(&prior_dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(revision,2);
+        let opaque=b"sql-only previous checkpoint; not a verified crawl".to_vec();
+        let reference=CrawlContinuationRefV2{
+            dispatch_key:prior_dispatch.clone(),
+            result_content_hash:operation_protocol::owner_content_hash(&opaque),
+        };
+        let current=make_run(Some(reference.clone()));
+        let current_bytes=authorize(&current,&context).await;
+        let current_id=Uuid::parse_str(&current.plan.scope.run_id).unwrap();
+        let current_parent=Uuid::new_v4().to_string();
+        let current_child=Uuid::new_v4().to_string();
+        let current_dispatch=operation_protocol::owner_content_hash(current_child.as_bytes());
+        let current_source=&current.admitted.values().next().unwrap().payload;
+        type Checkpoint=(Uuid,String,String,String,Vec<u8>,String,String,String);
+        let read=|run:Uuid,parent:&str,bytes:&[u8],source:&[u8],subject:&str| {
+            sqlx::query_as::<_,Checkpoint>("SELECT previous_run_id,previous_parent_run,
+                previous_child_run,previous_instance,previous_result,previous_sha256,
+                previous_parent_sha256,previous_source_sha256
+                FROM pipeline.read_web_crawl_checkpoint_v2($1,$2,$3,$4,$5,$6)")
+                .bind(run).bind("one_step").bind(subject.to_owned()).bind(parent.to_owned())
+                .bind(bytes.to_vec()).bind(source.to_vec())
+        };
+        // An uncertain previous attempt never yields bytes or a fresh permit.
+        assert!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
+            .fetch_one(&owner_pool).await.is_err());
+        assert!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,&tenant,true).fetch_one(&owner_pool).await.is_err());
+        let sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+            .bind(&prior_dispatch).bind(nonce).bind(&opaque).fetch_one(&owner_pool).await.unwrap();
+        let expected=(prior_id,prior_parent.clone(),prior_child.clone(),"one_step".to_string(),
+            opaque.clone(),sha.clone(),parent_sha.clone(),source_sha.clone());
+        assert_eq!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
+            .fetch_one(&owner_pool).await.unwrap(),expected);
+        let changed_source=serde_json::to_vec(&SiteCrawlRequestV2{
+            crawl:crawl.clone(),resume_from:Some(CrawlContinuationRefV2{
+                dispatch_key:prior_dispatch.clone(),result_content_hash:"c".repeat(64),
+            }),
+        }).unwrap();
+        assert!(read(current_id,&current_parent,&current_bytes,&changed_source,&tenant)
+            .fetch_one(&owner_pool).await.is_err());
+        assert!(read(current_id,&current_parent,&current_bytes,current_source,"foreign-tenant")
+            .fetch_one(&owner_pool).await.is_err());
+        assert!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
+            .fetch_one(&reader_pool).await.is_err());
+        assert!(read(current_id,&Uuid::new_v4().to_string(),&current_bytes,current_source,&tenant)
+            .fetch_one(&owner_pool).await.is_err());
+
+        // Valid installed Start and policy in another context are not enough
+        // to expose the same tenant's earlier checkpoint.
+        let other=make_run(Some(reference.clone()));
+        let other_bytes=authorize(&other,&other_context).await;
+        let other_source=&other.admitted.values().next().unwrap().payload;
+        assert!(read(Uuid::parse_str(&other.plan.scope.run_id).unwrap(),&Uuid::new_v4().to_string(),
+            &other_bytes,other_source,&tenant).fetch_one(&owner_pool).await.is_err());
+        let legacy_dispatch:String=sqlx::query_scalar("SELECT dispatch_key
+            FROM pipeline.web_owner_attempts_v1 WHERE operation_id='web.site.crawl' AND operation_revision=1")
+            .fetch_one(&pg.pool).await.unwrap();
+        let legacy=make_run(Some(CrawlContinuationRefV2{
+            dispatch_key:legacy_dispatch,result_content_hash:"a".repeat(64),
+        }));
+        let legacy_bytes=authorize(&legacy,&context).await;
+        assert!(read(Uuid::parse_str(&legacy.plan.scope.run_id).unwrap(),&Uuid::new_v4().to_string(),
+            &legacy_bytes,&legacy.admitted.values().next().unwrap().payload,&tenant)
+            .fetch_one(&owner_pool).await.is_err());
+        // NULL remains explicitly unknown, not a way to infer @2 from the
+        // operation ID or from caller-supplied result bytes.
+        let unknown_dispatch=operation_protocol::owner_content_hash(b"sql-only legacy unknown revision");
+        let unknown_nonce:Uuid=sqlx::query_scalar("INSERT INTO pipeline.web_owner_attempts_v1
+            (run_id,instance_id,tenant_id,operation_id,parent_run,child_run,
+             dispatch_key,source_sha256,policy_snapshot,started_by)
+            VALUES($1,'legacy_unknown',$2,'web.site.crawl',$3,$4,$5,$6,'{}'::jsonb,$7::name)
+            RETURNING send_nonce")
+            .bind(prior_id).bind(&tenant).bind(&prior_parent).bind(Uuid::new_v4().to_string())
+            .bind(&unknown_dispatch).bind(&source_sha).bind(&role).fetch_one(&pg.pool).await.unwrap();
+        sqlx::query_scalar::<_,String>("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+            .bind(&unknown_dispatch).bind(unknown_nonce).bind(&opaque)
+            .fetch_one(&owner_pool).await.unwrap();
+        let unknown=make_run(Some(CrawlContinuationRefV2{
+            dispatch_key:unknown_dispatch,result_content_hash:operation_protocol::owner_content_hash(&opaque),
+        }));
+        let unknown_bytes=authorize(&unknown,&context).await;
+        assert!(read(Uuid::parse_str(&unknown.plan.scope.run_id).unwrap(),&Uuid::new_v4().to_string(),
+            &unknown_bytes,&unknown.admitted.values().next().unwrap().payload,&tenant)
+            .fetch_one(&owner_pool).await.is_err());
+        // The older @1 entry point cannot issue an @2 permit.
+        assert!(sqlx::query("SELECT * FROM pipeline.begin_web_owner_effect_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(current_id).bind("one_step").bind(&tenant).bind("web.site.crawl")
+            .bind(&current_parent).bind(Uuid::new_v4().to_string()).bind("b".repeat(64))
+            .bind(&current_bytes).bind(current_source).fetch_one(&owner_pool).await.is_err());
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM pipeline.web_owner_attempts_v1 WHERE run_id=$1")
+            .bind(current_id).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(count,0);
+        // SQL checks exact scoped previous receipt even when called directly.
+        assert!(effect(Uuid::parse_str(&other.plan.scope.run_id).unwrap(),&Uuid::new_v4().to_string(),
+            &current_child,&current_dispatch,&other_bytes,other_source,&tenant,true)
+            .fetch_one(&owner_pool).await.is_err());
+        assert!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            &changed_source,&tenant,true).fetch_one(&owner_pool).await.is_err());
+        let mut tx=owner_pool.begin().await.unwrap();
+        assert_eq!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,&tenant,false).fetch_one(&mut *tx).await.unwrap(),empty);
+        // The actual native caller must attest History/archive within this same
+        // transaction before claim. This disposable fixture tests SQL only.
+        let claimed=effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,&tenant,true).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(claimed.0,"started");
+        tx.commit().await.unwrap();
+        let current_result=b"sql-only continuation receipt".to_vec();
+        let current_sha:String=sqlx::query_scalar("SELECT pipeline.confirm_web_owner_effect_v1($1,$2,$3)")
+            .bind(&current_dispatch).bind(claimed.1.unwrap()).bind(&current_result)
+            .fetch_one(&owner_pool).await.unwrap();
+        // Another independent admitted run stays uncertain after its permit.
+        let lost=make_run(None);
+        let lost_bytes=authorize(&lost,&context).await;
+        let lost_id=Uuid::parse_str(&lost.plan.scope.run_id).unwrap();
+        let lost_parent=Uuid::new_v4().to_string();
+        let lost_child=Uuid::new_v4().to_string();
+        let lost_dispatch=operation_protocol::owner_content_hash(lost_child.as_bytes());
+        let lost_source=&lost.admitted.values().next().unwrap().payload;
+        assert_eq!(effect(lost_id,&lost_parent,&lost_child,&lost_dispatch,&lost_bytes,
+            lost_source,&tenant,true).fetch_one(&owner_pool).await.unwrap().0,"started");
+        assert!(sqlx::query("UPDATE pipeline.web_owner_attempts_v1 SET operation_revision=1 WHERE dispatch_key=$1")
+            .bind(&prior_dispatch).execute(&pg.pool).await.is_err());
+        sqlx::query("DELETE FROM pipeline.web_owner_policies_v1 WHERE role_name=$1::name AND operation_id='web.site.crawl'")
+            .bind(&role).execute(&pg.pool).await.unwrap();
+        assert!(read(current_id,&current_parent,&current_bytes,current_source,&tenant)
+            .fetch_one(&owner_pool).await.is_err());
+        // No new egress policy or checkpoint read is needed to recover an
+        // exact committed result. The uncertain attempt never gets a nonce.
+        for claim in [false,true] {
+            assert_eq!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+                current_source,&tenant,claim).fetch_one(&owner_pool).await.unwrap(),
+                ("confirmed".into(),None,Some(current_result.clone()),Some(current_sha.clone())));
+            assert_eq!(effect(lost_id,&lost_parent,&lost_child,&lost_dispatch,&lost_bytes,
+                lost_source,&tenant,claim).fetch_one(&owner_pool).await.unwrap(),uncertain);
+        }
+        assert!(effect(current_id,&current_parent,"wrong-child",&current_dispatch,&current_bytes,
+            current_source,&tenant,false).fetch_one(&owner_pool).await.is_err());
+        assert!(effect(current_id,&current_parent,&current_child,&current_dispatch,&current_bytes,
+            current_source,"foreign-tenant",false).fetch_one(&owner_pool).await.is_err());
+        let fresh=make_run(None);
+        let fresh_bytes=authorize(&fresh,&context).await;
+        let fresh_id=Uuid::parse_str(&fresh.plan.scope.run_id).unwrap();
+        let fresh_parent=Uuid::new_v4().to_string();
+        let fresh_source=&fresh.admitted.values().next().unwrap().payload;
+        assert_eq!(effect(fresh_id,&fresh_parent,&lost_child,&"d".repeat(64),&fresh_bytes,
+            fresh_source,&tenant,false).fetch_one(&owner_pool).await.unwrap(),empty);
+        assert!(effect(fresh_id,&fresh_parent,&lost_child,&"d".repeat(64),&fresh_bytes,
+            fresh_source,&tenant,true).fetch_one(&owner_pool).await.is_err());
+        eprintln!("CI_PG_WEB_CRAWL_CHECKPOINT_V2_FENCE=PASS revision scope exact_start committed_only no_permit");
+        eprintln!("CI_PG_WEB_CRAWL_EFFECT_V2_FENCE=PASS rollback one_permit exact_recovery revoked_egress uncertain_no_resend");
+    }
+
     if !live_capture {
         return;
     }
-    // Real public HTTPS positive acceptance. All four Web operations and
+    // Real public HTTPS positive acceptance. All five Web operations and
     // raw registration use separate one-node runs with independent authority.
     // No fabricated response, History, robots decision or archive.
     let web_contract=WebPublicPageFetchV1::contract();
@@ -942,17 +1230,11 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             })]),pinned_routes:vec![route],
         };
         let registration=contract.reference==raw_contract.reference;
-        if registration {
-            sqlx::query("INSERT INTO pipeline.operation_dag_business_runs_v1
-                (run_id,tenant_id,context_key,plan_hash,parent_workflow_id,expires_at)
-                VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '3 minutes')")
-                .bind(run_id).bind(&tenant).bind(&context).bind(run.plan.hash.as_str())
-                .bind(&parent_id).execute(&business_pool).await.unwrap();
-        } else {
-            assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-                .bind(run_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&run).unwrap())
-                .fetch_one(&start_pool).await.unwrap());
-        }
+        // The same Start authority admits each independent Web and PG
+        // run. Never insert an approval on behalf of the registration owner.
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
+            .bind(run_id).bind(&context).bind("ci-web").bind(serde_json::to_vec(&run).unwrap())
+            .fetch_one(&start_pool).await.unwrap());
         let parent=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
             RawValue::from_value(&run,&PayloadConverter::serde_json()),
             WorkflowStartOptions::new(OPERATION_DAG_PARENT_QUEUE_V2,&parent_id).build())
@@ -965,17 +1247,6 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             Some(Attributes::WorkflowExecutionStartedEventAttributes(a))=>Some(a),_=>None,
         }).unwrap().input.as_ref().unwrap().payloads[0].data.clone();
         assert_eq!(actual,serde_json::to_vec(&run).unwrap());
-        if registration {
-            let hash:String=sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
-                .bind(&actual).fetch_one(&pg.pool).await.unwrap();
-            sqlx::query("INSERT INTO pipeline.operation_dag_run_governance_v2
-                (canonical_run_id,tenant_id,context_key,parent_workflow_id,parent_workflow_run_id,
-                 parent_workflow_type,parent_task_queue,plan_hash,parent_start_sha256,expires_at)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '3 minutes')")
-                .bind(run_id).bind(&tenant).bind(&context).bind(&parent_id).bind(&parent_run)
-                .bind(OPERATION_DAG_PARENT_TYPE_V2).bind(OPERATION_DAG_PARENT_QUEUE_V2)
-                .bind(run.plan.hash.as_str()).bind(&hash).execute(&governance_pool).await.unwrap();
-        }
         let result=timeout(Duration::from_secs(90),
             parent.get_result(WorkflowGetResultOptions::default()))
             .await.expect("live native operation timeout")
@@ -1026,6 +1297,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         (web_contract.clone(),serde_json::to_vec(&capture_request).unwrap()),
         (pdf_contract.clone(),serde_json::to_vec(&pdf_request).unwrap()),
         (crawl_contract.clone(),serde_json::to_vec(&crawl_request).unwrap()),
+        (WebSiteCrawlV2::contract(),serde_json::to_vec(&SiteCrawlRequestV2{crawl:crawl_request.clone(),resume_from:None}).unwrap()),
         (availability_contract.clone(),serde_json::to_vec(&AvailabilityRequestV1{probe:capture_request.clone()}).unwrap()),
     ];
     let mut capture_runs=BTreeSet::new();
@@ -1103,7 +1375,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
                 (snapshot.source_url,snapshot.final_url,snapshot.content_hash,snapshot.body_bytes,
                     Some(snapshot.captured_at_utc),None)
             } else {
-                let crawl:SiteCrawlResultV1=serde_json::from_slice(payload).unwrap();
+                let crawl:SiteCrawlResultV1=if contract.reference==WebSiteCrawlV2::contract().reference {
+                    let inventory:SiteCrawlInventoryResultV2=serde_json::from_slice(payload).unwrap();
+                    let input:SiteCrawlRequestV2=serde_json::from_slice(&request_bytes).unwrap();
+                    inventory.validate_round(&input).unwrap();
+                    assert_eq!(inventory.pages.len(),inventory.page_evidence.len());
+                    assert!(inventory.page_evidence.iter().any(|e|e.target.depth==0 && e.status_code==200));
+                    SiteCrawlResultV1{tenant_id:inventory.tenant_id,pages:inventory.pages,
+                        progress:inventory.progress,stop:inventory.stop}
+                } else {serde_json::from_slice(payload).unwrap()};
                 assert_eq!(crawl.tenant_id,tenant);
                 assert!(!crawl.pages.is_empty(),"live crawl must capture at least the seed");
                 assert!(crawl.pages.len()<=usize::from(crawl_request.max_pages));
@@ -1363,7 +1643,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     assert_eq!(attempts,1);
     eprintln!("LIVE_TEMPORAL_WEB_MONITORING_PROJECTION=PASS one_probe two_metrics exact_sql_receipt independent_child_readback both_replays");
 
-    assert_eq!(capture_runs.len(),4);
-    assert_eq!(registration_runs.len(),3);
+    assert_eq!(capture_runs.len(),5);
+    assert_eq!(registration_runs.len(),4);
     assert!(capture_runs.is_disjoint(&registration_runs));
 }

@@ -14,9 +14,9 @@ use truth_domain::knowledge_candidate_store::{
     KnowledgeAdmissibilityReportV1, KnowledgeAdmissibilityRequestV1,
     KnowledgeCandidateCommitResultV1, KnowledgeCandidateCommitV1, KnowledgeCandidateReadResultV1,
     KnowledgeCandidateReadV1, KnowledgeCandidateReceiptV1, RecordedCandidateExpertDecisionV1,
-    RecordedKnowledgeCandidateV1, VerifiedKnowledgeBasisRefV1, VerifiedKnowledgeChangeV1,
-    VerifiedKnowledgeCommitResultV1, VerifiedKnowledgeCommitV1, VerifiedKnowledgeFindingV1,
-    VerifiedKnowledgeReceiptV1,
+    RecordedKnowledgeCandidateV1, VerifiedCompetitor, VerifiedKnowledgeBasisRefV1,
+    VerifiedKnowledgeChangeV1, VerifiedKnowledgeCommitResultV1, VerifiedKnowledgeCommitV1,
+    VerifiedKnowledgeFindingV1, VerifiedKnowledgeReceiptV1,
 };
 use truth_domain::knowledge_entities::{
     assess_dictionary, assess_dictionary_commit, lookup_entities, EntityDictionaryCommitReceiptV1,
@@ -1351,7 +1351,8 @@ fn evaluate_admissibility_state(
 struct VerifiedWriteState {
     receipt: Option<VerifiedKnowledgeReceiptV1>,
     admission: Option<AdmissibilityReadState>,
-    competitors: Vec<KnowledgeCandidateCommitV1>,
+    edition: Option<truth_domain::knowledge_editions::Edition>,
+    competitors: Vec<VerifiedCompetitor>,
 }
 
 pub async fn commit_verified_knowledge(
@@ -1405,6 +1406,7 @@ pub async fn commit_verified_knowledge(
             findings.extend(assess_verified_competitors(
                 schema.as_ref().ok_or(Failure::ReceiptInvalid)?,
                 candidate.as_ref().ok_or(Failure::ReceiptInvalid)?,
+                state.edition.as_ref(),
                 &state.competitors,
                 run.tenant_id,
             )?);
@@ -1441,6 +1443,9 @@ pub async fn commit_verified_knowledge(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedReadState {
+    // Supplied only by the graph projections, never by a caller.
+    #[serde(default)]
+    policy_edition: Option<truth_domain::knowledge_editions::Edition>,
     receipt: VerifiedKnowledgeReceiptV1,
     latest_revision: u64,
     superseded_by_revision: Option<u64>,
@@ -1480,9 +1485,15 @@ pub async fn read_verified_knowledge(
 
 pub(super) fn verified_graph_record(
     scope: &truth_domain::knowledge_model::KnowledgeScopeV1,
-    state: VerifiedReadState,
+    mut state: VerifiedReadState,
     tenant: &str,
-) -> Result<VerifiedKnowledgeRecordV1, Failure> {
+) -> Result<
+    (
+        VerifiedKnowledgeRecordV1,
+        Option<truth_domain::knowledge_editions::Edition>,
+    ),
+    Failure,
+> {
     let request = VerifiedKnowledgeReadV1 {
         scope: scope.clone(),
         claim_key: state.receipt.commit.claim_key.clone(),
@@ -1491,7 +1502,8 @@ pub(super) fn verified_graph_record(
         },
     };
     request.validate(tenant)?;
-    verified_record(&request, state, tenant)
+    let edition = state.policy_edition.take();
+    Ok((verified_record(&request, state, tenant)?, edition))
 }
 
 pub fn verified_record(

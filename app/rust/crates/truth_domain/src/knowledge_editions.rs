@@ -4,6 +4,7 @@ use crate::authored_source::*;
 use crate::knowledge_candidate_store::*;
 use crate::knowledge_entities::*;
 use crate::knowledge_model::{key_valid, EntityRefV1, KnowledgeScopeV1};
+use crate::knowledge_review::{WindowReport, WindowReview};
 use crate::knowledge_schema_store::*;
 use crate::operations::FactSourceV1;
 use crate::research_questions::*;
@@ -24,7 +25,7 @@ pub struct Edition {
     pub language: Option<String>,
 }
 impl Edition {
-    fn validate(&self) -> Result<(), Failure> {
+    pub(crate) fn validate(&self) -> Result<(), Failure> {
         if (self.market.is_none() && self.language.is_none())
             || [&self.market, &self.language]
                 .into_iter()
@@ -160,6 +161,10 @@ impl SourceEvidenceQuery {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedKnowledgeQuery {
+    /// Optional whole-edition report. Never combines history or a claim filter
+    /// with a claim of complete coverage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<WindowReview>,
     pub window: Window,
     pub claim_key: Option<String>,
     pub subject: Option<EntityRefV1>,
@@ -170,6 +175,26 @@ pub struct ScopedKnowledgeQuery {
 impl ScopedKnowledgeQuery {
     pub fn validate(&self, t: &str) -> Result<(), Failure> {
         self.window.validate(t)?;
+        if let Some(review) = &self.review {
+            if self.window.edition.is_none()
+                || self.window.offset != 0
+                || self.window.limit != 1
+                || self.include_history
+                || self.claim_key.is_some()
+                || self.subject.is_some()
+                || self.predicate_key.is_some()
+                || self.as_of_utc_seconds.is_some()
+                || !key_valid(&review.schema_key)
+                || !(1..=i64::MAX as u64).contains(&review.schema_revision)
+                || (review.pair_offset != 0 && self.window.snapshot.is_none())
+                || review.policy.as_ref().is_some_and(|p| {
+                    p.claim_key.as_ref().is_some_and(|key| !key_valid(key))
+                        || p.requirements.len() > crate::knowledge_operations::MAX_COMPARABLE_CLAIMS
+                })
+            {
+                return Err(Failure::InvalidInput);
+            }
+        }
         if self
             .as_of_utc_seconds
             .is_some_and(|s| s == 0 || s > 253402300799)
@@ -412,6 +437,34 @@ impl Operation for SaveCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SaveExpertDecisionRequest {
+    pub edition: Edition,
+    pub request: CandidateExpertDecisionV1,
+}
+impl SaveExpertDecisionRequest {
+    pub fn validate(&self, t: &str) -> Result<(), Failure> {
+        self.edition.validate()?;
+        self.request.validate(t)
+    }
+}
+pub struct SaveExpertDecision;
+impl Operation for SaveExpertDecision {
+    type Input = SaveExpertDecisionRequest;
+    type Output = RecordedCandidateExpertDecisionV1;
+    type Failure = KnowledgeSchemaFailureV1;
+    fn contract() -> OperationContract {
+        version(
+            RecordCandidateExpertDecision::contract(),
+            OperationRef {
+                id: "knowledge.expert_decision.record".into(),
+                revision: 2,
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SaveQuestionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edition: Option<Edition>,
@@ -501,6 +554,8 @@ impl Operation for BrowseEvidence {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimEvidencePage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<WindowReport>,
     pub snapshot: SnapshotRef,
     pub expired: bool,
     pub next_offset: Option<u64>,
