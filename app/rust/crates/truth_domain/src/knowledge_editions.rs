@@ -187,10 +187,10 @@ impl ScopedKnowledgeQuery {
                 || !key_valid(&review.schema_key)
                 || !(1..=i64::MAX as u64).contains(&review.schema_revision)
                 || (review.pair_offset != 0 && self.window.snapshot.is_none())
-                || review
-                    .policy
-                    .as_ref()
-                    .is_some_and(|p| !key_valid(&p.claim_key) || p.requirements.len() > 64)
+                || review.policy.as_ref().is_some_and(|p| {
+                    p.claim_key.as_ref().is_some_and(|key| !key_valid(key))
+                        || p.requirements.len() > crate::knowledge_operations::MAX_COMPARABLE_CLAIMS
+                })
             {
                 return Err(Failure::InvalidInput);
             }

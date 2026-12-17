@@ -8641,7 +8641,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             review:Some(truth_domain::knowledge_review::WindowReview{
                 schema_key:"warranty".into(),schema_revision:1,pair_offset:0,
                 policy:Some(truth_domain::knowledge_review::WindowPolicy{
-                    policy_key:"table-spec".into(),policy_revision:1,claim_key:local_candidate.claim.claim_key.clone(),
+                    policy_key:"table-spec".into(),policy_revision:1,claim_key:Some(local_candidate.claim.claim_key.clone()),
                     as_of:truth_domain::knowledge_model::CalendarDateV1{year:2026,month:12,day:1},
                     requirements:vec![truth_domain::knowledge_operations::CoverageRequirementV1{
                         requirement_key:"table-material".into(),subject:local_candidate.claim.subject.clone(),

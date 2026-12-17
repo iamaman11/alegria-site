@@ -494,7 +494,7 @@ pub struct WindowReview {
 pub struct WindowPolicy {
     pub policy_key: String,
     pub policy_revision: u64,
-    pub claim_key: String,
+    pub claim_key: Option<String>,
     pub as_of: CalendarDateV1,
     pub requirements: Vec<CoverageRequirementV1>,
     pub observed_gaps: BTreeMap<String, EvidenceGap>,
@@ -515,7 +515,7 @@ pub struct WindowReport {
 pub struct WindowCoverage {
     pub policy_key: String,
     pub policy_revision: u64,
-    pub claim_key: String,
+    pub claim_key: Option<String>,
     pub issues: Vec<ReviewIssue>,
     pub policy_issues: Vec<CoverageIssueV1>,
     pub evaluation_complete: bool,
@@ -570,7 +570,9 @@ impl WindowReview {
                 claim_key: p.claim_key.clone(),
                 evaluation_complete: report.is_some_and(|r| r.evaluation_complete),
                 ready_for_admissibility_check: stale_count == 0
-                    && ready(&assessment, &conflicts, &p.claim_key),
+                    && p.claim_key
+                        .as_ref()
+                        .is_some_and(|key| ready(&assessment, &conflicts, key)),
                 findings: report
                     .into_iter()
                     .flat_map(|r| r.findings.iter())
@@ -626,7 +628,7 @@ mod tests {
             policy: Some(WindowPolicy {
                 policy_key: "spec".into(),
                 policy_revision: 1,
-                claim_key: "a".into(),
+                claim_key: Some("a".into()),
                 as_of: c.as_of,
                 requirements: c.requirements,
                 observed_gaps: BTreeMap::new(),
@@ -640,6 +642,35 @@ mod tests {
             expires_at: 86401,
         };
         let last = data.claims.pop().unwrap();
+        let mut gaps_only = request.clone();
+        gaps_only.policy.as_mut().unwrap().claim_key = None;
+        let mut empty = data.clone();
+        empty.claims.clear();
+        let coverage = gaps_only
+            .evaluate_window(
+                &SnapshotRef {
+                    count: 0,
+                    ..reference.clone()
+                },
+                &edition,
+                empty,
+                0,
+            )
+            .unwrap()
+            .coverage
+            .unwrap();
+        assert_eq!(coverage.findings["width"], CoverageStatusV1::Missing);
+        assert!(coverage.evaluation_complete && !coverage.ready_for_admissibility_check);
+        let covered = gaps_only
+            .evaluate_window(&reference, &edition, data.clone(), 0)
+            .unwrap()
+            .coverage
+            .unwrap();
+        assert_eq!(
+            covered.findings["width"],
+            CoverageStatusV1::CoveredBySuppliedClaims
+        );
+        assert!(!covered.ready_for_admissibility_check);
         for stale in [0, 1] {
             let report = request
                 .evaluate_window(&reference, &edition, data.clone(), stale)
