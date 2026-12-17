@@ -1120,6 +1120,37 @@ mod tests {
 mod installed_input_tests {
     use super::*;
     #[test]
+    #[ignore = "requires the Worker stage-two-catalog.mjs report in MCP_STAGE_TWO_REPORT"]
+    fn worker_short_forms_match_full_owner_inputs() {
+        let report = std::env::var_os("MCP_STAGE_TWO_REPORT").expect("Worker catalog report path");
+        let report: Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+        let tenant = report["tenant"].as_str().expect("fixture tenant");
+        let cases = report["shortCases"]
+            .as_array()
+            .expect("short form fixtures");
+        assert!(!cases.is_empty());
+        let mut operations = std::collections::BTreeSet::new();
+        for case in cases {
+            let mut command = case["command"].clone();
+            let payload = command.as_object_mut().expect("Worker command object");
+            assert_eq!(payload.remove("installed_scope"), Some(json!(true)));
+            let work: WorkLabel = serde_json::from_value(payload.remove("work").unwrap()).unwrap();
+            let operation: OperationRef =
+                serde_json::from_value(payload["operation"].clone()).unwrap();
+            assert!(operations.insert((operation.id.clone(), operation.revision)));
+            assert!(
+                work.valid() && work.matches_input(&command),
+                "{operation:?}"
+            );
+            assert!(
+                bind_scope(&mut command, tenant, Some(&work)),
+                "{operation:?}"
+            );
+            assert_eq!(command["input"], case["expected"], "{operation:?}");
+        }
+    }
+
+    #[test]
     fn only_known_empty_scope_can_be_filled() {
         let mut p = json!({"operation":{"id":"knowledge.verified.search","revision":2},"input":{"window":{"scope":{"site_key":"a"}}}});
         assert!(bind_scope(&mut p, "alpha", None));

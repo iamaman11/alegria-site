@@ -3,6 +3,11 @@ name = "temporal_orchestrator"
 version.workspace = true
 edition = "2021"
 
+# The isolated acceptance runner uses the Temporal SDK within its adapter.
+[[example]]
+name = "validate_owner_fixtures"
+path = "src/fixtures/validate_owner_fixtures_json.rs"
+
 [features]
 default = []
 # The policy-enabled native command build is client-only, not a worker.

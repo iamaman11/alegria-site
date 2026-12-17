@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {browse, discovery, inspection} from "./operation_views.ts";
@@ -49,7 +50,7 @@ test("navigate every task and cover the full stage two contract set once",()=>{
       actions.add(code);
       for(const ref of Object.keys(productGuide(code,new Map())!.final_operations)){
         const [id,rev]=ref.split("@");
-        const card=taskCard(id!,Number(rev))!;
+        const card=taskCard({id:id!,revision:Number(rev)})!;
         assert.ok(card.example && card.outcome && card.authority);
         assert.equal(card.action,code);
         refs.add(ref);
@@ -58,4 +59,41 @@ test("navigate every task and cover the full stage two contract set once",()=>{
   }
   assert.equal(actions.size,23);
   assert.equal(refs.size,36);
+});
+
+test("one matrix revision drives search ranking and the reviewed operation card", () => {
+  const script = `
+    import assert from "node:assert/strict";
+    import { registerHooks } from "node:module";
+    registerHooks({load(url, context, next) {
+      const loaded = next(url, context);
+      if (!url.endsWith("site_architect_action_matrix_v1.json")) return loaded;
+      const matrix = JSON.parse(String(Buffer.from(loaded.source)));
+      const target = Object.values(matrix.product_review.actions).find(row => row.operations["web.site.crawl@2"]);
+      target.operations["web.site.crawl@3"] = target.operations["web.site.crawl@2"];
+      delete target.operations["web.site.crawl@2"];
+      target.input_basis.example = "Example from the changed Rust matrix";
+      return {...loaded, source: JSON.stringify(matrix)};
+    }});
+    const {browse, inspect} = await import(${JSON.stringify(new URL("./operation_views.ts", import.meta.url).href)});
+    const fingerprint = "a".repeat(64);
+    const operation = {id:"web.site.crawl",revision:3};
+    const artifact = {id:"crawl",revision:3};
+    const descriptor = {schema_id:artifact.id,revision:artifact.revision,format:"json_schema2020_12",json_schema:{type:"object"}};
+    const declaration = reference => ({contract:{reference,inputs:{input:artifact},outputs:{output:artifact},
+      owner:"web",effects:["read"],idempotency:"idempotent"},contract_hash:fingerprint,
+      owner_schema_hash:fingerprint,runtime_proof:"not_assessed"});
+    const readiness = operation => ({operation,native_start_mode:"installed_policy",evidence:{route_pin:"pinned_in_trusted_catalog"}});
+    const rows = [operation,{...operation,revision:2}];
+    const reply = {schema_revision:1,action:"list_operations",status:"available",request_id:crypto.randomUUID(),
+      result:{operations:rows.map(declaration),operation_readiness:rows.map(readiness)}};
+    const discovery = browse(reply,{query:"resume crawl"}).result;
+    assert.deepEqual(discovery.operations[0].operation,operation);
+    const brief = inspect({...reply,action:"get_operation",result:{operation:declaration(operation),
+      operation_readiness:readiness(operation),readiness:"declaration_only; runtime_not_attested",
+      owner_schema:{fingerprint,inputs:{input:descriptor},outputs:{output:descriptor},failure:descriptor}}},{view:"brief"}).result;
+    assert.equal(brief.target,"web.site.crawl@3");
+    assert.equal(brief.reviewed.example,"Example from the changed Rust matrix");
+  `;
+  execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script]);
 });

@@ -1,11 +1,12 @@
-import { example, locator } from "./work.ts";
+import { shortExample, shortForm } from "./work_input.ts";
+import { locator } from "./work_contracts.ts";
 // Read-only views of already authenticated native responses. No second catalog,
 // routing decisions, input defaults or synthetic authorization.
 import { z } from "zod";
 import { readiness, artifact, declarationSchema, diagnosticRun,
-  operationRefSchema, operationDetail, nativePayloadSchemas, portName, type NativeResponse } from "./native.ts";
+  operationRefSchema, operationDetail, nativePayloadSchemas, nativeResultData, operationKey as key, portName, type NativeResponse } from "./native.ts";
 
-import { intended, taskCard, productGuide, type CatalogObservation } from "./product_guide.ts";
+import { intended, taskCard, productGuide, taskGuide, type CatalogObservation } from "./product_guide.ts";
 
 export const discovery = z.strictObject({
   full: z.literal(true).optional(),
@@ -36,7 +37,6 @@ export const diagnosis = z.strictObject({
 type Ref = z.infer<typeof operationRefSchema>;
 type Options = z.infer<typeof discovery>;
 const compare = (a: Ref, b: Ref) => a.id === b.id ? a.revision - b.revision : a.id < b.id ? -1 : 1;
-const key = (ref: Ref) => ref.id + "@" + ref.revision;
 // Guidance only. The installed owner validates provenance and admits requests.
 // A single-input receipt projection does not require the two-port workflow.
 function compositionHint({reference, inputs}: z.infer<typeof declarationSchema>["contract"]) {
@@ -157,9 +157,9 @@ indexPhrases("monitoring.projection.search_console", "project search console met
 indexPhrases("seo.serp_snapshot.persist", "save serp snapshot", "сохранить снимок выдачи");
 indexPhrases("web.public_page.fetch", "fetch public page", "загрузить публичную страницу");
 indexPhrases("web.public_pdf.fetch", "fetch public pdf", "скачать pdf", "загрузить pdf");
-indexPhrases("knowledge.verified.search", "проверить факты", "проверить знания", "найти факты", "check facts", "verify facts", "find facts");
+indexPhrases("knowledge.verified.search", "проверить факты", "проверь факты в этой редакции", "проверить знания", "найти факты", "check facts", "verify facts", "find facts");
 indexPhrases("evidence.sources.read", "условия доставки", "delivery terms", "найти источники", "показать источники", "find sources", "read sources");
-indexPhrases("web.site.crawl", "продолжи обход каталога производителя", "resume manufacturer catalog crawl", "resume crawl", "continue crawl", "продолжить обход", "crawl site", "обойти сайт", "сканировать сайт");
+indexPhrases("web.site.crawl", "продолжи обход каталога", "продолжи обход каталога производителя", "resume manufacturer catalog crawl", "resume crawl", "continue crawl", "продолжить обход", "crawl site", "обойти сайт", "сканировать сайт");
 
 function matches(item: ReturnType<typeof overview>, options: Options, words: string[], taskId?: string) {
   const has = (ports: Record<string, Ref>, ref?: Ref) =>
@@ -176,10 +176,20 @@ function matches(item: ReturnType<typeof overview>, options: Options, words: str
   return words.every(word => word.includes("@") ? refs.includes(word) : fields.includes(word));
 }
 
+// Navigation through design-only pages never reads installation state.
+export function catalogIndependentGuide(request_id: string, selection: string): NativeResponse | undefined {
+  const result = taskGuide(selection);
+  return result && { schema_revision: 1, action: "list_operations", status: "available", request_id, result: nativeResultData.parse(result) };
+}
+
 // Projection is deliberately downstream of nativeResultMatchesAction, which
 // rejects duplicate operations, mismatched identities and missing readiness.
 export function browse(reply: NativeResponse, options: Options): NativeResponse {
   if (reply.status !== "available" || reply.action !== "list_operations" || options.full || !Object.keys(options).length) return reply;
+  if (options.guide) {
+    const task = catalogIndependentGuide(reply.request_id, options.guide);
+    if (task) return task;
+  }
   const rows = z.array(declarationSchema).parse(reply.result.operations);
   const states = z.array(readiness).parse(reply.result.operation_readiness);
   const index = new Map(states.map(s => [key(s.operation), s]));
@@ -191,7 +201,7 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
         contract_hash: row.contract_hash, owner_schema_hash: row.owner_schema_hash}];
     }));
     const guide = productGuide(options.guide, catalog);
-    return guide ? {...reply, result: guide} : {
+    return guide ? {...reply, result: nativeResultData.parse(guide)} : {
       action: reply.action, request_id: reply.request_id, schema_revision: 1,
       status: "invalid", code: "invalid_payload",
       diagnostic: {stage:"product_guide", code:"unknown_selection", next_action:"repeat_with_guide_tasks"},
@@ -222,6 +232,23 @@ export function browse(reply: NativeResponse, options: Options): NativeResponse 
 
 // Preserve the installed path even in compact replies. The Worker never
 // chooses a tenant or rewrites caller input.
+// Retain the owner's declared top-level limits. Nested constraints remain in
+// the exact per-port schema, including alternatives and conditional fields.
+const boundNames = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+  "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"];
+function portLimits(properties: unknown) {
+  const fields = nativeResultData.safeParse(properties);
+  if (!fields.success) return {};
+  const bounded = Object.entries(fields.data).flatMap(([name, value]) => {
+    const field = nativeResultData.safeParse(value);
+    if (!field.success) return [];
+    const limits = Object.fromEntries(boundNames.flatMap(key =>
+      typeof field.data[key] === "number" ? [[key, field.data[key]]] : []));
+    return Object.keys(limits).length ? [[name, limits]] : [];
+  });
+  return bounded.length ? {limits: Object.fromEntries(bounded)} : {};
+}
+
 function commandScope({native_command_scope_path: path}: z.infer<typeof operationDetail>) {
   return path ? {native_command_scope_path: path,
     scope_hint: "Use the installed tenant_id and the request UUID as run_id at this path within the input DTO. For a schedule use its request UUID."} : {};
@@ -237,19 +264,20 @@ export function inspect(reply: NativeResponse, {view, port}: Pick<z.infer<typeof
     diagnostic: {stage:"operation_view", code:"owner_schema_missing", next_action:"inspect_owner_export_and_installed_catalog"},
   };
   if (view === "brief") {
-    const {id, revision} = operation.contract.reference;
+    const {id} = operation.contract.reference;
     const fields = Object.entries(schema.inputs).map(([port, descriptor]) => {
       const body = descriptor.format === "json_schema2020_12" && descriptor.json_schema;
       const shape = typeof body === "object" ? body : {};
       const required = Array.isArray(shape.required) ? shape.required.map(String) : [];
       const names = Object.keys(shape.properties ?? {});
       return {port, required, optional:names.filter(name => !required.includes(name)),
-        full_input:{view:"inputs",port}};
+        ...portLimits(shape.properties), full_input:{view:"inputs",port}};
     });
     const target = intended(id);
     return {...reply,result:{view,operation:operation.contract.reference,owner:operation.contract.owner,
-      short_example:example(operation.contract.reference) ?? null,
-      target:target?.ref ?? null, reviewed:taskCard(id,revision) ?? null,
+      short_example:shortExample(operation.contract.reference) ?? null,
+      short_form:shortForm(operation.contract.reference),
+      target:target?.ref ?? null, reviewed:taskCard(operation.contract.reference) ?? null,
       start_mode:state.native_start_mode ?? "not_assessed",
       route:state.evidence?.route_pin ?? "not_assessed",
       permission:"not_evaluated", effect_verified:false, cost:"not_estimated",

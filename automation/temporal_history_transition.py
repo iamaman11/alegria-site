@@ -68,6 +68,8 @@ WORKFLOW_TYPES = (
     "AlegriaOperationDagV2Workflow",
     "AlegriaOwnerValidationParentV1Workflow",
     "AlegriaOwnerValidateV1Workflow",
+    # B3 fixture parent runs in an isolated namespace and has no replay route.
+    "AlegriaFixtureValidationWorkflow",
     # Native scheduled launcher; inventoried before any live acceptance.
     "AlegriaScheduledRecipeV1Workflow",
 )
