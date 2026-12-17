@@ -13,7 +13,7 @@ async fn pg_v3_native_web_owner_denies_both_unadmitted_starts_and_fences_sql_rec
 #[cfg(unix)]
 #[tokio::test]
 #[serial]
-#[ignore = "requires real public HTTPS egress to example.org and www.w3.org"]
+#[ignore = "requires direct public HTTPS egress to example.org, www.iana.org and www.w3.org"]
 async fn live_native_web_owner_capture_and_raw_registration() {
     pg_v3_native_web_registration_fixture(true).await;
 }
@@ -1183,6 +1183,8 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         // PDF deliberately shares the page-fetch policy, not a second authority.
         let hosts=if contract.reference==web_contract.reference {
             vec!["example.org","www.w3.org"]
+        } else if crawl {
+            vec!["example.org","www.iana.org"]
         } else {vec!["example.org"]};
         sqlx::query("INSERT INTO pipeline.web_owner_policies_v1
             (role_name,tenant_id,context_key,operation_id,allowed_hosts,max_response_bytes,max_redirects,
@@ -1195,7 +1197,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     }
 
     let execute_admitted=async |contract:OperationContract,route:PinnedOwnerRouteV1,
-        source_bytes:Vec<u8>| -> (Uuid,OperationDagReceiptV1,String,Vec<u8>) {
+        source_bytes:Vec<u8>| -> Result<(Uuid,OperationDagReceiptV1,String,Vec<u8>),String> {
         let run_id=Uuid::new_v4();
         let scope=RunScope{tenant_id:tenant.clone(),run_id:run_id.to_string()};
         let parent_id=operation_dag_parent_workflow_id_v2(&scope.run_id);
@@ -1249,8 +1251,27 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         assert_eq!(actual,serde_json::to_vec(&run).unwrap());
         let result=timeout(Duration::from_secs(90),
             parent.get_result(WorkflowGetResultOptions::default()))
-            .await.expect("live native operation timeout")
-            .unwrap_or_else(|error| panic!("live {} failed: {error}",contract.reference.id.as_str()));
+            .await.map_err(|_| "live native operation timeout".to_owned())?;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                let events = parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                    .into_events().await.unwrap();
+                for event in events {
+                    if let Some(Attributes::ChildWorkflowExecutionFailedEventAttributes(failure)) = event.attributes {
+                        if let Some(child) = failure.workflow_execution {
+                            let child = client.get_workflow_handle::<UntypedWorkflow>(child.workflow_id);
+                            let history = child.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                                .to_json().await.unwrap();
+                            if let Some(diagnostic) = owner_failure_diagnostic(&history) {
+                                return Err(format!("{diagnostic:?}"));
+                            }
+                        }
+                    }
+                }
+                return Err(error.to_string());
+            }
+        };
         let receipt:OperationDagReceiptV1=result.to_value(&PayloadConverter::serde_json());
         assert_eq!(receipt.order,vec!["one_step".into()]);
         let events=parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
@@ -1275,7 +1296,7 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         } else {"CI_TEMPORAL_WEB_OWNER_REPLAY=PASS"}));
         gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
         gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
-        (run_id,receipt,parent_run,actual)
+        Ok((run_id,receipt,parent_run,actual))
     };
 
     let capture_request=WebFetchRequestV1{
@@ -1302,11 +1323,20 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
     ];
     let mut capture_runs=BTreeSet::new();
     let mut registration_runs=BTreeSet::new();
+    let mut capture_failures = Vec::new();
     for (contract,request_bytes) in live_cases {
         let operation=contract.reference.id.as_str().to_owned();
         let archive_before=fs::read_dir(&files.archive).unwrap().count();
-        let (capture_run,captured,_,_)=execute_admitted(
-            contract.clone(),routes[&contract.reference].clone(),request_bytes.clone()).await;
+        let (capture_run,captured,_,_)=match execute_admitted(
+            contract.clone(),routes[&contract.reference].clone(),request_bytes.clone()).await {
+                Ok(result) => result,
+                Err(error) => {
+                    let revision = contract.reference.revision;
+                    eprintln!("LIVE_TEMPORAL_WEB_OPERATION=FAIL operation={operation}@{revision}: {error}");
+                    capture_failures.push(format!("{operation}@{revision}"));
+                    continue;
+                }
+            };
         assert!(capture_runs.insert(capture_run));
         let payload=&captured.artifacts[&"result".into()].payload;
         let capture_dispatch=captured.owner_results[&"one_step".into()].dispatch_execution_key.clone();
@@ -1407,7 +1437,15 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
             source_url,content_hash:content_hash.clone(),
         };
         let bytes=serde_json::to_vec(&locator).unwrap();
-        let (run_id,registered,parent_run,parent_bytes)=execute_admitted(raw_contract.clone(),raw_route.clone(),bytes.clone()).await;
+        let (run_id,registered,parent_run,parent_bytes)=match execute_admitted(
+            raw_contract.clone(),raw_route.clone(),bytes.clone()).await {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=FAIL source={operation}: {error}");
+                    capture_failures.push(format!("evidence.raw_source.register@1 from {operation}"));
+                    continue;
+                }
+            };
         assert_ne!(run_id,capture_run);
         assert!(registration_runs.insert(run_id));
         let record:RawSourceRecordV1=serde_json::from_slice(&registered.artifacts[&"result".into()].payload).unwrap();
@@ -1487,6 +1525,72 @@ async fn pg_v3_native_web_registration_fixture(live_capture: bool) {
         gate_a_pg_evidence(&raw_contract.reference,"verified_archive_registration_sql_receipt_both_replays");
         eprintln!("LIVE_TEMPORAL_WEB_RAW_SOURCE_REGISTER=PASS source={operation}");
     }
+    // The single-page example.org fixture cannot establish continuation.
+    // Use a public, link-bearing seed with an independently authorized host.
+    use web_fetch_contracts::site_crawl::{CrawlContinuationRefV2, CrawlStopV1};
+    let contract = WebSiteCrawlV2::contract();
+    let route = &routes[&contract.reference];
+    let mut request = SiteCrawlRequestV2 {
+        crawl: SiteCrawlRequestV1 {
+            seed: WebFetchRequestV1 {
+                source_url: "https://www.iana.org/domains/reserved".into(),
+                allowed_hosts: BTreeSet::from(["www.iana.org".into()]),
+                ..capture_request.clone()
+            },
+            max_pages: 1,
+            ..crawl_request
+        },
+        resume_from: None,
+    };
+    let mut completed = BTreeSet::new();
+    let mut next_target = None;
+    for round in 1..=2 {
+        let (run_id, receipt, _, _) = match execute_admitted(
+            contract.clone(), route.clone(), serde_json::to_vec(&request).unwrap(),
+        ).await {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("LIVE_TEMPORAL_WEB_CRAWL_CONTINUATION=FAIL round={round}: {error}");
+                capture_failures.push(format!("web.site.crawl@2 round {round}"));
+                break;
+            }
+        };
+        let payload = &receipt.artifacts[&"result".into()].payload;
+        let result: SiteCrawlInventoryResultV2 = serde_json::from_slice(payload).unwrap();
+        result.validate_round(&request).unwrap();
+        assert_eq!(result.progress.attempted_pages, 1);
+        assert_eq!(result.pages.len(), 1, "round must archive a readable HTML page");
+        let page = &result.pages[0];
+        assert!(completed.insert(page.target.url.clone()), "round repeated a completed page");
+        let bytes = fs::read(files.archive.join(&page.snapshot_key)).unwrap();
+        assert_eq!(bytes.len(), page.body_bytes as usize);
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), page.content_hash);
+        assert!(!std::str::from_utf8(&bytes).unwrap().trim().is_empty());
+        let dispatch = &receipt.owner_results[&"one_step".into()].dispatch_execution_key;
+        let (db_bytes, db_hash): (Vec<u8>, String) = sqlx::query_as(
+            "SELECT r.result_bytes,r.result_sha256
+             FROM pipeline.web_owner_attempts_v1 a
+             JOIN pipeline.web_owner_receipts_v1 r USING(dispatch_key)
+             WHERE a.run_id=$1 AND a.dispatch_key=$2",
+        ).bind(run_id).bind(dispatch).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(&db_bytes, payload);
+        let hash: String = sqlx::query_scalar("SELECT encode(public.digest($1::bytea,'sha256'),'hex')")
+            .bind(payload.as_slice()).fetch_one(&pg.pool).await.unwrap();
+        assert_eq!(db_hash, hash);
+        if round == 1 {
+            assert_eq!(result.stop, CrawlStopV1::PageLimit);
+            assert!(result.progress.queued_pages > 0);
+            next_target = result.inventory.pending_order.first().cloned();
+            request.resume_from = Some(CrawlContinuationRefV2 {
+                dispatch_key: dispatch.clone(),
+                result_content_hash: blake3::hash(payload).to_hex().to_string(),
+            });
+        } else {
+            assert_eq!(Some(&page.target), next_target.as_ref());
+            eprintln!("LIVE_TEMPORAL_WEB_CRAWL_CONTINUATION=PASS two_rounds distinct_archives exact_sql_receipts");
+        }
+    }
+    assert!(capture_failures.is_empty(), "independent HTTPS cases failed: {capture_failures:?}");
     // One real HTTPS probe feeds both measurements in the same parent.
     // The SEO owner must independently attest the actual producer History.
     // This is a composition regression, not a one-node Gate A assertion.
