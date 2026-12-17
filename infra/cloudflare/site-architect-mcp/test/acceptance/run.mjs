@@ -661,12 +661,12 @@ async function heldWrites({ readbacks = false, site = config.site, fullWrites = 
   if (effects) {
     await save("вопрос", "knowledge.research_question.commit@2", {
       edition, request: { question_key: claim_key, expected_revision: 0, revision: 1,
-        question: "Which width fits?", state: "open", reason }, subject: { kind: "question_only" },
+        question: "Which width fits " + schema_key + "?", state: "open", reason }, subject: { kind: "question_only" },
     });
     const read = await save("найти вопрос", "knowledge.research_questions.query@2", { edition, question_key: claim_key });
     const found = await summary(reopened, read.request);
     assert.equal(found.total, 1);
-    assert.ok(JSON.stringify(found.sample).includes("Which width fits?"));
+    assert.ok(JSON.stringify(found.sample).includes("Which width fits " + schema_key + "?"));
   }
   const source = await save("источник", "evidence.authored_source.import@2", { edition, request: {
     kind: "text", material: { origin: "author_statement", origin_reference: "Component " + config.run_name,
@@ -737,7 +737,11 @@ async function heldWrites({ readbacks = false, site = config.site, fullWrites = 
         const full = locator(label + " полностью");
         await runFull(session, full, "knowledge.admissibility.assess@1",
           { scope: legacyScope, claim_key, candidate_revision: 1, decision_revision });
-        assert.deepEqual((await summary(await newSession(), full)).result, brief);
+        // Independent executions evaluate freshness at their own wall time.
+        const { evaluated_at_utc_seconds: firstAt, ...first } = brief;
+        const { evaluated_at_utc_seconds: nextAt, ...next } = (await summary(await newSession(), full)).result;
+        assert.ok(Number.isSafeInteger(firstAt) && firstAt > 0 && Number.isSafeInteger(nextAt) && nextAt >= firstAt);
+        assert.deepEqual(next, first);
       }
       return brief;
     };
@@ -879,7 +883,7 @@ async function fragmentDecisions() {
 
 async function evidenceQuery() {
   const { tenant_id } = config;
-  assert.ok(tenant_id, "specify a disposable product topic without legacy observations");
+  assert.ok(tenant_id, "specify the disposable fixture tenant");
   const session = await newSession();
   const key = "knowledge.evidence.query@1";
   const locator = (label) => work(config.site, "поиск доказательства", label);

@@ -93,13 +93,18 @@ flag for the empty product control.
 For the paired cases, grant the observer SELECT on
 `pipeline.{knowledge_schema_commit,knowledge_entity_dictionary,authored_source,source_policy,knowledge_candidate}_receipts_v1`
 and `kb.{research_question_revisions,candidate_expert_decisions,verified_knowledge_revisions}_v1`.
+The read-only role must actually see fixture rows under row-level security.
+Check visibility against a known fixture receipt before interpreting a zero.
+Both topics must belong to projects registered in the installed workspace.
 Use the same names, observation time, authored material and decisions in
 separate topics. The second trial supplies explicit scope to the writes.
 Check the recorded outcomes, receipt or revision counts and fresh reads.
 Invalid revisions or empty material must fail validation with no corresponding
 row. The V1 decision that prepares uneditioned exact reads is a prerequisite,
 outside the 36-version table. Only the edition-aware case exercises K09 V2.
-Give both topics unused keys and room for fresh windows.
+Give both topics unused keys and room for fresh windows. A fresh run name
+also distinguishes the question text, since identical open questions are
+deduplicated even when their keys differ.
 
 After D, run [the read-only SQL comparison](sparse-review-oracle.sql) against
 each sparse fixture run before changing source data. Give the observer SELECT
