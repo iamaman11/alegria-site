@@ -162,7 +162,10 @@ impl Operation for ReadGraphNeighborhoodV2 {
 
     fn contract() -> OperationContract {
         let mut contract = ReadGraphNeighborhood::contract();
-        contract.reference.revision = 2;
+        contract.reference = operation_protocol::OperationRef {
+            id: "graph.neighborhood.read".into(),
+            revision: 2,
+        };
         contract
             .outputs
             .get_mut(&operation_protocol::PortId::from("output"))

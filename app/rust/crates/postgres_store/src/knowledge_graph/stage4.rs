@@ -10,7 +10,10 @@ impl Operation for PrepareSiteGraphV2 {
 
     fn contract() -> OperationContract {
         let mut contract = PrepareSiteGraph::contract();
-        contract.reference.revision = 2;
+        contract.reference = operation_protocol::OperationRef {
+            id: "graph.site.prepare".into(),
+            revision: 2,
+        };
         contract
     }
 }
@@ -24,7 +27,10 @@ impl Operation for CompareGraphRevisionsV2 {
 
     fn contract() -> OperationContract {
         let mut contract = CompareGraphRevisions::contract();
-        contract.reference.revision = 2;
+        contract.reference = operation_protocol::OperationRef {
+            id: "graph.revisions.compare".into(),
+            revision: 2,
+        };
         contract
             .outputs
             .get_mut(&operation_protocol::PortId::from("output"))
