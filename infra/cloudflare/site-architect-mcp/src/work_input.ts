@@ -8,6 +8,9 @@ import type { SelectedOutput } from "./work_selection.ts";
 
 const inputSchema = nativePayloadSchemas.execute.shape.input;
 type Input = z.infer<typeof inputSchema>;
+const explicitSectionInput = z.strictObject({
+  selection: z.object({kind: z.string().min(1)}).catchall(z.json()),
+});
 const editionSchema = z.record(z.string(), z.json());
 const windowInput = z.object({scope:z.object({site_key:key,topic_key:key,tenant_id:z.string().optional()}),
   edition:editionSchema.optional(), snapshot:z.json().nullish(), offset:z.number().int().nullish()}).catchall(z.json());
@@ -174,9 +177,14 @@ export function shortInput(ref: OperationRef, input: Input, work: Locator): Inpu
     case "overview":
       if ("site_key" in input || "topic_key" in input) return;
       return {...scope,page:{limit:10},...input};
-    case "sections":
+    case "sections": {
       if ("scope" in input) return input;
+      if ("selection" in input) {
+        const selected = explicitSectionInput.safeParse(input);
+        return selected.success ? {scope, ...selected.data} : undefined;
+      }
       return {scope,limit:3,...input};
+    }
     case "installed_scope": return input;
     case "full_input": return;
     case "search":

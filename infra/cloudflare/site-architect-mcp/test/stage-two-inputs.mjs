@@ -9,6 +9,7 @@ const edition = { market: "ch", language: "de" };
 const source_url = "https://shop.example.org/terms";
 const snapshot_ref = "delivery-edition-1";
 const source = { source_key: source_url, snapshot_ref, section_id: "delivery" };
+export const exactSection = {scope, selection:{kind:"exact_section",reference:source}};
 const quote = "Delivery within three days.";
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const content_hash = sha256(quote);

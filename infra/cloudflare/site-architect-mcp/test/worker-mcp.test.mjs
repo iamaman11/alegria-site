@@ -96,6 +96,16 @@ export default {
               break;
             case "execute":
             case "execute_dag":
+              if (mode === "exact_section") {
+                const {scope, selection} = payload.input;
+                if (action !== "execute" || payload.operation.id !== "evidence.sources.read"
+                  || payload.operation.revision !== 1 || payload.installed_scope !== true
+                  || Object.keys(payload.input).sort().join() !== "scope,selection"
+                  || scope.site_key !== "shop" || scope.topic_key !== "delivery"
+                  || selection.kind !== "exact_section" || selection.reference.source_key !== "authored:terms"
+                  || selection.reference.snapshot_ref !== "edition-7" || selection.reference.section_id !== "delivery")
+                  throw Error("wrong exact section input");
+              }
               if (mode === "continuation") {
                 const prior = payload.input.resume_from;
                 if (action !== "execute" || payload.operation.id !== crawl.id || payload.operation.revision !== crawl.revision
@@ -391,6 +401,13 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
       const unfinished = await call("get_run",{request_id,summary:true},"native");
       assert.equal(unfinished.structuredContent.result.result.status,"temporal_failed");
       const work = {site_key:"shop",topic_key:"delivery",object:"catalog",attempt:"morning"};
+      const exactSection = {request_id:work,operation:{id:"evidence.sources.read",revision:1},short:true,
+        input:{selection:{kind:"exact_section",reference:{source_key:"authored:terms",
+          snapshot_ref:"edition-7",section_id:"delivery"}}}};
+      const quote = await call("execute",exactSection,"exact_section");
+      assert.equal(quote.structuredContent.result.status,"accepted");
+      const mixedSelection = await call("execute",{...exactSection,input:{...exactSection.input,limit:3}},"exact_section");
+      assert.equal(mixedSelection.structuredContent.result.diagnostic.code,"unsupported_short_input");
       const summaryArgs = {request_id:work,summary:true};
       const frontier = (await call("get_run",summaryArgs,"continuation")).structuredContent.result;
       assert.equal(frontier.status,"observed");

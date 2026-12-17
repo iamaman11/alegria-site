@@ -25,7 +25,7 @@
 | Пункт | Результат | Проверка |
 | --- | --- | --- |
 | B2 | Пройдено. 22 задачи, 23 действия, 36 точных версий и 12 запросов RU/EN на экспорте Rust. Карточка даёт маршрут, режим запуска, полномочия, состояние оценки стоимости, поля, объявленные пределы и путь к полной схеме. | [Сверка экспорта](../infra/cloudflare/site-architect-mcp/test/stage-two-catalog.mjs) |
-| B3 | Пройдено. 36/36 примеров прошли проверку по схемам владельцев, штатную структурную валидацию Rust и реальный `ValidateOnly` у соответствующего владельца. 24 коротких запроса дают тот же точный ввод после `bind_scope`, для 12 версий используется полная форма. Контрольная передача E06/K12 сохраняет редакцию, цитату, область и ограничение охвата. | [Примеры](../infra/cloudflare/site-architect-mcp/test/stage-two-inputs.mjs) · [Rust](../app/rust/services/temporal_orchestrator/src/native_mcp.rs) · [ValidateOnly](../app/rust/services/temporal_orchestrator/src/fixtures/validate_owner_fixtures_json.rs) · [E06/K12](../infra/cloudflare/site-architect-mcp/src/work.test.ts) |
+| B3 | Пройдено. 36/36 примеров прошли проверку по схемам владельцев, штатную структурную валидацию Rust и реальный `ValidateOnly` у соответствующего владельца. 24 коротких запроса этапа 2 дают тот же точный ввод после `bind_scope`, для 12 версий используется полная форма. Отдельно проверена совместимость точного чтения цитаты через `evidence.sources.read@1`. Контрольная передача E06/K12 сохраняет редакцию, цитату, область и ограничение охвата. | [Примеры](../infra/cloudflare/site-architect-mcp/test/stage-two-inputs.mjs) · [Rust](../app/rust/services/temporal_orchestrator/src/native_mcp.rs) · [ValidateOnly](../app/rust/services/temporal_orchestrator/src/fixtures/validate_owner_fixtures_json.rs) · [E06/K12](../infra/cloudflare/site-architect-mcp/src/work.test.ts) |
 | B4 | Пройдено на контролируемых данных. При отсутствии @2 поиск требует отдельного выбора. Хранятся номера из исходного снимка. Неоднозначный шаг или порт требует явного выбора. Подменённые выходы, чужая область, отказ авторизованного чтения, просроченные снимки, отозванные попытки и смена редакции отклоняются при подготовке. Неопределённый ответ на запуск сохраняет UUID и не запускает повтор автоматически. | [Выбор и отказы](../infra/cloudflare/site-architect-mcp/src/work.test.ts) · [Два протокола](../infra/cloudflare/site-architect-mcp/test/worker-mcp.test.mjs) |
 | B5 | Пройдено. Выбор номера и порта проверяется на данных в памяти. Схемы Zod отделяют форму MCP от входа владельца. Тест меняет версию и пример только в исходной матрице и проверяет поиск и карточку. | [Контракты](../infra/cloudflare/site-architect-mcp/src/work_contracts.ts) · [Изменение матрицы в тесте](../infra/cloudflare/site-architect-mcp/src/task_access.test.ts) |
 
@@ -45,6 +45,10 @@
 У каждой из 36 ревизий совпали хеш запроса, операция и владелец. History содержит один завершённый ValidateOnly Child. Исполняющих детей и Activities в родительской и дочерней истории нет. Число бизнес-запусков, веб-попыток и веб-квитанций в тестовой базе равно нулю.
 
 В первом прогоне владелец отклонил зарезервированный суффикс `.example` в веб-примерах, SHA-256 вместо BLAKE3 в примере PDF и параметры политики источника. Примеры исправлены. Для нового короткого обхода адаптер теперь передаёт `resume_from:null` в канонический DTO. Продолжение подставляет ссылку из выбранного результата, как и прежде.
+
+### Совместимость `evidence.sources.read@1`
+
+В #240 короткий вызов с `selection.kind:"exact_section"` добавлял к DTO верхнеуровневый `limit:3`. Теперь явный селектор передаётся с областью именованной попытки. Значение `limit` по умолчанию относится только к списку разделов из `previous`. При попытке смешать явный селектор с параметрами списка Worker возвращает отказ. На обоих протоколах MCP проверяется точный подписанный вход. Изолированный прогон сравнивает его с полной формой после `bind_scope` и проверяет её штатным `ValidateOnly` PostgreSQL-владельца. Это дополнительный случай совместимости вне 36 ревизий этапа 2. [Исходное воспроизведение](https://github.com/iamaman11/alegria-site/issues/241#issuecomment-7804659544) · [Worker](../infra/cloudflare/site-architect-mcp/test/worker-mcp.test.mjs)
 
 ### Удалённые дубли
 
@@ -112,7 +116,7 @@ MCP_STAGE_TWO_REPORT=/absolute/report.json \
 
 ### Запустить ValidateOnly у владельцев
 
-Соберите `validate_owner_fixtures` и пять фактических владельцев из проверяемого исходного кода. Передайте путь к собранному каталогу, `report.json` с полем `ownerCases`, каталог бинарников и каталог для протоколов. Поддерживаемое окружение скрипта — Linux x86-64 с Docker, `jq` и локальными образами `postgres:18.7-alpine`, `temporalio/server:1.32.2` и `temporalio/admin-tools:1.32.2`.
+Соберите `validate_owner_fixtures` и пять фактических владельцев из проверяемого исходного кода. Передайте путь к собранному каталогу, `report.json` с полями `ownerCases` и `compatibilityCases`, каталог бинарников и каталог для протоколов. Поддерживаемое окружение скрипта — Linux x86-64 с Docker, `jq` и локальными образами `postgres:18.7-alpine`, `temporalio/server:1.32.2` и `temporalio/admin-tools:1.32.2`.
 
 ```sh
 cargo build --locked --manifest-path app/rust/Cargo.toml -p temporal_orchestrator --example validate_owner_fixtures
@@ -123,4 +127,4 @@ infra/cloudflare/site-architect-mcp/test/b3/run.sh \
   /absolute/trusted-owner-catalog.json /absolute/report.json app/rust/target/debug /absolute/evidence
 ```
 
-Скрипт сохраняет `validate-only.jsonl` с точными ревизиями и хешами проверенных запросов и `database.json` со счётчиками стенда. Он удаляет собственные контейнеры и тома после прогона.
+Скрипт сохраняет `validate-only.jsonl` с точными ревизиями и хешами 36 основных и одного дополнительного запроса совместимости и `database.json` со счётчиками стенда. Он удаляет собственные контейнеры и тома после прогона.

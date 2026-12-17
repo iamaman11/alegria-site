@@ -26,7 +26,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-jq -e '.ownerCases | select(length == 36 and ([.[].operation] | unique | length) == 36)' "$2" > "$work/inputs.json"
+jq -e '
+  select((.ownerCases | length) == 36 and (.compatibilityCases | length) == 1)
+  | .ownerCases + .compatibilityCases
+  | select(([.[].operation] | unique | length) == 37)
+' "$2" > "$work/inputs.json"
 cp "$here/compose.yml" "$work/"
 cp "$root/infra/temporal/"{setup_schema.sh,dynamicconfig.yaml} "$work/"
 chmod 0644 "$work/"{setup_schema.sh,dynamicconfig.yaml}
@@ -119,5 +123,8 @@ db -At -c "SELECT json_build_object(
   );" > "$work/database.json"
 printf 'B3 evidence in %s\n' "$work"
 (( status == 0 ))
-jq -es 'length == 36 and all(.[]; .status == "accepted" and .execution_children == 0 and .activities == 0)' "$work/validate-only.jsonl" > /dev/null
+jq -es --slurpfile inputs "$work/inputs.json" '
+  (map(.operation) | sort) == ($inputs[0] | map(.operation) | sort)
+  and all(.[]; .status == "accepted" and .execution_children == 0 and .activities == 0)
+' "$work/validate-only.jsonl" > /dev/null
 jq -e '. == {business_runs:0,web_attempts:0,web_receipts:0,fixture_policies:1,enabled_fixture_policies:0}' "$work/database.json" > /dev/null

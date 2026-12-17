@@ -9,7 +9,7 @@ import { canonicalBoundedJson } from "../src/admission.ts";
 import { browse, inspect } from "../src/operation_views.ts";
 import { executeWork } from "../src/work_contracts.ts";
 import { prepareExecution } from "../src/work.ts";
-import { inputs, tenant } from "./stage-two-inputs.mjs";
+import { exactSection, inputs, tenant } from "./stage-two-inputs.mjs";
 
 const work = {site_key:"shop",topic_key:"delivery",object:"rates",attempt:"fixture"};
 const subject = {subject:"mcp-fixture",issuer:"https://issuer.example",resource:"https://mcp.example/mcp"};
@@ -130,6 +130,31 @@ assert.equal(new Set(reports.map(x=>x.key)).size,36);
 assert.equal(details.size,36);
 assert.equal(inputs.size,36);
 assert.equal(shortCases.length,24);
+// @1 remains a supported exact-quotation path outside the 36 reviewed revisions.
+const quoteOperation = {id:"evidence.sources.read",revision:1};
+const quote = await prepareExecution(async () => { throw Error("unexpected read"); }, subject,
+  executeWork.parse({request_id:work,operation:quoteOperation,input:{selection:exactSection.selection},short:true}),
+  1797465600);
+assert.equal(quote.kind,"ready");
+const {tenant_id: _tenant, ...quoteScope} = exactSection.scope;
+assert.deepEqual(quote.payload.input, {scope:quoteScope,selection:exactSection.selection});
+shortCases.push({command:quote.payload,expected:exactSection});
+let quotePort = "input";
+if (validateOne) {
+  const detail = operationDetail.parse(JSON.parse(execFileSync(validateOne,["--get-pure-operation"], {
+    input:JSON.stringify(quoteOperation),encoding:"utf8",
+  })));
+  assert.equal(detail.operation.owner_schema_build_id,sha);
+  assert.deepEqual(detail.operation.contract.reference,quoteOperation);
+  const inputPorts = Object.entries(detail.owner_schema.inputs);
+  assert.equal(inputPorts.length,1);
+  const [[port, descriptor]] = inputPorts;
+  assert.equal(descriptor.format,"json_schema2020_12");
+  assert.ok(z.fromJSONSchema(descriptor.json_schema).safeParse(exactSection).success);
+  quotePort = port;
+}
+const compatibilityCases = [{operation:quoteOperation,
+  inputs:{[quotePort]:canonicalBoundedJson(exactSection,NATIVE_COMMAND_MAX_PAYLOAD_BYTES)}}];
 const metrics=[];
 const phrases = new Map([
   ["site.project.list@1", ["найти сайт", "find site"]],
@@ -149,4 +174,4 @@ for (const [expected, terms] of phrases) for (const query of terms) {
 }
 console.log(JSON.stringify({sha,tenant,coverage:validateOne ? "catalog_views_schemas_and_native_structure" : "catalog_views_and_schemas",
   tasks:tasks.length,actions:actions.size,raw_bytes:bytes(reply.result),guide_bytes:bytes(guide("tasks")),
-  metrics,reports,shortCases,ownerCases},null,2));
+  metrics,reports,shortCases,ownerCases,compatibilityCases},null,2));
