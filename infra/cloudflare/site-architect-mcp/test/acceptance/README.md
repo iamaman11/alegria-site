@@ -12,6 +12,10 @@ issuer, resource, subject and signing key below. The Worker runs in Miniflare.
 The fixture supplies the Access identity locally. Native signatures, admissions,
 Temporal history and owners use the installed application.
 
+Start D with room for six fresh windows in the fixture tenant. The owner
+allows 32 active windows per tenant for 24 hours. An exhausted tenant returns
+`result_too_large` even for a selection within the row and byte limits.
+
 The fixture is an operator input. The editor calls MCP with names and choices.
 The test carries returned typed references between calls. Use a fresh `run_name`
 for each trial. The local signing key file is disposable and contains 32 bytes
@@ -49,7 +53,8 @@ Provision the fixture scopes and permissions as an operator before running:
 
 | Case | Fixture data |
 |---|---|
-| catalog | Catalog exports for all stage 2 E/K owners at `source_sha`. The table checks all 36 exact versions and reports shape support and advertised examples. A row marked `catalog: passed` confirms MCP discovery and schema readback. |
+| catalog | Catalog exports for all stage 2 E/K owners at `source_sha`. The table checks all 36 exact versions and reports shape support and advertised examples. A row marked `catalog: passed` confirms MCP discovery and schema readback. `structural_preflight` records a structure-only plan with every declared port bound and rejection of an unknown binding. The literal placeholders do not exercise owner DTO validation. |
+| discovery | Select explicitly in `cases`. In two fresh sessions, measure natural-language searches for A and B and one brief example read per search. Requires the installed catalog and routes. No public connection or business execution is needed. |
 | A | Two accessible projects with titles matching `site_title_filter`, `site` and `similar_site`, each with a crawl-enabled topic. `crawl.first` and `crawl.other` are short E02 inputs. Use an admitted link-bearing public seed with a page limit of one for the former and an admitted one-page seed for the latter. Keep the two scopes distinct and use only the operator-approved hosts. |
 | B | `sources.page` and `sources.pdf` each contain `input` for E01's short form and `expected_quote` from the first section. Enable web capture, registration, reading and authored import in the chosen topic. Use actual publicly reachable HTTPS sources with readable and stable contents, along with `authored_source`. |
 | C | `compatibility.editions` contains at least three items spanning two markets sharing a language and two languages sharing a market. Each item contains an `edition`, `verified_count` and `question_count` from the isolated fixture. Optionally supply `compatibility.question` with the short K08 input to record a new question in one edition before reopening the session. Include that question in the expected count. |
@@ -58,6 +63,13 @@ Provision the fixture scopes and permissions as an operator before running:
 | D | `reviews` contains six items in ascending size. Each has `scope`, the short `input` for K12 review, `count`, the expected number of comparisons `pair_count`, and optionally the two expected claim keys `expected_pair`. Prepare fixture sets of 100, 1,025, 9,999, 10,000, 10,001 and 10,011 rows using [the sparse SQL fixture](../../../../../app/rust/crates/integration_pg_v3_e2e/src/tests/verified_review_capacity.sql) as a model. Count rows and self-join by subject separately in the isolated database to derive the expected first and last claim keys. |
 | E | Use a fresh topic with E03 text import allowed, `authored_source` as shown, and the independent observer service. |
 | D-boundaries | Select explicitly in `cases`. Supply `review_boundaries.expired`, `missing`, and `oversized` as full K12 review inputs. Generate the first two references from a successful K12 review using `psql -XqAt -v ON_ERROR_STOP=1 -v snapshot_id=... -f test/acceptance/window-boundary-fixtures.sql` as the isolated fixture installer. Keep scope, edition and review schema identical to the originating selection. For `oversized`, seed an edition under 12,288 rows whose projected JSON is over 16 MiB. Verify the input size independently, for example by summing just the evidence excerpt bytes when those bytes already exceed the limit. |
+
+After D, run [the read-only SQL comparison](sparse-review-oracle.sql) against
+each sparse fixture run before changing source data. Give the observer SELECT
+access to the snapshot tables and the fixture's verified claims and candidates.
+Pass the run ID from the MCP diagnostics as `psql -XqAt -v ON_ERROR_STOP=1 -v run_id=... -f test/acceptance/sparse-review-oracle.sql`.
+Expect one snapshot, the seeded row count, zero missing, extra or different rows,
+and the same first/last claim pair returned by MCP.
 
 For E, set `STAGE25_RECEIPT_GATE_SERVICE` to a fixture installer connection when
 testing loss after native admission and before the owner commits. Run against
@@ -70,13 +82,18 @@ Set `STAGE25_OBSERVE_DEBITS=1` when the observer also has SELECT access to
 dispatches for the authored import.
 
 Run the cases independently so one external failure does not hide other
-results. The report counts tool calls, internal reads, polling, response
-bytes and elapsed wall time. It records cost as unknown. Each workflow
+results. The report counts non-poll MCP tool calls, including discovery
+searches, example reads and diagnostic comparison calls. It reports session
+initialization and polls separately. Byte totals include all protocol
+responses, and elapsed time is wall time. The scripted run cannot count
+editor turns, editor corrections or session cost. Each workflow
 uses only MCP for user operations. Reads performed by the observer do
 not feed inputs to the Worker. A failed assertion sets a nonzero exit
 status.
 
 The catalog case and targeted scenario checks report their own level of
-evidence. Cases A–E are partial. Per-version execution remains open.
+evidence. The version table records completed history for operations run
+through the shared execution helper. Effect verification and complete
+per-version execution remain open. Cases A–E are partial.
 The native `public-web-acceptance` workflow is a separate
 diagnostic for HTTPS, archive bytes and PostgreSQL receipts.

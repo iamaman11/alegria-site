@@ -39,7 +39,9 @@ export async function connect({ address, keyFile, issuer, resource, subject }) {
   );
   const calls = [];
   let fault;
-  const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [{
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    handleStructuredLogs: (log) => console.error(JSON.stringify(log)),
+    workers: [{
     name: "stage-25-acceptance",
     modules: [
       { type: "ESModule", path: resolve("access-fixture.mjs"), contents: accessFixture },

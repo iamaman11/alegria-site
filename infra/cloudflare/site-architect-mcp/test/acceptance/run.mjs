@@ -66,16 +66,28 @@ async function summary(session, request_id, filter) {
 }
 async function run(session, request_id, key, input, previous) {
   expectStatus(await start(session, request_id, key, input, previous), "accepted");
-  return complete(session, request_id);
+  const result = await complete(session, request_id);
+  const row = versions.find((version) => version.key === key);
+  if (row) row.execution = result.status;
+  return result;
 }
 async function search(session, query, expected) {
-  const result = expectStatus(await session.call("list_operations", { query, limit: 3 }), "available");
+  const result = expectStatus(await session.call("list_operations", {
+    query, limit: 3,
+  }, "discovery_search"), "available");
   assert.deepEqual(result.operations[0]?.operation, ref(expected));
   assert.equal(result.target_route_ready, true);
   const brief = expectStatus(await session.call("get_operation", {
     operation: result.operations[0].operation, view: "brief",
-  }), "available");
+  }, "discovery_example"), "available");
   assert.ok(brief.short_example);
+  return { operation: expected, search_calls: 1, example_calls: 1 };
+}
+
+async function discovery() {
+  const crawl = await search(await newSession(), "продолжи обход каталога производителя", "web.site.crawl@2");
+  const evidence = await search(await newSession(), "условия доставки", "evidence.sources.read@2");
+  return { status: "passed", crawl, evidence };
 }
 async function catalog() {
   const session = await newSession();
@@ -108,6 +120,22 @@ async function catalog() {
     }
     row.short_example = brief.short_example !== null;
     row.catalog = "passed";
+
+    // Literal placeholders bind the installed ports for structural validation.
+    // This mode does not validate the owner DTO or start a business operation.
+    const literal = { kind: "literal", value: {} };
+    const inputs = Object.fromEntries(Object.keys(detail.operation.contract.inputs).map((port) => [port, literal]));
+    const validate = (bindings) => session.call("validate", {
+      mode: "structure", steps: [{ id: "acceptance", operation, inputs: bindings }],
+    });
+    const plan = expectStatus(await validate(inputs), "structurally_valid");
+    assert.equal(plan.execution_started, false);
+    assert.equal(plan.owner_dto_validated, false);
+    assert.deepEqual(plan.planned_steps.map(({ node }) => node.operation), [operation]);
+    const rejected = await validate({ ...inputs, acceptance_unknown_port: literal });
+    expectStatus(rejected, "invalid");
+    assert.equal(rejected.diagnostic.code, "invalid_binding");
+    row.structural_preflight = { plan: "passed", unknown_binding: rejected.diagnostic.code };
   }
 }
 
@@ -530,7 +558,7 @@ async function writeRecovery() {
       ...(observeDebits ? [] : ["debits require separate evidence"])] };
 }
 
-const cases = { catalog, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery,
+const cases = { catalog, discovery, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery,
   "C-schema": schemaRevisions, "C-held": heldWrites, "D-boundaries": reviewBoundaries };
 try {
   for (const name of config.cases ?? ["catalog", "A", "B", "C", "D", "E"]) {
@@ -545,14 +573,21 @@ try {
       process.exitCode = 1;
     }
     const reads = client.measurements.slice(offset);
+    const count = (type) => reads.filter((measurement) => measurement.type === type).length;
     report.cases[name].metrics = {
-      mcp_calls: reads.filter(({type}) => type === "operation").length,
-      polls: reads.filter(({type}) => type === "poll").length,
+      mcp_calls: reads.filter(({ type }) => type !== "session" && type !== "poll").length,
+      discovery_searches: count("discovery_search"),
+      discovery_examples: count("discovery_example"),
+      technical_comparisons: count("technical_comparison"),
+      sessions: count("session"),
+      polls: count("poll"),
       native_reads: reads.reduce((sum, item) => sum + item.native_reads, 0),
       native_starts: reads.reduce((sum, item) => sum + item.native_starts, 0),
       max_reply_bytes: Math.max(0, ...reads.map(({bytes}) => bytes)),
       total_reply_bytes: reads.reduce((sum, item) => sum + item.bytes, 0),
       elapsed_ms: Math.round(performance.now() - started),
+      user_turns: null,
+      user_corrections: null,
       cost: "not_measured",
     };
   }
