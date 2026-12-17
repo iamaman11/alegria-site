@@ -1,0 +1,32 @@
+{
+  "pages": [
+    {"key":"A","url":"/ru/guide","revision":"guide-ru-3","locale":"ru"},
+    {"key":"B","url":"/en/guide","revision":"guide-en-2","locale":"en"},
+    {"key":"C","url":"/ru/catalog","revision":"catalog-ru-7","locale":"ru"},
+    {"key":"D","url":"/ru/other","revision":"other-ru-4","locale":"ru"}
+  ],
+  "basis_to_consumer": [
+    ["fact","block","cites","confirmed"],
+    ["block","A","depends_on","confirmed"],
+    ["block","translation","translation_of","confirmed"],
+    ["translation","B","depends_on","confirmed"],
+    ["fact","D","cites","candidate"],
+    ["file","section-1","uses_media","confirmed"],
+    ["file","section-2","uses_media","confirmed"],
+    ["section-1","A","depends_on","confirmed"],
+    ["section-2","A","depends_on","confirmed"],
+    ["file","C","uses_media","confirmed"],
+    ["template","A","uses_template","confirmed"],
+    ["template","B","uses_template","confirmed"],
+    ["template","C","uses_template","confirmed"],
+    ["other-template","D","uses_template","confirmed"],
+    ["/ru/guide","C","links_to","confirmed"]
+  ],
+  "expected": {
+    "fact":[["/ru/guide","guide-ru-3"],["/en/guide","guide-en-2"]],
+    "file":[["/ru/guide","guide-ru-3"],["/ru/catalog","catalog-ru-7"]],
+    "template":[["/ru/guide","guide-ru-3"],["/en/guide","guide-en-2"],["/ru/catalog","catalog-ru-7"]],
+    "route":[["/ru/catalog","catalog-ru-7"]],
+    "file_after":[["/ru/guide","guide-ru-3"],["/ru/other","other-ru-4"]]
+  }
+}

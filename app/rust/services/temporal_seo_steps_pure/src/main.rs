@@ -2,8 +2,9 @@
 //!
 //! Implements the frozen OwnerValidateV1 and OwnerOperationV1 child ABI on a
 //! distinct queue. No SQL, crawler, provider SDK or business network effect
-//! is reachable from these Workflow bodies. Produced inputs on the explicitly
-//! supported SEO bridge are checked by a read-only Temporal History Activity.
+//! is reachable from these Workflow bodies. The supported Produced inputs are
+//! checked against Temporal History. Large stored artifacts are resolved by
+//! authorized producer Activities before deterministic dispatch.
 //! External input remains unattested; no receipt authenticates a source.
 
 use std::collections::BTreeMap;
@@ -12,6 +13,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
+use operation_protocol::owner_artifact_pages::{
+    ArtifactPageError, OwnerArtifactPageV1, OwnerArtifactPagesV1, READ_OWNER_ARTIFACT_PAGE_V1,
+};
 use operation_protocol::owner_failure_diagnostic::{OwnerFailureDiagnosticV1, PublicOwnerFailure};
 use operation_protocol::{
     operation_dag_parent_workflow_id_v2, owner_child_workflow_id_v2, owner_content_hash,
@@ -20,6 +24,8 @@ use operation_protocol::{
     OwnerValidationResultV1, PortId, TemporalExecutionIdentityV4, TrustedRouteCatalog,
     OWNER_OPERATION_CHILD_TYPE_V1,
 };
+use projection_contracts::graph::{GraphCoverageV1, GraphFailureV1, GraphSnapshotV1};
+use seo_steps::graph_impact::DetectPublishingRebuildImpactV2;
 use seo_steps::monitoring_projection::{
     execute_projection, projection_producer, validate_projection_selection,
     MonitoringProjectionSourceIdentityV1, ProjectHttpProbe,
@@ -30,12 +36,14 @@ use seo_steps::monitoring_projection::{
 };
 use seo_steps::monitoring_series::CompareMonitoringPages;
 use seo_steps::operation_owner_schema_json::{
-    execute_seo_steps_pure, registration, seo_steps_owner_schemas, validate_monitoring_page_ports,
-    validate_seo_steps_pure_input, Registration, SeoStepsPureWireError,
+    execute_resolved_graph_snapshot, execute_seo_steps_pure, registration, seo_steps_owner_schemas,
+    validate_monitoring_page_ports, validate_seo_steps_pure_input, Registration,
+    SeoStepsPureWireError,
 };
+use seo_steps::owner_pure_operations::graph_links::RecommendInternalLinksV2;
 use seo_steps::owner_pure_operations::owner_pure_contracts;
 use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions, WorkflowHistory};
-use temporalio_common::RetryPolicy;
+use temporalio_common::{ActivityDefinition, RetryPolicy};
 use temporalio_macros::{activities, workflow, workflow_methods};
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::runtime::RuntimeOptions;
@@ -48,6 +56,7 @@ use url::Url;
 
 const OWNER_QUEUE_V1: &str = "alegria-seo-steps-pure-owner-v1";
 const OWNER_LIVE_OPT_IN: &str = "ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1";
+const STORED_ARTIFACT_PATCH: &str = "seo-steps-stored-artifact-v1";
 const PRODUCED_HISTORY_PATCH: &str = "seo-steps-produced-history-v1";
 static TRUSTED_SEO_STEPS: OnceLock<TrustedRouteCatalog> = OnceLock::new();
 
@@ -255,6 +264,7 @@ fn execute_checked(
     invocation: &OwnerInvocationV1,
     catalog: &TrustedRouteCatalog,
     installed: &OperationContract,
+    resolved_snapshot: Option<GraphSnapshotV1>,
 ) -> Result<OwnerResultV1> {
     let checked = &invocation.checked_dispatch;
     let (output_port, output_bytes) = if projection_producer(&checked.operation).is_some() {
@@ -282,9 +292,18 @@ fn execute_checked(
             .iter()
             .map(|(port, bound)| (port.clone(), bound.artifact.payload.clone()))
             .collect();
-        registration(&checked.operation)
-            .context("unregistered SEO steps pure operation")?
-            .execute_named(&inputs, &checked.scope.tenant_id)?
+        if let Some(snapshot) = resolved_snapshot {
+            execute_resolved_graph_snapshot(
+                &checked.operation,
+                &inputs,
+                snapshot,
+                &checked.scope.tenant_id,
+            )?
+        } else {
+            registration(&checked.operation)
+                .context("unregistered SEO steps pure operation")?
+                .execute_named(&inputs, &checked.scope.tenant_id)?
+        }
     } else {
         let source = invocation
             .bound_inputs
@@ -333,7 +352,7 @@ fn execute_checked(
 #[cfg(test)]
 fn verify_owner_invocation(invocation: &OwnerInvocationV1) -> Result<OwnerResultV1> {
     let (catalog, installed) = checked_invocation(invocation, false)?;
-    execute_checked(invocation, catalog, &installed)
+    execute_checked(invocation, catalog, &installed, None)
 }
 
 #[workflow]
@@ -368,6 +387,94 @@ impl AlegriaOwnerValidateV1Workflow {
             .map_err(|error| diagnostic_failure(validation_diagnostic(&error)))?;
         OwnerValidationResultV1::accepted(&request).map_err(invalid_input)
     }
+}
+
+struct ReadOwnerArtifactPage;
+
+impl ActivityDefinition for ReadOwnerArtifactPage {
+    type Input = u32;
+    type Output = OwnerArtifactPageV1;
+
+    fn name(&self) -> &str {
+        READ_OWNER_ARTIFACT_PAGE_V1
+    }
+}
+
+fn graph_diagnostic(failure: GraphFailureV1) -> WorkflowTermination {
+    diagnostic_failure(OwnerFailureDiagnosticV1 {
+        code: failure.public_code().into(),
+        item_index: None,
+    })
+}
+
+fn page_diagnostic(error: ArtifactPageError) -> WorkflowTermination {
+    graph_diagnostic(match error {
+        ArtifactPageError::TooLarge => GraphFailureV1::ResultTooLarge,
+        ArtifactPageError::Incomplete => GraphFailureV1::ProjectionIncomplete,
+    })
+}
+
+fn stored_graph_reference(invocation: &OwnerInvocationV1) -> Option<GraphSnapshotV1> {
+    let operation = &invocation.checked_dispatch.operation;
+    if *operation != DetectPublishingRebuildImpactV2::contract().reference
+        && *operation != RecommendInternalLinksV2::contract().reference
+    {
+        return None;
+    }
+    let bound = invocation.bound_inputs.get(&PortId::from("snapshot"))?;
+    if !matches!(&bound.source, ArtifactBinding::Produced { .. }) {
+        return None;
+    }
+    let snapshot: GraphSnapshotV1 = serde_json::from_slice(&bound.artifact.payload).ok()?;
+    (snapshot.coverage == GraphCoverageV1::StoredRevision).then_some(snapshot)
+}
+
+async fn resolve_graph_snapshot(
+    ctx: &mut WorkflowContext<AlegriaOwnerOperationV1Workflow>,
+    invocation: &OwnerInvocationV1,
+    catalog: &TrustedRouteCatalog,
+    reference: &GraphSnapshotV1,
+) -> WorkflowResult<GraphSnapshotV1> {
+    let tenant = &invocation.checked_dispatch.scope.tenant_id;
+    reference.validate(tenant).map_err(graph_diagnostic)?;
+    let producer = OperationRef {
+        id: "graph.site.prepare".into(),
+        revision: 2,
+    };
+    let routes = catalog
+        .trusted_snapshot_for([&producer])
+        .map_err(invalid_input)?;
+    let queue = &routes[0].task_queue;
+    let activity_options = || {
+        let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(30));
+        options.task_queue = Some(queue.clone());
+        options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+            schedule_to_close: Duration::from_secs(90),
+            start_to_close: Duration::from_secs(30),
+        };
+        options.retry_policy = Some(RetryPolicy::builder().maximum_attempts(3).build());
+        options
+    };
+    let mut pages = OwnerArtifactPagesV1::default();
+    let first = ctx
+        .execute_activity(ReadOwnerArtifactPage, 0u32, activity_options())
+        .await?;
+    let count = first.page_count().map_err(page_diagnostic)?;
+    pages.insert(first).map_err(page_diagnostic)?;
+    for index in 1..count {
+        let page = ctx
+            .execute_activity(ReadOwnerArtifactPage, index, activity_options())
+            .await?;
+        pages.insert(page).map_err(page_diagnostic)?;
+    }
+    let bytes = pages.finish().map_err(page_diagnostic)?;
+    // These are the exact bytes of the admitted immutable receipt. Decode
+    // directly into the typed DTO and verify the full projection and body.
+    let full: GraphSnapshotV1 = serde_json::from_slice(&bytes)
+        .map_err(|_| graph_diagnostic(GraphFailureV1::ProjectionIncomplete))?;
+    reference
+        .resolve_receipt(full, tenant)
+        .map_err(graph_diagnostic)
 }
 
 #[workflow]
@@ -406,21 +513,31 @@ impl AlegriaOwnerOperationV1Workflow {
         {
             return Err(invalid_input("unexpected SEO operation Child identity"));
         }
-        if produced_enabled {
-            let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
-            options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
-                schedule_to_close: Duration::from_secs(45),
-                start_to_close: Duration::from_secs(15),
-            };
-            options.retry_policy = Some(RetryPolicy::builder().maximum_attempts(3).build());
-            ctx.execute_activity(
-                SeoStepsHistoryActivities::attest_seo_steps_owner_history_v1,
-                invocation.clone(),
-                options,
-            )
-            .await?;
-        }
-        execute_checked(&invocation, catalog, &installed).map_err(|error| {
+        let reference = produced_enabled
+            .then(|| stored_graph_reference(&invocation))
+            .flatten();
+        let resolved = if let Some(reference) =
+            reference.filter(|_| ctx.patched(STORED_ARTIFACT_PATCH))
+        {
+            Some(resolve_graph_snapshot(ctx, &invocation, catalog, &reference).await?)
+        } else {
+            if produced_enabled {
+                let mut options = ActivityOptions::start_to_close_timeout(Duration::from_secs(15));
+                options.close_timeouts = ActivityCloseTimeouts::ScheduleAndStartToClose {
+                    schedule_to_close: Duration::from_secs(45),
+                    start_to_close: Duration::from_secs(15),
+                };
+                options.retry_policy = Some(RetryPolicy::builder().maximum_attempts(3).build());
+                ctx.execute_activity(
+                    SeoStepsHistoryActivities::attest_seo_steps_owner_history_v1,
+                    invocation.clone(),
+                    options,
+                )
+                .await?;
+            }
+            None
+        };
+        execute_checked(&invocation, catalog, &installed, resolved).map_err(|error| {
             match public_diagnostic(&error) {
                 Some(diagnostic) => diagnostic_failure(diagnostic),
                 None => invalid_input(error),
@@ -1219,11 +1336,13 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 11);
+        assert_eq!(entries.len(), sample_operations().len() + 13);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),
             DetectPublishingRebuildImpact::contract(),
+            seo_steps::graph_impact::DetectPublishingRebuildImpactV2::contract(),
+            seo_steps::owner_pure_operations::graph_links::RecommendInternalLinksV2::contract(),
             CompareMonitoringPages::contract(),
             ProjectHttpProbe::contract(),
             ProjectPageSpeed::contract(),
@@ -1238,7 +1357,8 @@ mod tests {
             let entry = entries
                 .iter()
                 .find(|entry| {
-                    entry["contract"]["reference"]["id"] == contract.reference.id.as_str()
+                    entry["contract"]["reference"]
+                        == serde_json::to_value(&contract.reference).unwrap()
                 })
                 .unwrap();
             let schemas = seo_steps_owner_schemas().unwrap();

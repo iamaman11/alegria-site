@@ -2494,8 +2494,8 @@ dependencies = [
  "seo_steps",
  "serde",
  "serde_json",
- "sha2",
  "serial_test",
+ "sha2",
  "sqlx",
  "temporalio-client",
  "temporalio-common",
@@ -3469,6 +3469,7 @@ dependencies = [
 name = "operation_protocol"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "hex",
  "hmac",
@@ -5955,6 +5956,7 @@ dependencies = [
  "anyhow",
  "futures",
  "operation_protocol",
+ "projection_contracts",
  "seo_steps",
  "serde_json",
  "temporal_owner_history",

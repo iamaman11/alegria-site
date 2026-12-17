@@ -9,6 +9,7 @@ pub mod editorial_effect_contracts;
 pub mod editorial_renderer;
 pub mod editorial_wire;
 pub mod global_site_reconcile_step;
+pub mod graph_impact;
 pub mod hitl_operator_surface_step;
 pub mod ia_build_step;
 pub mod link_recommend_step;

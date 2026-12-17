@@ -1,6 +1,8 @@
 //! Site-wide revision-bound graph artifacts, independent of Neo4j and PostgreSQL.
 //! A structurally valid snapshot is not an authoritative attestation. The
 //! projection owner must check its manifest against the authoritative revision.
+pub mod stage4;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use operation_protocol::{owner_content_hash, Operation, OperationContract, DAG_MAX_RESULT_BYTES};

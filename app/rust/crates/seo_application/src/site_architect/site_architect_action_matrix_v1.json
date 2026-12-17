@@ -1047,6 +1047,41 @@
       ]
     },
     {
+      "id": "KN-GRAPH-13",
+      "decision": "KEEP",
+      "operations": [
+        "graph.site.prepare@2"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-14",
+      "decision": "KEEP",
+      "operations": [
+        "graph.neighborhood.read@2"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-15",
+      "decision": "KEEP",
+      "operations": [
+        "graph.revisions.compare@2"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-16",
+      "decision": "KEEP",
+      "operations": [
+        "publishing.rebuild_impact.detect@2"
+      ]
+    },
+    {
+      "id": "KN-GRAPH-17",
+      "decision": "KEEP",
+      "operations": [
+        "planning.links.recommend@2"
+      ]
+    },
+    {
       "id": "STATE-02",
       "decision": "KEEP",
       "operations": [
@@ -1495,6 +1530,11 @@
     "graph.topic.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
     "graph.site.prepare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
     "graph.revisions.compare@1": "app/rust/crates/postgres_store/src/knowledge_graph.rs",
+    "graph.site.prepare@2": "app/rust/crates/postgres_store/src/knowledge_graph/stage4.rs",
+    "graph.neighborhood.read@2": "app/rust/crates/projection_contracts/src/graph/stage4.rs",
+    "graph.revisions.compare@2": "app/rust/crates/postgres_store/src/knowledge_graph/stage4.rs",
+    "publishing.rebuild_impact.detect@2": "app/rust/crates/seo_steps/src/graph_impact.rs",
+    "planning.links.recommend@2": "app/rust/crates/seo_steps/src/owner_pure_operations/planning/graph_links.rs",
     "site.project.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.project.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
@@ -3436,8 +3476,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "SiteGraphQuery",
-              "output": "SiteGraphSnapshot",
+              "input": "PrepareSiteGraphV1",
+              "output": "GraphSnapshotV1",
               "failure": "GraphSnapshotFailure"
             }
           },
@@ -3451,8 +3491,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "ScopedTraversalQuery",
-              "output": "NeighborhoodOrDependencies",
+              "input": "GraphNeighborhoodQueryV1",
+              "output": "GraphNeighborhoodV2",
               "failure": "GraphQueryFailure"
             }
           }
@@ -3588,8 +3628,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "ChangeAndDependencySnapshot",
-              "output": "ImpactReport",
+              "input": "SiteImpactRequestV2",
+              "output": "SiteImpactReportV2",
               "failure": "ImpactFailure"
             }
           },
@@ -3604,7 +3644,7 @@
             "readback": [],
             "ports": {
               "input": "GraphRevisionPair",
-              "output": "GraphRevisionDiff",
+              "output": "GraphRevisionDiffV2",
               "failure": "GraphDiffFailure"
             }
           }
@@ -3644,8 +3684,8 @@
             ],
             "readback": [],
             "ports": {
-              "input": "GraphAndEvidenceWithLinkPolicy",
-              "output": "LinkProposals",
+              "input": "EditorialLinkRequestV2",
+              "output": "EditorialLinkProposalsV2",
               "failure": "LinkPolicyFailure"
             }
           }

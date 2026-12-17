@@ -442,6 +442,15 @@ pub async fn neighborhood(
     request: &GraphNeighborhoodQueryV1,
     tenant: &str,
 ) -> Result<GraphSnapshotV1> {
+    let (snapshot, _, _) = neighborhood_with_ordinals(graph, request, tenant).await?;
+    Ok(snapshot)
+}
+
+async fn neighborhood_with_ordinals(
+    graph: &Graph,
+    request: &GraphNeighborhoodQueryV1,
+    tenant: &str,
+) -> Result<(GraphSnapshotV1, usize, Vec<usize>)> {
     use GraphDirectionV1::{Both, Incoming, Outgoing};
     request.validate(tenant)?;
     let expected = &request.projection;
@@ -605,7 +614,8 @@ pub async fn neighborhood(
         GraphFailureV1::ProjectionIncomplete
     );
 
-    Ok(GraphSnapshotV1 {
+    let ordinals = edges.keys().copied().collect();
+    let snapshot = GraphSnapshotV1 {
         projection: expected.clone(),
         coverage: GraphCoverageV1::BoundedNeighborhood {
             selection: selection.clone(),
@@ -616,7 +626,93 @@ pub async fn neighborhood(
         edges: edges.into_values().collect(),
         snapshot_hash: String::new(),
     }
-    .seal(tenant)?)
+    .seal(tenant)?;
+    Ok((snapshot, root_index, ordinals))
+}
+
+/// G02's path view uses Neo4j's native acyclic traversal on the verified
+/// bounded edge set. The DTO exposes its own canonical edge indices only.
+pub async fn neighborhood_v2(
+    graph: &Graph,
+    request: &GraphNeighborhoodQueryV1,
+    tenant: &str,
+) -> Result<contracts::stage4::GraphNeighborhoodV2> {
+    use contracts::stage4::{DependencySnapshotV2, GraphNeighborhoodV2, NeighborhoodPathV2};
+
+    const PATH_LIMIT: usize = 256;
+    let (snapshot, root, ordinals) = neighborhood_with_ordinals(graph, request, tenant).await?;
+    let key = request.projection.physical_key()?;
+    let ordinal_values = ordinals
+        .iter()
+        .map(|&index| i64::try_from(index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rel = "[e:SITE_GRAPH_EDGE WHERE e.revision_key = $key AND e.ordinal IN $ordinals]";
+    let pattern = match request.selection.direction {
+        GraphDirectionV1::Incoming => format!("<-{rel}-"),
+        GraphDirectionV1::Outgoing => format!("-{rel}->"),
+        GraphDirectionV1::Both => format!("-{rel}-"),
+    };
+    let cypher = format!(
+        "CYPHER 25 MATCH p = ACYCLIC (:SiteGraphNode {{uid:$root,revision_key:$key}})         {pattern}{{1,{}}}(:SiteGraphNode)          RETURN [r IN relationships(p) | r.ordinal] AS ordinals LIMIT $limit",
+        request.selection.max_hops,
+    );
+    let mut rows = graph
+        .execute(
+            query(&cypher)
+                .param("key", key.clone())
+                .param("root", uid(&key, root))
+                .param("ordinals", ordinal_values)
+                .param("limit", (PATH_LIMIT + 1) as i64),
+        )
+        .await?;
+    let mut paths = Vec::new();
+    let mut path_limit_reached = false;
+    while let Some(row) = rows.next().await? {
+        if paths.len() == PATH_LIMIT {
+            paths.clear();
+            path_limit_reached = true;
+            break;
+        }
+        let mut path = NeighborhoodPathV2 {
+            nodes: vec![request.selection.root.clone()],
+            edges: Vec::new(),
+        };
+        let row_ordinals: Vec<i64> = row.get("ordinals")?;
+        for ordinal in row_ordinals {
+            let index = ordinals
+                .binary_search(&usize::try_from(ordinal)?)
+                .map_err(|_| GraphFailureV1::ProjectionIncomplete)?;
+            let edge = &snapshot.edges[index];
+            let current = path
+                .nodes
+                .last()
+                .ok_or(GraphFailureV1::ProjectionIncomplete)?;
+            let next = if current == &edge.from
+                && request.selection.direction != GraphDirectionV1::Incoming
+            {
+                &edge.to
+            } else if current == &edge.to
+                && request.selection.direction != GraphDirectionV1::Outgoing
+            {
+                &edge.from
+            } else {
+                anyhow::bail!(GraphFailureV1::ProjectionIncomplete);
+            };
+            ensure!(
+                !path.nodes.contains(next),
+                GraphFailureV1::ProjectionIncomplete
+            );
+            path.nodes.push(next.clone());
+            path.edges.push(index);
+        }
+        paths.push(path);
+    }
+    paths.sort_by(|left, right| left.edges.cmp(&right.edges));
+    Ok(GraphNeighborhoodV2 {
+        dependency_snapshot: DependencySnapshotV2::from_snapshot(snapshot, tenant)?,
+        paths,
+        path_limit_reached,
+    })
 }
 
 /// Read structural link evidence only from a complete, verified site revision.

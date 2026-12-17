@@ -1175,3 +1175,33 @@ If an earlier summary section and a later explicit first-class / mandatory secti
 - the later explicit section wins,
 - the expert target state remains unchanged,
 - activation order is controlled only by Section 15.
+
+### Stage 4 dependency reads and editorial suggestions
+
+The versioned site graph carries exact authored citations and media
+bindings through the stored CMS block. Template bindings are attached to
+the page revision that saved them. Observed HTML links and their route
+strings come from the verified release. Plan assignments and link
+recommendations carry candidate evidence. The graph keeps page revisions,
+routes, locale, market and lifecycle in their owned site scope.
+The test fixture in `integration_graph_fixtures/fixtures/stage4_dependencies.json`
+models future CMS and translation bindings for travel and parts catalogs.
+It is independent of the production PostgreSQL traversal and creates no
+CMS records.
+
+The editor selects the changed fact, file, template or route and the
+pinned snapshot. Impact follows incoming dependencies from the basis to
+each consumer. Evidence paths include the saved owner locator, page
+revision and block when available. Alternative paths remain in the page
+result. A route move includes its old and new URL alongside referring
+revisions in the impact result. A potential link derived from shared
+topics or GDS similarity stays a proposal. PageRank measures graph
+centrality. It carries no evidence of improved search rankings.
+
+A verified site snapshot and a selection can feed both pure operations
+without an intervening graph database call. For a graph investigation,
+the editor may materialize the pinned revision and use its neighborhood,
+PageRank, communities or similarity independently. The older graph
+preparation and analysis versions can still resolve their stored artifacts.
+Comparing incompatible snapshot models requires two fresh preparations in
+the same model.

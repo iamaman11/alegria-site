@@ -27,6 +27,8 @@ use super::knowledge_schema_store::{
     db_error, verified_graph_record, KnowledgeSchemaRun, VerifiedReadState,
 };
 
+pub mod stage4;
+
 pub use projection_contracts::graph::{
     GraphCorpusV1, GraphNodeKindV1, GraphRelationV1, GraphRevisionComparisonV1,
     GraphRevisionPairV1, GraphSnapshotV1,
@@ -190,6 +192,33 @@ pub async fn compare_saved_graph_revisions(
     request: &GraphRevisionPairV1,
     run: KnowledgeSchemaRun<'_>,
 ) -> Result<GraphRevisionComparisonV1, Failure> {
+    let (baseline, observed) = read_saved_graph_revisions(pool, request, &run).await?;
+    projection_contracts::graph::compare_graph_revisions(&baseline, &observed, run.tenant_id)
+        .map_err(graph_error)
+}
+
+pub async fn compare_saved_graph_revisions_v2(
+    pool: &PgPool,
+    request: &CompareGraphRevisionsV1,
+    run: KnowledgeSchemaRun<'_>,
+) -> Result<projection_contracts::graph::stage4::GraphRevisionDiffV2, Failure> {
+    let (baseline, observed) = read_saved_graph_revisions(pool, &request.0, &run).await?;
+    if stage4::version(&baseline) != stage4::version(&observed) {
+        return Err(Failure::InvalidInput);
+    }
+    projection_contracts::graph::stage4::compare_dependency_revisions(
+        &baseline,
+        &observed,
+        run.tenant_id,
+    )
+    .map_err(graph_error)
+}
+
+async fn read_saved_graph_revisions(
+    pool: &PgPool,
+    request: &GraphRevisionPairV1,
+    run: &KnowledgeSchemaRun<'_>,
+) -> Result<(GraphSnapshotV1, GraphSnapshotV1), Failure> {
     request.validate(run.tenant_id).map_err(graph_error)?;
     let (baseline, observed): (Vec<u8>, Vec<u8>) =
         sqlx::query_as("SELECT * FROM pipeline.read_graph_revision_pair_v1($1,$2,$3,$4,$5)")
@@ -216,8 +245,7 @@ pub async fn compare_saved_graph_revisions(
     };
     let baseline = decode(baseline, &request.baseline)?;
     let observed = decode(observed, &request.observed)?;
-    projection_contracts::graph::compare_graph_revisions(&baseline, &observed, run.tenant_id)
-        .map_err(graph_error)
+    Ok((baseline, observed))
 }
 
 #[derive(Clone, Copy)]
@@ -330,6 +358,8 @@ struct PublishedPage {
     verification_key: String,
     candidate_hash: String,
     html_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_path: Option<String>,
     targets: Vec<PublishedTarget>,
     inline_style_hashes: Vec<String>,
     media_files: Vec<PublishedMediaFile>,
@@ -351,6 +381,12 @@ struct InventoryPage {
     current_revision: Option<InventoryRevision>,
     published: Option<PublishedPage>,
     planned_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    market: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    current_blocks: Vec<stage4::DependencyBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    published_blocks: Vec<stage4::DependencyBlock>,
 }
 
 fn graph_error(error: GraphFailureV1) -> Failure {
@@ -1212,6 +1248,7 @@ fn merge_site_topic(site: &mut HistoryGraph, topic: HistoryGraph) -> Result<(), 
 fn assemble_site_graph(
     scope: &SiteGraphScopeV1,
     topics: BTreeMap<String, SiteTopic>,
+    dependency_v2: bool,
 ) -> Result<GraphSnapshotV1, Failure> {
     let mut site = HistoryGraph::new(format!("site|{}", scope.site_key));
     let mut pages = BTreeMap::new();
@@ -1287,6 +1324,9 @@ fn assemble_site_graph(
             }
         }
     }
+    if dependency_v2 {
+        stage4::add_dependencies(&mut site, &pages, &page_ids)?;
+    }
     site.seal(GraphSourceScope::Site(scope), GraphCorpusV1::SiteRevision)
 }
 
@@ -1308,6 +1348,7 @@ pub async fn prepare_knowledge_graph(
         },
         run,
         dispatch_key,
+        false,
     )
     .await
 }
@@ -1327,6 +1368,7 @@ pub async fn prepare_page_inventory(
         },
         run,
         dispatch_key,
+        false,
     )
     .await
 }
@@ -1346,6 +1388,7 @@ pub async fn prepare_topic_graph(
         },
         run,
         dispatch_key,
+        false,
     )
     .await
 }
@@ -1363,6 +1406,7 @@ pub async fn prepare_site_graph(
         GraphCorpusV1::SiteRevision,
         run,
         dispatch_key,
+        false,
     )
     .await
 }
@@ -1373,6 +1417,7 @@ async fn prepare_graph_snapshot(
     corpus: GraphCorpusV1,
     run: KnowledgeSchemaRun<'_>,
     dispatch_key: &str,
+    dependency_v2: bool,
 ) -> Result<GraphSnapshotV1, Failure> {
     let context = scope.context()?;
     let mut tx = pool.begin().await.map_err(db_error)?;
@@ -1537,7 +1582,7 @@ async fn prepare_graph_snapshot(
                 }
             }
             drop(rows);
-            assemble_site_graph(scope, topics)?
+            assemble_site_graph(scope, topics, dependency_v2)?
         }
     };
     let bytes = serde_json::to_vec(&snapshot).map_err(|_| Failure::WireInvalid)?;
@@ -1668,6 +1713,9 @@ mod inventory_tests {
             }),
             published: None,
             planned_targets: Vec::new(),
+            market: None,
+            current_blocks: Vec::new(),
+            published_blocks: Vec::new(),
         }
     }
 
@@ -1681,6 +1729,7 @@ mod inventory_tests {
             verification_key: "b".repeat(64),
             candidate_hash: "c".repeat(64),
             html_sha256: "d".repeat(64),
+            observed_path: None,
             targets,
             inline_style_hashes: Vec::new(),
             media_files: Vec::new(),
@@ -2171,6 +2220,7 @@ mod inventory_tests {
                     site_key: scope.site_key.clone(),
                 },
                 topics,
+                false,
             )
         };
         for site in [false, true] {
@@ -2252,6 +2302,7 @@ mod inventory_tests {
                     topic("guides", vec![dependent("wood-guide")]),
                 ),
             ]),
+            false,
         )
         .unwrap();
         let bytes = serde_json::to_vec(&snapshot).unwrap();
@@ -2345,7 +2396,7 @@ mod inventory_tests {
                     },
                 );
             }
-            assemble_site_graph(&scope, topics)
+            assemble_site_graph(&scope, topics, false)
         };
         let graph = build(false).unwrap();
         for node in graph
@@ -2428,7 +2479,7 @@ mod inventory_tests {
                     )
                 })
                 .collect();
-            assemble_site_graph(&scope, topics)
+            assemble_site_graph(&scope, topics, false)
         };
         let graph = build(&"a".repeat(64)).unwrap();
         assert_eq!(graph, build(&"a".repeat(64)).unwrap());
