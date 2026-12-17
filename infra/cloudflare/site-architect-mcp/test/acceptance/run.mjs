@@ -404,13 +404,51 @@ async function pureKnowledge() {
   assert.equal(skipped.comparison_complete, false);
   assert.deepEqual(skipped.issues, ["incomplete_read"]);
   assert.deepEqual(skipped.pairs, []);
+  async function checkPair(label, data, expected) {
+    const report = await compare(label, data);
+    assert.equal(report.comparison_complete, true);
+    assert.deepEqual(report.pairs.map(row => row.comparison), [expected]);
+    assert.equal(report.conflicts, 0);
+    assert.equal(report.indeterminate, 0);
+  }
+  const variants = structuredClone(pair);
+  variants.data.schema.applicability_dimensions = [{ key: "variant", values: ["small", "large"] }];
+  variants.data.schema.predicates[0].applicability_dimensions = ["variant"];
+  for (const [i, row] of variants.data.claims.entries()) {
+    row.claim.applicability = { kind: "scoped", dimensions: { variant: i ? "large" : "small" } };
+  }
+  await checkPair("different variants", variants, "disjoint_applicability");
+  const dates = structuredClone(pair);
+  const day = (day) => ({ year: 2026, month: 12, day });
+  for (const [i, row] of dates.data.claims.entries()) {
+    row.claim.validity = { kind: "interval", interval: { start: day(i + 1), end_exclusive: day(i + 2) } };
+  }
+  await checkPair("adjacent intervals", dates, "disjoint_validity");
+  const mass = structuredClone(pair);
+  mass.data.schema.units = ["g", "kg"].map(key => ({ key, dimension_key: "mass" }));
+  Object.assign(mass.data.schema.predicates[0], { key: "mass", value_type: { kind: "quantity", unit_key: "g" } });
+  const massHash = "eae4f3bea4f6cefd8c8a6e6f43c978e5f7c3fd9bdc8172dbf4a76e2db922155e";
+  const massSource = { source_key: "authored:" + massHash, snapshot_ref: massHash, section_id: "0" };
+  for (const [i, row] of mass.data.claims.entries()) {
+    row.section = { scope, source: massSource, text: "Mass is 1 kg. Mass is 1000 g." };
+    row.claim.predicate_key = "mass";
+    row.claim.value = { kind: "quantity", value: { coefficient: i ? 1000 : 1, scale: 0 }, unit_key: i ? "g" : "kg" };
+    const quote = i ? "Mass is 1000 g." : "Mass is 1 kg.";
+    const byte_start = row.section.text.indexOf(quote);
+    row.claim.evidence = { source: massSource, section_content_hash: massHash, quote,
+      byte_start, byte_end: byte_start + Buffer.byteLength(quote) };
+  }
+  assert.equal((await compare("no conversion", mass)).comparison_complete, false);
+  mass.conversions = [{ from: "kg", to: "g", multiplier: { coefficient: 1000, scale: 0 } }];
+  await checkPair("equivalent units", mass, "same_value");
   const ready = await read("truth.adjudicate@2", "checked", { coverage, claim_key: "width" });
   assert.equal(ready.ready_for_admissibility_check, true);
   const held = await read("truth.adjudicate@2", "missing evidence", {
     coverage: { ...coverage, observed_gaps: { width: "unavailable" } }, claim_key: "width",
   });
   assert.equal(held.ready_for_admissibility_check, false);
-  return { status: "passed", covered: 1, conflicts: 1, structurally_valid: 1, mismatch: "evidence_mismatch", incomplete_ready: false };
+  return { status: "passed", covered: 1, conflicts: 1, equivalent_mass: true, disjoint_variants_and_dates: true,
+    structurally_valid: 1, mismatch: "evidence_mismatch", incomplete_ready: false };
 }
 
 async function pureAcquisition() {
