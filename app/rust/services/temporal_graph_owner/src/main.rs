@@ -836,7 +836,6 @@ mod tests {
         OWNER_VALIDATION_SCHEMA_REVISION_V1,
     };
     use projection_contracts::graph::{
-    stage4::ReadGraphNeighborhoodV2,
         GraphDirectionV1, GraphNodeIdV1, GraphNodeKindV1, GraphNodeV1, GraphOriginV1,
         GraphRelationV1, SiteGraphScopeV1,
     };
@@ -962,7 +961,6 @@ mod tests {
 
     #[test]
     fn neighborhood_preflight_accepts_saved_or_produced_revision() {
-        let contract = ReadGraphNeighborhood::contract();
         let snapshot = snapshot();
         let selection = GraphNeighborhoodSelectionV1 {
             root: snapshot.nodes[0].id.clone(),
@@ -973,33 +971,37 @@ mod tests {
             max_edges: 10,
         };
         let selection_bytes = serde_json::to_vec(&selection).unwrap();
-        let saved = request(
-            &contract,
-            vec![
-                (
-                    "projection",
-                    serde_json::to_vec(&snapshot.projection).unwrap(),
-                ),
-                ("selection", selection_bytes.clone()),
-            ],
-        );
-        assert!(validate_request(&saved).unwrap().accepted);
-        let produced = request(&contract, vec![("selection", selection_bytes.clone())]);
-        assert!(validate_request(&produced).unwrap().accepted);
+        for contract in [ReadGraphNeighborhood::contract(), ReadGraphNeighborhoodV2::contract()] {
+            let saved = request(
+                &contract,
+                vec![
+                    (
+                        "projection",
+                        serde_json::to_vec(&snapshot.projection).unwrap(),
+                    ),
+                    ("selection", selection_bytes.clone()),
+                ],
+            );
+            assert!(validate_request(&saved).unwrap().accepted);
+            let produced = request(&contract, vec![("selection", selection_bytes.clone())]);
+            assert!(validate_request(&produced).unwrap().accepted);
 
-        let mut foreign = snapshot.projection;
-        foreign.scope.tenant_id = "foreign".into();
-        let rejected = request(
-            &contract,
-            vec![
-                ("projection", serde_json::to_vec(&foreign).unwrap()),
-                ("selection", selection_bytes),
-            ],
-        );
-        assert_eq!(
-            validate_request(&rejected).unwrap_err(),
-            Failure::InvalidScope
-        );
+            let mut foreign = snapshot.projection.clone();
+            foreign.scope.tenant_id = "foreign".into();
+            let rejected = request(
+                &contract,
+                vec![
+                    ("projection", serde_json::to_vec(&foreign).unwrap()),
+                    ("selection", selection_bytes.clone()),
+                ],
+            );
+            assert_eq!(
+                validate_request(&rejected).unwrap_err(),
+                Failure::InvalidScope
+            );
+            let invalid = request(&contract, vec![("selection", b"{}".to_vec())]);
+            assert_eq!(validate_request(&invalid).unwrap_err(), Failure::WireInvalid);
+        }
     }
 
     #[test]
@@ -1249,7 +1251,10 @@ mod tests {
         );
         let document: serde_json::Value =
             serde_json::from_str(&catalog_document(&"a".repeat(40)).unwrap()).unwrap();
-        assert_eq!(document["entries"].as_array().unwrap().len(), 7);
+        assert_eq!(document["entries"].as_array().unwrap().len(), 8);
+        let read_v2 = ReadGraphNeighborhoodV2::contract();
+        assert_eq!(read_v2.inputs, read.inputs);
+        assert_ne!(read_v2.outputs, read.outputs);
         assert!(catalog_document("dev").is_err());
     }
 }
