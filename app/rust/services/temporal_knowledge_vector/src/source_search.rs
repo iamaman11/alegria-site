@@ -7,8 +7,9 @@ use operation_protocol::{ArtifactBinding, OperationContract, OperationRef};
 use truth_domain::operation_owner_schema_json::{
     decode_embedding_reference, decode_source_discovery, decode_source_matrix,
     decode_source_matrix_report, decode_source_search_policy, decode_source_text_search,
-    encode_source_matrix_report, encode_source_search_matches,
+    encode_source_matrix_report, encode_source_search_matches, encode_source_similarity_pairs,
 };
+use truth_domain::source_similarity_pairs::{AnalyzeSourcePairs, SourceSimilarityPairsV2};
 use truth_domain::vector_embedding_contract::ComputeEmbeddings;
 use truth_domain::vector_similarity::AnalyzeSourceMatrix;
 use truth_domain::vector_sources::{
@@ -45,7 +46,7 @@ pub(super) fn matrix_contract() -> OperationContract {
 }
 
 pub(super) fn is_matrix(operation: &OperationRef) -> bool {
-    operation == &matrix_contract().reference
+    operation == &matrix_contract().reference || operation == &AnalyzeSourcePairs::contract().reference
 }
 
 impl VectorActivities {
@@ -71,7 +72,10 @@ impl VectorActivities {
         let checked = &invocation.checked_dispatch;
         let discovery = is_discovery(&checked.operation);
         let matrix = is_matrix(&checked.operation);
-        let installed = if matrix {
+        let pairs = checked.operation == AnalyzeSourcePairs::contract().reference;
+        let installed = if pairs {
+            AnalyzeSourcePairs::contract()
+        } else if matrix {
             matrix_contract()
         } else if discovery {
             discovery_contract()
@@ -123,7 +127,7 @@ impl VectorActivities {
             .execute(&self.pool)
             .await
             .map_err(|_| terminal("knowledge.source_search.policy_denied"))?;
-        let (collection, bytes) = if matrix {
+        let (collection, bytes, matrix_report) = if matrix {
             let request = decode_source_matrix(bytes, tenant).map_err(|_| denied())?;
             // Only a receipt of this exact admitted dispatch can be read on
             // retry. This is not a fallback to any earlier analysis revision.
@@ -155,11 +159,15 @@ impl VectorActivities {
             report
                 .validate_for(&request, tenant)
                 .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?;
-            (
-                source_vector_collection(report.profile),
-                encode_source_matrix_report(&report)
-                    .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?,
-            )
+            let saved = encode_source_matrix_report(&report)
+                .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?;
+            let payload = if pairs {
+                encode_source_similarity_pairs(&SourceSimilarityPairsV2::from_matrix(&report))
+                    .map_err(|_| terminal("knowledge.source_matrix.result_invalid"))?
+            } else {
+                saved.clone()
+            };
+            (source_vector_collection(report.profile), payload, Some(saved))
         } else {
             let qdrant =
                 knowledge_vector_core::source_retrieval::connect_qdrant(&self.provider.qdrant_url)
@@ -178,6 +186,7 @@ impl VectorActivities {
                 source_vector_collection(matches.profile),
                 encode_source_search_matches(&matches)
                     .map_err(|_| terminal("knowledge.source_search.result_invalid"))?,
+                None,
             )
         };
         let receipt = format!(
@@ -205,7 +214,7 @@ impl VectorActivities {
         result
             .verify_integrity(checked, &self.routes)
             .map_err(|_| denied())?;
-        if matrix {
+        if let Some(matrix_report) = matrix_report {
             let saved: bool = sqlx::query_scalar(
                 "SELECT pipeline.record_source_matrix_receipt_v1($1,$2,$3,$4,$5,$6,$7)",
             )
@@ -215,7 +224,7 @@ impl VectorActivities {
             .bind(&bound.artifact.payload)
             .bind(checked.instance.as_str())
             .bind(&checked.execution_key)
-            .bind(&result.outputs[&output].payload)
+            .bind(matrix_report)
             .fetch_one(&self.pool)
             .await
             .map_err(|_| terminal("knowledge.source_matrix.receipt_write_failed"))?;

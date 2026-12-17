@@ -124,3 +124,41 @@ CI, independently verify the operator's History proof, then introduce a
 new versioned **mixed PG/Qdrant operation DAG** with proven ordered and
 concurrent branches, Truth revision fencing, and tenant-denied cases. Until
 those checks pass #94 remains **NO-GO** and PR #95 remains **Draft**.
+
+## Stage 3 scoped reads for #242
+
+Install `20261217_0014_stage3_retrieval.sql` before updating the catalog
+and owners. Grant `EXECUTE` on
+`pipeline.review_source_search_v2(uuid,text,bytea,bytea,text)` to the
+tenant-bound knowledge reader. Grant `EXECUTE` on
+`pipeline.authorize_scoped_entity_vectors_v2(uuid,text,bytea,bytea,text)`
+and `pipeline.authorize_scoped_multimodal_search_v2(uuid,text,bytea,bytea,text)`
+to the tenant-bound vector owner. The installed topic policy must explicitly
+allow `qdrant.knowledge.vector_candidates.search` for the dictionary read.
+Multimodal and source-matrix V2 use the existing topic policy effects.
+Use confirmed manifests, the exact typed catalog and the normal Temporal
+owner. The migration keeps PostgreSQL analysis readback on the existing
+immutable full report, so both versions remain readable.
+
+Build any replacement dictionary collection alongside its previous
+profile. The V2 name is
+`knowledge_entity_dictionary_v2_<voyage-model>_<dimension>` with one unnamed
+float32 cosine vector. Use exact keyword indexes for `tenant_id`,
+`site_key`, `topic_key`, `dictionary_revision`, `model`, `dimension`,
+`mode`, `status` and `canonical_key`. Project only assets from the
+authorized dictionary revision and use repeatable point IDs. The owner
+requires the dictionary revision and confirmed compatible query reference.
+Legacy `kb_canonical_4` points lack the V2 scope and revision contract.
+Rebuild V2 points from the versioned dictionary before offering this
+operation to editors.
+
+Compare expected and physical counts in each partition, repeat the same
+projection to verify stable identities, and read the cross-site, old
+revision and withdrawn negatives before enabling the V2 catalog. With both
+revisions available, verify the newer revision before switching the
+revision selected by the application. Roll back by selecting the verified
+prior revision and its compatible query profile. The branch does not ship a
+dictionary rebuild or an alias-switching operator. Apply this runbook to a
+disposable corpus first. Keep text/BM25 available while a new profile is
+loading, and require a separate authorized provider budget to produce new
+embeddings. See the [benchmark and acceptance limits](V6_Voyage_Retrieval_Policy.md#stage-3-retrieval-evidence-for-242).

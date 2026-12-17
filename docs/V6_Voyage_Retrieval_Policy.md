@@ -477,3 +477,129 @@ Policy changes here require alignment with:
 - `V6_Expert_Truth_Graph_Runtime.md`,
 - `V6_SeoSiteBuildWorkflow_Working_Plan.md`,
 - Voyage retrieval surface checks in `automation/**`.
+
+## Stage 3 retrieval evidence for #242
+
+The baseline is `5754103bc174d96e028deb32ab26b133dcdca7c9`. The held-out
+[corpus](../app/rust/crates/vector_qdrant/tests/stage3/corpus.json) fixes the
+expected evidence, forbidden matches and peer labels. The
+[runner](../app/rust/crates/vector_qdrant/tests/stage3/measure.py) compares
+literal overlap with Qdrant word/lowercase BM25, dense dot product and
+native RRF. It uses nine synthetic sections, three scored queries, two
+topics, two sites, two revisions and three languages. The long manual is
+represented by synthetic extracted text and page metadata. Duplicate
+mirrors count as redundant when the target is independent evidence.
+The exact-code query uses an exact keyword filter in every ranker.
+
+```bash
+python3 app/rust/crates/vector_qdrant/tests/stage3/measure.py
+cd app/rust
+cargo test --locked -p truth_domain -p knowledge_vector_core -p vector_qdrant -p voyage_api --lib
+cargo test --locked -p integration_qdrant_e2e --features e2e --lib -- --nocapture
+cargo test --locked -p integration_qdrant_temporal_e2e --features e2e --lib semantic_pure_native_v2_entity_spans_and_canonicalize_produced -- --nocapture
+cargo test --locked -p integration_pg_v3_e2e --features e2e --lib pg_v3_site_vector_receipts -- --nocapture
+cargo test --locked -p integration_pg_v3_e2e --features e2e --lib pg_v3_mixed_site_planning_and_sources -- --nocapture
+```
+
+The Python runner defaults to the local Qdrant REST API on port 6333.
+`STAGE3_QDRANT_HTTP` selects a disposable test server. It creates a uniquely
+named collection and deletes it after measurement. The native Temporal/PG
+targets use the existing CI exact-source binaries and trusted root catalog.
+
+Qdrant server 1.20.3, client crate 1.20.0, Rust 1.100.1, PG 18.7 and
+Temporal 1.32.2 were available in Cloud. These are local round-trip p95
+values from one run, using 25 samples per query per mode. The in-memory
+literal baseline includes tokenization and lookup. The Qdrant figures
+include a localhost HTTP call. Precision@5 uses five slots per query.
+Returned precision divides by actual returned hits.
+
+| Mode | Evidence | Returned | Precision@5 | Returned precision | Recall@5 | p95 ms, n=75 | Voyage sends |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Literal overlap | 5/7 | 5 | 0.333 | 1.000 | 0.714 | 0.950 | 0 |
+| Native BM25 | 5/7 | 5 | 0.333 | 1.000 | 0.714 | 2.506 | 0 |
+| Dense with fixed vectors | 7/7 | 14 | 0.467 | 0.500 | 1.000 | 9.196 | 0 |
+| Hybrid with fixed vectors | 7/7 | 14 | 0.467 | 0.500 | 1.000 | 2.670 | 0 |
+
+The fixture files contribute 4,739 bytes of source JSON. Nine 3D f32
+vectors contribute 108 raw bytes. The local mixed Qdrant collection
+snapshot occupied 572,928 bytes, including payloads, indexes and storage
+overhead. This size is for the shared test collection and does not
+estimate per-profile production storage.
+
+The Russian paraphrase retrieves zero results with BM25 and two annotated
+foreign-language sections in the top five with dense or hybrid. The
+rankers can also return incompatible material within scope. The grouped
+test returns two independent source families in two slots, with zero
+forbidden family hits, using the fixture's exact product filter. Native
+nested filtering returned one legitimate row and zero cross-element matches
+for both branches and their fusion. An independent RRF calculation
+reproduced the native scores and the sorted result with one empty branch.
+A wrong-dimensional branch caused an explicit failure. The peer fixture
+produced one group, one candidate pair and three explicit outside items
+with zero group or pair errors at the predeclared threshold. The Qdrant
+Rust E2E checks the scoped dictionary, analysis pairs and exact allowed
+media version against real vectors. The PG fixture asserts quote bytes,
+snapshot provenance, mirror membership and history replay.
+
+For the user, a simple text request remains the first option. In the
+example, a saved compatible query vector allows a separate dense or hybrid
+read, followed by one PostgreSQL review for the supplied set. Review
+returns one exact-section catalog input per hit, a quote of up to 4,096
+UTF-8 bytes per eligible hit (up to 32), the section size, candidate
+coverage and the provenance of each mirror. Longer sections can be read
+through the returned catalog input. Grouping and pair analysis are separate
+calls. The user chooses which evidence to rely on, whether two materials
+are duplicates and whether any editorial or page change is needed.
+
+The scoring fixture does not exercise a live PDF import, end-to-end
+citation accuracy on all seven labels, Qdrant alias switching, or the
+published MCP presentation. The native source V1 search still applies
+authoritative freshness during the PG review. The benchmark's exact
+product-code, nested revision, language and family filters use the
+disposable fixture projection. They do not establish that the existing
+source projection stores those fields or applies them in its native route.
+The controlled rerank tests check bounded requests, provider result
+identity and reuse. Live provider accuracy, incremental rerank lift,
+availability and billed cost are Gate A measurements.
+
+### Provider and index decisions
+
+Supplier documentation was checked on 17 December 2026. The active
+profiles are Voyage 4 Large, 4 and 4 Lite for general retrieval,
+Voyage Code 4 for code, Voyage Context 4 for pre-chunked contextual
+documents, Voyage Multimodal 3.5 and Rerank 3/3 Lite. The application pins
+model, role, dimension and f32 output. Equal dimensions alone do not
+establish compatibility. Context 4 permits 32K input tokens with manual
+chunking. Multimodal 3.5 uses text and visual input within its 32K context,
+and the implemented collection pins 1,024 dimensions. Rerank 3 allows up to
+1,000 documents under the provider limits. The application uses its tighter
+typed list, explicit tariff and no silent truncation. Batch documents
+availability for Context 4 and general text 4 models. It lists earlier
+rerank models and does not list Rerank 3 or Multimodal 3.5. Batch ingestion
+needs an independently admitted async receipt and exact corpus readback
+before any cutover.
+[Lifecycle](https://docs.voyageai.com/docs/choose-a-model)
+[Embeddings](https://docs.voyageai.com/docs/embeddings)
+[Context](https://docs.voyageai.com/docs/contextualized-chunk-embeddings)
+[Multimodal](https://docs.voyageai.com/docs/multimodal-embeddings)
+[Rerank](https://docs.voyageai.com/docs/reranker)
+[Batch](https://docs.voyageai.com/docs/batch-inference)
+
+Public list prices used only for planning are USD 0.12 per million text
+tokens for Voyage 4 Large and Context 4, 0.05 for Rerank 3, and 0.12 per
+million text tokens plus 0.60 per billion pixels for Multimodal 3.5.
+For example, 300 metered Rerank 3 tokens would cost USD 0.000015 at that
+rate before discounts. Local runs used zero paid calls. Installed
+operator tariffs and receipts determine the actual ceilings and usage.
+[Pricing](https://docs.voyageai.com/docs/pricing)
+
+| Qdrant capability | Evidence or decision |
+| --- | --- |
+| Native BM25 and RRF | BM25 matched the literal baseline on this fixture. On the fixed-vector corpus hybrid matched dense recall. The explicit hybrid route remains available for samples where lexical and semantic evidence complement each other. |
+| Discovery | The real adapter regression excludes both examples and changes the ordering toward the positive context. Retrieval lift on the held-out user queries remains unmeasured. |
+| Search Matrix | The real adapter checked complete symmetric coverage for 19 logical items, with 171 pairs, and composed 1,128 pairs over 48 items. Pure grouping remains available when the exact vectors are supplied. |
+| Named vectors | A model/version migration benefits from separately addressable physical spaces and confirmed manifests today. Defer named vectors until a dual-profile test shows smaller operational overhead with equivalent rollback and latency. |
+| Multivectors | The approved multimodal profile supplies one vector per item. Defer late interaction until an approved provider profile supplies multiple token vectors and an ablation shows a recall benefit. |
+| Quantization and rescoring | The corpus is too small to measure memory or throughput under realistic load. Require a scale test for index size, p95 and recall loss before changing f32 storage. |
+[Hybrid queries](https://qdrant.tech/documentation/search/hybrid-queries/)
+[Indexes](https://qdrant.tech/documentation/manage-data/indexing/)

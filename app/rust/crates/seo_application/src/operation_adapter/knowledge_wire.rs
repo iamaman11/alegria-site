@@ -143,6 +143,41 @@ pub fn execute_peer_similarity(
     Ok(bytes)
 }
 
+pub fn peer_cluster_contract() -> OperationContract {
+    truth_domain::peer_clustering::ClusterPeers::contract()
+}
+
+pub fn peer_cluster_owner_schema(
+) -> Result<operation_protocol::PinnedOwnerOperationSchemaV3, operation_protocol::OwnerSchemaErrorV3> {
+    operation_protocol::owner_schema_json::typed_owner_schema::<
+        truth_domain::peer_clustering::ClusterPeers,
+    >()
+}
+
+pub fn decode_peer_cluster(
+    bytes: &[u8],
+    tenant: &str,
+) -> Result<truth_domain::peer_clustering::PeerClusteringInputV1, EmbeddingFailureV1> {
+    if bytes.len() > DAG_MAX_INPUT_BYTES {
+        return Err(EmbeddingFailureV1::InvalidCorpus);
+    }
+    let input: truth_domain::peer_clustering::PeerClusteringInputV1 =
+        decode(bytes).map_err(|_| EmbeddingFailureV1::InvalidCorpus)?;
+    input.validate(tenant)?;
+    Ok(input)
+}
+
+pub fn execute_peer_cluster(bytes: &[u8], tenant: &str) -> Result<Vec<u8>, EmbeddingFailureV1> {
+    use truth_domain::peer_clustering::ClusterPeers;
+    let input = decode_peer_cluster(bytes, tenant)?;
+    let report = ClusterPeers::evaluate(&input)?;
+    let output = serde_json::to_vec(&report).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)?;
+    if output.len() > DAG_MAX_RESULT_BYTES {
+        return Err(EmbeddingFailureV1::BudgetExceeded);
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

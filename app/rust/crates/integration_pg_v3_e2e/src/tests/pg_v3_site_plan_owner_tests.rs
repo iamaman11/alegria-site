@@ -113,6 +113,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     use postgres_store::knowledge_graph::{PrepareKnowledgeGraph,PrepareKnowledgeGraphV1,PreparePageInventory,PreparePageInventoryV1,PrepareTopicGraph,PrepareSiteGraph,PrepareSiteGraphV1,CompareGraphRevisions,CompareGraphRevisionsV1,GraphRevisionPairV1,GraphRevisionComparisonV1,
         GraphSnapshotV1,GraphCorpusV1,GraphNodeKindV1,GraphRelationV1};
     use truth_domain::vector_sources::{PrepareSourceEmbeddings,ReviewSourceSearch};
+    use truth_domain::source_search_review::{ReviewSourceSearchV2, ReviewedSourceSearchV2};
     use truth_domain::source_policy::{CommitSourcePolicy,ReadSourcePolicy};
     use truth_domain::knowledge_candidate_store::{CommitKnowledgeCandidate,ReadKnowledgeCandidate,RecordCandidateExpertDecision,QueryExpertDecisions,AssessKnowledgeAdmissibility,CommitVerifiedKnowledge};
     use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge,SearchVerifiedKnowledge};
@@ -292,7 +293,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
-        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
+        ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReviewSourceSearchV2::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
     assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
     for contract in knowledge_contracts {
@@ -361,6 +362,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<PrepareSourceRerank>(failure).unwrap()
         } else if contract.reference==ReviewSourceSearch::contract().reference {
             owner_schema::<ReviewSourceSearch>(failure).unwrap()
+        } else if contract.reference==ReviewSourceSearchV2::contract().reference {
+            owner_schema::<ReviewSourceSearchV2>(failure).unwrap()
         } else if contract.reference==ReadSourceMatrix::contract().reference {
             owner_schema::<ReadSourceMatrix>(failure).unwrap()
         } else if contract.reference==PrepareKnowledgeGraph::contract().reference {
@@ -934,6 +937,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0012_verified_window_capacity.sql",include_str!("../../../../../db/migrations/20261217_0012_verified_window_capacity.sql")),
         ("20261217_0013_site_work_overview.sql",include_str!("../../../../../db/migrations/20261217_0013_site_work_overview.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
+        ("20261217_0014_stage3_retrieval.sql",include_str!("../../../../../db/migrations/20261217_0014_stage3_retrieval.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1064,7 +1068,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.read_source_catalog_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.prepare_source_embeddings_v1(uuid,text,bytea,bytea,text),
              pipeline.prepare_source_rerank_v1(uuid,text,bytea,bytea,text),
-             pipeline.review_source_search_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
+             pipeline.review_source_search_v1(uuid,text,bytea,bytea,text),
+             pipeline.review_source_search_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.commit_source_policy_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_source_policy_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.write_knowledge_candidate_v1(uuid,text,bytea,bytea,text,text,boolean) TO {schema_writer};
@@ -1100,6 +1105,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
              pipeline.confirm_knowledge_multimodal_v1(uuid,text,uuid,text,jsonb,bigint),
              pipeline.authorize_multimodal_read_v1(uuid,text,bytea,text,bytea),
              pipeline.authorize_multimodal_search_v1(uuid,text,bytea,text,bytea,bytea),
+             pipeline.authorize_scoped_multimodal_search_v2(uuid,text,bytea,bytea,text),
+             pipeline.authorize_scoped_entity_vectors_v2(uuid,text,bytea,bytea,text),
              pipeline.begin_knowledge_embedding_v2(uuid,text,text,text,text,bytea,bytea,text,boolean,jsonb),
              pipeline.confirm_knowledge_embedding_v2(uuid,text,uuid,text,text,bigint,bigint,bytea),
              pipeline.find_knowledge_embedding_reuse_v1(uuid,text,bytea,text,bytea,jsonb),
@@ -1213,7 +1220,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.vector_candidates.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -2292,6 +2299,21 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             e["contract"]==serde_json::to_value(&matrix_contract).unwrap()).unwrap();
         vector_routes.register(matrix_contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
 
+        use truth_domain::{
+            scoped_vector_candidates::{entity_dictionary_collection, EntityVectorCandidatesV2, EntityVectorQueryV2, SearchEntityVectorCandidates},
+            scoped_multimodal_search::{ScopedMultimodalMatchesV2, ScopedMultimodalSearchV2, SearchScopedMultimodal},
+            source_similarity_pairs::{AnalyzeSourcePairs,SourceSimilarityPairsV2},
+            vector_multimodal::MultimodalSearchV1,
+        };
+        let entity_contract=SearchEntityVectorCandidates::contract();
+        let scoped_media_contract=SearchScopedMultimodal::contract();
+        let pairs_contract=AnalyzeSourcePairs::contract();
+        for contract in [&entity_contract,&scoped_media_contract,&pairs_contract] {
+            let entry=exported["entries"].as_array().unwrap().iter().find(|e|
+                e["contract"]==serde_json::to_value(contract).unwrap()).unwrap();
+            vector_routes.register(contract.clone(),serde_json::from_value(entry["route"].clone()).unwrap()).unwrap();
+        }
+
         let mut native_matrix=matrix.clone();native_matrix.policy.threshold_bps=9000;
         let native_report=native_matrix.report(&[vec![1.0,0.0],vec![0.0,1.0]],tenant).unwrap();
         let mut forged_matrix=native_matrix.clone();forged_matrix.references[0].result_sha256="b".repeat(64);
@@ -2362,6 +2384,28 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 "dimension":embedding_fixture_reference.profile.dimension.size().to_string(),
                 "mode":"query","text_hash":identity.text_hash}
         }]}));
+        let entity_query=EntityVectorQueryV2 {
+            query:embedding_fixture_reference.clone(),dictionary_revision:"approved-2".into(),limit:2,
+        };
+        let dictionary=entity_dictionary_collection(entity_query.query.profile);
+        put(&dictionary,"",serde_json::json!({"vectors":{"size":256,"distance":"Cosine"}}));
+        for field in ["tenant_id","site_key","topic_key","canonical_key","dictionary_revision","status","model","dimension","mode"] {
+            put(&dictionary,"/index?wait=true",serde_json::json!({"field_name":field,"field_schema":"keyword"}));
+        }
+        let entity_points:Vec<_>=[("eligible","approved-2"),("old","approved-1")].into_iter().map(|(key,revision)| {
+            serde_json::json!({"id":Uuid::new_v4().to_string(),"vector":embedding_fixture_result.items[0].vector,
+                "payload":{"tenant_id":tenant,"site_key":schema_scope.site_key,"topic_key":schema_scope.topic_key,
+                    "model":entity_query.query.profile.model.id(),"dimension":"256","mode":"document",
+                    "canonical_key":key,"dictionary_revision":revision,"status":"active"}})
+        }).collect();
+        put(&dictionary,"/points?wait=true",serde_json::json!({"points":entity_points}));
+        let MultimodalContentV1::Media {asset}=&mm_request.items[0].content[1] else { panic!("media fixture") };
+        let media_scope=ScopedMultimodalSearchV2 {
+            corpus:MultimodalSearchV1 {
+                query:query_ref.clone(),documents:vec![doc_ref.clone()],selection:MultimodalSelectionV1::Image,limit:2,
+            },
+            allowed_assets:vec![asset.clone()],
+        };
         // Seed exact peer coordinates for the confirmed immutable manifest.
         peer_reference.verify(&peer_set,tenant).unwrap();
         let peer_points:Vec<_>=peer_reference.points.iter().zip(&peer_set.items).map(|(address,item)| {
@@ -2510,7 +2554,17 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("query".into(),literal(serde_json::to_vec(reference).unwrap())),
             ("policy".into(),literal(serde_json::to_vec(policy).unwrap())),
         ]);
+        let mut denied_entity=entity_query.clone();
+        denied_entity.query.result_sha256="b".repeat(64);
+        let mut denied_media=media_scope.clone();
+        denied_media.corpus.documents[0].result_sha256="e".repeat(64);
         for (case,contract,inputs,diagnostic) in [
+            ("entity_v2",&entity_contract,single(serde_json::to_vec(&entity_query).unwrap()),None),
+            ("entity_v2_forged",&entity_contract,single(serde_json::to_vec(&denied_entity).unwrap()),Some("knowledge.scoped_search.policy_denied")),
+            ("media_v2",&scoped_media_contract,single(serde_json::to_vec(&media_scope).unwrap()),None),
+            ("media_v2_forged",&scoped_media_contract,single(serde_json::to_vec(&denied_media).unwrap()),Some("knowledge.scoped_search.policy_denied")),
+            ("pairs_v2",&pairs_contract,single(serde_json::to_vec(&native_matrix).unwrap()),None),
+            ("pairs_v2_forged",&pairs_contract,single(serde_json::to_vec(&forged_matrix).unwrap()),Some("knowledge.source_search.policy_denied")),
             ("index_unconfirmed",&index,single(serde_json::to_vec(&unconfirmed_document).unwrap()),Some("knowledge.embedding_reference.receipt_denied")),
             ("discovery_unconfirmed",&discover,single(serde_json::to_vec(&discovery).unwrap()),Some("knowledge.source_search.policy_denied")),
             ("matrix_native",&matrix_contract,single(serde_json::to_vec(&native_matrix).unwrap()),None),
@@ -2596,6 +2650,27 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                 let output=&receipt.owner_results[&"one".into()].outputs[&"output".into()];
                 assert_eq!(output.schema,contract.outputs[&"output".into()]);
                 match case {
+                    "entity_v2"=>{
+                        let actual:EntityVectorCandidatesV2=serde_json::from_slice(&output.payload).unwrap();
+                        assert_eq!(actual.scope,schema_scope);
+                        assert_eq!(actual.dictionary_revision,entity_query.dictionary_revision);
+                        assert_eq!(actual.hits.len(),1);
+                        assert_eq!(actual.hits[0].canonical_key,"eligible");
+                    }
+                    "media_v2"=>{
+                        let actual:ScopedMultimodalMatchesV2=serde_json::from_slice(&output.payload).unwrap();
+                        assert_eq!((actual.checked_documents,actual.eligible_items),(1,1));
+                        assert_eq!(actual.hits[0].identity.key,"oak-photo");
+                        assert_eq!(actual.hits[0].result_sha256,doc_ref.result_sha256);
+                    }
+                    "pairs_v2"=>{
+                        let actual:SourceSimilarityPairsV2=serde_json::from_slice(&output.payload).unwrap();
+                        assert_eq!(actual,SourceSimilarityPairsV2::from_matrix(&native_report));
+                        let stored:Vec<u8>=sqlx::query_scalar(
+                            "SELECT report_bytes FROM pipeline.source_matrix_receipts_v1 WHERE run_id=$1")
+                            .bind(run_id).fetch_one(&pg.pool).await.unwrap();
+                        assert_eq!(stored,serde_json::to_vec(&native_report).unwrap());
+                    }
                     "matrix_native"=>{
                         let actual:truth_domain::vector_similarity::SourceMatrixReportV1=serde_json::from_slice(&output.payload).unwrap();
                         actual.validate_for(&native_matrix,tenant).unwrap();
@@ -7747,6 +7822,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             },
         };
         let mut second=material.clone();second.text="Second question".into();
+        let mut mirror=material.clone();mirror.origin_reference="interview 1 archived copy".into();
         let mut reobserved=material.clone();reobserved.observed_at_utc_seconds=124;
         let (first_page,second_page)=if material.snapshot_key()<second.snapshot_key() {
             (&material,&second)
@@ -7827,6 +7903,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         historical_review.index_observation=Some(inspection.clone());
         let mut empty_review=current_review.clone();empty_review.hits.clear();
         empty_review.index_observation=Some(inspection.clone());
+        let mut mirrored_review=historical_review.clone();
+        let mirror_section=mirror.section(0).unwrap();
+        mirrored_review.hits.push(hit(mirror_section.source.clone(),&mirror_section.text,0.5));
         let mut changed_hash=historical_review.clone();
         changed_hash.index_observation.as_mut().unwrap().sections[0].expected.text_hash="a".repeat(64);
         let mut current_only=rank_preparation.clone();current_only.freshness=RerankSourceFreshnessV1::CurrentOnly;
@@ -7843,6 +7922,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("review_tie",ReviewSourceSearch::contract(),serde_json::to_vec(&current_review).unwrap()),
             ("reobserved",ImportAuthoredSource::contract(),serde_json::to_vec(&reobserved).unwrap()),
             ("review_current",ReviewSourceSearch::contract(),serde_json::to_vec(&current_review).unwrap()),
+            ("review_v2_historical",ReviewSourceSearchV2::contract(),serde_json::to_vec(&historical_review).unwrap()),
+            ("review_v2_current",ReviewSourceSearchV2::contract(),serde_json::to_vec(&current_review).unwrap()),
+            ("knowledge_owner_invalid_wire",ReviewSourceSearchV2::contract(),b"{}".to_vec()),
             ("review_historical",ReviewSourceSearch::contract(),serde_json::to_vec(&historical_review).unwrap()),
             ("review_empty",ReviewSourceSearch::contract(),serde_json::to_vec(&empty_review).unwrap()),
             ("review_changed_hash",ReviewSourceSearch::contract(),serde_json::to_vec(&changed_hash).unwrap()),
@@ -7863,6 +7945,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             ("rank_unassessed_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&current_only).unwrap()),
             ("rank_missing_denied",PrepareSourceRerank::contract(),serde_json::to_vec(&missing_rank).unwrap()),
             ("missing_section",ReadSourceCatalog::contract(),serde_json::to_vec(&read(9)).unwrap()),
+            ("import_mirror",ImportAuthoredSource::contract(),serde_json::to_vec(&mirror).unwrap()),
+            ("review_v2_mirrors",ReviewSourceSearchV2::contract(),serde_json::to_vec(&mirrored_review).unwrap()),
         ] {
             let run_id=Uuid::new_v4();
             let (run,_)=compile_unadmitted_inline_step_v1(&routes,tenant,&run_id.to_string(),
@@ -7890,8 +7974,31 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             let output=&receipt.artifacts[&"result".into()].payload;
             if contract.reference==ImportAuthoredSource::contract().reference {
                 let result:AuthoredSourceReceiptV1=serde_json::from_slice(output).unwrap();
-                let expected=match case {"second"=>&second,"reobserved"=>&reobserved,_=>&material};
+                let expected=match case {"second"=>&second,"reobserved"=>&reobserved,"import_mirror"=>&mirror,_=>&material};
                 assert_eq!(result.source,expected.summary());
+            } else if contract.reference==ReviewSourceSearchV2::contract().reference {
+                let reviewed:ReviewedSourceSearchV2=serde_json::from_slice(output).unwrap();
+                if case=="review_v2_historical" {
+                    assert_eq!(reviewed.review.accepted_count,2);
+                    assert_eq!(reviewed.quotes.len(),2);
+                    assert_eq!(reviewed.quotes[0].quote,exact.text);
+                    assert_eq!(reviewed.quotes[0].byte_end,exact.text.len());
+                    assert_eq!(reviewed.quotes[0].source.reference,cursor);
+                    assert_eq!(reviewed.quotes[1].quote,other.text);
+                    assert_eq!(reviewed.content_groups.len(),2);
+                } else if case=="review_v2_mirrors" {
+                    assert_eq!(reviewed.review.accepted_count,3);
+                    assert_eq!(reviewed.content_groups.len(),2);
+                    assert_eq!(reviewed.content_groups[0].candidate_indices,vec![0,5]);
+                    assert_eq!(reviewed.content_groups[0].source_count,2);
+                    assert_ne!(reviewed.quotes[0].source.provenance,reviewed.quotes[2].source.provenance);
+                } else {
+                    assert_eq!(reviewed.review.accepted_count,0);
+                    assert!(reviewed.quotes.is_empty());
+                }
+                gate_a_pg_child_readback(&client,&contract.reference,&receipt).await;
+                verify_knowledge_owner_replays(&client,&run,operation_dag_parent_workflow_id_v2(&run_id.to_string()),&worker_bin,&files.history).await;
+                eprintln!("CI_STAGE3_SOURCE_REVIEW_V2=PASS {case} exact_quote revision coverage replay");
             } else if contract.reference==ReviewSourceSearch::contract().reference {
                 let reviewed:ReviewedSourceSearchV1=serde_json::from_slice(output).unwrap();
                 assert_eq!(reviewed.query_hash,current_review.query_hash);
@@ -8071,7 +8178,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
                         WHERE r.context_key=$1 AND a.material->>'origin_reference'='native-large-document')")
             .bind(topic.context_key()).fetch_one(&pg.pool).await.unwrap();
         assert_eq!(large_count,(1,1));
-        assert_eq!(count,(3,5));
+        assert_eq!(count,(4,6));
         let compact:sqlx::types::Json<serde_json::Value>=sqlx::query_scalar(
             "SELECT pipeline.source_catalog_rows_v1($1,$2,$3,NULL,NULL,NULL,16)")
             .bind(topic.context_key()).bind(tenant).bind(&cursor.source_key)

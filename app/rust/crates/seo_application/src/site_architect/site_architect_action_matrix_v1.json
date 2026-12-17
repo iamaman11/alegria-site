@@ -907,6 +907,41 @@
       ]
     },
     {
+      "id": "KN-VEC-21",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.vector_candidates.search@2"
+      ]
+    },
+    {
+      "id": "KN-VEC-22",
+      "decision": "KEEP",
+      "operations": [
+        "evidence.sources.review_search@2"
+      ]
+    },
+    {
+      "id": "KN-VEC-23",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.multimodal.search@2"
+      ]
+    },
+    {
+      "id": "KN-VEC-24",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.peers.cluster@1"
+      ]
+    },
+    {
+      "id": "KN-VEC-25",
+      "decision": "KEEP",
+      "operations": [
+        "knowledge.source_vectors.analyze@2"
+      ]
+    },
+    {
       "id": "KN-VEC-03",
       "decision": "KEEP",
       "operations": [
@@ -1492,7 +1527,12 @@
     "knowledge.verified.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
     "knowledge.verified.search@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
     "knowledge.research_questions.query@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
-    "knowledge.entities.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs"
+    "knowledge.entities.commit@2": "app/rust/crates/truth_domain/src/knowledge_editions.rs",
+    "knowledge.vector_candidates.search@2": "app/rust/crates/truth_domain/src/scoped_vector_candidates.rs",
+    "evidence.sources.review_search@2": "app/rust/crates/truth_domain/src/source_search_review.rs",
+    "knowledge.multimodal.search@2": "app/rust/crates/truth_domain/src/scoped_multimodal_search.rs",
+    "knowledge.peers.cluster@1": "app/rust/crates/truth_domain/src/peer_clustering.rs",
+    "knowledge.source_vectors.analyze@2": "app/rust/crates/truth_domain/src/source_similarity_pairs.rs"
   },
   "proposed_ports": {},
   "shared_operation_ids": {
@@ -3089,7 +3129,7 @@
           "knowledge.vector_candidates.search@2": {
             "mode": "revise",
             "owner": "knowledge_vector",
-            "effect": "M",
+            "effect": "R",
             "authority": "vector.dictionary.query",
             "sources": [
               "knowledge.vector_candidates.search@1",
@@ -3097,9 +3137,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "EntitySearchRequest",
-              "output": "EntityCandidates",
-              "failure": "EntitySearchFailure"
+              "input": "EntityVectorQueryV2",
+              "output": "EntityVectorCandidatesV2",
+              "failure": "EmbeddingFailureV1"
             }
           },
           "knowledge.source_vectors.search@1": {
@@ -3155,9 +3195,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "MediaVectorQuery",
-              "output": "RankedMediaHits",
-              "failure": "MediaVectorFailure"
+              "input": "ScopedMultimodalSearchV2",
+              "output": "ScopedMultimodalMatchesV2",
+              "failure": "EmbeddingFailureV1"
             }
           },
           "evidence.sources.review_search@2": {
@@ -3170,9 +3210,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "EvidenceReviewQuery",
-              "output": "ReviewSearchPage",
-              "failure": "ReviewSearchFailure"
+              "input": "SourceSearchCandidatesV1",
+              "output": "ReviewedSourceSearchV2",
+              "failure": "KnowledgeSchemaFailureV1"
             }
           }
         },
@@ -3243,9 +3283,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "PeerVectorsAndPolicy",
-              "output": "ClusterReport",
-              "failure": "ClusterFailure"
+              "input": "PeerClusteringInputV1",
+              "output": "PeerClusterReportV1",
+              "failure": "EmbeddingFailureV1"
             }
           }
         },
@@ -3288,9 +3328,9 @@
             ],
             "readback": [],
             "ports": {
-              "input": "CorpusPairQuery",
-              "output": "SimilarityPairs",
-              "failure": "CorpusAnalysisFailure"
+              "input": "SourceMatrixRequestV1",
+              "output": "SourceSimilarityPairsV2",
+              "failure": "EmbeddingFailureV1"
             }
           },
           "knowledge.semantic_analysis.read@1": {

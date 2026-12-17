@@ -217,12 +217,58 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
             pinned_routes,
         }
     };
+    use truth_domain::peer_clustering::{
+        ClusterPeers, PeerClusterPolicyV1, PeerClusterReportV1, PeerClusteringInputV1,
+    };
+    let cluster_contract = ClusterPeers::contract();
+    let cluster_run = |min_group_size| {
+        let input = PeerClusteringInputV1 {
+            embeddings: EmbeddingSetV1 {
+                scope: KnowledgeScopeV1 {
+                    tenant_id: "ci-semantic-unverified".into(),
+                    site_key: "north".into(),
+                    topic_key: "charging".into(),
+                },
+                profile: EmbeddingProfileV1 {
+                    model: EmbeddingModelV1::Voyage4,
+                    dimension: EmbeddingDimensionV1::D256,
+                    mode: EmbeddingModeV1::Peer,
+                },
+                items: [("a", 1.0, 0.0), ("b", 0.96, 0.28), ("c", 0.0, 1.0)]
+                    .into_iter().map(|(key, x, y)| {
+                        let mut vector = vec![0.0; 256];
+                        vector[0] = x;
+                        vector[1] = y;
+                        EmbeddedItemV1 {
+                            identity: EmbeddingIdentityV1 {
+                                key: key.into(),
+                                text_hash: owner_content_hash(key.as_bytes()),
+                                source: None,
+                                context: None,
+                            },
+                            vector,
+                        }
+                    }).collect(),
+            },
+            policy: PeerClusterPolicyV1 { threshold_bps: 9500, min_group_size },
+        };
+        operation_protocol::compile_unadmitted_inline_step_v1(
+            &installed.routes,
+            &input.embeddings.scope.tenant_id,
+            &Uuid::new_v4().to_string(),
+            &cluster_contract.reference,
+            &serde_json::to_vec(&input).unwrap(),
+        ).unwrap().0
+    };
     let runs = [
         make_run(false, false, 0),
         make_run(true, false, 0),
         make_run(true, true, 0),
         make_run(true, true, 1),
         make_run(true, true, 2),
+        cluster_run(2),
+        cluster_run(2),
+        cluster_run(1),
     ];
     // A changed consumer revision is incompatible with the real producer's
     // output, even if a plausible Produced edge is authored.
@@ -339,6 +385,7 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
     .await
     .unwrap();
     let mut prior_mentions = None;
+    let mut prior_cluster = None;
     for (index, run) in runs.iter().enumerate() {
         installed.routes.validate_run_routes(run).unwrap();
         let parent = client
@@ -409,6 +456,51 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
         )
         .await
         .expect("semantic native DAG timed out");
+        if index >= 5 {
+            let history = parent.fetch_history(WorkflowFetchHistoryOptions::builder().build())
+                .into_events().await.unwrap();
+            let children: Vec<_> = history.iter().filter_map(|event| match &event.attributes {
+                Some(Attributes::StartChildWorkflowExecutionInitiatedEventAttributes(a)) =>
+                    Some(a.workflow_id.clone()),
+                _ => None,
+            }).collect();
+            assert!(children.iter().any(|id| id.starts_with("alegria-owner-validate-v1-")));
+            if index == 7 {
+                assert!(completed.is_err());
+                assert_eq!(children.len(), 1);
+            } else {
+                assert_eq!(children.len(), 2);
+                let result: OperationDagReceiptV1 = completed.unwrap().to_value(&PayloadConverter::serde_json());
+                let report: PeerClusterReportV1 = serde_json::from_slice(
+                    &result.artifacts[&"result".into()].payload,
+                ).unwrap();
+                assert_eq!(report.groups[0].members, ["a", "b"]);
+                assert_eq!(report.ungrouped, ["c"]);
+                if let Some(previous) = &prior_cluster {
+                    assert_eq!(&report, previous);
+                    let fresh_client = connect_client(&temporal.temporal_url,
+                        format!("ci-semantic-read-{}", Uuid::new_v4()), &temporal.namespace).await.unwrap();
+                    let fresh: OperationDagReceiptV1 = fresh_client.get_workflow_handle::<UntypedWorkflow>(parent_id.clone())
+                        .get_result(WorkflowGetResultOptions::default()).await.unwrap()
+                        .to_value(&PayloadConverter::serde_json());
+                    assert_eq!(fresh.artifacts[&"result".into()].payload, result.artifacts[&"result".into()].payload);
+                }
+                prior_cluster = Some(report);
+            }
+            for child_id in children {
+                let child_history = client.get_workflow_handle::<UntypedWorkflow>(child_id)
+                    .fetch_history(WorkflowFetchHistoryOptions::builder().build()).to_json().await.unwrap();
+                let file = secret("peer-cluster-history", std::str::from_utf8(&child_history).unwrap());
+                let replay = Command::new(&owner_bin).arg("--replay-history").arg(&file)
+                    .env("WORKER_BUILD_ID", &build_id)
+                    .env("TEMPORAL_OPERATION_DAG_CATALOG_PATH", &catalog.0)
+                    .env_remove("DATABASE_URL").output().unwrap();
+                fs::remove_file(file).unwrap();
+                assert!(replay.status.success(), "peer clustering replay {}", String::from_utf8_lossy(&replay.stderr));
+            }
+            eprintln!("CI_STAGE3_PEER_CLUSTER=PASS validate native result readback replay run={index}");
+            continue;
+        }
         if index >= 3 {
             assert!(
                 completed.is_err(),

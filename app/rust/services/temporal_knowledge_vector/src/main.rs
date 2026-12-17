@@ -43,6 +43,7 @@ use uuid::Uuid;
 mod embeddings;
 mod multimodal;
 mod rerank;
+mod scoped_search;
 mod source_index;
 mod source_search;
 
@@ -556,6 +557,8 @@ impl VectorActivities {
                 .await
         } else if rerank::is_rerank(&invocation.checked_dispatch.operation) {
             self.execute_rerank(&ctx, &invocation).await
+        } else if scoped_search::handles(&invocation.checked_dispatch.operation) {
+            self.execute_scoped_search(&ctx, &invocation).await
         } else if source_search::is_text_search(&invocation.checked_dispatch.operation)
             || source_search::is_discovery(&invocation.checked_dispatch.operation)
             || source_search::is_matrix(&invocation.checked_dispatch.operation)
@@ -618,6 +621,8 @@ impl AlegriaOwnerValidateV1Workflow {
                     ))
                 },
             )
+        } else if scoped_search::handles(&request.operation) {
+            scoped_search::validate(&request)
         } else if source_search::is_matrix(&request.operation) {
             truth_domain::operation_owner_schema_json::validate_source_matrix(&request).map_err(
                 |_| {
@@ -846,6 +851,17 @@ async fn run_worker() -> Result<()> {
                 && bundle.native_start_mode(&contract.reference)
                     == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
             "installed multimodal route mismatch"
+        );
+        bundle.verify_caller_schema(&contract.reference, &schema)?;
+    }
+    for (contract, schema) in truth_domain::operation_owner_schema_json::stage_three_vector_read_schemas()? {
+        ensure!(
+            bundle.routes.catalog().contract(&contract.reference) == Some(&contract)
+                && bundle.routes.trusted_snapshot_for([&contract.reference])?
+                    == vec![route_for(&build, contract.clone())?]
+                && bundle.native_start_mode(&contract.reference)
+                    == Some(trusted_owner_catalog::NativeStartModeV1::InstalledPolicy),
+            "installed versioned retrieval route mismatch"
         );
         bundle.verify_caller_schema(&contract.reference, &schema)?;
     }
