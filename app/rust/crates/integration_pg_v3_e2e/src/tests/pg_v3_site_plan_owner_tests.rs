@@ -3435,6 +3435,13 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     eprintln!("CI_TEMPORAL_PG_SITE_PLAN_COMMIT=PASS");
     }).await;
     eprintln!("CI_SITE_PLAN_PHASE_END=site_plan_commit");
+    if matches!(acceptance, SitePlanAcceptance::Site) {
+        Box::pin(verify_stage4_stored_snapshot_delivery(
+            &pg.pool,&policy_start_pg,&schema_reader_pg,&schema_foreign_pg,
+            &client,&routes,&author_bin,&build,&files.catalog,&files.history,tenant,
+        )).await;
+    }
+
 
     // The independently provisioned workspace and knowledge cases use the
     // same real planning setup (including a populated foreign site).
@@ -9582,10 +9589,6 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             &client,&temporal,&routes,&author_bin,&build,&files.catalog,&files.history,
             tenant,site_graph_v2.as_ref().unwrap(),
         )).await;
-        Box::pin(verify_stage4_stored_snapshot_delivery(
-            &pg.pool,&policy_start_pg,&schema_reader_pg,&schema_foreign_pg,
-            &client,&routes,&author_bin,&build,&files.catalog,&files.history,tenant,
-        )).await;
         let graph_url=pg.database_url.replacen(
             "postgres://postgres:postgres_password@",
             &format!("postgres://{graph_owner}:{password}@"),1);
@@ -10085,40 +10088,79 @@ async fn verify_stage4_stored_snapshot_delivery(
 
         // Write the CMS inputs as fixture data. The real source operation
         // derives all graph identities, evidence edges and the sealed receipt.
-        let mut blocks = Vec::new();
-        let mut expected = BTreeSet::new();
-        for n in 0..(count - 1) / 2 {
-            let (block, media) = if n == 0 {
-                ("z-control".into(), "shared-control")
-            } else {
-                (format!("filler-{n:05}"), "shared-filler")
-            };
-            let block_key = format!("block:{block}");
-            expected.insert((page.clone(), block_key.clone(), GraphRelationV1::DependsOn));
-            expected.insert((block_key, media.into(), GraphRelationV1::UsesMedia));
-            blocks.push(json!({"key":block,"evidence":[],"body":{"kind":"media",
-                "media":{"storage_key":media,"content_hash":"a".repeat(64)}}}));
+        let media_block = |block: &str, media: &str| {
+            json!({"key":block,"evidence":[],"body":{"kind":"media",
+            "media":{"storage_key":media,"content_hash":"a".repeat(64)}}})
+        };
+        let binding = |media: &str| {
+            json!({"asset_key":media,"revision":1,"variant":"original",
+            "storage_key":media,"content_hash":"a".repeat(64)})
+        };
+        let mut cms_pages = vec![
+            (
+                page.clone(),
+                old_url.clone(),
+                vec![
+                    media_block("z-control", "shared-control"),
+                    json!({"key":"link","evidence":[],"body":{"target":{"kind":"page","page_key":page}}}),
+                ],
+                vec![binding("shared-control")],
+            ),
+            (
+                target.clone(),
+                format!("/{site}/target/"),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ];
+        let mut expected = BTreeSet::from([
+            (
+                page.clone(),
+                "block:z-control".into(),
+                GraphRelationV1::DependsOn,
+            ),
+            (
+                "block:z-control".into(),
+                "shared-control".into(),
+                GraphRelationV1::UsesMedia,
+            ),
+            (
+                page.clone(),
+                "block:link".into(),
+                GraphRelationV1::DependsOn,
+            ),
+        ]);
+        let mut expected_excluded = BTreeSet::from([target.clone()]);
+        let filler_count = (count - 3) / 2;
+        let blocks_per_page = editorial_core::cms_content::MAX_CONTENT_BLOCKS;
+        for start in (0..filler_count).step_by(blocks_per_page) {
+            let key = format!("{site}-filler-{start:05}");
+            let mut blocks = Vec::new();
+            for n in start..(start + blocks_per_page).min(filler_count) {
+                let block = format!("filler-{n:05}");
+                let block_key = format!("block:{block}");
+                expected.insert((key.clone(), block_key.clone(), GraphRelationV1::DependsOn));
+                expected.insert((
+                    block_key,
+                    "shared-filler".into(),
+                    GraphRelationV1::UsesMedia,
+                ));
+                blocks.push(media_block(&block, "shared-filler"));
+            }
+            expected_excluded.insert(key.clone());
+            cms_pages.push((
+                key,
+                format!("/{site}/filler-{start:05}/"),
+                blocks,
+                vec![binding("shared-filler")],
+            ));
         }
-        blocks.push(
-            json!({"key":"link","evidence":[],"body":{"target":{"kind":"page","page_key":page}}}),
-        );
-        expected.insert((
-            page.clone(),
-            "block:link".into(),
-            GraphRelationV1::DependsOn,
-        ));
         assert_eq!(expected.len(), count);
-        let bindings: Vec<_> = ["shared-control", "shared-filler"].into_iter().map(|media|
-            json!({"asset_key":media,"revision":1,"variant":"original","storage_key":media,"content_hash":"a".repeat(64)})
-        ).collect();
-        for (key, path, body, media) in [
-            (&page, old_url.clone(), blocks, bindings),
-            (&target, format!("/{site}/target/"), Vec::new(), Vec::new()),
-        ] {
+        for (key, path, body, media) in &cms_pages {
             sqlx::query("INSERT INTO site.page_nodes
                 (page_node_key,scope_signature,page_type_key,dominant_intent,canonical_slug,canonical_url_path,lifecycle_state)
                 VALUES($1,$2,'detail_page','informational',$1,$3,'published')")
-                .bind(key).bind(&signature).bind(&path).execute(pool).await.unwrap();
+                .bind(key).bind(&signature).bind(path).execute(pool).await.unwrap();
             let revision = format!("{key}-r1");
             sqlx::query("INSERT INTO site.cms_page_revisions
                 (revision_id,page_node_key,title,h1,revision_status,body_payload,media_bindings,
@@ -10129,9 +10171,9 @@ async fn verify_stage4_stored_snapshot_delivery(
                 .bind(&revision).bind(key).bind(sqlx::types::Json(json!({"title":"D4 fixture","blocks":body})))
                 .bind(sqlx::types::Json(media)).bind(cms_run).execute(pool).await.unwrap();
             sqlx::query("INSERT INTO site.cms_pages
-                (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent,cms_document_id,current_revision_id,current_status)
+                (page_node_key,scope_signature,canonical_url_path,locale_code,page_type_key,dominant_intent_key,cms_document_id,current_revision_id,current_status)
                 VALUES($1,$2,$3,'en','detail_page','informational',$1,$4,'approved')")
-                .bind(key).bind(&signature).bind(&path).bind(&revision).execute(pool).await.unwrap();
+                .bind(key).bind(&signature).bind(path).bind(&revision).execute(pool).await.unwrap();
         }
 
         let literal = |value: Value| InlinePureSource::Literal {
@@ -10319,8 +10361,15 @@ async fn verify_stage4_stored_snapshot_delivery(
             report["confirmed"][0]["paths"][0]["edges"],
             json!([full.edges[use_index], full.edges[dep_index]])
         );
-        assert_eq!(report["excluded"].as_array().unwrap().len(), 1);
-        assert_eq!(report["excluded"][0]["id"], page_id(&target));
+        let excluded = report["excluded"].as_array().unwrap();
+        assert_eq!(excluded.len(), expected_excluded.len());
+        assert_eq!(
+            excluded
+                .iter()
+                .map(|value| value["id"]["key"].as_str().unwrap().to_owned())
+                .collect::<BTreeSet<_>>(),
+            expected_excluded
+        );
 
         let shallow: Value = serde_json::from_slice(output("shallow")).unwrap();
         assert_eq!(shallow["unknown"], json!(["depth_limit"]));
