@@ -951,6 +951,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261217_0013_site_work_overview.sql",include_str!("../../../../../db/migrations/20261217_0013_site_work_overview.sql")),
         ("20261213_0014_monitoring_revision_association.sql",include_str!("../../../../../db/migrations/20261213_0014_monitoring_revision_association.sql")),
         ("20261218_0001_stage4_graph_reads.sql",include_str!("../../../../../db/migrations/20261218_0001_stage4_graph_reads.sql")),
+        ("20261218_0002_graph_workspace_lineage.sql",include_str!("../../../../../db/migrations/20261218_0002_graph_workspace_lineage.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -10700,6 +10701,7 @@ async fn verify_native_graph_composition(
     };
     let rank=analytics_recipe(AnalyzeGraphPageRank::contract().reference,serde_json::to_vec(&rank_selection).unwrap());
     let similarity=analytics_recipe(AnalyzeGraphSimilarity::contract().reference,serde_json::to_vec(&similarity_selection).unwrap());
+    let workspace_recipe=composed.clone();
     let mut cases=vec![("saved_projection",independent_projection),("stored_projection",stored_projection),("saved_read",independent_read),("saved_read_v2",independent_read_v2),
         ("saved_impact",independent_impact),("composed",composed),("pagerank",rank),("similarity",similarity)];
     for (name,algorithm) in [
@@ -10753,12 +10755,19 @@ async fn verify_native_graph_composition(
     assert_eq!(invalid_operations.len(),8);
     cases.extend(invalid_cases);
     let mut replayed_validation=BTreeSet::new();
-    for (name,recipe) in cases {
+    // Also repeat the full composed path through a registered workspace.
+    // The topic has no membership during the preceding direct-context cases.
+    cases.push(("workspace_composed",workspace_recipe));
+    for (case,recipe) in cases {
+        let (name,start_context)=if case=="workspace_composed" {
+            sqlx::raw_sql(include_str!("stage4_workspace_fixture.sql")).execute(pool).await.unwrap();
+            ("composed","workspace|graph-integration")
+        } else {(case,context)};
         let run_id=Uuid::new_v4();
         let (run,_)=compile_unadmitted_inline_recipe(routes,tenant,&run_id.to_string(),&recipe).unwrap();
         let start=serde_json::to_vec(&run).unwrap();
         assert!(sqlx::query_scalar::<_,bool>("SELECT pipeline.authorize_site_architect_local_run_v1($1,$2,$3,$4)")
-            .bind(run_id).bind(context).bind("ci-native-principal").bind(&start)
+            .bind(run_id).bind(start_context).bind("ci-native-principal").bind(&start)
             .fetch_one(policy).await.unwrap());
         let parent=operation_dag_parent_workflow_id_v2(&run_id.to_string());
         let handle=client.start_workflow(UntypedWorkflow::new(OPERATION_DAG_PARENT_TYPE_V2),
@@ -10920,7 +10929,7 @@ async fn verify_native_graph_composition(
             gate_a_pg_evidence(&run.plan.nodes[0].operation,"execution_replay_after_typed_fixture_checks");
         }
         assert!(worker.child.try_wait().unwrap().is_none());
-        eprintln!("CI_NATIVE_GRAPH_OWNER=PASS case={name} exact_history typed_receipt no_direct_data_transfer");
+        eprintln!("CI_NATIVE_GRAPH_OWNER=PASS case={case} exact_history typed_receipt no_direct_data_transfer");
     }
 }
 
