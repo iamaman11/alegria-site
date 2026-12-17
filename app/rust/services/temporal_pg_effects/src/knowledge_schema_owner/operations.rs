@@ -12,7 +12,7 @@ use planning_contracts::site_identity::{CreateSiteProject, EditSiteProject};
 use planning_contracts::site_inventory::ReadSiteInventory;
 use planning_contracts::site_plan_read::ReadSitePlan;
 use planning_contracts::site_project::{
-    CommitSiteProject, CommitSiteTopic, ListSiteProjects, ListSiteTopics,
+    CommitSiteProject, CommitSiteTopic, CommitSiteTopicV2, ListSiteProjects, ListSiteTopics,
 };
 use postgres_store::{
     knowledge_graph::{
@@ -32,9 +32,9 @@ use postgres_store::{
         search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
-        commit_page_route, commit_site_project, commit_site_topic, create_site_project,
-        edit_site_project, list_site_projects, list_site_topics, read_page_route,
-        read_site_inventory, read_site_plan,
+        commit_page_route, commit_site_project, commit_site_topic, commit_site_topic_v2,
+        create_site_project, edit_site_project, list_site_projects, list_site_topics,
+        read_page_route, read_site_inventory, read_site_plan,
     },
 };
 use sqlx::PgPool;
@@ -146,6 +146,8 @@ knowledge_operations! {
         "pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)";
     CommitSiteTopic: Writer => keyed(commit_site_topic),
         "pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text)";
+    CommitSiteTopicV2: Writer => keyed(commit_site_topic_v2),
+        "pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text)";
     ListSiteTopics: Reader => read(list_site_topics),
         "pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)";
     ReadSitePlan: Reader => read(read_site_plan),

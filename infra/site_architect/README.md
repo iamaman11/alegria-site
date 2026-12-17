@@ -389,17 +389,30 @@ revision. It retains the v1 projection of title, purpose and locales.
 Existing v1 projects remain readable. The first v2 edit of a legacy site
 must supply audience, visitor tasks and markets. The site view omits
 `project` until these fields exist. A v1 write cannot overwrite a revision
-with the extended brief. Topic metadata continues to use
-`site.topic.commit@1` and `site.topic.list@1`.
+with the extended brief.
 
-Apply `20261219_0001_site_identity.sql` before installing the updated owner
+Use `site.topic.commit@2` to create a topic on a registered site. Supply
+`tenant_id`, `site_key`, `topic_key`, `expected_revision: 0`, `title` and
+`purpose`. To rename that topic after creation, send
+`{"tenant_id":"demo","site_key":"guides","topic_key":"repairs","expected_revision":1,"title":"Maintenance"}`.
+An edit must supply at least one of the two text fields. Omitted or null
+fields retain their values. The response includes the complete topic and
+its previous revision. Both versions of `site.topic.commit` share a revision
+sequence. On a conflict, read the current topic with `site.topic.list@1`
+and reconcile changes before retrying. Include `revision` to read a saved
+version. These edits leave page assignments and knowledge records intact.
+
+Apply `20261219_0001_site_identity.sql` and
+`20261219_0002_topic_revision_patch.sql` before installing the updated owner
 catalog and workers. Retain the existing grants and add EXECUTE on
-`pipeline.create_site_project_v1` and `pipeline.commit_site_project_v2` to
+`pipeline.create_site_project_v1`, `pipeline.commit_site_project_v2` and
+`pipeline.commit_site_topic_v2` to
 the knowledge writer and `pipeline.read_site_identity_for_run_v1` to the
 separate observation reader. See the exact signatures in the disposable
 web fixture. Keep the helper functions private. Authorize the required
 effects individually in the installed policy (`postgres.site.project.create`,
-`postgres.site.project.edit`, `postgres.site.project.list` and
+`postgres.site.project.edit`, `postgres.site.project.list`,
+`postgres.site.topic.edit`, `postgres.site.topic.list` and
 `postgres.site_state.read`). Re-export the pinned schemas for both the
 knowledge and observation owners.
 

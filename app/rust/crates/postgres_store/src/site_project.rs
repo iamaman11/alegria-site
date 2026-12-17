@@ -7,7 +7,8 @@ use planning_contracts::site_identity::{SiteIdentitySpec, SiteSettingsPatch, Sit
 use planning_contracts::site_inventory::{SiteInventoryPageV1, SiteInventoryRequestV1};
 use planning_contracts::site_project::{
     SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
-    SiteTopicCommitV1, SiteTopicListV1, SiteTopicPageV1, SiteTopicReceiptV1,
+    SiteTopicCommitV1, SiteTopicListV1, SiteTopicPageV1, SiteTopicReceiptV1, SiteTopicRevision,
+    TopicRevisionPatch,
 };
 use planning_contracts::{site_plan_read::SitePlanReadV1, SiteSnapshotV1};
 use sqlx::{types::Json, PgPool};
@@ -114,6 +115,30 @@ pub async fn commit_site_topic(
     let mut tx = pool.begin().await.map_err(db_error)?;
     let receipt: Json<SiteTopicReceiptV1> =
         sqlx::query_scalar("SELECT pipeline.commit_site_topic_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    receipt.0.validate_for(request, dispatch)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(receipt.0)
+}
+
+pub async fn commit_site_topic_v2(
+    pool: &PgPool,
+    request: &TopicRevisionPatch,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch: &str,
+) -> Result<SiteTopicRevision, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let receipt: Json<SiteTopicRevision> =
+        sqlx::query_scalar("SELECT pipeline.commit_site_topic_v2($1,$2,$3,$4,$5,$6)")
             .bind(run.run_id)
             .bind(run.parent_run)
             .bind(run.parent_start)

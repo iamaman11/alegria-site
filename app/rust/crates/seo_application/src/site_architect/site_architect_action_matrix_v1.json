@@ -1117,6 +1117,13 @@
       ]
     },
     {
+      "id": "STATE-17",
+      "decision": "KEEP",
+      "operations": [
+        "site.topic.commit@2"
+      ]
+    },
+    {
       "id": "STATE-05",
       "decision": "KEEP",
       "operations": [
@@ -1554,6 +1561,7 @@
     "site.project.create@1": "app/rust/crates/planning_contracts/src/site_identity.rs",
     "site.project.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.commit@1": "app/rust/crates/planning_contracts/src/site_project.rs",
+    "site.topic.commit@2": "app/rust/crates/planning_contracts/src/site_project.rs",
     "site.topic.list@1": "app/rust/crates/planning_contracts/src/site_project.rs",
     "publishing.preview.build@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
     "publishing.preview.read@1": "app/rust/crates/editorial_core/src/astro_snapshot.rs",
