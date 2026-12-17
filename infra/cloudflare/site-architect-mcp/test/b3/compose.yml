@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: b3admin
+      POSTGRES_PASSWORD: b3-isolated-fixture
+      POSTGRES_DB: b3app
+    healthcheck:
+      test: [CMD, pg_isready, -U, b3admin, -d, b3app]
+      interval: 2s
+      retries: 30
+  temporal-schema:
+    image: temporalio/admin-tools:1.32.2
+    depends_on:
+      db: {condition: service_healthy}
+    environment: &sql
+      DB: postgres12
+      DB_PORT: '5432'
+      POSTGRES_USER: b3admin
+      POSTGRES_PWD: b3-isolated-fixture
+      POSTGRES_SEEDS: db
+      SQL_PASSWORD: b3-isolated-fixture
+    volumes:
+      - ./setup_schema.sh:/scripts/setup_schema.sh:ro
+    entrypoint: [/bin/sh, /scripts/setup_schema.sh]
+  temporal:
+    image: temporalio/server:1.32.2
+    depends_on:
+      temporal-schema: {condition: service_completed_successfully}
+    environment:
+      <<: *sql
+      BIND_ON_IP: 0.0.0.0
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+      NO_PROXY: "*"
+      no_proxy: "*"
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+    volumes:
+      - ./dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/development-sql.yaml:ro
+    healthcheck:
+      test: [CMD, nc, -z, localhost, '7233']
+      interval: 3s
+      retries: 30
+networks:
+  default:
+    internal: true

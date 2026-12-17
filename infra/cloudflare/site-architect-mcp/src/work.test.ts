@@ -90,6 +90,7 @@ test("crawl reference comes only from the selected output and preserves explicit
     pending_order:[1],skipped_links:2},pages:[{}],non_pages:[]};
   const result=await found(crawl,page);
   const args=shortInput(crawl,input,work)!;
+  assert.deepEqual(args,{crawl:input,resume_from:null});
   assert.deepEqual(bindPrevious(crawl,args,result,work),{crawl:input,resume_from:ref});
   assert.equal(bindPrevious(crawl,{...args,resume_from:{}},result,work),undefined);
   assert.equal(bindPrevious(crawl,args,await found(crawl,{...page,stop:"frontier_exhausted"}),work),undefined);

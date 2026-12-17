@@ -104,7 +104,7 @@ export function bindPrevious(target:OperationRef,input:Input,found:SelectedOutpu
     const data=crawl.safeParse(doc);
     if(!data.success || !data.data.progress.queued_pages || data.data.stop==="frontier_exhausted" ||
       data.data.inventory.pending_order.length!==data.data.progress.queued_pages ||
-      Object.hasOwn(input,"resume_from") || !input.crawl) return;
+      input.resume_from != null || !input.crawl) return;
     return {...input,resume_from:row.result_ref};
   }
   if(["web.public_pdf.fetch@1","web.public_page.fetch@1"].includes(from) && to==="evidence.raw_source.register@1"){
@@ -164,7 +164,8 @@ export function shortInput(ref: OperationRef, input: Input, work: Locator): Inpu
   const form = shortForm(ref);
   if (form === "list") return {limit:20,...input};
   if (typeof work !== "string" && "lookup" in work) return;
-  if (form === "crawl") return {crawl:input};
+  // The Web owner checks the exact canonical DTO, including a null continuation on the first round.
+  if (form === "crawl") return {crawl:input,resume_from:null};
   if (form === "fetch") return input;
   const name = workName(work);
   if (!name) return;
@@ -200,7 +201,7 @@ export function shortExample(ref:OperationRef) {
   const operation=opKey(ref);
   const request_id={site_key:"shop",topic_key:"delivery",object:"rates",attempt:"morning"};
   const edition={market:"ch",language:"de"};
-  const seed={source_url:"https://shop.example/",allowed_hosts:["shop.example"],
+  const seed={source_url:"https://shop.example.org/",allowed_hosts:["shop.example.org"],
     max_response_bytes:262144,max_redirects:2,timeout_seconds:10};
   const command=(input:Input)=>({request_id,operation:ref,short:true,input});
   switch(operation){
@@ -209,7 +210,7 @@ export function shortExample(ref:OperationRef) {
     case "site.state.read@2": return command({operation:"web.site.crawl"});
     case "web.site.crawl@2": return command({seed,max_pages:10,max_depth:2,max_total_bytes:1048576,max_total_seconds:60});
     case "web.public_page.fetch@1": return command(seed);
-    case "web.public_pdf.fetch@1": return command({...seed,source_url:"https://shop.example/rates.pdf"});
+    case "web.public_pdf.fetch@1": return command({...seed,source_url:"https://shop.example.org/rates.pdf"});
     case "evidence.authored_source.import@2": return command({edition,request:{kind:"text",material:{
       origin:"author_statement",origin_reference:"Delivery policy",observed_at_utc_seconds:1797465600,
       permission:"internal_research",text:"Delivery within three days."}}});

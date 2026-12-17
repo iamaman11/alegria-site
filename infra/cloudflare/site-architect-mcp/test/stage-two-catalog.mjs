@@ -14,6 +14,7 @@ const work = {site_key:"shop",topic_key:"delivery",object:"rates",attempt:"fixtu
 const subject = {subject:"mcp-fixture",issuer:"https://issuer.example",resource:"https://mcp.example/mcp"};
 const validateOne = process.env.MCP_VALIDATE_ONE;
 const shortCases = [];
+const ownerCases = [];
 
 const [catalogPath,detailsPath,sha]=process.argv.slice(2);
 assert.match(sha,/^[0-9a-f]{40}$/);
@@ -64,12 +65,15 @@ for(const action of actions){
     const fixture = inputs.get(key);
     assert.ok(fixture, key);
     const operation = observed.operation;
+    const ownerInput = {};
     for (const [port, descriptor] of Object.entries(result.owner_schema.inputs)) {
       assert.equal(descriptor.format, "json_schema2020_12");
       const portInput = brief.input_shape === "port_objects" ? fixture.input[port] : fixture.input;
+      ownerInput[port] = portInput;
       const shape = z.fromJSONSchema(descriptor.json_schema).safeParse(portInput);
       assert.ok(shape.success, `${key}: ${shape.error?.message}`);
     }
+    ownerCases.push({operation,inputs:ownerInput});
     let validation = "exported_owner_schema";
     if (validateOne) {
       const checked = JSON.parse(execFileSync(validateOne, ["--validate-pure-one"], {
@@ -144,4 +148,4 @@ for (const [expected, terms] of phrases) for (const query of terms) {
 }
 console.log(JSON.stringify({sha,tenant,coverage:validateOne ? "catalog_views_schemas_and_native_structure" : "catalog_views_and_schemas",
   tasks:tasks.length,actions:actions.size,raw_bytes:bytes(reply.result),guide_bytes:bytes(guide("tasks")),
-  metrics,reports,shortCases},null,2));
+  metrics,reports,shortCases,ownerCases},null,2));

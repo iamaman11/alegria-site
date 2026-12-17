@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 export const tenant = "mcp-fixture";
 const scope = { tenant_id: tenant, site_key: "shop", topic_key: "delivery" };
 const edition = { market: "ch", language: "de" };
-const source_url = "https://shop.example/terms";
+const source_url = "https://shop.example.org/terms";
 const snapshot_ref = "delivery-edition-1";
 const source = { source_key: source_url, snapshot_ref, section_id: "delivery" };
 const quote = "Delivery within three days.";
@@ -30,7 +30,7 @@ const coverage = { set, policy_key: "delivery", policy_revision: 1, as_of: {year
   requirements: [{requirement_key:"standard-delivery",subject,predicate_key,applicability,expectation:{kind:"required"}}],
   observed_gaps: {} };
 const observed_at_utc_seconds = 1797465600;
-const seed = { tenant_id: tenant, source_url, allowed_hosts: ["shop.example"], max_response_bytes: 262144,
+const seed = { tenant_id: tenant, source_url, allowed_hosts: ["shop.example.org"], max_response_bytes: 262144,
   max_redirects: 2, timeout_seconds: 10 };
 const window = { scope, edition, offset: 0, limit: 5 };
 const version = {kind:"exact",revision:1};
@@ -58,6 +58,8 @@ function onePagePdf() {
   return Buffer.from(`${body}xref\n0 6\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${Buffer.byteLength(body)}\n%%EOF\n`);
 }
 const pdf = onePagePdf();
+// BLAKE3 of the exact fixture bytes, verified by the acquisition owner.
+const pdfDigest = "3d236511a82c5bd69320b9bc1bf2f37d4a93b6a6eced4542ec01a2df264b9a3c";
 const crawl = { seed, max_pages: 10, max_depth: 2, max_total_bytes: 1048576, max_total_seconds: 60 };
 const review = { schema_key, schema_revision: 1 };
 
@@ -68,14 +70,15 @@ const short = (input, shortInput, scopePath) => ({input, shortInput, scopePath})
 const scoped = (fields, scopePath = ["scope"]) => short(fields, undefined, scopePath);
 export const inputs = new Map(Object.entries({
   "acquisition.document.section@1": full({snapshot_ref,format:"text",content:quote}),
-  "acquisition.pdf.parse@2": full({pdf_bytes:[...pdf],content_hash:sha256(pdf)}),
+  "acquisition.pdf.parse@2": full({pdf_bytes:[...pdf],content_hash:pdfDigest}),
   "evidence.authored_source.import@2": scoped({edition,request:{kind:"text",material:{scope,
     origin:"author_statement",origin_reference:"Delivery policy",permission:"internal_research",
     observed_at_utc_seconds,text:quote}}}, ["request","material","scope"]),
   "evidence.raw_source.register@1": full({context_key:"topic|shop|delivery",capture_dispatch_key:"b".repeat(64),
     source_url,content_hash}),
   "evidence.source_policy.commit@2": scoped({edition,request:{expected_revision:0,policy:{scope,
-    source:policySource,revision:1,status:"enabled",authority:{authority_class:"official_publisher",trust_level:80},
+    source:policySource,revision:1,status:"enabled",authority:{authority_class:"official_publisher",trust_level:4,
+      independence_group_key:"storefront"},
     freshness_ttl_days:90,reason}}}, ["request","policy","scope"]),
   "evidence.source_policy.read@1": scoped({scope,source:policySource,version}),
   "evidence.source_versions.compare@2": full({versions:{previous,
@@ -119,7 +122,7 @@ export const inputs = new Map(Object.entries({
   "truth.adjudicate@2": full({coverage,claim_key}),
   "truth.triples.build@2": full(set),
   "web.public_page.fetch@1": short(seed, undefined, []),
-  "web.public_pdf.fetch@1": short({...seed,source_url:"https://shop.example/terms.pdf"},undefined,[]),
-  "web.site.crawl@2": short({crawl}, {...crawl,seed:Object.fromEntries(Object.entries(seed).filter(([field])=>field!=="tenant_id"))},
+  "web.public_pdf.fetch@1": short({...seed,source_url:"https://shop.example.org/terms.pdf"},undefined,[]),
+  "web.site.crawl@2": short({crawl,resume_from:null}, {...crawl,seed:Object.fromEntries(Object.entries(seed).filter(([field])=>field!=="tenant_id"))},
     ["crawl","seed"]),
 }));
