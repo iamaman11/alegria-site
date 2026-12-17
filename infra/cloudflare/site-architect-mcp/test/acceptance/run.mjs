@@ -1,3 +1,5 @@
+import { checkSparseReview } from "./review-checks.mjs";
+import { pdfSnapshot } from "./pdf.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -66,8 +68,12 @@ async function summary(session, request_id, filter) {
 }
 async function run(session, request_id, key, input, previous) {
   expectStatus(await start(session, request_id, key, input, previous), "accepted");
+  return recordHistory(session, request_id, key);
+}
+async function recordHistory(session, request_id, key) {
   const result = await complete(session, request_id);
   const row = versions.find((version) => version.key === key);
+  // A completed History is separate from semantic or effect verification.
   if (row) row.execution = result.status;
   return result;
 }
@@ -75,7 +81,7 @@ async function runFull(session, request_id, key, input) {
   expectStatus(await session.call("execute", {
     request_id, operation: ref(key), input,
   }), "accepted");
-  return complete(session, request_id);
+  return recordHistory(session, request_id, key);
 }
 async function search(session, query, expected) {
   const result = expectStatus(await session.call("list_operations", {
@@ -210,7 +216,9 @@ async function sourceRecovery() {
   captures.push({ type: "authored", registered: authored,
     quote: config.authored_source.request.material.text });
   const reopened = await newSession();
+  const citations = {};
   for (const {type, registered, quote} of captures) {
+    assert.ok(typeof quote === "string" && quote.trim(), "expected a nonempty reference quotation");
     const sections = work(config.site, type, "точная цитата");
     await run(reopened, sections, "evidence.sources.read@1", {}, registered);
     const read = await summary(reopened, sections);
@@ -225,12 +233,16 @@ async function sourceRecovery() {
     });
     const exact = (await summary(reopened, excerpt)).result;
     assert.equal(exact.kind, "found");
+    assert.deepEqual(exact.section.source, first.source);
     assert.equal(exact.section_content_hash, first.text_hash);
-    assert.ok(exact.section.text.includes(quote), "expected quote in the first section");
+    const start = Buffer.from(exact.section.text).indexOf(Buffer.from(quote));
+    assert.ok(start >= 0, "expected quote in the first section");
+    citations[type] = {byte_start: start, byte_end: start + Buffer.byteLength(quote),
+      same_section: true, same_digest: true};
   }
   return { ...(Object.keys(failures).length ? { status: "failed", failures } : {}),
-    registered: captures.map(({type}) => type),
-    limitations: ["old/new revisions, coordinates, market and scan cases remain open"] };
+    registered: captures.map(({type}) => type), citations,
+    limitations: ["old/new revisions, page anchors, market and scan cases require separate evidence"] };
 }
 
 async function review() {
@@ -238,25 +250,18 @@ async function review() {
   const session = await newSession();
   await search(session, "проверить факты", "knowledge.verified.search@2");
   const reopened = await newSession();
+  const sql = await readFile(new URL("./sparse-review-oracle.sql", import.meta.url), "utf8");
   const observed = [];
   for (const {scope, count, input, pair_count, expected_pair} of config.reviews) {
+    assert.equal(pair_count, 1, "D requires the sparse first/last fixture");
     const request = work(scope, "полный набор", String(count));
-    await run(reopened, request, "knowledge.verified.search@2", input);
+    const result = await run(reopened, request, "knowledge.verified.search@2", input);
     const first = await summary(reopened, request);
-    assert.equal(first.total, count);
-    assert.equal(first.expired, false);
-    assert.equal(first.comparison.comparison_complete, true);
-    assert.equal(first.comparison.compared, pair_count);
-    assert.ok(first.sample.length <= 5 && first.examples_of_pairs.length <= 5);
-    if (expected_pair) {
-      assert.equal(first.examples_of_pairs.length, 1);
-      const { left_claim_key, right_claim_key } = first.examples_of_pairs[0];
-      assert.deepEqual([left_claim_key, right_claim_key].sort(), [...expected_pair].sort());
-    }
+    const oracle = observe(sql, ["-v", "run_id=" + result.request_id], 30_000);
+    observed.push(checkSparseReview(first, count, oracle, expected_pair));
     assert.deepEqual(await summary(await newSession(), request), first);
-    observed.push({ count, pair_count, examples: first.sample.length });
   }
-  return { observed, limitations: ["full row-by-row comparison, live changes and expiry/tampering checks remain open"] };
+  return { observed, limitations: ["live changes and separate D-boundaries checks require additional evidence"] };
 }
 
 async function reviewBoundaries() {
@@ -333,8 +338,7 @@ async function compatibility() {
 
 async function pureReadback(session, key, label, input) {
   const request = work(config.site, key, label);
-  const outcome = await runFull(session, request, key, input);
-  versions.find((row) => row.key === key).execution = outcome.status;
+  await runFull(session, request, key, input);
   const expected = (await summary(session, request)).result;
   assert.deepEqual((await summary(await newSession(), request)).result, expected);
   return expected;
@@ -383,13 +387,125 @@ async function pureKnowledge() {
   const coverage = { set, policy_key: "spec", policy_revision: 1, as_of: { year: 2026, month: 12, day: 17 },
     requirements: [{ requirement_key: "width", subject, predicate_key: "width",
       applicability: { kind: "global" }, expectation: { kind: "required" } }], observed_gaps: {} };
+  const covered = await read("knowledge.coverage.assess@2", "covered", coverage);
+  assert.equal(covered.assessment.evaluation_complete, true);
+  assert.deepEqual(covered.assessment.findings.map(f => [f.status, f.matching_claim_keys]),
+    [["covered_by_supplied_claims", ["width"]]]);
+  const partial = { ...set, read_complete: false };
+  const unchecked = await read("knowledge.coverage.assess@2", "incomplete", { ...coverage, set: partial });
+  assert.deepEqual(unchecked.issues, ["incomplete_read"]);
+  assert.equal(unchecked.assessment, null);
+  const second = { ...claim, claim_key: "other", value: { kind: "integer", value: 1800 },
+    evidence: { ...claim.evidence, quote: "Width is 1800 mm.", byte_start: 18, byte_end: 35 } };
+  const pair = { ...set, expected_count: 2, data: { schema, claims: [...claims.claims, { claim: second, section }] } };
+  const compare = (label, set) => read("knowledge.conflicts.classify@2", label, { set, pair_offset: 0 });
+  const conflict = await compare("two widths", pair);
+  assert.equal(conflict.comparison_complete, true);
+  assert.equal(conflict.compared, 1);
+  assert.equal(conflict.conflicts, 1);
+  const skipped = await compare("incomplete", { ...pair, read_complete: false });
+  assert.equal(skipped.comparison_complete, false);
+  assert.deepEqual(skipped.issues, ["incomplete_read"]);
+  assert.deepEqual(skipped.pairs, []);
+  async function checkPair(label, data, expected) {
+    const report = await compare(label, data);
+    assert.equal(report.comparison_complete, true);
+    assert.deepEqual(report.pairs.map(row => row.comparison), [expected]);
+    assert.equal(report.conflicts, 0);
+    assert.equal(report.indeterminate, 0);
+  }
+  const variants = structuredClone(pair);
+  variants.data.schema.applicability_dimensions = [{ key: "variant", values: ["small", "large"] }];
+  variants.data.schema.predicates[0].applicability_dimensions = ["variant"];
+  for (const [i, row] of variants.data.claims.entries()) {
+    row.claim.applicability = { kind: "scoped", dimensions: { variant: i ? "large" : "small" } };
+  }
+  await checkPair("different variants", variants, "disjoint_applicability");
+  const dates = structuredClone(pair);
+  const day = (day) => ({ year: 2026, month: 12, day });
+  for (const [i, row] of dates.data.claims.entries()) {
+    row.claim.validity = { kind: "interval", interval: { start: day(i + 1), end_exclusive: day(i + 2) } };
+  }
+  await checkPair("adjacent intervals", dates, "disjoint_validity");
+  const mass = structuredClone(pair);
+  mass.data.schema.units = ["g", "kg"].map(key => ({ key, dimension_key: "mass" }));
+  Object.assign(mass.data.schema.predicates[0], { key: "mass", value_type: { kind: "quantity", unit_key: "g" } });
+  const massHash = "eae4f3bea4f6cefd8c8a6e6f43c978e5f7c3fd9bdc8172dbf4a76e2db922155e";
+  const massSource = { source_key: "authored:" + massHash, snapshot_ref: massHash, section_id: "0" };
+  for (const [i, row] of mass.data.claims.entries()) {
+    row.section = { scope, source: massSource, text: "Mass is 1 kg. Mass is 1000 g." };
+    row.claim.predicate_key = "mass";
+    row.claim.value = { kind: "quantity", value: { coefficient: i ? 1000 : 1, scale: 0 }, unit_key: i ? "g" : "kg" };
+    const quote = i ? "Mass is 1000 g." : "Mass is 1 kg.";
+    const byte_start = row.section.text.indexOf(quote);
+    row.claim.evidence = { source: massSource, section_content_hash: massHash, quote,
+      byte_start, byte_end: byte_start + Buffer.byteLength(quote) };
+  }
+  assert.equal((await compare("no conversion", mass)).comparison_complete, false);
+  mass.conversions = [{ from: "kg", to: "g", multiplier: { coefficient: 1000, scale: 0 } }];
+  await checkPair("equivalent units", mass, "same_value");
   const ready = await read("truth.adjudicate@2", "checked", { coverage, claim_key: "width" });
   assert.equal(ready.ready_for_admissibility_check, true);
   const held = await read("truth.adjudicate@2", "missing evidence", {
     coverage: { ...coverage, observed_gaps: { width: "unavailable" } }, claim_key: "width",
   });
   assert.equal(held.ready_for_admissibility_check, false);
-  return { status: "passed", structurally_valid: 1, mismatch: "evidence_mismatch", incomplete_ready: false };
+  return { status: "passed", covered: 1, conflicts: 1, equivalent_mass: true, disjoint_variants_and_dates: true,
+    structurally_valid: 1, mismatch: "evidence_mismatch", incomplete_ready: false };
+}
+
+async function pureAcquisition() {
+  const session = await newSession();
+  const read = (key, label, input) => pureReadback(session, key, label, input);
+  const section = (snapshot_ref, content) => read("acquisition.document.section@1",
+    snapshot_ref || "missing identity", { snapshot_ref, format: "html", content });
+  const delivery = "Delivery within three days.";
+  const returns = "Returns within fourteen days.";
+  const html = (a, b) => `<p>${a}</p><p>${b}</p>`;
+  const original = await section("original", html(delivery, returns));
+  assert.equal(original.complete, true);
+  assert.deepEqual(original.document.sections.map(row => row.content_md.trim()), [delivery, returns]);
+  assert.equal((await section("", html(delivery, returns))).complete, false);
+  const snapshot = ({ snapshot_ref, content_hash, document }, observed_at_utc_seconds) => ({
+    source_key: "delivery", snapshot_ref, content_hash, document, observed_at_utc_seconds,
+    format: "html", parser_revision: 1, coverage: "complete",
+  });
+  const previous = snapshot(original, 100);
+  const dependencies = [{ claim_key: "deadline", snapshot_ref: previous.snapshot_ref,
+    section_order: 0, content_hash: previous.document.sections[0].content_hash }];
+  const assess = (label, current) => read("evidence.source_versions.compare@2", label, {
+    versions: { previous, current, as_of_utc_seconds: 201, max_age_seconds: 300 }, dependencies,
+  });
+  const compare = async (label, content) => {
+    const version = snapshot(await section(label, content), 200);
+    const result = await assess(label, { kind: "available", version });
+    assert.equal(result.dependencies_valid, true);
+    assert.equal(result.comparison.section_comparison_complete, true);
+    return result;
+  };
+  const moved = await compare("moved", html(returns, delivery));
+  assert.ok(moved.changes.some(c => c.kind === "moved" && c.previous === 0 && c.current === 1));
+  assert.deepEqual(moved.revisit, []);
+  const changed = await compare("changed", html("Delivery within five days.", returns));
+  assert.deepEqual(changed.changes, [{ kind: "changed", position: 0 }]);
+  assert.deepEqual(changed.revisit, ["deadline"]);
+  const unavailable = await assess("offline", { kind: "unavailable", source_key: previous.source_key,
+    observed_at_utc_seconds: 200, reason: "network" });
+  assert.equal(unavailable.comparison.kind, "unavailable");
+  assert.equal(unavailable.changes, null);
+  assert.deepEqual(unavailable.revisit, ["deadline"]);
+
+  for (const partial of [false, true]) {
+    const input = pdfSnapshot(partial);
+    const result = await read("acquisition.pdf.parse@2", partial ? "missing page text" : "readable", input);
+    assert.equal(result.content_hash, input.content_hash);
+    assert.equal(result.complete, !partial);
+    assert.deepEqual(result.unavailable_pages, partial ? [2] : []);
+    assert.deepEqual(result.document.sections.map(s => s.content_md), [delivery]);
+    assert.deepEqual(result.anchors, [{ page: 1, section_order: 0, byte_start: 0, byte_end: Buffer.byteLength(delivery) }]);
+  }
+  return { status: "passed", moved_rechecks: 0, changed_rechecks: 1, unavailable_rechecks: 1,
+    pdf_pages_without_text: [2] };
 }
 
 async function pureSemantics() {
@@ -450,17 +566,43 @@ async function schemaRevisions() {
   return { status: "passed", revisions_read: [1, 2], stale_write: "revision_conflict" };
 }
 
-function observe(sql, variables = []) {
+function observe(sql, variables = [], timeout = 5000) {
   assert.ok(process.env.STAGE25_OBSERVER_SERVICE, "configure the read-only PostgreSQL observer");
   return JSON.parse(execFileSync("psql", ["-XqAt", "-w", "-v", "ON_ERROR_STOP=1",
     ...variables, "service=" + process.env.STAGE25_OBSERVER_SERVICE], {
     input: "BEGIN READ ONLY;\n" + sql + "\nCOMMIT;",
     encoding: "utf8",
-    timeout: 5000,
+    timeout,
   }));
 }
 
-async function heldWrites({ readbacks = false } = {}) {
+// Only these fixed observer relations can appear in the read-only SQL.
+const writeTargets = new Map([
+  ["knowledge.research_question.commit@2", [null, "kb.research_question_revisions_v1"]],
+  ["knowledge.schema.commit@2", ["schema", "pipeline.knowledge_schema_commit_receipts_v1"]],
+  ["knowledge.entities.commit@2", ["dictionary", "pipeline.knowledge_entity_dictionary_receipts_v1"]],
+  ["evidence.authored_source.import@2", ["material", "pipeline.authored_source_receipts_v1"]],
+  ["evidence.source_policy.commit@2", ["policy", "pipeline.source_policy_receipts_v1"]],
+  ["knowledge.candidate.commit@2", ["claim", "pipeline.knowledge_candidate_receipts_v1"]],
+  ["knowledge.expert_decision.record@2", [null, "kb.candidate_expert_decisions_v1"]],
+  ["knowledge.verified.commit@2", [null, "kb.verified_knowledge_revisions_v1"]],
+]);
+
+async function pairedWrites(readbacks) {
+  assert.ok(config.tenant_id && config.peer_site);
+  assert.notEqual(config.peer_site.topic_key, config.site.topic_key);
+  const observedAt = Math.floor(Date.now() / 1000);
+  const effects = [];
+  const peer = [];
+  const short = await heldWrites({ readbacks, effects, observedAt });
+  const full = await heldWrites({ readbacks, effects: peer, site: config.peer_site, fullWrites: true, observedAt });
+  assert.deepEqual(full, short);
+  assert.deepEqual(peer, effects);
+  return { ...short, effects_per_topic: effects };
+}
+
+async function heldWrites({ readbacks = false, site = config.site, fullWrites = false, effects,
+  observedAt = Math.floor(Date.now() / 1000) } = {}) {
   const session = await newSession();
   const reopened = await newSession();
   const edition = readbacks ? null : { market: "ch", language: "de" };
@@ -469,12 +611,45 @@ async function heldWrites({ readbacks = false } = {}) {
   const subject = { entity_key: readbacks ? config.run_name + "-part" : "standard", entity_type: "part" };
   const quote = "The component width is 40 mm.";
   const reason = "Acceptance fixture for component fit.";
-  const locator = (label) => work(config.site, "основание совместимости", label);
-  const legacyScope = { ...config.site, tenant_id: config.tenant_id };
+  const locator = (label) => work(site, "основание совместимости", label);
+  const legacyScope = { ...site, tenant_id: config.tenant_id };
   if (readbacks) assert.ok(config.tenant_id, "specify the disposable fixture tenant for full-form reads");
   const save = async (label, key, input, previous) => {
     const request = locator(label);
-    const result = await run(session, request, key, input, previous);
+    const target = writeTargets.get(key);
+    if (!effects || !target) {
+      const result = await run(session, request, key, input, previous);
+      return { request, id: result.request_id };
+    }
+    const [field, table] = target;
+    const expanded = structuredClone(input);
+    const body = field ? expanded.request[field] : expanded.request;
+    body.scope = legacyScope;
+    const result = fullWrites ? await runFull(session, request, key, expanded)
+      : await run(session, request, key, input);
+    const record = (await summary(reopened, request)).result;
+    const count = observe(`SELECT count(*) FROM ${table}
+      WHERE run_id=:'id'::uuid AND context_key=:'context';`,
+      ["-v", "id=" + result.request_id, "-v", "context=topic|" + site.site_key + "|" + site.topic_key]);
+    const outcome = record.kind ?? record.decision?.conclusion ?? "receipt";
+    assert.equal(count, outcome === "held" ? 0 : 1, key + " " + label);
+    effects.push({ key, label, count, outcome });
+    if (count === 1) {
+      const invalid = structuredClone(input);
+      if (field === "material") invalid.request.material.text = "";
+      else if (field === "schema") invalid.request.schema.revision = 0;
+      else if (field === "dictionary") invalid.request.dictionary.revision = 0;
+      else if (field === "policy") invalid.request.policy.revision = 0;
+      else if (key === "knowledge.expert_decision.record@2") invalid.request.decision_revision = 0;
+      else invalid.request.revision = 0;
+      const negative = locator(label + " неверный ввод");
+      expectStatus(await start(session, negative, key, invalid), "accepted");
+      const failed = await waitFor(session, negative);
+      assert.equal(failed.status, "temporal_failed", key);
+      assert.ok(failed.failure_observations.some(item => item.phase === "validation"), key);
+      assert.equal(observe(`SELECT count(*) FROM ${table} WHERE run_id=:'id'::uuid;`,
+        ["-v", "id=" + failed.request_id]), 0);
+    }
     return { request, id: result.request_id };
   };
   await save("схема", "knowledge.schema.commit@2", { edition, request: {
@@ -486,9 +661,19 @@ async function heldWrites({ readbacks = false } = {}) {
     expected_revision: 0, dictionary: { schema_key, schema_revision: 1, revision: 1,
       entities: [{ identity: subject, label: "Component", aliases: [] }], relations: [] },
   } });
+  if (effects) {
+    await save("вопрос", "knowledge.research_question.commit@2", {
+      edition, request: { question_key: claim_key, expected_revision: 0, revision: 1,
+        question: "Which width fits " + schema_key + "?", state: "open", reason }, subject: { kind: "question_only" },
+    });
+    const read = await save("найти вопрос", "knowledge.research_questions.query@2", { edition, question_key: claim_key });
+    const found = await summary(reopened, read.request);
+    assert.equal(found.total, 1);
+    assert.ok(JSON.stringify(found.sample).includes("Which width fits " + schema_key + "?"));
+  }
   const source = await save("источник", "evidence.authored_source.import@2", { edition, request: {
     kind: "text", material: { origin: "author_statement", origin_reference: "Component " + config.run_name,
-      observed_at_utc_seconds: Math.floor(Date.now() / 1000), permission: "internal_research", text: quote },
+      observed_at_utc_seconds: observedAt, permission: "internal_research", text: quote },
   } });
   const sections = await save("раздел", "evidence.sources.read@1", {}, source.request);
   const { result: sectionList } = await summary(reopened, sections.request);
@@ -550,7 +735,18 @@ async function heldWrites({ readbacks = false } = {}) {
     const assess = async (label, decision_revision) => {
       const read = await save(label, "knowledge.admissibility.assess@1",
         { claim_key, candidate_revision: 1, decision_revision });
-      return (await summary(reopened, read.request)).result;
+      const brief = (await summary(reopened, read.request)).result;
+      if (effects) {
+        const full = locator(label + " полностью");
+        await runFull(session, full, "knowledge.admissibility.assess@1",
+          { scope: legacyScope, claim_key, candidate_revision: 1, decision_revision });
+        // Independent executions evaluate freshness at their own wall time.
+        const { evaluated_at_utc_seconds: firstAt, ...first } = brief;
+        const { evaluated_at_utc_seconds: nextAt, ...next } = (await summary(await newSession(), full)).result;
+        assert.ok(Number.isSafeInteger(firstAt) && firstAt > 0 && Number.isSafeInteger(nextAt) && nextAt >= firstAt);
+        assert.deepEqual(next, first);
+      }
+      return brief;
     };
     const admissible = await assess("есть подтверждение", 2);
     assert.deepEqual(admissible.findings, []);
@@ -565,7 +761,26 @@ async function heldWrites({ readbacks = false } = {}) {
     assert.equal(writes, 1);
     assert.deepEqual(result.receipt.commit.scope, legacyScope);
     const exact = { kind: "exact", revision: 1 };
+    if (effects) {
+      const key = "knowledge.verified.search@2";
+      const search = await save("найти факт", key, { claim_key });
+      const found = await summary(reopened, search.request);
+      assert.equal(found.total, 1);
+      const full = locator("найти факт полностью");
+      await runFull(session, full, key, { claim_key, include_history: false,
+        window: { scope: legacyScope, offset: 0, limit: 5 } });
+      const expanded = await summary(await newSession(), full);
+      assert.equal(expanded.total, 1);
+      assert.deepEqual(expanded.sample, found.sample);
+      const absent = await save("нет факта", key, { claim_key: claim_key + "-missing" });
+      assert.equal((await summary(reopened, absent.request)).total, 0);
+    }
     const snapshot = [
+      ["knowledge.schema.read@1", { schema_key, version: exact },
+        { schema_key: schema_key + "-missing" }, (doc) => {
+          assert.equal(doc.kind, "found");
+          assert.equal(doc.schema.predicates[0].key, "width");
+        }],
       ["knowledge.entities.read@1", { schema_key, version: exact, lookup: null },
         { schema_key: schema_key + "-missing" }, (doc) => {
           assert.equal(doc.kind, "found");
@@ -671,30 +886,68 @@ async function fragmentDecisions() {
 
 async function evidenceQuery() {
   const { tenant_id } = config;
-  assert.ok(tenant_id, "specify a disposable product topic without legacy observations");
+  assert.ok(tenant_id, "specify the disposable fixture tenant");
   const session = await newSession();
   const key = "knowledge.evidence.query@1";
   const locator = (label) => work(config.site, "поиск доказательства", label);
+  const scope = { tenant_id, context_key: `topic|${config.site.site_key}|${config.site.topic_key}` };
   const input = { kind: "candidate", page: { after: null, limit: 3 } };
-  const short = locator("краткое чтение");
-  await run(session, short, key, input);
   const reopened = await newSession();
-  const { result: brief } = await summary(reopened, short);
-  assert.deepEqual(brief.rows, []);
-  assert.equal(brief.next_after, null);
-  const full = locator("развёрнутое чтение");
-  await runFull(reopened, full, key,
-    { ...input, scope: { tenant_id, context_key: `topic|${config.site.site_key}|${config.site.topic_key}` } });
-  const { result: expanded } = await summary(await newSession(), full);
-  const { observed_at: briefAt, ...briefEvidence } = brief;
-  const { observed_at: fullAt, ...fullEvidence } = expanded;
-  assert.ok(briefAt && fullAt);
-  assert.deepEqual(fullEvidence, briefEvidence);
+  async function compare(label, request) {
+    const short = locator(label + " кратко");
+    await run(session, short, key, request);
+    const { result: brief } = await summary(reopened, short);
+    const full = locator(label + " полностью");
+    await runFull(reopened, full, key, { ...request, scope });
+    const { result: expanded } = await summary(await newSession(), full);
+    const { observed_at: briefAt, ...briefEvidence } = brief;
+    const { observed_at: fullAt, ...fullEvidence } = expanded;
+    assert.ok(briefAt && fullAt);
+    assert.deepEqual(fullEvidence, briefEvidence);
+    assert.deepEqual(brief.request, { ...request, scope });
+    return brief;
+  }
+  const candidates = await compare("список", input);
+  assert.equal(candidates.next_after, null);
+  const seeded = config.observation_fixture === true;
+  if (seeded) {
+    const rules = await compare("правило", { ...input, kind: "rule" });
+    assert.equal(rules.next_after, null);
+    const rows = [...candidates.rows, ...rules.rows];
+    assert.deepEqual(rows.map(row => [row.record_id, row.role, row.state.kind, row.state.status]), [
+      ["read-a", "STEP", "candidate", "needs_hitl"],
+      ["read-b", "FORM_REQUIRED", "candidate", "rejected"],
+      ["read-rule", "step", "rule", "pending"],
+    ]);
+    assert.equal(candidates.rows.length, 2);
+    assert.equal(rules.rows[0].state.publish_admissibility, "not_admissible");
+    for (const row of rows) {
+      assert.equal(row.concept_key, "ci-existing-rule");
+      assert.equal(row.source_policy_confirmed, false);
+      assert.equal(row.source_key, "https://existing-evidence.example.test/document");
+      assert.equal(row.evidence.url, row.source_key);
+      assert.equal(row.evidence.quote, "A recorded candidate may require review.");
+      assert.equal(row.evidence.span_start, 0);
+      assert.equal(row.evidence.span_end, Buffer.byteLength(row.evidence.quote));
+      assert.equal(row.evidence.recorded_snapshot_hash,
+        "8f110ba98d42c8cd6edf2ee7559cd29c98ade945b226f5bcd29f8e1de32dbf25");
+    }
+    const page = (after) => ({ kind: "candidate", page: { after, limit: 1 } });
+    const first = await compare("начало", page(null));
+    assert.equal(first.next_after, candidates.rows[0].record_id);
+    const last = await compare("остаток", page(first.next_after));
+    assert.equal(last.next_after, null);
+    assert.deepEqual([...first.rows, ...last.rows], candidates.rows);
+  } else {
+    assert.deepEqual(candidates.rows, []);
+  }
   const invalid = locator("недопустимый размер");
   expectStatus(await start(reopened, invalid, key, { ...input, page: { after: null, limit: 0 } }), "accepted");
   const failure = await waitFor(reopened, invalid);
   assert.equal(failure.status, "temporal_failed");
   assert.ok(failure.failure_observations.some(({ phase }) => phase === "validation"));
+  if (seeded) return { status: "passed", candidates: 2, rules: 1, pages: 2,
+    short_full_equal: [key], invalid_page: "rejected_before_read" };
   return { rows: 0, short_full_equal: [key], invalid_page: "rejected_before_read",
     limitations: ["nonempty observations are untested in a product topic"] };
 }
@@ -870,8 +1123,9 @@ async function writeRecovery() {
 }
 
 const cases = { catalog, discovery, A: crawlRecovery, B: sourceRecovery, C: compatibility, D: review, E: writeRecovery,
+  "paired-held": () => pairedWrites(false), "paired-confirm": () => pairedWrites(true),
   "C-schema": schemaRevisions, "C-held": heldWrites, "C-readbacks": () => heldWrites({ readbacks: true }),
-  "pure-knowledge": pureKnowledge, "pure-semantics": pureSemantics, "fragment-decisions": fragmentDecisions,
+  "pure-acquisition": pureAcquisition, "pure-knowledge": pureKnowledge, "pure-semantics": pureSemantics, "fragment-decisions": fragmentDecisions,
   "evidence-query": evidenceQuery,
   "edition-windows": editionWindows,
   "D-boundaries": reviewBoundaries };

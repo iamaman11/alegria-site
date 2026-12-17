@@ -19,8 +19,8 @@ allows 32 active windows per tenant for 24 hours. An exhausted tenant returns
 The fixture is an operator input. The editor calls MCP with names and choices.
 The test carries returned typed references between calls. Use a fresh `run_name`
 for each trial. The local signing key file is disposable and contains 32 bytes
-encoded as lowercase hex. Set `STAGE25_OBSERVER_SERVICE` for E to a PostgreSQL
-service with read access to the three counted tables in the disposable fixture.
+encoded as lowercase hex. Set `STAGE25_OBSERVER_SERVICE` for D and E to a PostgreSQL
+service with read access to the tables listed below in the disposable fixture.
 The tester needs the PostgreSQL client on PATH. The observer only performs reads.
 
 ```json
@@ -61,21 +61,66 @@ Provision the fixture scopes and permissions as an operator before running:
 | C-schema | Select explicitly in `cases`. Supply `schema_revisions.earlier` and `later` as two schema bodies with the same unused key, different predicates and revisions 1 and 2. Omit scope and edition. Enable K02 and K03 in the topic. |
 | C-held | Select explicitly in `cases` with a fresh `run_name`. Enable E03, E06, E07, K02, K05, K09, K11 and K14 in the topic. The runner creates the source and candidate through MCP, reads the prior expert decision in a new session, and checks that all three withheld confirmations write zero rows. The observer service needs SELECT access to `kb.verified_knowledge_revisions_v1`. |
 | C-readbacks | Select explicitly in `cases` with a fresh `run_name` and the installed fixture `tenant_id`. Enable the C-held routes and the exact dictionary, policy, candidate, fact, admissibility and decision-history readers. The legacy readers use the default edition, so the runner prepares its decision through `knowledge.expert_decision.record@1`. It checks one verified write, absence, and equality of full and short reads. Use the same observer grant as for C-held. |
-| pure-knowledge | Select explicitly and supply the installed fixture `tenant_id`. Start the pinned Truth pure owner. The runner supplies exact section bytes and tests schema validation, quote validation, fact construction and adjudication, including invalid or incomplete inputs. |
+| pure-acquisition | Start the pinned Acquisition pure owner. Check HTML extraction, movement versus new wording, unavailability, and PDF page anchors with and without a textless second page. These local parser inputs cannot establish public HTTPS capture. |
+| paired-held, paired-confirm | Select one at a time with a fresh `run_name`, `tenant_id`, and `peer_site` with a distinct disposable topic key. Both topics need the C-held and C-readbacks routes plus question commit, question query and verified search. See the observer grants below. |
+| pure-knowledge | Select explicitly and supply the installed fixture `tenant_id`. Start the pinned Truth pure owner. The runner supplies exact section bytes and tests schema validation, quote validation, fact construction, coverage, conflicting widths, explicit mass conversion, distinct variants, adjacent date intervals and adjudication, including invalid or incomplete inputs. |
 | pure-semantics | Select explicitly and start the pinned Semantic pure owner. The runner supplies UTF-8 text and an ambiguous alias, checks byte offsets and checks missing matches without choosing an entity. |
 | fragment-decisions | Select explicitly with the installed fixture `tenant_id`. Enable authored source import, section listing, and source fragment decision read and write. The observer needs SELECT access to `kb.source_fragment_decision_revisions_v1` to check two isolated writes and zero rows for a changed quote. |
-| evidence-query | Select explicitly with the installed fixture `tenant_id` and an empty disposable product topic. Configure the separate scoped observation reader and its pinned routes. The runner compares two read forms and checks that an invalid page is rejected before execution. |
+| evidence-query | Select explicitly with the installed fixture `tenant_id` and an empty disposable product topic or the isolated observation fixture below. Configure the separate scoped observation reader and its pinned routes. The runner compares two read forms and checks that an invalid page is rejected before execution. |
 | edition-windows | Select explicitly with a fresh `run_name` and the installed fixture `tenant_id`. Enable authored source and question writes and the edition-scoped source and question readers. Leave room for six windows. The runner compares short and full reads per record and checks that the same market in another language returns no rows. |
-| D | `reviews` contains six items in ascending size. Each has `scope`, the short `input` for K12 review, `count`, the expected number of comparisons `pair_count`, and optionally the two expected claim keys `expected_pair`. Prepare fixture sets of 100, 1,025, 9,999, 10,000, 10,001 and 10,011 rows using [the sparse SQL fixture](../../../../../app/rust/crates/integration_pg_v3_e2e/src/tests/verified_review_capacity.sql) as a model. Count rows and self-join by subject separately in the isolated database to derive the expected first and last claim keys. |
+| D | `reviews` contains six items in ascending size. Each has `scope`, the short `input` for K12 review, `count`, `pair_count` set to 1, and optionally the two expected claim keys `expected_pair`. Prepare fixture sets of 100, 1,025, 9,999, 10,000, 10,001 and 10,011 rows using [the sparse SQL fixture](../../../../../app/rust/crates/integration_pg_v3_e2e/src/tests/verified_review_capacity.sql) as a model. Count rows and self-join by subject separately in the isolated database to derive the expected first and last claim keys. |
 | E | Use a fresh topic with E03 text import allowed, `authored_source` as shown, and the independent observer service. |
 | D-boundaries | Select explicitly in `cases`. Supply `review_boundaries.expired`, `missing`, and `oversized` as full K12 review inputs. Generate the first two references from a successful K12 review using `psql -XqAt -v ON_ERROR_STOP=1 -v snapshot_id=... -f test/acceptance/window-boundary-fixtures.sql` as the isolated fixture installer. Keep scope, edition and review schema identical to the originating selection. For `oversized`, seed an edition under 12,288 rows whose projected JSON is over 16 MiB. Verify the input size independently, for example by summing just the evidence excerpt bytes when those bytes already exceed the limit. |
 
-After D, run [the read-only SQL comparison](sparse-review-oracle.sql) against
-each sparse fixture run before changing source data. Give the observer SELECT
-access to the snapshot tables and the fixture's verified claims and candidates.
-Pass the run ID from the MCP diagnostics as `psql -XqAt -v ON_ERROR_STOP=1 -v run_id=... -f test/acceptance/sparse-review-oracle.sql`.
-Expect one snapshot, the seeded row count, zero missing, extra or different rows,
-and the same first/last claim pair returned by MCP.
+### Independent A2 runs
+
+For nonempty `evidence-query`, use an isolated database and an operator-provisioned
+visa topic for the ES tourist fixture. The legacy candidates reference
+`kb.visa_contexts`. Never classify an unrelated product topic as a visa topic.
+Load the synthetic records once as fixture installer before the MCP run:
+
+```sh
+psql -X -v tenant_id="$TENANT" -v site_key="$SITE" -v topic_key="$TOPIC" \
+  -f test/acceptance/observation-fixture.sql
+```
+
+Set `observation_fixture: true` in the operator JSON and use this topic as
+`site`. The two candidates have different roles and the rule is pending.
+The test compares both forms in new sessions, including two one-row pages,
+the quote, span, recorded digest and lack of policy confirmation. Omit the
+flag for the empty product control.
+
+For the paired cases, grant the observer SELECT on
+`pipeline.{knowledge_schema_commit,knowledge_entity_dictionary,authored_source,source_policy,knowledge_candidate}_receipts_v1`
+and `kb.{research_question_revisions,candidate_expert_decisions,verified_knowledge_revisions}_v1`.
+The read-only role must actually see fixture rows under row-level security.
+Check visibility against a known fixture receipt before interpreting a zero.
+Both topics must belong to projects registered in the installed workspace.
+Use the same names, observation time, authored material and decisions in
+separate topics. The second trial supplies explicit scope to the writes.
+Check the recorded outcomes, receipt or revision counts and fresh reads.
+Invalid revisions or empty material must fail validation with no corresponding
+row. The V1 decision that prepares uneditioned exact reads is a prerequisite,
+outside the 36-version table. Only the edition-aware case exercises K09 V2.
+Give both topics unused keys and room for fresh windows. A fresh run name
+also distinguishes the question text, since identical open questions are
+deduplicated even when their keys differ.
+
+D runs [the independent SQL comparison](sparse-review-oracle.sql) for each
+selection before the second session reads it. Give the observer SELECT on
+`pipeline.knowledge_windows_v2`, `pipeline.knowledge_window_items_v2`,
+`kb.verified_knowledge_revisions_v1` and `kb.knowledge_candidate_revisions_v1`.
+Keep the source fixture unchanged until the comparison completes. It checks
+one snapshot, all ordered claims and revisions, exactly five examples and
+one comparable pair across the first and last rows. Each check fails on
+missing or unexpected rows even when the totals agree. Run the independent
+checker tests with `node --test test/acceptance/review-checks.test.mjs`.
+The oracle is specific to the sparse fixture. It does not evaluate arbitrary
+unit conversions or applicability rules.
+
+B checks that the exact source identity and section digest match the list
+entry. Citation offsets are UTF-8 bytes within the returned section. Page
+coordinates and verification of archived bytes require separate evidence.
 
 For E, set `STAGE25_RECEIPT_GATE_SERVICE` to a fixture installer connection when
 testing loss after native admission and before the owner commits. Run against
