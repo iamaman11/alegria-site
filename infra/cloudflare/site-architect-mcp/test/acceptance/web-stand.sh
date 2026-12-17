@@ -96,4 +96,6 @@ node --experimental-strip-types test/acceptance/run.mjs "$work/run.json" > "$wor
 jq '.cases' "$work/results.json"
 jq -e '.cases.A.attempts==2 and .cases.A.remaining_before>0 and
   (.cases.B.citations | keys)==["authored","page","pdf"]' "$work/results.json" > /dev/null
-exit "$status"
+db < "$here/web-receipts.sql"
+test "$status" -eq 0
+echo SIGNED_WEB_RECEIPTS=PASS

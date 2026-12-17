@@ -164,3 +164,9 @@ snapshots use the same site and topic as the control. A fresh oversized
 selection can use another topic of that site. Each label is constructed
 from the actual input scope, so a scope error cannot count as a size failure.
 E passes only with both the receipt gate and independent debit observations.
+
+The HTTPS job also rejects a cross-site continuation before native Start,
+requests cancellation after completion and reopens the unchanged result.
+The read-only web-receipts.sql checks the first queued URL against the next
+round, distinct archives, the exact number of attempts, and two registrations
+with matching receipt digests and nonempty stored sections.

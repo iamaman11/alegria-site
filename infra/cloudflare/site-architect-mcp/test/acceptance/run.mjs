@@ -185,13 +185,26 @@ async function crawlRecovery() {
   }
   assert.equal(candidates.length, 1, "show the two attempts instead of guessing the latest");
   const selected = candidates[0];
+  const wrongSite = work(similar_site, object, "чужая попытка");
+  const denied = await start(reopened, wrongSite, "web.site.crawl@2", crawl.first, selected.locator);
+  expectStatus(denied, "invalid");
+  assert.equal(denied.diagnostic.code, "incompatible_work_scope");
+  assert.equal(client.measurements.at(-1).native_starts, 0);
   const resumed = work(site, object, "продолжение");
   await run(reopened, resumed, "web.site.crawl@2", crawl.first, selected.locator);
   const detail = await summary(reopened, resumed);
   assert.equal(detail.pages, 1);
+  assert.equal(detail.progress.attempted_pages, 1);
+  assert.equal(detail.remaining, selected.detail.remaining - 1);
+  // A late cancellation must never invalidate a committed inventory.
+  const late = await reopened.call("cancel_run", { request_id: resumed });
+  expectStatus(late, "invalid");
+  assert.equal(late.diagnostic.code, "run_not_cancellable");
+  assert.deepEqual(await summary(await newSession(), resumed), detail);
   return { available_projects: available.sites.length, attempts: options.attempts.length,
+    foreign_starts: 0, cancellation: late.diagnostic.code, completed_preserved: true,
     remaining_before: selected.detail.remaining, remaining_after: detail.remaining,
-    limitations: ["checkpoint tampering, revocation and cancellation still require owner evidence"] };
+    limitations: ["checkpoint tampering and revocation require independent owner evidence"] };
 }
 
 async function sourceRecovery() {
