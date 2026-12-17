@@ -416,11 +416,31 @@ fn graph_stage4_editorial_links_exclude_ineligible_targets() {
     assert_eq!(proposal.anchor, "visa guide");
     assert_eq!(proposal.zone, LinkZoneV2::Body);
     assert_eq!(proposal.topic_edges[0].to.key, "travel");
+    // A proposed lifecycle must not restore a withdrawn target, even
+    // when it follows the confirmed lifecycle in the stored edge order.
+    f.connect(
+        "withdrawn",
+        "lifecycle:published",
+        GraphRelationV1::About,
+        GraphEvidenceV1::Candidate,
+    );
+    input.snapshot = DependencyInputV2::Inline(f.snapshot("travel", "2"));
+    let checked = RecommendInternalLinksV2::evaluate(&input, "tenant").unwrap();
+    assert_eq!(checked.proposals, result.proposals);
+
     input.selection.candidates.remove(0);
     let empty = RecommendInternalLinksV2::evaluate(&input, "tenant").unwrap();
     assert!(empty.proposals.is_empty());
     assert_eq!(
         empty.limitation,
         Some(LinkProposalLimitV2::NoEligibleTarget)
+    );
+
+    // Two confirmed markets for one page cannot be resolved by key order.
+    f.connect("valid", "market:us", GraphRelationV1::About, Confirmed);
+    input.snapshot = DependencyInputV2::Inline(f.snapshot("travel", "3"));
+    assert_eq!(
+        RecommendInternalLinksV2::evaluate(&input, "tenant").unwrap_err(),
+        GraphFailureV1::InvalidSnapshot
     );
 }

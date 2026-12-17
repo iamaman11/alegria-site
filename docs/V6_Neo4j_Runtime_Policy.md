@@ -398,6 +398,11 @@ occurs. For `graph.result_too_large`, use a smaller authorized corpus. A
 revoked policy gives `graph.admission_denied` and requires an authorized
 run. Refresh a stale projection before using its GDS results. A bounded
 neighborhood cannot establish whole-site link absence.
+Only confirmed page metadata determines the market and publication state
+of a proposed target. A candidate relationship cannot reinstate a withdrawn
+page. If a revision contains conflicting confirmed markets or lifecycle
+states for a page, link selection returns `graph.invalid_snapshot`. Check
+the source records and prepare a consistent revision before retrying.
 
 Run the service-independent and real provider checks from `app/rust`:
 

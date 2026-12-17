@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use operation_protocol::{ArtifactSchema, Operation, OperationContract, OperationRef};
 use projection_contracts::graph::{
     stage4::{is_route, lifecycle_key, market_key, page_addresses, DependencyInputV2},
-    GraphCoverageV1, GraphEdgeV1, GraphFailureV1, GraphNodeIdV1, GraphNodeKindV1, GraphRelationV1,
-    GraphRevisionV1, GraphSimilarityPairV1, GraphSimilarityResultV1, GraphSimilaritySelectionV1,
-    GraphSnapshotV1,
+    GraphCoverageV1, GraphEdgeV1, GraphEvidenceV1, GraphFailureV1, GraphNodeIdV1, GraphNodeKindV1,
+    GraphRelationV1, GraphRevisionV1, GraphSimilarityPairV1, GraphSimilarityResultV1,
+    GraphSimilaritySelectionV1, GraphSnapshotV1,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -246,12 +246,24 @@ impl RecommendInternalLinksV2 {
                 GraphRelationV1::About if edge.to.kind == GraphNodeKindV1::Topic => {
                     topics.entry((&edge.from, &edge.to)).or_insert(edge);
                 }
-                GraphRelationV1::About => {
-                    if let Some(market) = market_key(&edge.to) {
-                        markets.insert(&edge.from, market);
-                    }
-                    if let Some(state) = lifecycle_key(&edge.to) {
-                        lifecycle.insert(&edge.from, state);
+                // A hypothesis may explain a topic suggestion, but cannot
+                // change which market a page serves or restore a retired URL.
+                GraphRelationV1::About
+                    if edge.from.kind == GraphNodeKindV1::PageRevision
+                        && edge.evidence == GraphEvidenceV1::Confirmed =>
+                {
+                    for (attributes, value) in [
+                        (&mut markets, market_key(&edge.to)),
+                        (&mut lifecycle, lifecycle_key(&edge.to)),
+                    ] {
+                        if let Some(value) = value {
+                            if attributes
+                                .insert(&edge.from, value)
+                                .is_some_and(|prior| prior != value)
+                            {
+                                return Err(F::InvalidSnapshot);
+                            }
+                        }
                     }
                 }
                 _ => {}
