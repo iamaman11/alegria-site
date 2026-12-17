@@ -98,7 +98,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     use planning_contracts::site_inventory::{ReadSiteInventory,SiteInventoryRequestV1,SiteInventoryPageV1};
     use planning_contracts::site_plan_read::{ReadSitePlan,SitePlanReadV1};
     use planning_contracts::site_identity::{CreateSiteProject, EditSiteProject, SiteIdentitySpec, SiteSettingsPatch, SiteSnapshot};
-    use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects, SiteProjectCommitV1, SiteProjectListV1, SiteProjectV1, SiteProjectReceiptV1, SiteProjectPageV1, CommitSiteTopic, ListSiteTopics, SiteTopicCommitV1, SiteTopicListV1, SiteTopicV1, SiteTopicReceiptV1, SiteTopicPageV1};
+    use planning_contracts::site_project::{CommitSiteProject, ListSiteProjects, SiteProjectCommitV1, SiteProjectListV1, SiteProjectV1, SiteProjectReceiptV1, SiteProjectPageV1, CommitSiteTopic, CommitSiteTopicV2, TopicRevisionPatch, SiteTopicRevision, ListSiteTopics, SiteTopicCommitV1, SiteTopicListV1, SiteTopicV1, SiteTopicReceiptV1, SiteTopicPageV1};
     use truth_domain::observation_contract::{
         CandidateStatusV1, EvidenceKindV1, EvidenceStateV1, KnowledgeEvidencePageV1,
         KnowledgeEvidenceQueryV1, ObservationFailureV1, ObservationPageV1, ObservationScopeV1,
@@ -295,7 +295,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         ReviewSourceSearchV2::contract(),
         CreateSiteProject::contract(),EditSiteProject::contract(),
-        CommitSiteTopic::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
+        CommitSiteTopic::contract(),CommitSiteTopicV2::contract(),ListSiteTopics::contract(),CommitSiteProject::contract(),ListSiteProjects::contract(),ReadSitePlan::contract(),ReadSiteInventory::contract(),CommitPageRoute::contract(),ReadPageRoute::contract(),CommitKnowledgeSchema::contract(),ReadKnowledgeSchema::contract(),
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),PrepareSiteGraphV2::contract(),CompareGraphRevisionsV2::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
@@ -330,6 +330,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<BrowseQuestions>(failure).unwrap()
         } else if contract.reference==CommitSiteTopic::contract().reference {
             owner_schema::<CommitSiteTopic>(failure).unwrap()
+        } else if contract.reference==CommitSiteTopicV2::contract().reference {
+            owner_schema::<CommitSiteTopicV2>(failure).unwrap()
         } else if contract.reference==ListSiteTopics::contract().reference {
             owner_schema::<ListSiteTopics>(failure).unwrap()
         } else if contract.reference==CreateSiteProject::contract().reference {
@@ -965,6 +967,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261218_0001_stage4_graph_reads.sql",include_str!("../../../../../db/migrations/20261218_0001_stage4_graph_reads.sql")),
         ("20261218_0002_graph_workspace_lineage.sql",include_str!("../../../../../db/migrations/20261218_0002_graph_workspace_lineage.sql")),
         ("20261219_0001_site_identity.sql",include_str!("../../../../../db/migrations/20261219_0001_site_identity.sql")),
+        ("20261219_0002_topic_revision_patch.sql",include_str!("../../../../../db/migrations/20261219_0002_topic_revision_patch.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1083,6 +1086,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT INSERT,SELECT ON raw.pages,raw.sections TO {raw_owner};
          GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO {raw_owner};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.create_site_project_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_project_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
@@ -1155,6 +1159,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     // function capabilities. Neither gets direct table access.
     for (signature,write) in [
         ("pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.create_site_project_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.commit_site_project_v2(uuid,text,bytea,bytea,text,text)",true),
@@ -1249,7 +1254,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site_state.read','postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,6,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site_state.read','postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,6,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
@@ -6960,6 +6965,10 @@ FROM policy JOIN scope USING(context_key)")
     new_topic_v2.revision=2;
     new_topic_v2.title="Product support".into();
     let topic_commit=|t:SiteTopicV1| serde_json::to_vec(&SiteTopicCommitV1 {tenant_id:tenant.into(),expected_revision:t.revision-1,topic:t}).unwrap();
+    let new_topic_v3=SiteTopicV1 {revision:3,purpose:"Troubleshooting".into(),..new_topic_v2.clone()};
+    let topic_edit=serde_json::to_vec(&TopicRevisionPatch {tenant_id:tenant.into(),
+        site_key:project.site_key.clone(),topic_key:new_topic.topic_key.clone(),
+        expected_revision:2,title:None,purpose:Some(new_topic_v3.purpose.clone())}).unwrap();
     let topic_list=serde_json::to_vec(&SiteTopicListV1 {tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:None,revision:None,after:None,limit:10}).unwrap();
     let new_scope=KnowledgeScopeV1 {tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:new_topic.topic_key.clone()};
     let new_schema_read=serde_json::to_vec(&KnowledgeSchemaReadRequestV1 {
@@ -7006,6 +7015,11 @@ FROM policy JOIN scope USING(context_key)")
             revision:Some(99),after:None,limit:10}).unwrap(),"topic_missing_revision"),
         (CommitSiteTopic::contract(),topic_commit(new_topic.clone()),"topic_conflict"),
         (ListSiteTopics::contract(),topic_list.clone(),"topic_list"),
+        (CommitSiteTopicV2::contract(),topic_edit.clone(),"topic_edit"),
+        (CommitSiteTopicV2::contract(),topic_edit,"topic_conflict"),
+        (ListSiteTopics::contract(),serde_json::to_vec(&SiteTopicListV1 {
+            tenant_id:tenant.into(),site_key:project.site_key.clone(),topic_key:Some(new_topic.topic_key.clone()),
+            revision:Some(3),after:None,limit:10}).unwrap(),"topic_exact_3"),
         (ReadKnowledgeSchema::contract(),new_schema_read,"workspace_read_new_topic"),
         (ReadKnowledgeSchema::contract(),schema_read(KnowledgeSchemaVersionV1::Current),"workspace_read_unowned_topic"),
         (ReadSiteState::contract(),serde_json::to_vec(&site_request(None)).unwrap(),"site_first"),
@@ -7144,6 +7158,15 @@ FROM policy JOIN scope USING(context_key)")
                 let observed:KnowledgeSchemaReadResultV1=serde_json::from_slice(&output.payload).unwrap();
                 assert_eq!(observed,KnowledgeSchemaReadResultV1::NotFound);
                 assert_eq!(postgres_store::knowledge_schema_store::read(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
+            } else if case=="topic_edit" {
+                let input:TopicRevisionPatch=serde_json::from_slice(&bytes).unwrap();
+                let observed:SiteTopicRevision=serde_json::from_slice(&output.payload).unwrap();
+                let dispatch=&receipt.owner_results[&"read".into()].dispatch_execution_key;
+                observed.validate_for(&input,dispatch).unwrap();
+                assert_eq!(observed.topic,new_topic_v3);
+                assert_eq!(postgres_store::site_project::commit_site_topic_v2(&schema_writer_pg,&input,schema_run(&bytes),dispatch).await.unwrap(),observed);
+                assert!(postgres_store::site_project::commit_site_topic_v2(&schema_reader_pg,&input,schema_run(&bytes),dispatch).await.is_err());
+                assert!(postgres_store::site_project::commit_site_topic_v2(&schema_writer_pg,&input,schema_run(b"{}"),dispatch).await.is_err());
             } else if case=="topic_create" || case=="topic_update" {
                 let input:SiteTopicCommitV1=serde_json::from_slice(&bytes).unwrap();
                 let observed:SiteTopicReceiptV1=serde_json::from_slice(&output.payload).unwrap();
@@ -7162,6 +7185,7 @@ FROM policy JOIN scope USING(context_key)")
                 assert_eq!(observed.topics,match case {
                     "topic_empty"|"topic_missing_revision"=>vec![],
                     "topic_exact_1"=>vec![new_topic.clone()],
+                    "topic_exact_3"=>vec![new_topic_v3.clone()],
                     _=>vec![new_topic_v2.clone()],
                 });
                 assert_eq!(postgres_store::site_project::list_site_topics(&schema_reader_pg,&input,schema_run(&bytes)).await.unwrap(),observed);
@@ -7351,7 +7375,7 @@ FROM policy JOIN scope USING(context_key)")
             gate_a_pg_evidence(&contract.reference,"validate_only_readback_and_replay");
             gate_a_pg_evidence(&contract.reference,if matches!(case,"topic_conflict"|"workspace_read_unowned_topic") {
                 "native_effect_refused_execution_replay"
-            } else if matches!(case,"topic_create"|"topic_update") {
+            } else if matches!(case,"topic_create"|"topic_update"|"topic_edit") {
                 "sql_receipt_readback_and_execution_replay"
             } else {"native_read_scope_and_execution_replay"});
             eprintln!("CI_SITE_TOPIC_WORKSPACE=PASS case={case} no_approval_no_grant");

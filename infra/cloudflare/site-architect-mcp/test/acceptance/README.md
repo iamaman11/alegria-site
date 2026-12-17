@@ -171,13 +171,17 @@ The read-only web-receipts.sql checks the first queued URL against the next
 round, distinct archives, the exact number of attempts, and two registrations
 with matching receipt digests and nonempty stored sections.
 
-## Stage 5 site identity
+## Stage 5 site identity and topic revisions
 
 Use the disposable web fixture with the installed policy and current native
 binaries described above. Supply a fixture file with `tenant_id` and the
 same `native` connection settings. The test creates a fresh site key and
 two revisions in the isolated database. It checks creation, edits, both
 conflict paths, the site overview in another session, and a historical read.
+It also rejects a topic on an unregistered site, edits title and purpose
+separately, and reads all four revisions across both topic write contracts.
+Two competing writes then start from revision 4. Exactly one must produce
+revision 5 and the other must return a revision conflict.
 
 ```sh
 npm run build

@@ -374,13 +374,103 @@ impl Operation for CommitSiteTopic {
     type Failure = Failure;
 
     fn contract() -> OperationContract {
-        contract(
+        let mut op = contract(
             "site.topic.commit",
             "postgres_store",
             &[("input", "site.topic.commit_request")],
             ("output", "site.topic.commit_receipt"),
             Some("postgres.site.topic.commit"),
-        )
+        );
+        op.reference = operation_protocol::OperationRef {
+            id: "site.topic.commit".into(),
+            revision: 1,
+        };
+        op
+    }
+}
+
+/// A topic belongs to one site. Changing its metadata never moves pages or knowledge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicRevisionPatch {
+    pub tenant_id: String,
+    pub site_key: String,
+    pub topic_key: String,
+    /// Zero creates a topic and requires both fields. Edits preserve omitted fields.
+    #[schemars(range(max = 9223372036854775806_u64))]
+    pub expected_revision: u64,
+    pub title: Option<String>,
+    pub purpose: Option<String>,
+}
+
+impl TopicRevisionPatch {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        if !tenant_key(&self.tenant_id, tenant) {
+            return Err(Failure::AdmissionDenied);
+        }
+        if TopicContextIdentity::new(&self.site_key, &self.topic_key).is_err()
+            || self.expected_revision >= i64::MAX as u64
+            || (self.title.is_none() && self.purpose.is_none())
+            || (self.expected_revision == 0 && (self.title.is_none() || self.purpose.is_none()))
+            || self.title.as_ref().is_some_and(|s| !label(s, 256))
+            || self.purpose.as_ref().is_some_and(|s| !label(s, 2048))
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTopicRevision {
+    pub tenant_id: String,
+    pub topic: SiteTopicV1,
+    pub previous_revision: u64,
+    pub dispatch_key: String,
+}
+
+impl SiteTopicRevision {
+    pub fn validate_for(&self, patch: &TopicRevisionPatch, dispatch: &str) -> Result<(), Failure> {
+        let topic = &self.topic;
+        if self.tenant_id != patch.tenant_id
+            || topic.site_key != patch.site_key
+            || topic.topic_key != patch.topic_key
+            || !topic.valid()
+            || self.previous_revision != patch.expected_revision
+            || patch.expected_revision.checked_add(1) != Some(topic.revision)
+            || patch.title.as_ref().is_some_and(|v| v != &topic.title)
+            || patch.purpose.as_ref().is_some_and(|v| v != &topic.purpose)
+            || self.dispatch_key != dispatch
+            || dispatch.len() != 64
+            || !dispatch
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Failure::ReceiptInvalid);
+        }
+        Ok(())
+    }
+}
+
+pub struct CommitSiteTopicV2;
+impl Operation for CommitSiteTopicV2 {
+    type Input = TopicRevisionPatch;
+    type Output = SiteTopicRevision;
+    type Failure = Failure;
+    fn contract() -> OperationContract {
+        let mut op = contract(
+            "site.topic.commit",
+            "postgres_store",
+            &[("input", "site.topic.revision_patch")],
+            ("output", "site.topic.revision"),
+            Some("postgres.site.topic.edit"),
+        );
+        op.reference = operation_protocol::OperationRef {
+            id: "site.topic.commit".into(),
+            revision: 2,
+        };
+        op
     }
 }
 
@@ -489,5 +579,77 @@ mod tests {
         assert!(page.validate_for(&query).is_err());
         query.topic_key = None;
         assert!(query.validate("tenant").is_err());
+    }
+
+    #[test]
+    fn topic_patch_checks_creation_limits_and_scope() {
+        let mut patch = TopicRevisionPatch {
+            tenant_id: "tenant".into(),
+            site_key: "catalog".into(),
+            topic_key: "support".into(),
+            expected_revision: 0,
+            title: Some("Support".into()),
+            purpose: None,
+        };
+        assert_eq!(patch.validate("tenant"), Err(Failure::InvalidInput));
+        patch.purpose = Some("Help".into());
+        patch.validate("tenant").unwrap();
+        assert_eq!(patch.validate("other"), Err(Failure::AdmissionDenied));
+        patch.expected_revision = 1;
+        patch.title = None;
+        patch.validate("tenant").unwrap();
+        for bad in [
+            None,
+            Some(" ".into()),
+            Some("Line\nfeed".into()),
+            Some("я".repeat(1025)),
+        ] {
+            patch.purpose = bad;
+            assert_eq!(patch.validate("tenant"), Err(Failure::InvalidInput));
+        }
+        patch.purpose = Some("Help".into());
+        patch.expected_revision = i64::MAX as u64;
+        assert_eq!(patch.validate("tenant"), Err(Failure::InvalidInput));
+    }
+
+    #[test]
+    fn topic_receipt_binds_changes_to_revision_and_dispatch() {
+        let patch = TopicRevisionPatch {
+            tenant_id: "tenant".into(),
+            site_key: "catalog".into(),
+            topic_key: "support".into(),
+            expected_revision: 1,
+            title: Some("Support".into()),
+            purpose: None,
+        };
+        let dispatch = "a".repeat(64);
+        let mut receipt = SiteTopicRevision {
+            tenant_id: patch.tenant_id.clone(),
+            previous_revision: 1,
+            dispatch_key: dispatch.clone(),
+            topic: SiteTopicV1 {
+                site_key: patch.site_key.clone(),
+                topic_key: patch.topic_key.clone(),
+                revision: 2,
+                title: "Support".into(),
+                purpose: "Help".into(),
+            },
+        };
+        receipt.validate_for(&patch, &dispatch).unwrap();
+        assert_eq!(
+            receipt.validate_for(&patch, &"b".repeat(64)),
+            Err(Failure::ReceiptInvalid)
+        );
+        receipt.topic.revision = 3;
+        assert_eq!(
+            receipt.validate_for(&patch, &dispatch),
+            Err(Failure::ReceiptInvalid)
+        );
+        receipt.topic.revision = 2;
+        receipt.topic.title = "Other".into();
+        assert_eq!(
+            receipt.validate_for(&patch, &dispatch),
+            Err(Failure::ReceiptInvalid)
+        );
     }
 }

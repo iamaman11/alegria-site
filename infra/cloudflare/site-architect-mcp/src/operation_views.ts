@@ -93,7 +93,7 @@ function indexPhrases(id: string, ...phrases: string[]) {
 indexPhrases("site.project.commit", "edit site", "site settings", "настройки сайта", "изменить параметры сайта");
 indexPhrases("site.project.create", "create project", "create site", "create website", "create a website", "create a site", "создать сайт", "создать проект");
 indexPhrases("site.project.list", "list sites", "find site", "найти сайт", "список сайтов", "найти проект");
-indexPhrases("site.topic.commit", "create topic", "add topic", "создать тему", "добавить тему");
+indexPhrases("site.topic.commit", "create topic", "add topic", "edit topic", "rename topic", "создать тему", "добавить тему", "изменить тему", "переименовать тему");
 indexPhrases("site.topic.list", "list topics", "список тем", "найти тему");
 indexPhrases("site.state.read", "site state", "site overview", "состояние сайта", "обзор сайта");
 indexPhrases("planning.page_route.read", "page url", "published path", "адрес страницы", "опубликованный адрес");
