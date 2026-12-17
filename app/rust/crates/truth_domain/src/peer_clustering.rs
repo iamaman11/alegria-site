@@ -151,9 +151,10 @@ mod tests {
 
     #[test]
     fn holdout_groups_and_outliers_are_reproducible() {
-        let holdout: Holdout =
-            serde_json::from_str(include_str!("../../vector_qdrant/tests/stage3/corpus.json"))
-                .unwrap();
+        let holdout: Holdout = crate::operation_owner_schema_json::decode_stage_three_read(
+            include_bytes!("../../vector_qdrant/tests/stage3/corpus.json"),
+        )
+        .unwrap();
         let mut input = PeerClusteringInputV1 {
             embeddings: EmbeddingSetV1 {
                 scope: KnowledgeScopeV1 {

@@ -7,7 +7,8 @@ import os
 import uuid
 from pathlib import Path
 
-fixture = json.loads(Path(__file__).with_name("corpus.json").read_text())
+fixture_path = Path(__file__).resolve().parents[1] / "app/rust/crates/vector_qdrant/tests/stage3/corpus.json"
+fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
 origin = os.environ.get("STAGE3_QDRANT_HTTP", "http://127.0.0.1:6333").rstrip("/")
 collection = "stage3_242_" + uuid.uuid4().hex
 base = f"/collections/{collection}"
@@ -143,7 +144,7 @@ def main():
         request("PUT", base+"/points?wait=true", {"points":points})
         snapshot = request("POST", base + "/snapshots?wait=true")["result"]
         print("server", request("GET", "/")["version"], "points", len(points),
-              "fixture_bytes", len(Path(__file__).with_name("corpus.json").read_bytes()),
+              "fixture_bytes", fixture_path.stat().st_size,
               "vector_bytes", len(points)*3*4, "snapshot_bytes", snapshot["size"])
         request("DELETE", base + "/snapshots/" + snapshot["name"] + "?wait=true")
         for mode in ("text","bm25","dense","hybrid"):

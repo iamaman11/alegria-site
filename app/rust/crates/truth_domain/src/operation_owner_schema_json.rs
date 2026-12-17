@@ -820,7 +820,9 @@ pub fn encode_source_similarity_pairs(
     serde_json::to_vec(report).map_err(|_| EmbeddingFailureV1::ReceiptInvalid)
 }
 
-fn decode_stage_three_read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, EmbeddingFailureV1> {
+pub(crate) fn decode_stage_three_read<T: DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<T, EmbeddingFailureV1> {
     if bytes.len() > DAG_MAX_INPUT_BYTES {
         return Err(EmbeddingFailureV1::BudgetExceeded);
     }

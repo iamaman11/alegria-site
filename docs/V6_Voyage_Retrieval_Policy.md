@@ -483,7 +483,7 @@ Policy changes here require alignment with:
 The baseline is `5754103bc174d96e028deb32ab26b133dcdca7c9`. The held-out
 [corpus](../app/rust/crates/vector_qdrant/tests/stage3/corpus.json) fixes the
 expected evidence, forbidden matches and peer labels. The
-[runner](../app/rust/crates/vector_qdrant/tests/stage3/measure.py) compares
+[runner](../automation/measure_stage3_retrieval.py) compares
 literal overlap with Qdrant word/lowercase BM25, dense dot product and
 native RRF. It uses nine synthetic sections, three scored queries, two
 topics, two sites, two revisions and three languages. The long manual is
@@ -492,7 +492,7 @@ mirrors count as redundant when the target is independent evidence.
 The exact-code query uses an exact keyword filter in every ranker.
 
 ```bash
-python3 app/rust/crates/vector_qdrant/tests/stage3/measure.py
+python3 automation/measure_stage3_retrieval.py
 cd app/rust
 cargo test --locked -p truth_domain -p knowledge_vector_core -p vector_qdrant -p voyage_api --lib
 cargo test --locked -p integration_qdrant_e2e --features e2e --lib -- --nocapture

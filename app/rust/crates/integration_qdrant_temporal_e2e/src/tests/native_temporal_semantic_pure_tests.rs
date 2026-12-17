@@ -498,6 +498,12 @@ async fn semantic_pure_native_v2_entity_spans_and_canonicalize_produced() {
                 fs::remove_file(file).unwrap();
                 assert!(replay.status.success(), "peer clustering replay {}", String::from_utf8_lossy(&replay.stderr));
             }
+            let evidence = if index == 7 {
+                "invalid_input_validate_only_no_execution"
+            } else {
+                "one_node_typed_result_child_readback_both_replays"
+            };
+            eprintln!("CI_GATE_A_OPERATION=knowledge.peers.cluster@1 evidence={evidence}");
             eprintln!("CI_STAGE3_PEER_CLUSTER=PASS validate native result readback replay run={index}");
             continue;
         }
