@@ -3,6 +3,7 @@ use crate::knowledge_schema_store::{db_error, KnowledgeSchemaRun};
 use planning_contracts::page_route::{
     PageRouteCommitV1, PageRouteReceiptV1, PageRouteSelectorV1, PageRouteStateV1,
 };
+use planning_contracts::site_identity::{SiteIdentitySpec, SiteSettingsPatch, SiteSnapshot};
 use planning_contracts::site_inventory::{SiteInventoryPageV1, SiteInventoryRequestV1};
 use planning_contracts::site_project::{
     SiteProjectCommitV1, SiteProjectListV1, SiteProjectPageV1, SiteProjectReceiptV1,
@@ -11,6 +12,54 @@ use planning_contracts::site_project::{
 use planning_contracts::{site_plan_read::SitePlanReadV1, SiteSnapshotV1};
 use sqlx::{types::Json, PgPool};
 use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
+
+pub async fn create_site_project(
+    pool: &PgPool,
+    request: &SiteIdentitySpec,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch: &str,
+) -> Result<SiteSnapshot, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let Json(snapshot): Json<SiteSnapshot> =
+        sqlx::query_scalar("SELECT pipeline.create_site_project_v1($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    request.check_snapshot(&snapshot)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(snapshot)
+}
+
+pub async fn edit_site_project(
+    pool: &PgPool,
+    request: &SiteSettingsPatch,
+    run: KnowledgeSchemaRun<'_>,
+    dispatch: &str,
+) -> Result<SiteSnapshot, Failure> {
+    request.validate(run.tenant_id)?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let Json(snapshot): Json<SiteSnapshot> =
+        sqlx::query_scalar("SELECT pipeline.commit_site_project_v2($1,$2,$3,$4,$5,$6)")
+            .bind(run.run_id)
+            .bind(run.parent_run)
+            .bind(run.parent_start)
+            .bind(run.input_bytes)
+            .bind(dispatch)
+            .bind(run.instance)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    request.check_snapshot(&snapshot)?;
+    tx.commit().await.map_err(|_| Failure::OutcomeUnknown)?;
+    Ok(snapshot)
+}
 
 pub async fn commit_site_project(
     pool: &PgPool,

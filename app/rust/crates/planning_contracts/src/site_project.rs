@@ -11,11 +11,11 @@ use truth_domain::{
 const MAX_LIST_ROWS: u16 = 50;
 const MAX_LOCALES: usize = 16;
 
-fn site_key(value: &str) -> bool {
+pub(super) fn site_key(value: &str) -> bool {
     TopicContextIdentity::new(value, "identity").is_ok()
 }
 
-fn tenant_key(value: &str, tenant: &str) -> bool {
+pub(super) fn tenant_key(value: &str, tenant: &str) -> bool {
     !value.is_empty()
         && value == tenant
         && value.len() <= 128
@@ -23,7 +23,7 @@ fn tenant_key(value: &str, tenant: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn label(value: &str, max: usize) -> bool {
+pub(super) fn label(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max
         && value.trim() == value
@@ -48,16 +48,20 @@ impl SiteProjectV1 {
             && (1..=i64::MAX as u64).contains(&self.revision)
             && label(&self.title, 256)
             && label(&self.purpose, 2048)
-            && (1..=MAX_LOCALES).contains(&self.locales.len())
-            && self.locales.iter().all(|locale| {
-                (1..=64).contains(&locale.len())
-                    && locale.split('-').all(|part| {
-                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                    })
-                    && locale == &locale.to_ascii_lowercase()
-            })
-            && self.locales.iter().collect::<BTreeSet<_>>().len() == self.locales.len()
+            && valid_locales(&self.locales)
     }
+}
+
+pub(super) fn valid_locales(locales: &[String]) -> bool {
+    (1..=MAX_LOCALES).contains(&locales.len())
+        && locales.iter().all(|locale| {
+            (1..=64).contains(&locale.len())
+                && locale.split('-').all(|part| {
+                    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+                && locale == &locale.to_ascii_lowercase()
+        })
+        && locales.iter().collect::<BTreeSet<_>>().len() == locales.len()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

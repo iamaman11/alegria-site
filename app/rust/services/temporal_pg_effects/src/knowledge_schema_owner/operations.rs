@@ -8,6 +8,7 @@ use super::{
 use anyhow::Result;
 use operation_protocol::{Operation, OwnerResultV1, DAG_MAX_INPUT_BYTES};
 use planning_contracts::page_route::{CommitPageRoute, ReadPageRoute};
+use planning_contracts::site_identity::{CreateSiteProject, EditSiteProject};
 use planning_contracts::site_inventory::ReadSiteInventory;
 use planning_contracts::site_plan_read::ReadSitePlan;
 use planning_contracts::site_project::{
@@ -31,8 +32,9 @@ use postgres_store::{
         search_verified_knowledge, KnowledgeSchemaRun,
     },
     site_project::{
-        commit_page_route, commit_site_project, commit_site_topic, list_site_projects,
-        list_site_topics, read_page_route, read_site_inventory, read_site_plan,
+        commit_page_route, commit_site_project, commit_site_topic, create_site_project,
+        edit_site_project, list_site_projects, list_site_topics, read_page_route,
+        read_site_inventory, read_site_plan,
     },
 };
 use sqlx::PgPool;
@@ -134,6 +136,10 @@ knowledge_operations! {
         "pipeline.select_cms_authored_approved_v1(uuid,text,bytea,bytea,text)";
 
     // Projects, topics and site plans
+    CreateSiteProject: Writer => keyed(create_site_project),
+        "pipeline.create_site_project_v1(uuid,text,bytea,bytea,text,text)";
+    EditSiteProject: Writer => keyed(edit_site_project),
+        "pipeline.commit_site_project_v2(uuid,text,bytea,bytea,text,text)";
     CommitSiteProject: Writer => keyed(commit_site_project),
         "pipeline.commit_site_project_v1(uuid,text,bytea,bytea,text,text)";
     ListSiteProjects: Reader => read(list_site_projects),

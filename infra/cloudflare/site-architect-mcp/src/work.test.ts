@@ -294,3 +294,21 @@ test("a review cannot describe or continue a different selection", async () => {
     assert.equal(bindPrevious(search,input,output,work),undefined);
   }
 });
+
+test("site settings need only the site key and cannot select a topic attempt", async () => {
+  const request = {tenant_id:"tenant",site_key:"shop",topic_key:null};
+  const settings = {title:"Shop",purpose:"Compare offers",audience:"Visitors",
+    visitor_tasks:["Compare"],locales:["en"],markets:["CA"]};
+  const project = {tenant_id:"tenant",site_key:"shop",revision:2,settings};
+  const doc = {request,project,project_revision:2,topic_revision:null,attempts:[],next_after:null};
+  assert.deepEqual(shortInput(state,{site_key:"shop"},id),{site_key:"shop"});
+  assert.equal(shortInput(state,{site_key:"shop"},work),undefined);
+  assert.equal(shortInput(state,{site_key:"shop",tenant_id:"other"},id),undefined);
+  const output = await found(state,doc);
+  const brief = body(await summary(output,denied));
+  assert.deepEqual(brief.settings,settings);
+  assert.equal(brief.history_reads,0);
+  assert.equal(selectAttempt(doc,1).kind,"invalid_overview");
+  const mismatched = await found(state,{...doc,project:{...project,site_key:"other"}});
+  assert.equal((await summary(mismatched,denied)).status,"invalid");
+});

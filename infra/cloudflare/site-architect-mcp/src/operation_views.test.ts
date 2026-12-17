@@ -153,7 +153,7 @@ test("route denial preserves the shared owner code and explains public state wit
 });
 
 test("task phrases supplement discovery without bypassing installed revisions or filters", () => {
-  const ids = ["site.project.commit", "cms.content.commit", "planning.page_route.commit",
+  const ids = ["site.project.create", "cms.content.commit", "planning.page_route.commit",
     "publishing.preview.build", "cms.content.commit"];
   const refs = ids.map((id, i) => ({id, revision: i === 4 ? 2 : 1}));
   const tasks = {...catalog, result: {...catalog.result,

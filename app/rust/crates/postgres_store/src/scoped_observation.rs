@@ -59,21 +59,34 @@ pub async fn read_site_overview(
 ) -> Result<SiteOverview, Failure> {
     let context = request.context(&request.tenant_id)?;
     let mut tx = read_transaction(pool).await?;
-    let Json(result): Json<SiteOverview> =
-        sqlx::query_scalar("SELECT pipeline.read_site_state_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(run.run_id)
-            .bind(run.instance)
-            .bind(&request.tenant_id)
-            .bind(context)
-            .bind(run.parent_run)
-            .bind(run.plan_hash)
-            .bind(run.parent_start)
-            .bind(run.input_bytes)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(read_error)?;
+    let statement = if request.topic_key.is_none() {
+        "SELECT pipeline.read_site_identity_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)"
+    } else {
+        "SELECT pipeline.read_site_state_for_run_v1($1,$2,$3,$4,$5,$6,$7,$8)"
+    };
+    let Json(result): Json<SiteOverview> = sqlx::query_scalar(statement)
+        .bind(run.run_id)
+        .bind(run.instance)
+        .bind(&request.tenant_id)
+        .bind(context)
+        .bind(run.parent_run)
+        .bind(run.plan_hash)
+        .bind(run.parent_start)
+        .bind(run.input_bytes)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(read_error)?;
     let mut seen = std::collections::BTreeSet::new();
     if result.request != *request
+        || result.project.as_ref().is_some_and(|s| {
+            request.topic_key.is_some()
+                || !s.matches_site(&request.tenant_id, &request.site_key)
+                || Some(s.revision) != result.project_revision
+        })
+        || (request.topic_key.is_none()
+            && (result.project_revision.is_none()
+                || result.topic_revision.is_some()
+                || !result.attempts.is_empty()))
         || !result.history_required
         || result.historical_coverage_complete
         || result.observed_at.is_empty()

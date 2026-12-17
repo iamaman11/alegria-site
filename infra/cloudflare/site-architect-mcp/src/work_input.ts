@@ -166,6 +166,10 @@ export function shortForm(ref: OperationRef) {
 export function shortInput(ref: OperationRef, input: Input, work: Locator): Input | undefined {
   const form = shortForm(ref);
   if (form === "list") return {limit:20,...input};
+  if (form === "overview" && typeof work === "string") {
+    const site = z.strictObject({site_key:key}).safeParse(input);
+    return site.success ? site.data : undefined;
+  }
   if (typeof work !== "string" && "lookup" in work) return;
   // The Web owner checks the exact canonical DTO, including a null continuation on the first round.
   if (form === "crawl") return {crawl:input,resume_from:null};
