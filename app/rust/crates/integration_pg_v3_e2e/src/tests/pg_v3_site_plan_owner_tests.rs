@@ -1116,6 +1116,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1244,6 +1245,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text)",false),
         ("pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)",false),

@@ -6,6 +6,7 @@ use super::{
     decode_input, schema_for, Access, Execution, Failure, KnowledgeSchemaOwner, Registration,
 };
 use anyhow::Result;
+use editorial_core::astro_snapshot::pinned::ReadSnapshot;
 use operation_protocol::{Operation, OwnerResultV1, DAG_MAX_INPUT_BYTES};
 use planning_contracts::page_route::{CommitPageRoute, ReadPageRoute};
 use planning_contracts::site_architecture::{
@@ -126,6 +127,9 @@ knowledge_operations! {
         "pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)";
     ReadMediaUsage: Reader => read(read_media_usage),
         "pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)";
+
+    ReadSnapshot: Reader => keyed(super::snapshot::pin),
+        "pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text)";
 
     // Design
     CommitDesignAssignments: Writer => keyed(commit_assignments),

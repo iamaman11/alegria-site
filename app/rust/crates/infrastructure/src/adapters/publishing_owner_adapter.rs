@@ -6,6 +6,10 @@ use anyhow::{ensure, Context, Result};
 use operation_protocol::{
     OperationRef, OwnerInvocationV1, OwnerResultV1, PortId, TemporalExecutionIdentityV4,
 };
+#[cfg(target_os = "linux")]
+use seo_steps::publishing_operations::astro_snapshot::pinned::{
+    BuildReceipt, PreviewReceipt, PreviewRequest, SnapshotRef,
+};
 use seo_steps::publishing_operations::{
     publishing_start_source_bytes, PreparedPublishingEffectV1, PublishingEffectOutputV1,
     PublishingFailureV1 as F, PublishingStartAuthorityV1,
@@ -187,6 +191,7 @@ impl PublishingOwnerAdapter {
             "media.asset.inspect"
                 | "media.asset.materialize"
                 | "media.asset.rendition"
+                | "publishing.astro.build"
                 | "publishing.preview.build"
                 | "publishing.preview.read"
                 | "quality.browser.observe_private"
@@ -386,7 +391,61 @@ impl PublishingOwnerAdapter {
             }
         }
         #[cfg(target_os = "linux")]
-        if checked.operation.id.as_str() == "publishing.preview.read" {
+        if let PublishingOwnerDecision::Confirmed(result) = &decision {
+            match (checked.operation.id.as_str(), checked.operation.revision) {
+                ("publishing.astro.build", 1) | ("publishing.preview.read", 2) => {
+                    let input = sources
+                        .get(&PortId::from("input"))
+                        .ok_or(F::ContentMismatch)?;
+                    let bytes = &result
+                        .outputs
+                        .get(&PortId::from("output"))
+                        .ok_or(F::ContentMismatch)?
+                        .payload;
+                    if checked.operation.id.as_str() == "publishing.astro.build" {
+                        let pin: SnapshotRef =
+                            serde_json::from_slice(input).map_err(|_| F::ContentMismatch)?;
+                        let receipt: BuildReceipt =
+                            serde_json::from_slice(bytes).map_err(|_| F::ContentMismatch)?;
+                        if pin != receipt.snapshot {
+                            return Err(F::ContentMismatch.into());
+                        }
+                        let work = super::astro_build_adapter::private_work(
+                            &self.root,
+                            &checked.execution_key,
+                        )?;
+                        let tenant = checked.scope.tenant_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            super::astro_build_adapter::verify_pinned(&work, &tenant, &receipt)
+                        })
+                        .await
+                        .map_err(|_| F::StorageUnavailable)??;
+                    } else {
+                        let request: PreviewRequest =
+                            serde_json::from_slice(input).map_err(|_| F::ContentMismatch)?;
+                        let stored: PreviewReceipt =
+                            serde_json::from_slice(bytes).map_err(|_| F::ContentMismatch)?;
+                        if self
+                            .preview(
+                                &checked.scope.tenant_id,
+                                &readback_context,
+                                &request,
+                                Some(&stored),
+                            )
+                            .await?
+                            != stored
+                        {
+                            return Err(F::ReadbackMismatch.into());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if checked.operation.id.as_str() == "publishing.preview.read"
+            && checked.operation.revision == 1
+        {
             if let PublishingOwnerDecision::Confirmed(result) = &decision {
                 use seo_steps::publishing_operations::astro_snapshot::{
                     PrivateAstroPageReadV1, PrivateAstroPageV1,
@@ -541,6 +600,55 @@ impl PublishingOwnerAdapter {
             return Err(F::IdentityMismatch.into());
         }
         Ok(output.payload.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn preview(
+        &self,
+        tenant: &str,
+        context: &str,
+        request: &PreviewRequest,
+        replay: Option<&PreviewReceipt>,
+    ) -> Result<PreviewReceipt, PublishingOwnerError> {
+        let reference = request.page.candidate_reference();
+        let payload = self
+            .confirmed_astro_output(
+                tenant,
+                context,
+                &reference,
+                "publishing.astro.build",
+                "publishing.astro.manifest",
+            )
+            .await?;
+        let receipt: BuildReceipt =
+            serde_json::from_slice(&payload).map_err(|_| F::ContentMismatch)?;
+        let work = super::astro_build_adapter::private_work(&self.root, &reference.dispatch_key)?;
+        let tenant = tenant.to_owned();
+        let page = request.clone();
+        let (mut preview, browser) = tokio::task::spawn_blocking(move || {
+            super::astro_build_adapter::read_pinned(&work, &tenant, &page, &receipt)
+        })
+        .await
+        .map_err(|_| F::StorageUnavailable)??;
+        if let Some(verified) = browser {
+            let input = request.browser_request();
+            // Reobserving a receipt verifies its physical source. It must not
+            // launch another browser or replace the original measurement.
+            preview.browser = Some(if let Some(stored) = replay {
+                let proof = stored.browser.as_ref().ok_or(F::ReadbackMismatch)?;
+                if proof.request != input
+                    || proof.content_hash != preview.page.content_hash
+                    || proof.url_path != preview.page.url_path
+                    || proof.revision_id != preview.page.revision_id
+                {
+                    return Err(F::ReadbackMismatch.into());
+                }
+                proof.clone()
+            } else {
+                super::playwright_rs_adapter::observe_private(&input, verified).await?
+            });
+        }
+        Ok(preview)
     }
 
     #[cfg(target_os = "linux")]
@@ -760,20 +868,35 @@ impl PublishingOwnerAdapter {
             return Err(F::AuthorityMissing.into());
         }
         #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::PinnedBuild(pin) = &prepared {
+            use super::astro_build_adapter::{build_pinned, private_work, InstalledAstroBuilder};
+            let work = private_work(&self.root, dispatch)?;
+            let builder = InstalledAstroBuilder::from_env()?;
+            let receipt = build_pinned(
+                &self.runtime_pool,
+                &authority.tenant_id,
+                pin,
+                &work,
+                &self.root,
+                &builder,
+            )
+            .await?;
+            return Ok(PublishingEffectOutputV1::PinnedBuild(Box::new(receipt)));
+        }
+        #[cfg(target_os = "linux")]
+        if let PreparedPublishingEffectV1::PinnedPreview(request) = &prepared {
+            let result = self
+                .preview(&authority.tenant_id, &authority.context_key, request, None)
+                .await?;
+            return Ok(PublishingEffectOutputV1::PinnedPreview(Box::new(result)));
+        }
+        #[cfg(target_os = "linux")]
         if let PreparedPublishingEffectV1::AstroPreview(request) = &prepared {
             use super::astro_build_adapter::{
                 build_private_candidate, private_work, InstalledAstroBuilder,
             };
             let work = private_work(&self.root, dispatch)?;
-            let builder = InstalledAstroBuilder {
-                node: PathBuf::from(
-                    std::env::var_os("ALEGRIA_ASTRO_NODE").ok_or(F::StorageUnavailable)?,
-                ),
-                entrypoint: PathBuf::from(
-                    std::env::var_os("ALEGRIA_ASTRO_ENTRYPOINT").ok_or(F::StorageUnavailable)?,
-                ),
-                source_sha: std::env::var("WORKER_BUILD_ID").map_err(|_| F::StorageUnavailable)?,
-            };
+            let builder = InstalledAstroBuilder::from_env()?;
             let candidate = build_private_candidate(
                 &self.runtime_pool,
                 &authority.tenant_id,
@@ -830,15 +953,7 @@ impl PublishingOwnerAdapter {
             let candidate = self
                 .confirmed_astro_candidate(&authority.tenant_id, &authority.context_key, request)
                 .await?;
-            let builder = InstalledAstroBuilder {
-                node: PathBuf::from(
-                    std::env::var_os("ALEGRIA_ASTRO_NODE").ok_or(F::StorageUnavailable)?,
-                ),
-                entrypoint: PathBuf::from(
-                    std::env::var_os("ALEGRIA_ASTRO_ENTRYPOINT").ok_or(F::StorageUnavailable)?,
-                ),
-                source_sha: std::env::var("WORKER_BUILD_ID").map_err(|_| F::StorageUnavailable)?,
-            };
+            let builder = InstalledAstroBuilder::from_env()?;
             let result = prepare_release_candidate(
                 &self.runtime_pool,
                 &authority.tenant_id,

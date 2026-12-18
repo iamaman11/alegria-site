@@ -1,6 +1,7 @@
 //! Private, typed Astro build input. No public delivery authority is inferred
 //! from a valid snapshot. SQL must load exact persisted revisions and the
 //! publication owner must independently verify physical bytes before building.
+pub mod pinned;
 use std::collections::{BTreeMap, BTreeSet};
 
 use operation_protocol::{Operation, OperationContract};
@@ -1250,5 +1251,93 @@ mod tests {
         let mut changed = valid;
         changed.pages[0].template = Some("unknown".into());
         assert_eq!(changed.validate("tenant"), Err(Failure::Page));
+    }
+    #[test]
+    fn pinned_parts_cover_the_whole_site_and_never_relax_v1() {
+        use sha2::{Digest, Sha256};
+        let mut first = fixture();
+        let seed = first.pages[0].clone();
+        first.pages = (0..512)
+            .map(|i| {
+                let mut page = seed.clone();
+                page.url_path = format!("/model-{i}/");
+                page.revision.page.page_key = format!("model-{i}");
+                page
+            })
+            .collect();
+        let mut last = fixture();
+        let parts = |a: &AstroSiteSnapshotV1, b: &AstroSiteSnapshotV1| {
+            vec![
+                (0, serde_json::to_vec(a).unwrap()),
+                (1, serde_json::to_vec(b).unwrap()),
+            ]
+        };
+        let pin = |rows: &[(i32, Vec<u8>)]| {
+            let mut hash = Sha256::new();
+            for (_, bytes) in rows {
+                hash.update(Sha256::digest(bytes))
+            }
+            pinned::SnapshotRef {
+                scope: first.design.scope.clone(),
+                design_revision: 1,
+                plan_revision: 1,
+                parts: 2,
+                pages: 513,
+                snapshot_key: "a".repeat(64),
+                parts_sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+                astro_version: pinned::ASTRO_VERSION.into(),
+                builder_source_sha: "f".repeat(40),
+                expires_at_utc_seconds: 1,
+            }
+        };
+        let mut rows = parts(&first, &last);
+        let reference = pin(&rows);
+        let site = reference.assemble("tenant", rows.clone()).unwrap();
+        assert_eq!(site.pages.len(), 513);
+        assert_eq!(site.media.len(), 1);
+        assert!(reference.assemble("foreign", rows.clone()).is_err());
+        assert!(reference.assemble("tenant", rows[..1].to_vec()).is_err());
+        rows[1].0 = 0;
+        assert!(reference.assemble("tenant", rows).is_err());
+        last.pages[0].revision.content.title = "Changed".into();
+        assert!(reference.assemble("tenant", parts(&first, &last)).is_err());
+        last.pages[0].url_path = first.pages[0].url_path.clone();
+        let rows = parts(&first, &last);
+        assert!(pin(&rows).assemble("tenant", rows).is_err());
+    }
+
+    #[test]
+    fn preview_versions_are_not_interchangeable() {
+        use crate::operation_owner_schema_json::prepare_publishing_effect;
+        use operation_protocol::PortId;
+        let old = ReadPrivateAstroPage::contract();
+        let new = pinned::ReadPreview::contract();
+        assert_eq!(old.reference.id, new.reference.id);
+        assert_ne!(old.reference.revision, new.reference.revision);
+        assert_ne!(old.effects, new.effects);
+        let mut request = pinned::PreviewRequest {
+            page: PrivateAstroPageReadV1 {
+                scope: fixture().design.scope,
+                build_run_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+                dispatch_key: "a".repeat(64),
+                snapshot_hash: "b".repeat(64),
+                page_key: "home".into(),
+                byte_offset: 0,
+            },
+            manifest_hash: "c".repeat(64),
+            viewport_width_css_px: 390,
+            viewport_height_css_px: 844,
+            observe_browser: true,
+        };
+        for (operation, other, bytes) in [
+            (&new, &old, serde_json::to_vec(&request).unwrap()),
+            (&old, &new, serde_json::to_vec(&request.page).unwrap()),
+        ] {
+            let ports = BTreeMap::from([(PortId::from("input"), bytes.as_slice())]);
+            assert!(prepare_publishing_effect(&operation.reference, &ports).is_ok());
+            assert!(prepare_publishing_effect(&other.reference, &ports).is_err());
+        }
+        request.viewport_width_css_px = 0;
+        assert!(request.validate().is_err());
     }
 }
