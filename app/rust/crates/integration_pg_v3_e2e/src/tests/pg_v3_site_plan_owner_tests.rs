@@ -243,19 +243,24 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         SiteDesignStateV1, SiteDesignHistoryV1, SiteDesignHistoryPageV1,
     };
     macro_rules! expected_design {
-        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {
+            expected_design!($name,$input_schema,$output_schema,$input,$output,1,$name)
+        };
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty,$revision:literal,$effect:literal) => {{
             struct Expected;
             impl Operation for Expected {
                 type Input=$input;
                 type Output=$output;
                 type Failure=DesignFailureV1;
                 fn contract() -> operation_protocol::OperationContract {
-                    truth_domain::verified_support_contract::contract(
+                    let mut op=truth_domain::verified_support_contract::contract(
                         concat!("design.site_spec.",$name),"postgres_store",
                         &[("input",concat!("design.site_spec.",$input_schema))],
                         ("output",concat!("design.site_spec.",$output_schema)),
-                        Some(concat!("postgres.design.site_spec.",$name)),
-                    )
+                        Some(concat!("postgres.design.site_spec.",$effect)),
+                    );
+                    op.reference.revision=$revision;
+                    op
                 }
             }
             let failure=descriptor::<DesignFailureV1>(
@@ -265,7 +270,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
         }};
     }
+    use editorial_core::design_assignments::{DesignAssignmentPatch,DesignRevision,DesignQuery,DesignView};
     let design_contracts=[
+        expected_design!("commit","patch","assigned_revision",DesignAssignmentPatch,DesignRevision,2,"commit_v2"),
+        expected_design!("resolve","query","view",DesignQuery,DesignView),
         expected_design!("commit","commit_request","revision",SiteDesignCommitV1,SiteDesignRevisionV1),
         expected_design!("read","read_request","state",SiteDesignReadV1,SiteDesignStateV1),
         expected_design!("history","history_request","history_page",SiteDesignHistoryV1,SiteDesignHistoryPageV1),
@@ -475,7 +483,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
-    eprintln!("CI_NATIVE_DESIGN_CATALOG=PASS three_exact_contracts dto_schemas pinned_routes");
+    eprintln!("CI_NATIVE_DESIGN_CATALOG=PASS five_exact_contracts dto_schemas pinned_routes");
     for (contract,schema) in media_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -999,6 +1007,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0003_site_architecture.sql",include_str!("../../../../../db/migrations/20261219_0003_site_architecture.sql")),
         ("20261219_0004_authored_batches.sql",include_str!("../../../../../db/migrations/20261219_0004_authored_batches.sql")),
         ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
+        ("20261219_0007_design_assignments.sql",include_str!("../../../../../db/migrations/20261219_0007_design_assignments.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1095,6 +1104,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1218,6 +1229,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.read_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text)",false),
@@ -7491,6 +7504,7 @@ FROM policy JOIN scope USING(context_key)")
             "cms.content.review",
             "design.site_spec.read",
             "design.site_spec.history",
+            "design.site_spec.resolve",
             "media.library.read",
             "media.library.list",
             "media.library.usage",

@@ -416,7 +416,7 @@ effects individually in the installed policy (`postgres.site.project.create`,
 `postgres.site_state.read`). Re-export the pinned schemas for both the
 knowledge and observation owners.
 
-Apply migrations through `20261219_0006_site_plan_upload.sql` before updating the catalog.
+Apply migrations through `20261219_0007_design_assignments.sql` before updating the catalog.
 Grant EXECUTE on `pipeline.upload_site_plan_v1`, `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
 to the knowledge writer and `pipeline.read_site_plan_v2` and
 `pipeline.read_site_inventory_v2` to the knowledge reader. The exact signatures
@@ -1403,6 +1403,47 @@ grants stay in place. Grant each effect only to its intended principals.
 The existing PostgreSQL owner exposes `design.site_spec.commit`, `design.site_spec.read`, and `design.site_spec.history` @1 through native MCP/Temporal. Commit supplies a registered site identity, exact expected revision (0 for the first), reason and typed design snapshot. Read selects latest authored or exact historical revision; history returns bounded metadata only. The site identity is reused, revisions are immutable, and no public release pointer changes. Design validation checks the full authored token/component contract; private font assets are denied pending independently admitted media rights. Actual Astro rendering remains separate. The installed policy requires the three corresponding postgres effects and existing restricted reader/writer function grants; the disposable CI fixture is not production installation.
 
 Independent `design.site_spec.validate@2` accepts the exact `SiteDesignV2` object used as the commit's `design` field. Both call the same structural validator. A structured needs_revision result reports the first invalid field and issue code. It does not claim installed media rights or actual rendered accessibility. The previous narrow validation contract @1 is retired, not a second design model.
+
+### Stage 7 — template assignment and preview
+
+Install through `20261219_0007_design_assignments.sql` and refresh the
+PostgreSQL knowledge-schema catalogue. Grant execution separately on the
+two pipeline functions. Keep the internal basis and projection functions
+private. Enable only the corresponding effects for the workspace.
+
+| Login | Function | Installed effect |
+| --- | --- | --- |
+| Reader | `resolve_site_design_v1(uuid,text,bytea,bytea,text)` | `postgres.design.site_spec.resolve` |
+| Writer | `commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)` | `postgres.design.site_spec.commit_v2` |
+
+1. Read the site plan and design revision. Validate the complete design
+   with `design.site_spec.validate@2`. Supply the site scope, expected design
+   revision, current plan revision, reason, design, `set` and `remove`.
+   Each set entry has a target and a named template. Remove takes targets.
+   A shared edit keeps omitted assignments. To preserve a local component
+   override, keep its template in the design. Removing a referenced template
+   requires an explicit reassignment or removal.
+2. Use `design.site_spec.resolve@1` with that patch as `preview`, the same
+   scope, base `revision`, `plan_revision`, increasing `widths_px` (1–4 values
+   from 240 to 7680), offset and limit (1–50). Revision zero previews the first
+   design. Optionally select one plan page key with `page` and offset zero.
+   Each screen reports a grid and a change flag for the resolved style,
+   including referenced tokens. The flag measures design dependencies even
+   if a page currently has no blocks of the affected kind.
+3. Execute `design.site_spec.commit@2` with the previewed patch. Either a
+   stale design or a stale plan causes a revision conflict. The immutable
+   history and `design.site_spec.read@1` still serve the original DTOs.
+   Read the new revision through `resolve` without `preview` or `plan_revision`
+   to recover its pinned plan. For older unbound designs specify a plan.
+   The v1 writer declines edits that would discard assignments.
+
+A page rule (`by: page`, `key`) wins over the nearest branch rule
+(`by: branch`, `root`, including the root itself), then locale, page kind
+and finally the site default. Each selector can occur once per patch.
+Up to 256 assignments can be active. Astro selects the template from the
+same pinned plan even for a partial build. Rebind the design to a new
+plan before including pages added later. Editing design never creates a
+CMS revision, grants publication rights or changes a public pointer.
 
 ### Stage 7 — site media catalogue
 

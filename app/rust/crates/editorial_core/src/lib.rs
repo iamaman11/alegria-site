@@ -4,6 +4,7 @@ pub mod astro_snapshot;
 pub mod browser_quality;
 pub mod cms_content;
 pub mod cms_review_contracts;
+pub mod design_assignments;
 pub mod design_spec;
 pub mod editorial_effect_contracts;
 pub mod editorial_renderer;

@@ -13,6 +13,8 @@ GRANT EXECUTE ON FUNCTION pipeline.commit_media_library_v1(uuid,text,bytea,bytea
 GRANT EXECUTE ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO schema_reader;
+GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb) TO schema_writer;
+GRANT EXECUTE ON FUNCTION pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text) TO schema_reader;
@@ -95,6 +97,8 @@ INSERT INTO pipeline.site_architect_execution_policies_v1(
     max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
 VALUES ('b3policy','workspace|accept','mcp-fixture','32085907-1ada-4de0-89da-642cb58cbcba',1,
     ARRAY['postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_plan.read','postgres.page_route.read','postgres.site_inventory.read_v2','postgres.site.topic.list',
+ 'postgres.design.site_spec.commit','postgres.design.site_spec.commit_v2','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.design.site_spec.resolve',
+ 'postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','publication.media.inspect',
  'postgres.cms.content.commit_v2','postgres.cms.content.request_review','postgres.cms.content.review_v2',
  'postgres.cms.content.compare_saved','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.approved','postgres.cms.content.review_history','postgres.cms.content.review',
  'postgres.site_state.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read',

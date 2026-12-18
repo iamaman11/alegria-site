@@ -79,8 +79,9 @@ use super::super::media_library_owner::{
 };
 
 use super::super::site_design_owner::{
-    commit_design, list_design_history, read_design, CommitSiteDesign, ListSiteDesignHistory,
-    ReadSiteDesign,
+    commit_assignments, commit_design, list_design_history, read_design, resolve_design,
+    CommitDesignAssignments, CommitSiteDesign, ListSiteDesignHistory, ReadSiteDesign,
+    ResolveDesign,
 };
 
 use truth_domain::knowledge_editions::*;
@@ -118,6 +119,10 @@ knowledge_operations! {
         "pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)";
 
     // Design
+    CommitDesignAssignments: Writer => keyed(commit_assignments),
+        "pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)";
+    ResolveDesign: Reader => read(resolve_design),
+        "pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text)";
     CommitSiteDesign: Writer => keyed(commit_design),
         "pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)";
     ReadSiteDesign: Reader => read(read_design),
