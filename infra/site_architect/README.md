@@ -1310,6 +1310,52 @@ CMS operations advertise their own `cms.content.failure@1` descriptor. Invalid a
 
 The existing native `get_run` readback includes `failure_observations` for failed parent executions: exact failed child operation, instance, phase, History event ID and a bounded owner-authored diagnostic (code and optional zero-based item index), or null when the owner has not supplied a safe diagnostic. No raw provider error, input DTO or stack trace is exported. CMS structural codes identify the invalid block index or null for a document-level error. Failure observation does not attest that an external effect did or did not occur; reconcile uncertain effects before retrying.
 
+#### Stage 6 batches, comparison and review
+
+Apply `20261219_0004_authored_batches.sql` after site planning. Grant
+EXECUTE on these additional functions to the restricted schema writer,
+then re-export the PostgreSQL and SEO Steps catalogs. Existing v1 function
+grants stay in place. Grant each effect only to its intended principals.
+
+| Function in pipeline | Installed effect |
+|---|---|
+| `commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb)` | `postgres.cms.content.commit_v2` |
+| `request_cms_review_v1(uuid,text,bytea,bytea,text,text)` | `postgres.cms.content.request_review` |
+| `review_cms_content_v2(uuid,text,bytea,bytea,text,text)` | `postgres.cms.content.review_v2` |
+
+1. Read page identities with `planning.site_inventory.read@2`. Resolve the
+   current working revision with `cms.content.read@1` before editing. The
+   public pointer can differ. Check content against C01 as appropriate.
+2. Send `cms.content.commit@2` with tenant_id, site_key, batch_id and 1–25
+   distinct pages per call. Each item contains a v1 full or patch request
+   in `change` and an editorial `context`. Include locale, manual, brief,
+   required_answers, constraints, unique_fields and template_exceptions.
+   For a translation, pin original.page_key and original.revision_id.
+   The owner validates scope, media and evidence before committing.
+3. Keep the same batch ID across chunks. A repeat of the same item returns
+   its recorded outcome. Reusing the ID with a changed item for that page
+   fails. Use a new batch ID after resolving conflicts. An automated change
+   skips manual, v1 and legacy revisions at the expected base. Only use
+   `manual=true` for an explicit human edit. Stale versions return a conflict
+   per page. Invalid input, scope or evidence aborts the submitted chunk.
+   A selective restore is a replace_block edit from a historical snapshot
+   against the current base. It creates a new draft.
+4. `cms.content.history@1` includes the batch ID and context under `origin`.
+   Pass `from` and `to` to `cms.content.compare@2`, each with the authored
+   receipt as `revision` and matching history entry as `history`. SEO Steps
+   compares the supplied snapshots without database access. It reports
+   changes to blocks, evidence references, declared unique fields and
+   required answers. Translation drift compares the recorded original to
+   the supplied source revision. It does not fetch the latest source.
+5. Submit the latest draft through `cms.content.request_review@1` with
+   page, revision_id, reason, comments and assessment_refs. Recover the
+   event from `cms.content.review_history@1`. Its dispatch_key is the
+   `previous_event` for `cms.content.review@2`. Supply page, revision_id,
+   expected_review_number, reason and approve, block or reopen as action.
+   The installed effect determines the role, and the run binds the actor.
+   Legacy review cannot bypass the split permissions on batch revisions.
+   Each edit requires a fresh review. Publishing has separate authorization.
+
 ### Stage 7 — authored site design revisions
 
 The existing PostgreSQL owner exposes `design.site_spec.commit`, `design.site_spec.read`, and `design.site_spec.history` @1 through native MCP/Temporal. Commit supplies a registered site identity, exact expected revision (0 for the first), reason and typed design snapshot. Read selects latest authored or exact historical revision; history returns bounded metadata only. The site identity is reused, revisions are immutable, and no public release pointer changes. Design validation checks the full authored token/component contract; private font assets are denied pending independently admitted media rights. Actual Astro rendering remains separate. The installed policy requires the three corresponding postgres effects and existing restricted reader/writer function grants; the disposable CI fixture is not production installation.

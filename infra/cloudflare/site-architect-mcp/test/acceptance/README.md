@@ -190,7 +190,7 @@ node --experimental-strip-types test/acceptance/site-identity.mjs /path/to/fixtu
 
 ## Stage 5 site-wide planning
 
-Install the migrations through `20261219_0003_site_architecture.sql` and
+Install the migrations through `20261219_0004_authored_batches.sql` and
 the web fixture on a fresh PostgreSQL instance. Include the current
 `temporal_seo_steps_pure --export-trusted-catalog-v3` entries alongside
 the knowledge-schema and site-knowledge-reads exports. Start that owner
@@ -207,3 +207,27 @@ edits, reopens the plan by project title, checks pagination across the
 edit, and tests route and scope conflicts. Each successful planning call
 is delivered twice with the same request ID and read through both sessions.
 The final site has five revisions and three pending route decisions.
+
+## Stage 6 content batches and editorial review
+
+Use the stage 5 signed MCP setup with a fresh disposable database, migrations
+through `20261219_0004_authored_batches.sql`, the current web fixture and
+both current owner catalogs. The first command checks initial authoring,
+translation lineage, separate review rights, comparison, stale edits,
+session recovery and restoration of one selected block.
+
+```sh
+node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json
+node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json --thousand /path/to/test-psql
+```
+
+The second command requires an executable psql wrapper targeting that same
+test database, accepting standard psql arguments and SQL on stdin. The command
+creates a fresh site through MCP. The Worker limits JSON nodes per command,
+so `content-inventory.sql` provisions 999 additional empty inventory records
+alongside one planned page. The 1,000 model names are synthetic entity data.
+The test obtains all keys through a pinned inventory selection and writes
+all content through MCP. It protects 20 manual revisions, checks a pilot of
+five, simulates three intervening edits, then resumes from another session
+with the same batch ID. Expected outcomes are 977 saved, 20 excluded and
+three stale. Replayed pilot receipts must match and still have one revision.

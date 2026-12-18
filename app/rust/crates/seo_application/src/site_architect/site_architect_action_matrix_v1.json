@@ -1423,9 +1423,41 @@
       "operations": [
         "planning.site_inventory.read@2"
       ]
+    },
+    {
+      "id": "STATE-23",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.commit@2"
+      ]
+    },
+    {
+      "id": "STATE-24",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.request_review@1"
+      ]
+    },
+    {
+      "id": "STATE-25",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.review@2"
+      ]
+    },
+    {
+      "id": "STATE-26",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.compare@2"
+      ]
     }
   ],
   "declared_rust_contracts": {
+    "cms.content.compare@2": "app/rust/crates/editorial_core/src/cms_content/compare.rs",
+    "cms.content.commit@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/batch.rs",
+    "cms.content.request_review@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner/batch.rs",
+    "cms.content.review@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/batch.rs",
     "dataforseo.keyword_ideas.discover@1": "app/rust/crates/dataforseo_contracts/src/demand.rs",
     "dataforseo.keyword_metrics.query@1": "app/rust/crates/dataforseo_contracts/src/demand.rs",
     "acquisition.classify_source_page@1": "app/rust/crates/acquisition/src/operations.rs",
@@ -4139,7 +4171,7 @@
         "operations": {
           "cms.content.compare@2": {
             "mode": "revise",
-            "owner": "postgres_store",
+            "owner": "seo_steps",
             "effect": "P",
             "authority": "pure",
             "sources": [

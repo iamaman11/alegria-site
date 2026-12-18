@@ -63,6 +63,7 @@ use truth_domain::vector_similarity::ReadSourceMatrix;
 use truth_domain::vector_sources::{PrepareSourceEmbeddings, ReviewSourceSearch};
 use truth_domain::verified_knowledge_read::{ReadVerifiedKnowledge, SearchVerifiedKnowledge};
 
+use super::super::cms_content_owner::batch::*;
 use super::super::cms_content_owner::{
     commit_content, compare_content, list_content_history, list_review_history, read_content,
     review_content, select_approved_content, CommitCmsContent, CompareCmsContent,
@@ -123,6 +124,12 @@ knowledge_operations! {
         "pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text)";
 
     // Editorial content
+    CommitContentBatch: Writer => keyed(commit_content_batch),
+        "pipeline.commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb)";
+    RequestContentReview: Writer => keyed(request_content_review),
+        "pipeline.request_cms_review_v1(uuid,text,bytea,bytea,text,text)";
+    DecideContentReview: Writer => keyed(decide_content_review),
+        "pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text)";
     CommitCmsContent: Writer => keyed(commit_content),
         "pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)";
     ReadCmsContent: Reader => read(read_content),
