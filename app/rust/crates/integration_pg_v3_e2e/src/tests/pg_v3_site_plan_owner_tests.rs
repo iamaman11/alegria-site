@@ -331,7 +331,41 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),PrepareSiteGraphV2::contract(),CompareGraphRevisionsV2::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
+    use editorial_core::astro_snapshot::pinned::{DraftSelection,SnapshotRef,SnapshotFailure};
+    struct ExpectedSnapshot;
+    impl Operation for ExpectedSnapshot {
+        type Input=DraftSelection;
+        type Output=SnapshotRef;
+        type Failure=SnapshotFailure;
+        fn contract() -> operation_protocol::OperationContract {
+            editorial_core::publishing_contracts::publishing_contract(
+                "publishing.snapshot.read","postgres_store",
+                &[("input","publishing.snapshot.selection")],
+                ("output","publishing.snapshot.pinned"),
+                Some("postgres.publishing.snapshot.read"),
+            )
+        }
+    }
+    let snapshot_contracts=[(
+        ExpectedSnapshot::contract(),
+        owner_schema::<ExpectedSnapshot>(descriptor::<SnapshotFailure>(
+            &ArtifactSchema {id:"publishing.snapshot.failure".into(),revision:1},
+            WireRole::SerializeFailure,
+        ).unwrap()).unwrap(),
+    )];
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),
+        knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()
+        +media_contracts.len()+snapshot_contracts.len());
+    for (contract,schema) in snapshot_contracts {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        assert_eq!(entry["native_effect_admission"],"local_policy_v1");
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
     for contract in knowledge_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -512,12 +546,25 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     assert!(publishing_export.status.success(),"publication catalog export failed");
     let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
     let publication_entries=publishing_document["entries"].as_array().unwrap();
+    let mut local_publication=std::collections::BTreeSet::from([
+        ("media.asset.inspect",2),("media.asset.materialize",2),
+        ("media.asset.rendition",1),("media.asset.rendition",2),
+        ("publishing.astro.build",1),("publishing.preview.build",1),
+        ("publishing.preview.read",1),("publishing.preview.read",2),
+        ("quality.browser.observe_private",1),("publishing.release.prepare",1),
+        ("publishing.release.check_astro",1),("publishing.release.deliver_astro",1),
+        ("publishing.release.verify_astro",1),
+    ]);
+    assert_eq!(publication_entries.len(),local_publication.len()+1);
     for entry in publication_entries {
-        let local=matches!(entry["contract"]["reference"]["id"].as_str(),
-            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"|"publishing.release.prepare"|"publishing.release.check_astro"|"publishing.release.deliver_astro"|"publishing.release.verify_astro"));
+        let reference=&entry["contract"]["reference"];
+        let key=(reference["id"].as_str().unwrap(),reference["revision"].as_u64().unwrap());
+        let local=local_publication.remove(&key);
+        if !local { assert_eq!(key,("quality.browser.observe",1)); }
         assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
             if local {Some("local_policy_v1")} else {None});
     }
+    assert!(local_publication.is_empty());
     document["entries"].as_array_mut().unwrap()
         .extend(publication_entries.iter().cloned());
 
