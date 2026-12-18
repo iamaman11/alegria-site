@@ -1530,21 +1530,21 @@
       ]
     },
     {
-      "id": "PUB-05",
+      "id": "STATE-32",
       "decision": "KEEP",
       "operations": [
         "publishing.snapshot.read@1"
       ]
     },
     {
-      "id": "PUB-06",
+      "id": "STATE-33",
       "decision": "KEEP",
       "operations": [
         "publishing.astro.build@1"
       ]
     },
     {
-      "id": "PUB-07",
+      "id": "STATE-34",
       "decision": "KEEP",
       "operations": [
         "publishing.preview.read@2"

@@ -16,6 +16,44 @@ CREATE TABLE pipeline.astro_snapshot_parts_v1 (
 );
 REVOKE ALL ON pipeline.astro_snapshots_v1,pipeline.astro_snapshot_parts_v1 FROM PUBLIC;
 
+-- STABLE fixes one MVCC view of the plan, authored heads, route history,
+-- templates and media across every part. The admission itself requires
+-- READ COMMITTED and runs before this owner-only statement.
+CREATE FUNCTION pipeline.astro_draft_parts_v1(
+    tenant text,subject text,site_key text,plan_number bigint,design_number bigint,body jsonb)
+RETURNS TABLE(part_index integer,part_bytes bytea,selected_pages integer)
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE selection jsonb; page_count integer; edits integer;
+BEGIN
+    -- The complete bound plan is authoritative. Never drop a page because a
+    -- revision, edition or identity is missing, or accept an unused override.
+    WITH planned AS (
+        SELECT a.identities->(p->>'key')->>'page_node_key' AS id
+        FROM site.site_design_revisions_v1 d JOIN site.architecture_revisions_v2 a
+          ON (a.site_context,a.revision)=(d.site_context,d.plan_revision)
+        CROSS JOIN LATERAL jsonb_array_elements(a.plan->'pages') p
+        WHERE d.site_context=subject AND d.revision=design_number AND a.revision=plan_number
+    )
+    SELECT jsonb_agg(jsonb_build_object('page_key',id,'revision_id',coalesce(e->>'revision_id',r.revision_id))
+           ORDER BY id COLLATE "C"),count(DISTINCT id),count(e)
+    INTO selection,page_count,edits FROM planned
+    LEFT JOIN jsonb_array_elements(body->'overrides') e ON e->>'page_key'=id
+    LEFT JOIN LATERAL (SELECT c.revision_id FROM site.cms_page_revisions c
+        WHERE c.page_node_key=id AND c.authored_schema_revision=1
+        ORDER BY c.authored_number DESC LIMIT 1) r ON true;
+    IF page_count NOT BETWEEN 1 AND 100000 OR page_count<>jsonb_array_length(selection)
+       OR edits IS DISTINCT FROM jsonb_array_length(body->'overrides')
+       OR EXISTS(SELECT FROM jsonb_array_elements(selection) s WHERE s->>'revision_id' IS NULL)
+    THEN RAISE EXCEPTION 'Incomplete Astro plan or selection' USING ERRCODE='AV005'; END IF;
+    RETURN QUERY
+        SELECT ((n-1)/512)::integer,
+            convert_to(pipeline.read_astro_snapshot_v1(tenant,site_key,design_number,jsonb_agg(s ORDER BY n))::text,'UTF8'),
+            page_count
+        FROM jsonb_array_elements(selection) WITH ORDINALITY AS x(s,n) GROUP BY 1 ORDER BY 1;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.astro_draft_parts_v1(text,text,text,bigint,bigint,jsonb) FROM PUBLIC;
+
 CREATE FUNCTION pipeline.pin_astro_snapshot_v1(
     p_run uuid,p_parent_run text,p_parent bytea,p_input bytea,p_dispatch text,p_instance text,p_build text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
@@ -27,7 +65,7 @@ DECLARE
     plan_number bigint:=(body->>'plan_revision')::bigint;
     design_number bigint:=(body->>'design_revision')::bigint;
     prior pipeline.astro_snapshots_v1%ROWTYPE;
-    selection jsonb; page_count integer; edits integer; batch record;
+    page_count integer; batch record;
     part bytea; hashes bytea:=''::bytea; total bigint:=0; result jsonb;
     deadline timestamptz:=date_trunc('second',clock_timestamp())+interval '24 hours';
 BEGIN
@@ -49,36 +87,17 @@ BEGIN
         THEN RAISE EXCEPTION 'Snapshot replay mismatch' USING ERRCODE='AV001'; END IF;
         RETURN prior.receipt;
     END IF;
-    -- The complete bound plan is authoritative. Never drop a page because a
-    -- revision, edition or identity is missing, or accept an unused override.
-    WITH planned AS (
-        SELECT a.identities->(p->>'key')->>'page_node_key' AS id
-        FROM site.site_design_revisions_v1 d JOIN site.architecture_revisions_v2 a
-          ON (a.site_context,a.revision)=(d.site_context,d.plan_revision)
-        CROSS JOIN LATERAL jsonb_array_elements(a.plan->'pages') p
-        WHERE d.site_context=subject AND d.revision=design_number AND a.revision=plan_number
-    )
-    SELECT jsonb_agg(jsonb_build_object('page_key',id,'revision_id',coalesce(e->>'revision_id',r.revision_id))
-           ORDER BY id COLLATE "C"),count(DISTINCT id),count(e)
-    INTO selection,page_count,edits FROM planned
-    LEFT JOIN jsonb_array_elements(body->'overrides') e ON e->>'page_key'=id
-    LEFT JOIN LATERAL (SELECT c.revision_id FROM site.cms_page_revisions c
-        WHERE c.page_node_key=id AND c.authored_schema_revision=1
-        ORDER BY c.authored_number DESC LIMIT 1) r ON true;
-    IF page_count NOT BETWEEN 1 AND 100000 OR page_count<>jsonb_array_length(selection)
-       OR edits IS DISTINCT FROM jsonb_array_length(body->'overrides')
-       OR EXISTS(SELECT FROM jsonb_array_elements(selection) s WHERE s->>'revision_id' IS NULL)
-    THEN RAISE EXCEPTION 'Incomplete Astro plan or selection' USING ERRCODE='AV005'; END IF;
     INSERT INTO pipeline.astro_snapshots_v1 VALUES(p_dispatch,p_run,p_instance,tenant,subject,
         public.digest(p_input,'sha256'),'{}',deadline);
-    FOR batch IN SELECT (n-1)/512 AS pos,jsonb_agg(s ORDER BY n) AS pages
-        FROM jsonb_array_elements(selection) WITH ORDINALITY AS x(s,n) GROUP BY 1 ORDER BY 1
+    FOR batch IN SELECT * FROM pipeline.astro_draft_parts_v1(
+        tenant,subject,site_key,plan_number,design_number,body) ORDER BY part_index
     LOOP
-        part:=convert_to(pipeline.read_astro_snapshot_v1(tenant,site_key,design_number,batch.pages)::text,'UTF8');
+        page_count:=batch.selected_pages;
+        part:=batch.part_bytes;
         total:=total+octet_length(part);
         IF total>268435456 THEN RAISE EXCEPTION 'Snapshot budget exceeded' USING ERRCODE='AV004'; END IF;
         hashes:=hashes||public.digest(part,'sha256');
-        INSERT INTO pipeline.astro_snapshot_parts_v1 VALUES(p_dispatch,batch.pos,part);
+        INSERT INTO pipeline.astro_snapshot_parts_v1 VALUES(p_dispatch,batch.part_index,part);
     END LOOP;
     result:=jsonb_build_object('scope',body->'scope','design_revision',design_number,
         'plan_revision',plan_number,'snapshot_key',p_dispatch,'pages',page_count,'parts',(page_count+511)/512,

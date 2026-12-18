@@ -284,7 +284,10 @@ impl Operation for ReadPreview {
             ("output", "publishing.preview.page"),
             Some("publication.preview.read_v2"),
         );
-        contract.reference.revision = 2;
+        contract.reference = operation_protocol::OperationRef {
+            id: "publishing.preview.read".into(),
+            revision: 2,
+        };
         for schema in contract
             .inputs
             .values_mut()

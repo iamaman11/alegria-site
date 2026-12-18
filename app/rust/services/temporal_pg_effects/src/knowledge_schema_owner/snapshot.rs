@@ -20,10 +20,6 @@ pub(super) async fn pin(
     request.validate(run.tenant_id)?;
     let build = std::env::var("WORKER_BUILD_ID").map_err(|_| F::StorageUnavailable)?;
     let mut tx = pool.begin().await.map_err(failure)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await
-        .map_err(failure)?;
     let Json(receipt): Json<SnapshotRef> =
         sqlx::query_scalar("SELECT pipeline.pin_astro_snapshot_v1($1,$2,$3,$4,$5,$6,$7)")
             .bind(run.run_id)
