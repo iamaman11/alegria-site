@@ -316,6 +316,7 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
         leaf::<BuildSeoOpportunities>(ExternalOrProduced),
         leaf::<PrepareOpportunityInput>(ExternalOrProduced),
         leaf::<BuildInformationArchitecture>(External),
+        leaf::<planning_contracts::site_architecture::AuthorPlanV2>(External),
         leaf::<RecommendInternalLinks>(External),
         named_ports::<RecommendInternalLinksV2>(
             || named_owner_schema!(RecommendInternalLinksV2, snapshot, selection),
@@ -937,7 +938,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 29);
+        assert_eq!(schemas.len(), 30);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
@@ -960,6 +961,7 @@ mod tests {
                 DetectPublishingRebuildImpactV2::contract(),
                 ReconcileSite::contract(),
                 AuthorSitePlan::contract(),
+                planning_contracts::site_architecture::AuthorPlanV2::contract(),
                 CheckCmsReviewDecision::contract(),
                 RedactEditorialPii::contract(),
                 AssessEditorialContentContract::contract(),

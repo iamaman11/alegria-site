@@ -1336,7 +1336,7 @@ mod tests {
         let document = trusted_catalog_document_v3(&build_id).unwrap();
         assert_eq!(document["schema_revision"], 3);
         let entries = document["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), sample_operations().len() + 13);
+        assert_eq!(entries.len(), sample_operations().len() + 14);
         for contract in [
             AuthorSitePlan::contract(),
             ValidatePublishingPreview::contract(),

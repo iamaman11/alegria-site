@@ -187,3 +187,23 @@ revision 5 and the other must return a revision conflict.
 npm run build
 node --experimental-strip-types test/acceptance/site-identity.mjs /path/to/fixture.json
 ```
+
+## Stage 5 site-wide planning
+
+Install the migrations through `20261219_0003_site_architecture.sql` and
+the web fixture on a fresh PostgreSQL instance. Include the current
+`temporal_seo_steps_pure --export-trusted-catalog-v3` entries alongside
+the knowledge-schema and site-knowledge-reads exports. Start that owner
+with `ALEGRIA_ENABLE_SEO_STEPS_PURE_OWNER_V1=true` on the same namespace
+as the PostgreSQL owner and the parent. Use the same signed MCP fixture
+as the site identity test.
+
+```sh
+node --experimental-strip-types test/acceptance/site-planning.mjs /path/to/fixture.json
+```
+
+The test creates two topics and four pages in two languages, races two
+edits, reopens the plan by project title, checks pagination across the
+edit, and tests route and scope conflicts. Each successful planning call
+is delivered twice with the same request ID and read through both sessions.
+The final site has five revisions and three pending route decisions.

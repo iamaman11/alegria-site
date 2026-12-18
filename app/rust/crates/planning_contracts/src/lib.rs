@@ -9,6 +9,7 @@ pub mod operation_owner_schema_json;
 pub mod page_route;
 pub mod reconcile;
 pub mod scope;
+pub mod site_architecture;
 pub mod site_identity;
 pub mod site_inventory;
 pub mod site_plan_read;

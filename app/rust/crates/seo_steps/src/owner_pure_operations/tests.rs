@@ -21,6 +21,8 @@ fn pure_operations_have_real_strict_owner_dto_schema_bounds() {
     typed_schema::<OpportunityBuildOutputV1>();
     typed_schema::<OpportunityBuildFailureV1>();
     typed_schema::<PrepareOpportunityInputFailureV1>();
+    typed_schema::<planning_contracts::site_architecture::AuthorRequest>();
+    typed_schema::<planning_contracts::site_architecture::PlanAssessment>();
     typed_schema::<IaBuildInputV1>();
     typed_schema::<IaBuildOutputV1>();
     typed_schema::<LinkPlanInputV1>();
@@ -95,7 +97,7 @@ fn pure_operations_have_real_strict_owner_dto_schema_bounds() {
     assert_eq!(projection.inputs.len(), 2);
     assert_eq!(projection.outputs.len(), 1);
     assert!(projection.effects.is_empty());
-    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 29);
+    assert_eq!(owner_pure_contracts().unwrap().contracts().count(), 30);
 }
 
 #[test]
