@@ -672,18 +672,35 @@ impl Operation for ReadInventoryV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn proposal() -> PlanChange {
-        serde_json::from_value(json!({
-            "tenant_id":"editor","site_key":"guides","expected_revision":0,"reason":"New section",
-            "plan":{"assignments":[],"exceptions":[],"pages":[{
-                "key":"home","topic_key":"guides","market":"GB","locale":"en","path":"/guide/",
-                "kind":"home","intent":"informational","seo_title":"Guide","h1":"Start",
-                "breadcrumb":"Home","links":[]
-            }]}
-        }))
-        .unwrap()
+        PlanChange {
+            tenant_id: "editor".into(),
+            site_key: "guides".into(),
+            expected_revision: 0,
+            reason: "New section".into(),
+            plan: SitePlan {
+                pages: vec![PlanPage {
+                    key: "home".into(),
+                    topic_key: "guides".into(),
+                    market: "GB".into(),
+                    locale: "en".into(),
+                    path: "/guide/".into(),
+                    parent: None,
+                    translation_group: None,
+                    kind: AuthoredPageKindV1::Home,
+                    intent: AuthoredIntentV1::Informational,
+                    seo_title: "Guide".into(),
+                    h1: "Start".into(),
+                    breadcrumb: "Home".into(),
+                    menu: None,
+                    links: vec![],
+                }],
+                assignments: vec![],
+                exceptions: vec![],
+                experiment: None,
+            },
+        }
     }
 
     #[test]
