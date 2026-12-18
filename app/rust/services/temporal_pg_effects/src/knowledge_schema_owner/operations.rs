@@ -8,6 +8,9 @@ use super::{
 use anyhow::Result;
 use operation_protocol::{Operation, OwnerResultV1, DAG_MAX_INPUT_BYTES};
 use planning_contracts::page_route::{CommitPageRoute, ReadPageRoute};
+use planning_contracts::site_architecture::{
+    CommitPlanV2, CommitRouteV2, ReadInventoryV2, ReadPlanV2,
+};
 use planning_contracts::site_identity::{CreateSiteProject, EditSiteProject};
 use planning_contracts::site_inventory::ReadSiteInventory;
 use planning_contracts::site_plan_read::ReadSitePlan;
@@ -150,6 +153,14 @@ knowledge_operations! {
         "pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text)";
     ListSiteTopics: Reader => read(list_site_topics),
         "pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)";
+    CommitPlanV2: Writer => keyed(postgres_store::site_architecture::commit_site_plan_v2),
+        "pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb)";
+    CommitRouteV2: Writer => keyed(postgres_store::site_architecture::commit_page_route_v2),
+        "pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text)";
+    ReadPlanV2: Reader => read(postgres_store::site_architecture::read_site_plan_v2),
+        "pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text)";
+    ReadInventoryV2: Reader => read(postgres_store::site_architecture::read_site_inventory_v2),
+        "pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text)";
     ReadSitePlan: Reader => read(read_site_plan),
         "pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)";
     ReadSiteInventory: Reader => read(read_site_inventory),

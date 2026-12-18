@@ -88,7 +88,7 @@ pub enum AuthoredPageKindV1 {
 }
 
 impl AuthoredPageKindV1 {
-    fn page_type(self) -> &'static str {
+    pub(crate) fn page_type(self) -> &'static str {
         match self {
             Self::Home => "home_page",
             Self::Section => "hub_page",
@@ -112,7 +112,7 @@ pub enum AuthoredIntentV1 {
 }
 
 impl AuthoredIntentV1 {
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Informational => "informational",
             Self::Navigational => "navigational",

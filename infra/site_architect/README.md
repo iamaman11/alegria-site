@@ -416,7 +416,41 @@ effects individually in the installed policy (`postgres.site.project.create`,
 `postgres.site_state.read`). Re-export the pinned schemas for both the
 knowledge and observation owners.
 
-`planning.site_plan.read` returns the complete current planning snapshot for
+Install `20261219_0003_site_architecture.sql` before updating the catalog.
+Grant EXECUTE on `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
+to the knowledge writer and `pipeline.read_site_plan_v2` and
+`pipeline.read_site_inventory_v2` to the knowledge reader. The exact signatures
+are in the web fixture. Re-export both the knowledge-schema and SEO Steps
+catalogs. Authorize the four effects individually as needed
+(`postgres.site_plan.commit_v2`, `postgres.page_route.commit_v2`,
+`postgres.site_plan.read_v2`, `postgres.site_inventory.read_v2`).
+
+Use `planning.site_plan.author@2` for a pure assessment of a full proposed
+site plan against the supplied inventory rows. Pass the approved `changes`
+to `planning.site_plan.commit@2` with expected revision 0 for a new plan.
+Use the returned revision for subsequent changes. Pages have stable keys
+across the site and separate labels for the SEO title, H1, menu and breadcrumb.
+Assignments may be deferred with a reason. The commit projects page identities
+into the existing topic scopes and page nodes. An omitted existing page,
+a changed identity or a changed path conflicts with the saved plan.
+
+Use `planning.page_route.commit@2` for desired moves, merges and retirements
+on those keys. Pin the site revision, source path and any observed CMS
+revision. Each decision advances the same site revision and records incoming
+references. The reader keeps the original address and exposes pending 301
+and 410 responses in the routes view. A pending redirect cannot be chained.
+Publication and public readback belong to the release owner.
+
+Start both readers with offset 0 and limit 1–50. For continuation pass
+`snapshot` and `next_offset` as `offset` with the same filters or view.
+`planning.site_plan.read@2` provides pages, menu, assignments, deferred,
+routes and history. Pass a revision to open another view at the same point.
+`planning.site_inventory.read@2` includes existing topic pages and CMS
+revision IDs. Each site can hold 32 selections of up to 10,000 rows and
+16 MiB each for 24 hours. Filter by topic_key, market or locale to narrow
+a selection. An expired or mismatched reference requires a fresh selection.
+
+`planning.site_plan.read@1` returns the complete current planning snapshot for
 an exact topic/market/locale (or a saved visa scope) using the existing
 `planning.site_snapshot` port, directly compatible with `planning.site_reconcile`.
 A registered topic with a declared locale and no plan returns empty inventory;

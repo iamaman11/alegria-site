@@ -35,6 +35,10 @@ GRANT USAGE ON SCHEMA raw TO raw_owner;
 GRANT INSERT,SELECT ON raw.pages,raw.sections TO raw_owner;
 GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO raw_owner;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
+GRANT EXECUTE ON FUNCTION pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb) TO schema_writer;
+GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text) TO schema_writer;
+GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text) TO schema_reader;
+GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.create_site_project_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
@@ -83,7 +87,7 @@ INSERT INTO pipeline.site_architect_execution_policies_v1(
     start_role,context_key,tenant_id,principal_id,revision,allowed_effects,
     max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
 VALUES ('b3policy','workspace|accept','mcp-fixture','32085907-1ada-4de0-89da-642cb58cbcba',1,
-    ARRAY['postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site.topic.list',
+    ARRAY['postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_plan.read','postgres.page_route.read','postgres.site_inventory.read_v2','postgres.site.topic.list',
  'postgres.site_state.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read',
  'web.public_page.fetch_and_persist','web.site.crawl_and_persist','evidence.raw_source.register'],
     524288,6,600,0);

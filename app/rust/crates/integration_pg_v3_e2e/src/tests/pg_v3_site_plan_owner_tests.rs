@@ -291,7 +291,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         expected_media!("usage","usage_request","usage_page",MediaUsageRequestV1,MediaUsagePageV1),
     ];
     use truth_domain::knowledge_editions::*;
+    use planning_contracts::site_architecture::{CommitPlanV2, CommitRouteV2, ReadPlanV2, ReadInventoryV2};
     let knowledge_contracts=[
+        CommitPlanV2::contract(),CommitRouteV2::contract(),ReadPlanV2::contract(),ReadInventoryV2::contract(),
         SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         ReviewSourceSearchV2::contract(),
         CreateSiteProject::contract(),EditSiteProject::contract(),
@@ -330,6 +332,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<BrowseQuestions>(failure).unwrap()
         } else if contract.reference==CommitSiteTopic::contract().reference {
             owner_schema::<CommitSiteTopic>(failure).unwrap()
+        } else if contract.reference==CommitPlanV2::contract().reference {
+            owner_schema::<CommitPlanV2>(failure).unwrap()
+        } else if contract.reference==CommitRouteV2::contract().reference {
+            owner_schema::<CommitRouteV2>(failure).unwrap()
+        } else if contract.reference==ReadPlanV2::contract().reference {
+            owner_schema::<ReadPlanV2>(failure).unwrap()
+        } else if contract.reference==ReadInventoryV2::contract().reference {
+            owner_schema::<ReadInventoryV2>(failure).unwrap()
         } else if contract.reference==CommitSiteTopicV2::contract().reference {
             owner_schema::<CommitSiteTopicV2>(failure).unwrap()
         } else if contract.reference==ListSiteTopics::contract().reference {
@@ -968,6 +978,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261218_0002_graph_workspace_lineage.sql",include_str!("../../../../../db/migrations/20261218_0002_graph_workspace_lineage.sql")),
         ("20261219_0001_site_identity.sql",include_str!("../../../../../db/migrations/20261219_0001_site_identity.sql")),
         ("20261219_0002_topic_revision_patch.sql",include_str!("../../../../../db/migrations/20261219_0002_topic_revision_patch.sql")),
+        ("20261219_0003_site_architecture.sql",include_str!("../../../../../db/migrations/20261219_0003_site_architecture.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1086,6 +1097,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT INSERT,SELECT ON raw.pages,raw.sections TO {raw_owner};
          GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO {raw_owner};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.create_site_project_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
@@ -1159,6 +1174,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     // function capabilities. Neither gets direct table access.
     for (signature,write) in [
         ("pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.create_site_project_v1(uuid,text,bytea,bytea,text,text)",true),
@@ -1254,7 +1273,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site_state.read','postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,6,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site_state.read','postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_inventory.read_v2','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,6,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1

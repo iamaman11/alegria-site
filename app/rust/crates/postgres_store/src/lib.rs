@@ -17,6 +17,7 @@ pub mod produced_input;
 pub mod raw_snapshot_write;
 pub mod runtime_outbox_write;
 pub mod scoped_observation;
+pub mod site_architecture;
 pub mod site_plan_commit;
 pub mod site_project;
 pub mod sqlx_adapter;
