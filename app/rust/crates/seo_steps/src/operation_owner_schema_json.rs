@@ -767,9 +767,10 @@ mod tests {
     fn editorial_effect_schemas_do_not_install_pure_routes() {
         let effects = editorial_effect_owner_schemas().unwrap();
         let pure = seo_steps_owner_schemas().unwrap();
-        assert_eq!(effects.len(), 2);
+        assert_eq!(effects.len(), 3);
         for contract in [
             GenerateEditorialDraft::contract(),
+            editorial_core::suggestion::SuggestDraft::contract(),
             SubmitManualEditorialDraft::contract(),
         ] {
             let entry = &effects[&contract.reference];

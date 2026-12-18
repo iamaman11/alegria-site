@@ -1947,3 +1947,40 @@ cargo test --locked -p infrastructure --lib private_preview_renders_at_mobile_an
 образа выполните через MCP `quality.browser.observe_private@1` и проверьте
 результат через `get_run`. Для динамических сценариев с JavaScript у CI есть
 отдельный тест с системным профилем изоляции.
+
+### Optional editorial suggestion (C07)
+
+Direct C02 editing works with the provider disabled. To enable
+`editorial.draft.suggest@1`, apply `20261219_0005_editorial_suggestion.sql`
+after the authored batch migration. Assemble the V3 catalog with both
+`temporal_editorial_provider --export-trusted-catalog-v3` and
+`temporal_editorial_provider --export-suggestion-catalog-v3` from the same
+build. Allow `editorial.provider.suggest` only for authorized principals.
+Add EXECUTE on the following pipeline functions to the independent editorial
+provider login. Keep all three suggestion tables inaccessible to the worker.
+
+- `begin_editorial_suggestion_v1(uuid,text,bytea,bytea,text,text,text,bytea)`
+- `confirm_editorial_suggestion_v1(uuid,text,bytea,bytea,bigint,integer,bigint)`
+
+An operator must independently approve the exact input JSON in
+`pipeline.editorial_suggestion_grants_v1.brief`, with a unique
+`authorization_id`, tenant, principal, expiry, and verified model tariff.
+Use the full model context ceiling for `max_input_tokens` including framing.
+The input and output rates are USD micros per million tokens. The owner
+reserves the maximum input and requested output cost, rounding each up
+separately. Set `revoked` to cancel an unused grant. Keep sensitive input
+out of the brief unless its disclosure to the provider and retention in
+Temporal History and PostgreSQL are approved.
+
+Use the inventory page key, locale, instructions, exact model, output and
+cost caps. For each requested block include a unique key, instruction,
+topic context, bare authored source and snapshot keys, zero-based section
+ID and exact section text. Only enabled, reproducible authored material
+with an import receipt in this site is eligible. The fixed OpenAI endpoint
+receives the brief, locale and section keys, instructions and text.
+The worker binds citations from the checked input and reports token usage
+and calculated cost. Check factual support before saving. Discarding the
+result leaves the page unchanged. To accept or edit it, pass its
+`content` to C02 against the expected revision. Review and publication
+remain separate. A reservation without a verified receipt blocks another
+send. Reconcile it with the provider before approving a new grant.

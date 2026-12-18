@@ -144,7 +144,7 @@ impl fmt::Display for EditorialEffectFailureV1 {
 
 impl Error for EditorialEffectFailureV1 {}
 
-fn effect_contract(
+pub(crate) fn effect_contract(
     id: &str,
     owner: &str,
     input_schema: &str,

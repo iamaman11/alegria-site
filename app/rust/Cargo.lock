@@ -1235,6 +1235,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "source_section_contracts",
  "url",
  "web_fetch_contracts",
 ]

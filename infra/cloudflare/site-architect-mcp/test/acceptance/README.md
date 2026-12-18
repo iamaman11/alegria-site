@@ -231,3 +231,28 @@ all content through MCP. It protects 20 manual revisions, checks a pilot of
 five, simulates three intervening edits, then resumes from another session
 with the same batch ID. Expected outcomes are 977 saved, 20 excluded and
 three stale. Replayed pilot receipts must match and still have one revision.
+
+### C07 on the disposable stage 6 stand
+
+Install the migrations and web fixture first. Apply `suggestion-fixture.sql`
+with the same psql `pass` variable. Assemble both editorial catalog exports
+as described in the [installation notes](../../../../site_architect/README.md).
+Build the isolated test executable with
+`cargo test --locked -p temporal_editorial_provider --no-run`.
+Run it alongside the other owners with the same catalog, build and Temporal
+settings, `ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1=true`,
+`EDITORIAL_PROVIDER_DATABASE_URL` for b3editorial,
+`EDITORIAL_PROVIDER_OPENAI_API_KEY=fixture-only` and `EDITORIAL_TEST_RESPONSE`
+pointing to the absolute path of `suggestion-response.json`. Use the test
+executable arguments `--ignored --exact tests::isolated_suggestion_worker --nocapture`.
+Only this test build replaces the outbound HTTP call. Keep real credentials
+out of the stand. From the Worker directory run
+
+```sh
+node --experimental-strip-types test/acceptance/suggestion.mjs /path/to/fixture.json /path/to/test-psql
+```
+
+The test checks missing and altered approvals, budget, source substitution,
+an invalid response after reservation, single use, receipt cost, an unchanged
+page before acceptance and an edited C02 save with the original evidence.
+It makes no paid request and does not verify a live provider.
