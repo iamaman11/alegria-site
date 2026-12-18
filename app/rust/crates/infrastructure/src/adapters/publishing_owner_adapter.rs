@@ -302,14 +302,34 @@ impl PublishingOwnerAdapter {
                     .outputs
                     .get(&PortId::from("output"))
                     .ok_or(F::ContentMismatch)?;
-                let rendition: ImageRenditionV1 =
-                    serde_json::from_slice(&output.payload).map_err(|_| F::ContentMismatch)?;
-                let request: ImageRenditionRequestV1 = serde_json::from_slice(
-                    sources
-                        .get(&PortId::from("input"))
-                        .ok_or(F::ContentMismatch)?,
-                )
-                .map_err(|_| F::ContentMismatch)?;
+                let bytes = sources
+                    .get(&PortId::from("input"))
+                    .ok_or(F::ContentMismatch)?;
+                let (request, rendition): (ImageRenditionRequestV1, ImageRenditionV1) =
+                    match checked.operation.revision {
+                        1 => (
+                            serde_json::from_slice(bytes).map_err(|_| F::ContentMismatch)?,
+                            serde_json::from_slice(&output.payload)
+                                .map_err(|_| F::ContentMismatch)?,
+                        ),
+                        2 => {
+                            use seo_steps::publishing_operations::media_asset::{
+                                AssetVariantManifest, VariantRequest,
+                            };
+                            let input: VariantRequest =
+                                serde_json::from_slice(bytes).map_err(|_| F::ContentMismatch)?;
+                            let output: AssetVariantManifest =
+                                serde_json::from_slice(&output.payload)
+                                    .map_err(|_| F::ContentMismatch)?;
+                            if input.asset_key != output.asset_key
+                                || input.asset_revision != output.asset_revision
+                            {
+                                return Err(F::ContentMismatch.into());
+                            }
+                            (input.transform, output.image)
+                        }
+                        _ => return Err(F::ContentMismatch.into()),
+                    };
                 if rendition.request != request || request.site.context() != readback_context {
                     return Err(F::ContentMismatch.into());
                 }

@@ -266,3 +266,51 @@ allowances, verified charges for rejected drafts, source substitution,
 an invalid response after reservation, single use, receipt cost, an unchanged
 page before acceptance and an edited C02 save with the original evidence.
 It makes no paid request and does not verify a live provider.
+
+### Stage 7 design and independent media reads
+
+Apply through `20261219_0007_design_assignments.sql` before the current web
+fixture. Use the signed local Worker setup above with the PostgreSQL owner,
+SEO Steps pure owner and publication owner. Include their exact catalogue
+exports in the installed bundle. The disposable publication login needs
+tenant ownership, pipeline usage and execution of `begin_publishing_owner_v1`
+and `confirm_publishing_owner_v1` only. Keep the publication runtime login
+separate. Use an empty private release directory and no public destinations.
+
+```sh
+node --experimental-strip-types test/acceptance/design.mjs /path/to/fixture.json
+```
+
+The test creates a fresh site, checks empty catalogue and design reads,
+inspects known and unknown bytes, checks contrast, saves three authored
+pages and previews a component edit at 390 and 1440 pixels. It checks the
+concurrent writer, pinned plan recovery in a new session, removal of an
+exception, the legacy writer fence and unchanged CMS history.
+
+For an independent check on the disposable database, run
+`psql -XqAt -v ON_ERROR_STOP=1 -v site=SITE_KEY -v revision=2 -f test/acceptance/design-snapshot.sql`
+as the fixture installer. Use the printed site key. Pass the JSON to the
+private Astro build with an empty staged assets directory. Compare revisions
+1, 2 and 3. Text padding on care and repair should be 8, 24 and 24 pixels.
+On setup it should be 8, 8 and 24 pixels. No public delivery is involved.
+
+### Media revisions and release refusal
+
+On the disposable design fixture above, use the matching v2 publication and
+PG owners with the updated policy in `web-fixture.sql`. The publication role
+uses the existing begin and confirm functions and an empty private release
+root. Run from the Worker directory.
+
+```sh
+node --experimental-strip-types test/acceptance/media.mjs "$CONFIG"
+psql -X -v ON_ERROR_STOP=1 -v site="$SITE" -f test/acceptance/media-preflight.sql
+```
+
+Set `SITE` to the fresh site key printed by the first command. Run the second
+command as the disposable database owner. The signed scenario registers the
+test image and font, renders a WebP twice, binds it to a block and card,
+approves both pages and withdraws the license. It checks paged usage, a font
+template override, independent reads and rejection of expired, unauthorized,
+stale and mismatched variant registrations. The SQL assertion requires the
+exact media denial after checking the pinned snapshot and approvals. Neither
+command delivers a release or changes any public pointer.

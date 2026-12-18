@@ -206,3 +206,6 @@ pub(crate) async fn list_design_history(
     }
     Ok(result)
 }
+
+mod assignments;
+pub(crate) use assignments::*;

@@ -48,15 +48,25 @@ pub async fn execute_native_publication_runtime(
             .map_err(|_| F::StorageUnavailable)??;
             Ok(O::MediaManifest(Box::new(result)))
         }
-        P::ImageRendition(input) => {
+        request @ (P::ImageRendition(_) | P::AssetVariant(_)) => {
+            let (input, pin) = match request {
+                P::ImageRendition(input) => (input, None),
+                P::AssetVariant(v) => (Box::new(v.transform), Some((v.asset_key, v.asset_revision))),
+                _ => unreachable!(),
+            };
             if input.site.context() != context || !input.site.valid_for(tenant) {
                 return Err(F::AuthorityMissing);
             }
             let root = root.to_path_buf();
             let tenant = tenant.to_owned();
+            let render = if pin.is_some() {
+                media_asset_store::reuse_or_render_variant
+            } else {
+                media_asset_store::render_image_rendition
+            };
             let result = tokio::task::spawn_blocking(move || {
                 use media_asset_store::ImageRenditionFailureV1 as E;
-                media_asset_store::render_image_rendition(&root, &tenant, &input)
+                render(&root, &tenant, &input)
                     .map_err(|error| {
                         tracing::warn!(?error, "native image rendition failed");
                         match error {
@@ -72,7 +82,14 @@ pub async fn execute_native_publication_runtime(
             })
             .await
             .map_err(|_| F::StorageUnavailable)??;
-            Ok(O::ImageRendition(Box::new(result)))
+            if let Some((asset_key, asset_revision)) = pin {
+                use seo_steps::publishing_operations::media_asset::AssetVariantManifest;
+                Ok(O::AssetVariant(Box::new(AssetVariantManifest {
+                    asset_key, asset_revision, image: result,
+                })))
+            } else {
+                Ok(O::ImageRendition(Box::new(result)))
+            }
         }
         P::AstroPreview(_)
         | P::AstroPageRead(_)

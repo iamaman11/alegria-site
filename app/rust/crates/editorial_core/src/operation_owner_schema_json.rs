@@ -1157,6 +1157,7 @@ pub fn publishing_effect_owner_schemas(
         typed_owner_schema::<InspectMediaAsset>()?,
         typed_owner_schema::<MaterializeMediaAsset>()?,
         typed_owner_schema::<RenderImageRendition>()?,
+        typed_owner_schema::<crate::media_asset::RenderAssetVariant>()?,
         typed_owner_schema::<BuildPrivateAstroPreview>()?,
         typed_owner_schema::<ReadPrivateAstroPage>()?,
         typed_owner_schema::<CheckAstroRelease>()?,
@@ -1179,6 +1180,7 @@ pub enum PreparedPublishingEffectV1 {
     InspectMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     ImageRendition(Box<crate::media_asset::ImageRenditionRequestV1>),
+    AssetVariant(Box<crate::media_asset::VariantRequest>),
     AstroPreview(Box<crate::astro_snapshot::AstroBuildRequestV1>),
     AstroPageRead(Box<crate::astro_snapshot::PrivateAstroPageReadV1>),
     AstroObserve(Box<crate::astro_snapshot::PrivateAstroBrowserRequestV1>),
@@ -1231,6 +1233,13 @@ pub fn prepare_publishing_effect(
         let input: SiteMediaSourceV2 = decode(inputs, "input")?;
         input.validate()?;
         return Ok(Prepared::MaterializeMedia(Box::new(input)));
+    }
+    if operation == &crate::media_asset::RenderAssetVariant::contract().reference
+        && inputs.len() == 1
+    {
+        let input: crate::media_asset::VariantRequest = decode(inputs, "input")?;
+        input.validate(&input.transform.site.tenant_id)?;
+        return Ok(Prepared::AssetVariant(Box::new(input)));
     }
     if operation == &RenderImageRendition::contract().reference && inputs.len() == 1 {
         let input: ImageRenditionRequestV1 = decode(inputs, "input")?;
@@ -1290,13 +1299,14 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 11] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 12] {
     use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
     [
         InspectMediaAsset::contract(),
         MaterializeMediaAsset::contract(),
         RenderImageRendition::contract(),
+        crate::media_asset::RenderAssetVariant::contract(),
         crate::astro_snapshot::BuildPrivateAstroPreview::contract(),
         crate::astro_snapshot::ReadPrivateAstroPage::contract(),
         crate::astro_snapshot::ObservePrivateAstroPage::contract(),
@@ -1426,6 +1436,7 @@ impl PublishingStartAuthorityV1 {
         let media_site = match &prepared {
             PreparedPublishingEffectV1::InspectMedia(input)
             | PreparedPublishingEffectV1::MaterializeMedia(input) => Some(&input.site),
+            PreparedPublishingEffectV1::AssetVariant(input) => Some(&input.transform.site),
             PreparedPublishingEffectV1::ImageRendition(input) => Some(&input.site),
             _ => None,
         };
@@ -1506,6 +1517,7 @@ pub enum PublishingEffectOutputV1 {
     MediaInspection(Box<crate::media_asset::MediaInspectionV1>),
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
     ImageRendition(Box<crate::media_asset::ImageRenditionV1>),
+    AssetVariant(Box<crate::media_asset::AssetVariantManifest>),
     AstroPreview(Box<crate::astro_snapshot::PrivateAstroCandidateV1>),
     AstroPage(Box<crate::astro_snapshot::PrivateAstroPageV1>),
     AstroObservation(Box<crate::astro_snapshot::PrivateAstroBrowserObservationV1>),
@@ -1538,6 +1550,11 @@ impl PublishingEffectOutputV1 {
             ),
             Self::MediaManifest(value) => (
                 MaterializeMediaAsset::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::AssetVariant(value) => (
+                crate::media_asset::RenderAssetVariant::contract(),
                 "output",
                 serde_json::to_vec(value),
             ),
@@ -1619,7 +1636,7 @@ mod publishing_effect_tests {
         let contracts = publishing_effect_contracts();
         let schemas = publishing_effect_owner_schemas().unwrap();
         assert_eq!(contracts.len(), schemas.len());
-        assert_eq!(contracts.len(), 11);
+        assert_eq!(contracts.len(), 12);
         assert!(contracts
             .iter()
             .all(|contract| contract.owner.as_str() == "publication_runtime"));

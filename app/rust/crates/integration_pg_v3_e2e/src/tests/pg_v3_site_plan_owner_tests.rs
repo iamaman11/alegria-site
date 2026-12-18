@@ -243,19 +243,24 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         SiteDesignStateV1, SiteDesignHistoryV1, SiteDesignHistoryPageV1,
     };
     macro_rules! expected_design {
-        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {
+            expected_design!($name,$input_schema,$output_schema,$input,$output,1,$name)
+        };
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty,$revision:literal,$effect:literal) => {{
             struct Expected;
             impl Operation for Expected {
                 type Input=$input;
                 type Output=$output;
                 type Failure=DesignFailureV1;
                 fn contract() -> operation_protocol::OperationContract {
-                    truth_domain::verified_support_contract::contract(
+                    let mut op=truth_domain::verified_support_contract::contract(
                         concat!("design.site_spec.",$name),"postgres_store",
                         &[("input",concat!("design.site_spec.",$input_schema))],
                         ("output",concat!("design.site_spec.",$output_schema)),
-                        Some(concat!("postgres.design.site_spec.",$name)),
-                    )
+                        Some(concat!("postgres.design.site_spec.",$effect)),
+                    );
+                    op.reference.revision=$revision;
+                    op
                 }
             }
             let failure=descriptor::<DesignFailureV1>(
@@ -265,7 +270,10 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
         }};
     }
+    use editorial_core::design_assignments::{DesignAssignmentPatch,DesignRevision,DesignQuery,DesignView};
     let design_contracts=[
+        expected_design!("commit","patch","assigned_revision",DesignAssignmentPatch,DesignRevision,2,"commit_v2"),
+        expected_design!("resolve","query","view",DesignQuery,DesignView),
         expected_design!("commit","commit_request","revision",SiteDesignCommitV1,SiteDesignRevisionV1),
         expected_design!("read","read_request","state",SiteDesignReadV1,SiteDesignStateV1),
         expected_design!("history","history_request","history_page",SiteDesignHistoryV1,SiteDesignHistoryPageV1),
@@ -274,20 +282,24 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         MediaAssetDraftV1, MediaLibraryFailureV1, MediaLibraryReceiptV1, MediaLibraryReadV1,
         MediaLibraryStateV1, MediaLibraryListV1, MediaLibraryPageV1, MediaUsageRequestV1, MediaUsagePageV1,
     };
+    use editorial_core::media_library::versions::*;
     macro_rules! expected_media {
-        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {expected_media!($name,$input_schema,$output_schema,$input,$output,1,$name)};
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty,$revision:literal,$effect:literal) => {{
             struct Expected;
             impl Operation for Expected {
                 type Input=$input;
                 type Output=$output;
                 type Failure=MediaLibraryFailureV1;
                 fn contract() -> operation_protocol::OperationContract {
-                    truth_domain::verified_support_contract::contract(
+                    let mut op=truth_domain::verified_support_contract::contract(
                         concat!("media.library.",$name),"postgres_store",
                         &[("input",concat!("media.library.",$input_schema))],
                         ("output",concat!("media.library.",$output_schema)),
-                        Some(concat!("postgres.media.library.",$name)),
-                    )
+                        Some(concat!("postgres.media.library.",$effect)),
+                    );
+                    op.reference.revision=$revision;
+                    op
                 }
             }
             let failure=descriptor::<MediaLibraryFailureV1>(
@@ -298,6 +310,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         }};
     }
     let media_contracts=[
+        expected_media!("usage","version_query","placement_page",AssetVersionQuery,AssetUsagePage,2,"usage_v2"),
+        expected_media!("list","filter","asset_page",MediaLibraryFilter,AssetPage,2,"list_v2"),
+        expected_media!("commit","registration","version_ref",AuthorizedMediaRegistration,AssetVersionRef,2,"commit_v2"),
         expected_media!("commit","commit_request","revision",MediaAssetDraftV1,MediaLibraryReceiptV1),
         expected_media!("read","read_request","state",MediaLibraryReadV1,MediaLibraryStateV1),
         expected_media!("list","list_request","page",MediaLibraryListV1,MediaLibraryPageV1),
@@ -475,7 +490,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
-    eprintln!("CI_NATIVE_DESIGN_CATALOG=PASS three_exact_contracts dto_schemas pinned_routes");
+    eprintln!("CI_NATIVE_DESIGN_CATALOG=PASS five_exact_contracts dto_schemas pinned_routes");
     for (contract,schema) in media_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -485,7 +500,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
-    eprintln!("CI_NATIVE_MEDIA_LIBRARY_CATALOG=PASS four_exact_contracts dto_schemas pinned_routes");
+    eprintln!("CI_NATIVE_MEDIA_LIBRARY_CATALOG=PASS seven_exact_contracts dto_schemas pinned_routes");
 
     // The publication owner is the only physical file writer. Its complete
     // pinned catalogue is required by the production worker at startup.
@@ -999,6 +1014,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0003_site_architecture.sql",include_str!("../../../../../db/migrations/20261219_0003_site_architecture.sql")),
         ("20261219_0004_authored_batches.sql",include_str!("../../../../../db/migrations/20261219_0004_authored_batches.sql")),
         ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
+        ("20261219_0007_design_assignments.sql",include_str!("../../../../../db/migrations/20261219_0007_design_assignments.sql")),
+        ("20261219_0008_media_versions.sql",include_str!("../../../../../db/migrations/20261219_0008_media_versions.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1091,10 +1108,15 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
          GRANT EXECUTE ON FUNCTION pipeline.begin_publishing_owner_v1(uuid,text,text,text,bytea,text,jsonb),
              pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publication_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_media_library_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1214,10 +1236,15 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_media_library_v2(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.list_media_library_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_media_usage_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text)",false),
@@ -1312,7 +1339,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
             (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.vector_candidates.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
+            VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['postgres.knowledge.schema.commit','postgres.knowledge.schema.read','postgres.site_state.read','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.design.site_spec.resolve','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved','postgres.knowledge_evidence.read','postgres.knowledge.entities.commit','postgres.knowledge.entities.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.evidence.sources.prepare_embeddings','postgres.evidence.sources.prepare_rerank','postgres.evidence.sources.review_search','postgres.evidence.source_policy.commit','postgres.evidence.source_policy.read','postgres.knowledge.candidate.commit','postgres.knowledge.candidate.read','postgres.knowledge.expert_decision.record','postgres.knowledge.expert_decisions.query','postgres.knowledge.admissibility.assess','postgres.knowledge.verified.commit','postgres.knowledge.verified.read','postgres.knowledge.verified.search','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','postgres.knowledge.source_fragment_decision.record','postgres.knowledge.source_fragment_decision.read','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','qdrant.knowledge.multimodal.read','qdrant.knowledge.multimodal.search','qdrant.knowledge.vector_candidates.search','qdrant.knowledge.embeddings.read','qdrant.knowledge.source_vectors.index','qdrant.knowledge.source_vectors.search','qdrant.knowledge.source_text.search','qdrant.knowledge.source_vectors.discover','qdrant.knowledge.source_vectors.analyze','postgres.knowledge.semantic_analysis.read','postgres.graph.knowledge_history.prepare','postgres.graph.page_inventory.prepare','postgres.graph.topic.prepare','postgres.graph.site.prepare','postgres.graph.revisions.compare','neo4j.graph.projection.materialize','neo4j.graph.neighborhood.read','neo4j.graph.impact.analyze','neo4j.graph.pagerank.analyze','neo4j.graph.communities.analyze','neo4j.graph.similarity.analyze','neo4j.graph.links.discover'],524288,5,600,100)")
             .bind(policy_start).bind(owned_context).bind(tenant).execute(&pg.pool).await.unwrap();
     }
     assert!(sqlx::query("UPDATE pipeline.site_architect_execution_policies_v1 SET revision=2")
@@ -7491,6 +7518,7 @@ FROM policy JOIN scope USING(context_key)")
             "cms.content.review",
             "design.site_spec.read",
             "design.site_spec.history",
+            "design.site_spec.resolve",
             "media.library.read",
             "media.library.list",
             "media.library.usage",

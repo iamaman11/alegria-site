@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function executeSite(origin, reopened, id, revision, input, failure, allowSuccess = false) {
+export async function executeSite(origin, reopened, id, revision, input, failure, allowSuccess = false, withReference = false) {
   const operation = { id, revision };
   const request_id = randomUUID();
   const start = await origin.call("execute", { request_id, operation, input,
@@ -43,6 +43,13 @@ export async function executeSite(origin, reopened, id, revision, input, failure
       assert.equal(summary.status, "observed");
       assert.deepEqual(summary.result.settings, doc.project.settings);
       assert.equal(summary.result.history_reads, 0);
+    }
+    if (withReference) {
+      const confirmed = await reopened.call("get_run", { request_id });
+      const reference = confirmed.result.dispatch_references.one_step;
+      assert.equal(reference.run_id, request_id);
+      assert.match(reference.dispatch_key, /^[a-f0-9]{64}$/);
+      return { doc, reference };
     }
     return doc;
   }

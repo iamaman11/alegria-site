@@ -73,14 +73,18 @@ use super::super::cms_content_owner::{
     SelectApprovedCmsContent,
 };
 
+use super::super::media_library_owner::versions::{
+    filter_media, locate_media, register_media, FilterMedia, LocateMedia, RegisterMedia,
+};
 use super::super::media_library_owner::{
     commit_media, list_media, read_media, read_media_usage, CommitMediaLibrary, ListMediaLibrary,
     ReadMediaLibrary, ReadMediaUsage,
 };
 
 use super::super::site_design_owner::{
-    commit_design, list_design_history, read_design, CommitSiteDesign, ListSiteDesignHistory,
-    ReadSiteDesign,
+    commit_assignments, commit_design, list_design_history, read_design, resolve_design,
+    CommitDesignAssignments, CommitSiteDesign, ListSiteDesignHistory, ReadSiteDesign,
+    ResolveDesign,
 };
 
 use truth_domain::knowledge_editions::*;
@@ -108,6 +112,12 @@ knowledge_operations! {
 
 
     // Media
+    RegisterMedia: Writer => keyed(register_media),
+        "pipeline.commit_media_library_v2(uuid,text,bytea,bytea,text,text)";
+    FilterMedia: Reader => read(filter_media),
+        "pipeline.list_media_library_v2(uuid,text,bytea,bytea,text)";
+    LocateMedia: Reader => read(locate_media),
+        "pipeline.read_media_usage_v2(uuid,text,bytea,bytea,text)";
     CommitMediaLibrary: Writer => keyed(commit_media),
         "pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text)";
     ReadMediaLibrary: Reader => read(read_media),
@@ -118,6 +128,10 @@ knowledge_operations! {
         "pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)";
 
     // Design
+    CommitDesignAssignments: Writer => keyed(commit_assignments),
+        "pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)";
+    ResolveDesign: Reader => read(resolve_design),
+        "pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text)";
     CommitSiteDesign: Writer => keyed(commit_design),
         "pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)";
     ReadSiteDesign: Reader => read(read_design),

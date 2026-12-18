@@ -117,3 +117,57 @@ impl Operation for RenderImageRendition {
         }
     }
 }
+
+/// Match the exact catalogue version and transform before any file work.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VariantRequest {
+    pub asset_key: String,
+    pub asset_revision: u64,
+    pub transform: ImageRenditionRequestV1,
+}
+
+impl VariantRequest {
+    pub fn validate(&self, tenant: &str) -> Result<(), Failure> {
+        crate::media_library::MediaLibraryReadV1 {
+            site: self.transform.site.clone(),
+            asset_key: self.asset_key.clone(),
+            revision: Some(self.asset_revision),
+        }
+        .validate(tenant)
+        .map_err(|_| Failure::InvalidInput)?;
+        self.transform.validate(tenant)?;
+        Ok(())
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct AssetVariantManifest {
+    pub asset_key: String,
+    pub asset_revision: u64,
+    pub image: ImageRenditionV1,
+}
+
+pub struct RenderAssetVariant;
+impl Operation for RenderAssetVariant {
+    type Input = VariantRequest;
+    type Output = AssetVariantManifest;
+    type Failure = Failure;
+    fn contract() -> OperationContract {
+        let mut op = RenderImageRendition::contract();
+        op.reference = OperationRef {
+            id: "media.asset.rendition".into(),
+            revision: 2,
+        };
+        for schema in op.inputs.values_mut().chain(op.outputs.values_mut()) {
+            schema.revision = 2;
+        }
+        op.effects = BTreeSet::from(["publication.media.rendition_v2".into()]);
+        op
+    }
+}

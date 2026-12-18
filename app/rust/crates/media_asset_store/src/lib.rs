@@ -11,7 +11,9 @@ mod image_rendition;
 #[cfg(any(unix, windows))]
 mod store;
 #[cfg(unix)]
-pub use image_rendition::{render_image_rendition, ImageRenditionFailureV1};
+pub use image_rendition::{
+    render_image_rendition, reuse_or_render_variant, ImageRenditionFailureV1,
+};
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]

@@ -1486,9 +1486,53 @@
       "operations": [
         "cms.content.compare_saved@1"
       ]
+    },
+    {
+      "id": "DES-05",
+      "decision": "KEEP",
+      "operations": [
+        "design.site_spec.commit@2"
+      ]
+    },
+    {
+      "id": "DES-06",
+      "decision": "KEEP",
+      "operations": [
+        "design.site_spec.resolve@1"
+      ]
+    },
+    {
+      "id": "MED-08",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.commit@2"
+      ]
+    },
+    {
+      "id": "MED-09",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.list@2"
+      ]
+    },
+    {
+      "id": "MED-10",
+      "decision": "KEEP",
+      "operations": [
+        "media.library.usage@2"
+      ]
+    },
+    {
+      "id": "MED-11",
+      "decision": "KEEP",
+      "operations": [
+        "media.asset.rendition@2"
+      ]
     }
   ],
   "declared_rust_contracts": {
+    "design.site_spec.commit@2": "app/rust/services/temporal_pg_effects/src/site_design_owner/assignments.rs",
+    "design.site_spec.resolve@1": "app/rust/services/temporal_pg_effects/src/site_design_owner/assignments.rs",
     "cms.content.history@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/reads.rs",
     "cms.content.review_history@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/reads.rs",
     "cms.content.compare_saved@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner/reads.rs",
@@ -1569,12 +1613,16 @@
     "design.site_spec.commit@1": "app/rust/services/temporal_pg_effects/src/site_design_owner.rs",
     "design.site_spec.read@1": "app/rust/services/temporal_pg_effects/src/site_design_owner.rs",
     "design.site_spec.history@1": "app/rust/services/temporal_pg_effects/src/site_design_owner.rs",
+    "media.library.commit@2": "app/rust/services/temporal_pg_effects/src/media_library_owner/versions.rs",
+    "media.library.list@2": "app/rust/services/temporal_pg_effects/src/media_library_owner/versions.rs",
+    "media.library.usage@2": "app/rust/services/temporal_pg_effects/src/media_library_owner/versions.rs",
     "media.library.commit@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.library.read@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.library.list@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.library.usage@1": "app/rust/services/temporal_pg_effects/src/media_library_owner.rs",
     "media.asset.inspect@2": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.materialize@2": "app/rust/crates/editorial_core/src/media_asset.rs",
+    "media.asset.rendition@2": "app/rust/crates/editorial_core/src/media_asset.rs",
     "media.asset.rendition@1": "app/rust/crates/editorial_core/src/media_asset.rs",
     "quality.technical.audit@2": "app/rust/crates/seo_steps/src/quality_audit.rs",
     "quality.browser.audit@1": "app/rust/crates/seo_steps/src/quality_audit.rs",
@@ -4441,7 +4489,7 @@
             "ports": {
               "input": "DesignAssignmentPatch",
               "output": "DesignRevision",
-              "failure": "DesignCommitFailure"
+              "failure": "DesignFailureV1"
             }
           }
         },
@@ -4468,6 +4516,19 @@
         "acceptance": "Из нового сеанса восстановить, какой шаблон и какие параметры действуют для данной страницы.",
         "stage": 7,
         "operations": {
+          "design.site_spec.resolve@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "design.resolve",
+            "sources": ["design.site_spec.read@1"],
+            "readback": [],
+            "ports": {
+              "input": "DesignQuery",
+              "output": "DesignView",
+              "failure": "DesignFailureV1"
+            }
+          },
           "design.site_spec.read@1": {
             "mode": "retain",
             "owner": "postgres_store",
@@ -8847,6 +8908,6 @@
         "change": "extend"
       }
     },
-    "final_count": 142
+    "final_count": 143
   }
 }

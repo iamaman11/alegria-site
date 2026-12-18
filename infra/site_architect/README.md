@@ -416,7 +416,7 @@ effects individually in the installed policy (`postgres.site.project.create`,
 `postgres.site_state.read`). Re-export the pinned schemas for both the
 knowledge and observation owners.
 
-Apply migrations through `20261219_0006_site_plan_upload.sql` before updating the catalog.
+Apply migrations through `20261219_0007_design_assignments.sql` before updating the catalog.
 Grant EXECUTE on `pipeline.upload_site_plan_v1`, `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
 to the knowledge writer and `pipeline.read_site_plan_v2` and
 `pipeline.read_site_inventory_v2` to the knowledge reader. The exact signatures
@@ -1404,9 +1404,98 @@ The existing PostgreSQL owner exposes `design.site_spec.commit`, `design.site_sp
 
 Independent `design.site_spec.validate@2` accepts the exact `SiteDesignV2` object used as the commit's `design` field. Both call the same structural validator. A structured needs_revision result reports the first invalid field and issue code. It does not claim installed media rights or actual rendered accessibility. The previous narrow validation contract @1 is retired, not a second design model.
 
+### Stage 7 — template assignment and preview
+
+Install through `20261219_0007_design_assignments.sql` and refresh the
+PostgreSQL knowledge-schema catalogue. Grant execution separately on the
+two pipeline functions. Keep the internal basis and projection functions
+private. Enable only the corresponding effects for the workspace.
+
+| Login | Function | Installed effect |
+| --- | --- | --- |
+| Reader | `resolve_site_design_v1(uuid,text,bytea,bytea,text)` | `postgres.design.site_spec.resolve` |
+| Writer | `commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)` | `postgres.design.site_spec.commit_v2` |
+
+1. Read the site plan and design revision. Validate the complete design
+   with `design.site_spec.validate@2`. Supply the site scope, expected design
+   revision, current plan revision, reason, design, `set` and `remove`.
+   Each set entry has a target and a named template. Remove takes targets.
+   A shared edit keeps omitted assignments. To preserve a local component
+   override, keep its template in the design. Removing a referenced template
+   requires an explicit reassignment or removal.
+2. Use `design.site_spec.resolve@1` with that patch as `preview`, the same
+   scope, base `revision`, `plan_revision`, increasing `widths_px` (1–4 values
+   from 240 to 7680), offset and limit (1–50). Revision zero previews the first
+   design. Optionally select one plan page key with `page` and offset zero.
+   Each screen reports a grid and a change flag for the resolved style,
+   including referenced tokens. The flag measures design dependencies even
+   if a page currently has no blocks of the affected kind.
+3. Execute `design.site_spec.commit@2` with the previewed patch. Either a
+   stale design or a stale plan causes a revision conflict. The immutable
+   history and `design.site_spec.read@1` still serve the original DTOs.
+   Read the new revision through `resolve` without `preview` or `plan_revision`
+   to recover its pinned plan. For older unbound designs specify a plan.
+   The v1 writer declines edits that would discard assignments.
+
+A page rule (`by: page`, `key`) wins over the nearest branch rule
+(`by: branch`, `root`, including the root itself), then locale, page kind
+and finally the site default. Each selector can occur once per patch.
+Up to 256 assignments can be active. Astro selects the template from the
+same pinned plan even for a partial build. Rebind the design to a new
+plan before including pages added later. Editing design never creates a
+CMS revision, grants publication rights or changes a public pointer.
+
 ### Stage 7 — site media catalogue
 
 `media.library.commit`, `media.library.read`, and `media.library.list` @1 use the existing restricted PostgreSQL owner and native MCP/Temporal. Commit supplies site, asset key, expected revision, title/source/reason, rights statement and confirmed materialization references (run ID and dispatch key). The restricted function resolves original and each optional raster variant exclusively from the existing immutable publication owner attempt/result ledger in the exact site/tenant. Rust checks the typed manifest identity and complete receipt before committing the transaction. No arbitrary path or caller manifest, no second byte store. Read selects exact/current; list selects current by key/title substring or paginated history. Rights are authored claims, not legal certification or release authorization. No automatic transform or CMS admission is claimed. Installed policy uses the three postgres.media.library effects and existing function-only reader/writer roles. Physical owner integration remains an acceptance obligation.
+
+### Stage 7 — versioned media rights and placements
+
+Apply `20261219_0008_media_versions.sql` after the design migration. Rebuild
+the PostgreSQL and publication owners and install their matching trusted
+catalogue and DTOs together. Grant only the operations needed by each role
+and its installed start policy.
+
+| Owner | Function in `pipeline` | Allowed effect |
+| --- | --- | --- |
+| Writer | `commit_media_library_v2(uuid,text,bytea,bytea,text,text)` | `postgres.media.library.commit_v2` |
+| Reader | `list_media_library_v2(uuid,text,bytea,bytea,text)` | `postgres.media.library.list_v2` |
+| Reader | `read_media_usage_v2(uuid,text,bytea,bytea,text)` | `postgres.media.library.usage_v2` |
+| Publication | Existing exact begin and confirm functions | `publication.media.rendition_v2` |
+
+Keep the private SQL helpers ungranted. The legacy `publication.media.rendition`
+permission still authorizes the original physical-file operation. Omit
+that permission from roles restricted to licensed catalogue transforms.
+Existing v1 records have no purpose or locale and default to no derivative
+permission. A v2 registration can add these fields to a new revision.
+
+1. Inspect and materialize an authorized source with the existing site-scoped
+   v2 operations. Take the manifest and `dispatch_references.one_step` from
+   observed history. Submit `media.library.commit@2` with `draft` (the v1
+   document including source, rights, expected revision and original reference),
+   the exact `inspection`, `purpose`, optional `locale` and `allow_derivatives`.
+   Keep the returned version reference. Read the immutable record through
+   `media.library.read@1`. Rights are owner declarations. Unknown and restricted
+   files remain private. License expiry is exclusive, in UTC seconds.
+2. For each desired bound, pass `asset_key`, `asset_revision` and `transform`
+   to `media.asset.rendition@2`. The latter contains the registered site and
+   original manifest, maximum width and height, and JPEG quality or lossless
+   WebP. The worker checks current rights and permission on each new dispatch.
+   The 64-entry process cache verifies original and variant bytes again on a hit.
+   A cold worker can encode again and reuse the verified content-addressed file.
+   Register variant references together in the next revision of that asset.
+3. Filter current records with `media.library.list@2` by purpose, locale,
+   original format or hash, rights, named variant or `has_variants`. Follow
+   `next` as `after` with the same filters, up to 50 records per call.
+   Licensing status and byte identity are independent. If multiple current
+   records match a CMS byte reference, binding fails closed.
+4. Use `media.library.usage@2` with a site, asset key, exact asset revision,
+   optional variant and limit. Follow the opaque cursor until null. Rows identify
+   CMS block keys, one-based card positions and design font slots with template
+   names. A delivery key identifies a finalized release containing that revision.
+   Historical use does not imply the resource is live. A new restricted revision
+   retains the old placements and blocks their release in Astro preflight.
+   Existing public artifacts require a separate approved replacement or removal.
 
 ### Stage 7 — exact media binding on authored revisions
 
