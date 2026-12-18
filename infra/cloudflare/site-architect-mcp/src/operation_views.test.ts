@@ -256,6 +256,9 @@ test("maintenance queries select installed revisions and explain monitoring prov
     form("graph.projection.materialize",1,{input:{id:"graph.snapshot",revision:1}}),
     form("publishing.release.verify_astro",2,{input:{id:"publishing.release.astro_delivery",revision:1}}),
     form("graph.projection.materialize",2,{input:{id:"graph.snapshot",revision:1}}),
+    form("publishing.snapshot.read",1),
+    form("publishing.astro.build",1,{input:{id:"publishing.snapshot.pinned",revision:1}}),
+    form("publishing.astro.build",2,{input:{id:"publishing.snapshot.pinned",revision:1}}),
   ];
   const sample = {...catalog,result:{...catalog.result,operations,
     operation_readiness:operations.map(({contract})=>({operation:contract.reference}))}};
@@ -274,6 +277,9 @@ test("maintenance queries select installed revisions and explain monitoring prov
   assert.equal(first("other.compare@1").composition_hint,undefined);
   assert.match(first("graph.projection.materialize@1").composition_hint!,/execute_dag.*saved.*produced/);
   assert.equal(first("graph.projection.materialize@2").composition_hint,undefined);
+  assert.deepEqual(first("закрепить снимок сайта").operation,{id:"publishing.snapshot.read",revision:1});
+  assert.match(first("сборка Astro").composition_hint!,/separate run.*saved.*produced/);
+  assert.equal(first("publishing.astro.build@2").composition_hint,undefined);
   assert.match(first("publishing.release.verify_astro@1").composition_hint!,/separate run.*saved.*produced/);
   assert.equal(first("publishing.release.verify_astro@2").composition_hint,undefined);
   assert.equal(first("publishing.release.deliver_astro@1").composition_hint,undefined);

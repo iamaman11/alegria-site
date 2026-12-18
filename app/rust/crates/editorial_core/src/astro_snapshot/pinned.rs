@@ -102,6 +102,15 @@ fn hex(s: &str, n: usize) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
+/// Only the storage adapter handles encoded bytes. This hash covers the
+/// original persisted part, including its exact serialization.
+#[derive(Clone)]
+pub struct SnapshotPart {
+    pub position: i32,
+    pub sha256: [u8; 32],
+    pub snapshot: AstroSiteSnapshotV1,
+}
+
 impl SnapshotRef {
     pub fn validate(&self) -> Result<(), F> {
         if !self.scope.valid_for(&self.scope.tenant_id)
@@ -125,7 +134,7 @@ impl SnapshotRef {
     pub fn assemble(
         &self,
         tenant: &str,
-        parts: Vec<(i32, Vec<u8>)>,
+        parts: Vec<SnapshotPart>,
     ) -> Result<AstroSiteSnapshotV1, F> {
         self.validate()?;
         if !self.scope.valid_for(tenant) || parts.len() != self.parts as usize {
@@ -134,13 +143,12 @@ impl SnapshotRef {
         let mut digest = Sha256::new();
         let mut site: Option<AstroSiteSnapshotV1> = None;
         let mut media = BTreeMap::new();
-        for (index, (position, bytes)) in parts.into_iter().enumerate() {
-            if position != index as i32 {
+        for (index, row) in parts.into_iter().enumerate() {
+            if row.position != index as i32 {
                 return Err(F::ReadbackMismatch);
             }
-            digest.update(Sha256::digest(&bytes));
-            let mut part: AstroSiteSnapshotV1 =
-                serde_json::from_slice(&bytes).map_err(|_| F::ContentMismatch)?;
+            digest.update(row.sha256);
+            let mut part = row.snapshot;
             let remaining = self.pages - index as u32 * PART_PAGES;
             if part.pages.len() != remaining.min(PART_PAGES) as usize
                 || part.design.scope != self.scope

@@ -269,7 +269,7 @@ It makes no paid request and does not verify a live provider.
 
 ### Stage 7 design and independent media reads
 
-Apply through `20261219_0007_design_assignments.sql` before the current web
+Apply through `20261219_0009_private_astro.sql` before the current web
 fixture. Use the signed local Worker setup above with the PostgreSQL owner,
 SEO Steps pure owner and publication owner. Include their exact catalogue
 exports in the installed bundle. The disposable publication login needs
@@ -314,3 +314,30 @@ template override, independent reads and rejection of expired, unauthorized,
 stale and mismatched variant registrations. The SQL assertion requires the
 exact media denial after checking the pinned snapshot and approvals. Neither
 command delivers a release or changes any public pointer.
+
+### Stage 8 private Astro
+
+Use the disposable database and signed Worker above. Apply migrations through
+`20261219_0009_private_astro.sql` before `web-fixture.sql`. Install the knowledge
+schema and Publishing catalogues with matching build IDs and the stage 7
+publication roles. Grant the runtime SELECT on the two new snapshot tables
+as described in the [installation notes](../../../../site_architect/README.md).
+Keep public destinations empty. From the Worker directory run:
+
+```sh
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 512
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 513
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 3 --browser
+```
+
+Each scenario creates a new plan and author drafts. It checks refusal before
+content exists, verifies the parts count and build reference, rejects changed
+part and manifest hashes, then reads the same HTML in another MCP session.
+The first two runs check static readback. The last requires the sandboxed
+browser driver on the Publishing worker and asserts real measurements.
+
+For a separate local renderer test, run
+`node ../seo-static/astro/test/scale.mjs 512 513 10011 100000` with Node 26.
+This compares all paths and SHA-256 hashes after one edit with a clean build
+in a private directory. It uses synthetic snapshots, a reserved .test origin
+and no Cloudflare credentials. It does not exercise Temporal or a provider.

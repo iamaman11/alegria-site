@@ -85,6 +85,16 @@ pub async fn build_pinned(
     .fetch_all(pool)
     .await
     .map_err(|_| F::StorageUnavailable)?;
+    let parts = parts
+        .into_iter()
+        .map(|(position, bytes)| {
+            Ok::<_, F>(pinned::SnapshotPart {
+                position,
+                sha256: Sha256::digest(&bytes).into(),
+                snapshot: serde_json::from_slice(&bytes).map_err(|_| F::ContentMismatch)?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let snapshot = pin.assemble(tenant, parts)?;
     let (hash, files) = render(&snapshot, tenant, work, root, builder, Profile::Pinned).await?;
     ensure_current(pin, tenant)?;
@@ -166,4 +176,56 @@ pub fn read_pinned(
         )?,
         browser,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seo_steps::publishing_operations::SiteDesignScopeV1;
+
+    #[test]
+    fn private_counts_exclude_only_the_marker_from_plan_estimates() {
+        let pin = SnapshotRef {
+            scope: SiteDesignScopeV1 {
+                site_key: "shop".into(),
+                tenant_id: "tenant".into(),
+            },
+            plan_revision: 1,
+            design_revision: 1,
+            snapshot_key: "a".repeat(64),
+            parts_sha256: "b".repeat(64),
+            pages: 100_000,
+            parts: 196,
+            expires_at_utc_seconds: 1,
+            astro_version: BUILDER_VERSION.into(),
+            builder_source_sha: "c".repeat(40),
+        };
+        assert_eq!(ensure_current(&pin, "tenant"), Err(F::StaleRelease));
+        let asset = AstroFileObservationV1 {
+            byte_length: 1,
+            content_hash: "d".repeat(64),
+        };
+        let mut files = Files::from([("_alegria-private-preview".into(), asset.clone())]);
+        for i in 1..=100_001 {
+            files.insert(format!("model-{i}/index.html"), asset.clone());
+            if matches!(i, 20_000 | 20_001 | 100_000 | 100_001) {
+                let (result, _) = summarize(&pin, "e".repeat(64), &files).unwrap();
+                assert_eq!(result.file_count, i + 1);
+                assert_eq!(result.excess_free_files, i.saturating_sub(20_000));
+                assert_eq!(result.excess_paid_files, u32::from(i > 100_000));
+            }
+        }
+        let mut files = Files::from([("_alegria-private-preview".into(), asset.clone())]);
+        for len in [25 * 1024 * 1024, 25 * 1024 * 1024 + 1] {
+            files.insert(
+                format!("image-{len}.jpg"),
+                AstroFileObservationV1 {
+                    byte_length: len,
+                    ..asset.clone()
+                },
+            );
+        }
+        let (result, _) = summarize(&pin, "e".repeat(64), &files).unwrap();
+        assert_eq!(result.files_over_25_mib, 1);
+    }
 }

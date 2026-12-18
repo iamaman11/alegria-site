@@ -1267,15 +1267,20 @@ mod tests {
             .collect();
         let mut last = fixture();
         let parts = |a: &AstroSiteSnapshotV1, b: &AstroSiteSnapshotV1| {
-            vec![
-                (0, serde_json::to_vec(a).unwrap()),
-                (1, serde_json::to_vec(b).unwrap()),
-            ]
+            [a, b]
+                .into_iter()
+                .enumerate()
+                .map(|(i, part)| pinned::SnapshotPart {
+                    position: i as i32,
+                    sha256: Sha256::digest(serde_json::to_vec(part).unwrap()).into(),
+                    snapshot: part.clone(),
+                })
+                .collect::<Vec<_>>()
         };
-        let pin = |rows: &[(i32, Vec<u8>)]| {
+        let pin = |rows: &[pinned::SnapshotPart]| {
             let mut hash = Sha256::new();
-            for (_, bytes) in rows {
-                hash.update(Sha256::digest(bytes))
+            for row in rows {
+                hash.update(row.sha256)
             }
             pinned::SnapshotRef {
                 scope: first.design.scope.clone(),
@@ -1297,7 +1302,7 @@ mod tests {
         assert_eq!(site.media.len(), 1);
         assert!(reference.assemble("foreign", rows.clone()).is_err());
         assert!(reference.assemble("tenant", rows[..1].to_vec()).is_err());
-        rows[1].0 = 0;
+        rows[1].position = 0;
         assert!(reference.assemble("tenant", rows).is_err());
         last.pages[0].revision.content.title = "Changed".into();
         assert!(reference.assemble("tenant", parts(&first, &last)).is_err());
