@@ -1063,6 +1063,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
         ("20261219_0007_design_assignments.sql",include_str!("../../../../../db/migrations/20261219_0007_design_assignments.sql")),
         ("20261219_0008_media_versions.sql",include_str!("../../../../../db/migrations/20261219_0008_media_versions.sql")),
+        ("20261219_0009_private_astro.sql",include_str!("../../../../../db/migrations/20261219_0009_private_astro.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
