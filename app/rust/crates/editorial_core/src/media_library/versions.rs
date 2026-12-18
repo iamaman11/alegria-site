@@ -294,7 +294,6 @@ impl AssetUsagePage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn site() -> MediaSiteV1 {
         MediaSiteV1 {
@@ -337,16 +336,47 @@ mod tests {
 
     #[test]
     fn rights_filters_use_observation_time_and_validate_the_returned_row() {
-        let mut q: MediaLibraryFilter = serde_json::from_value(
-            json!({"site":site(),"limit":10,"rights":"expired","locale":"pt-BR"}),
-        )
-        .unwrap();
+        let mut q = MediaLibraryFilter {
+            site: site(),
+            limit: 10,
+            rights: Some(RightsFilter::Expired),
+            locale: Some("pt-BR".into()),
+            purpose: None,
+            format: None,
+            has_variants: None,
+            variant: None,
+            content_hash: None,
+            after: None,
+        };
         assert!(q.validate("tenant").is_ok());
-        let mut p:AssetPage=serde_json::from_value(json!({"site":site(),"observed_at_utc_seconds":99,
-            "entries":[{"asset_key":"poster","revision":1,"title":"Poster","locale":"pt-BR",
-            "inspection":{"format":"pdf","content_hash":"a".repeat(64),"byte_length":15,"level":"signature_only"},
-            "rights":{"kind":"licensed","license":"Once","evidence":"Receipt","expires_at_utc_seconds":100},
-            "eligible":true,"allow_derivatives":false,"variants":[]}]})).unwrap();
+        let mut p = AssetPage {
+            site: site(),
+            observed_at_utc_seconds: 99,
+            next: None,
+            entries: vec![AssetSummary {
+                asset_key: "poster".into(),
+                revision: 1,
+                title: "Poster".into(),
+                locale: Some("pt-BR".into()),
+                purpose: None,
+                inspection: MediaInspectionV1 {
+                    format: MediaFormatV1::Pdf,
+                    content_hash: "a".repeat(64),
+                    byte_length: 15,
+                    level: MediaInspectionLevelV1::SignatureOnly,
+                    dimensions: None,
+                },
+                rights: MediaRightsV1::Licensed {
+                    license: "Once".into(),
+                    evidence: "Receipt".into(),
+                    expires_at_utc_seconds: Some(100),
+                    attribution: None,
+                },
+                eligible: true,
+                allow_derivatives: false,
+                variants: vec![],
+            }],
+        };
         assert_eq!(p.validate_for(&q), Err(Failure::ReceiptMismatch));
         p.observed_at_utc_seconds = 100;
         assert!(p.validate_for(&q).is_err());
