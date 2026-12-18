@@ -331,11 +331,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),PrepareSiteGraphV2::contract(),CompareGraphRevisionsV2::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
-    use editorial_core::astro_snapshot::pinned::{DraftSelection,SnapshotRef,SnapshotFailure};
+    use editorial_core::astro_snapshot::pinned::{DraftSelection,SnapshotFailure};
     struct ExpectedSnapshot;
     impl Operation for ExpectedSnapshot {
         type Input=DraftSelection;
-        type Output=SnapshotRef;
+        type Output=editorial_core::astro_snapshot::pinned::SnapshotRef;
         type Failure=SnapshotFailure;
         fn contract() -> operation_protocol::OperationContract {
             editorial_core::publishing_contracts::publishing_contract(
