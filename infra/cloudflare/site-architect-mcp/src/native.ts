@@ -9,6 +9,9 @@ import { canonicalBoundedJson, hmacHex, validVerifiedSubject, type AdmissionServ
 // Same UTF-8 command and native reply envelope budgets as Rust's
 // signed_native_mcp_v1. Worker tests exercise both sides of the boundary.
 export const NATIVE_COMMAND_MAX_PAYLOAD_BYTES = 384 * 1024;
+// A 1,000-page plan with menus already has ~19,000 JSON values. Bound
+// traversal separately from UTF-8 bytes and keep the smaller preview limit.
+const NATIVE_COMMAND_MAX_NODES = 65_536;
 const NATIVE_REPLY_MAX_BYTES = 2 * 1024 * 1024;
 
 export const nativeRequestIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -655,7 +658,7 @@ export async function sealNativeCommand(
   if (!parsedPayload.success || (action === "validate" && payload.mode === "owners" && payload.schedule !== undefined)) {
     throw new Error("invalid native action payload");
   }
-  const payload_json = canonicalBoundedJson(parsedPayload.data, NATIVE_COMMAND_MAX_PAYLOAD_BYTES);
+  const payload_json = canonicalBoundedJson(parsedPayload.data, NATIVE_COMMAND_MAX_PAYLOAD_BYTES, NATIVE_COMMAND_MAX_NODES);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload_json)));
   const payload_sha256_hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
   const unsigned = {

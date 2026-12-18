@@ -691,7 +691,11 @@ GetOperation also reports `native_single_input`: the exact object shape,
 input/output port schemas and canonical input JSON byte limit used by
 the native authoring boundary. It is absent for uninstalled declarations.
 The native command budget is 384 KiB of UTF-8 JSON, including the
-operation reference, metadata and escaping. Individual literal DTOs and
+operation reference, metadata and escaping. The MCP Worker also limits
+a signed command to 65,536 JSON values (including arrays and objects)
+and nesting depth 32. A full plan with 1,000 short pages and menus fits.
+Longer text, assignments and inventory count toward the same limits.
+Individual literal DTOs and
 their aggregate share this upper bound. The checked serialized DAG Start
 is bounded at 1536 KiB and the completed receipt at 1792 KiB, including
 byte-array expansion and the retained external artifacts. Both fit the
@@ -1952,7 +1956,7 @@ cargo test --locked -p infrastructure --lib private_preview_renders_at_mobile_an
 
 Direct C02 editing works with the provider disabled. To enable
 `editorial.draft.suggest@1`, apply `20261219_0005_editorial_suggestion.sql`
-after the authored batch migration. Assemble the V3 catalog with both
+after the authored batch migration. The release and CI catalog builder automatically runs both
 `temporal_editorial_provider --export-trusted-catalog-v3` and
 `temporal_editorial_provider --export-suggestion-catalog-v3` from the same
 build. Allow `editorial.provider.suggest` only for authorized principals.

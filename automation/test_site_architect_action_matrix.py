@@ -13,7 +13,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_operation_inventory as ledger
-from assemble_site_architect_release_catalog import validate_complete_audit, check_catalog_bytes, MAX_CATALOG_BYTES
+from assemble_site_architect_release_catalog import (
+    MAX_CATALOG_BYTES, check_catalog_bytes, export_commands, export_specs, validate_complete_audit,
+)
 from check_site_architect_action_matrix import (
     MATRIX, ROOT, audit_operations, coverage, declared_catalog_routes, describe_typed_rust_operation, validate,
 )
@@ -78,6 +80,19 @@ class CurrentReleaseAuditTests(unittest.TestCase):
                 "inputs": {"input": dto}, "outputs": {"output": dto}, "failure": dto,
             })
         return {"schema_revision": 1, "status": "structurally_valid_only", "operations": rows}
+
+    def test_editorial_exports_share_build_and_keep_distinct_files(self) -> None:
+        specs = export_specs()
+        self.assertEqual(len(specs), len({row[1] for row in specs}))
+        provider = [(group, binary, args) for group, _, owner, binary, _, args in specs
+                    if owner == "editorial-provider"]
+        flags = ["--export-trusted-catalog-v3", "--export-suggestion-catalog-v3"]
+        self.assertCountEqual(provider, [("effect", "temporal_editorial_provider", [flag]) for flag in flags])
+        commands = dict(export_commands(self.SOURCE))
+        generation = commands["editorial-provider"]
+        suggestion = commands["editorial-suggestion"]
+        self.assertEqual(generation[:-1], suggestion[:-1])
+        self.assertEqual([generation[-1], suggestion[-1]], flags)
 
     def test_exact_current_inventory_without_historical_release(self) -> None:
         report = self.report(self.SOURCE)
