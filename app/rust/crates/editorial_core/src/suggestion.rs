@@ -150,6 +150,13 @@ impl AuthorizedDraftBrief {
         {
             return Err(Failure::InvalidBudget);
         }
+        // The fixed two-message text request uses byte-level tokenization.
+        // Count the entire serialized envelope plus framing, even for non-ASCII.
+        // Refuse an undersized operator grant before committing its send permit.
+        const CHAT_FRAMING_ALLOWANCE: u64 = 128;
+        if (body.len() as u64).saturating_add(CHAT_FRAMING_ALLOWANCE) > tariff.max_context_tokens {
+            return Err(Failure::InvalidBudget);
+        }
         let quote = EditorialBillingQuoteV1 {
             provider: EditorialProviderV1::Openai,
             model: self.model.clone(),
@@ -296,6 +303,22 @@ mod tests {
             raw
         )
         .is_err());
+    }
+
+    #[test]
+    fn undersized_input_allowance_is_rejected_before_send() {
+        let b = brief();
+        let body = suggestion_body(&b).unwrap();
+        let mut rates = tariff();
+        rates.max_context_tokens = 1;
+        assert!(matches!(
+            b.quote(&rates, &body),
+            Err(Failure::InvalidBudget)
+        ));
+        rates.max_context_tokens = body.len() as u64 + 127;
+        assert!(b.quote(&rates, &body).is_err());
+        rates.max_context_tokens += 1;
+        b.quote(&rates, &body).unwrap();
     }
 
     #[test]

@@ -34,7 +34,8 @@ CREATE TABLE pipeline.editorial_suggestion_attempts_v1 (
 CREATE TABLE pipeline.editorial_suggestion_receipts_v1 (
     authorization_id text PRIMARY KEY REFERENCES pipeline.editorial_suggestion_attempts_v1,
     response bytea NOT NULL CHECK(octet_length(response) BETWEEN 1 AND 4194304),
-    result bytea NOT NULL CHECK(octet_length(result) BETWEEN 1 AND 524288),
+    -- A billed response can fail editorial validation. Never serve it as a draft.
+    result bytea CHECK(octet_length(result) BETWEEN 1 AND 524288),
     input_tokens bigint NOT NULL,
     output_tokens integer NOT NULL,
     actual_cost bigint NOT NULL,
@@ -58,7 +59,7 @@ DECLARE
     site_id text:='site|'||(b#>>'{page,site_key}');
     g pipeline.editorial_suggestion_grants_v1%ROWTYPE;
     a pipeline.editorial_suggestion_attempts_v1%ROWTYPE;
-    s jsonb; material jsonb; policy jsonb;
+    s jsonb; material jsonb; policy jsonb; v_edition jsonb;
     cap integer:=(b->>'max_output_tokens')::integer;
     budget bigint:=(b->>'max_cost_usd_micros')::bigint;
 BEGIN
@@ -85,12 +86,14 @@ BEGIN
               ON r.authorization_id=a.authorization_id;
         RETURN;
     END IF;
-    IF g.revoked OR g.expires_at<=clock_timestamp()
-       OR NOT EXISTS(SELECT FROM pipeline.authored_cms_page_scope_v1(site_id,b#>>'{page,page_key}',t)
-          WHERE locale=b->>'locale')
+    SELECT jsonb_build_object('market',sc.market,'language',lower(sc.locale)) INTO v_edition
+      FROM pipeline.authored_cms_page_scope_v1(site_id,b#>>'{page,page_key}',t) pg
+      JOIN site.site_scopes sc USING(scope_signature)
+      WHERE pg.locale=b->>'locale';
+    IF NOT FOUND OR g.revoked OR g.expires_at<=clock_timestamp()
        OR jsonb_array_length(b->'sections') NOT BETWEEN 1 AND 16
     THEN RAISE EXCEPTION 'Suggestion permission unavailable' USING ERRCODE='AV001'; END IF;
-    IF cap NOT BETWEEN 1 AND 16384 OR budget NOT BETWEEN 1 AND 10000000
+    IF octet_length(p_body)+128>g.max_input_tokens OR cap NOT BETWEEN 1 AND 16384 OR budget NOT BETWEEN 1 AND 10000000
        OR ceil(g.input_rate::numeric*g.max_input_tokens/1000000)+ceil(g.output_rate::numeric*cap/1000000)>budget
     THEN RAISE EXCEPTION 'Suggestion budget exceeded' USING ERRCODE='AV007'; END IF;
     source_texts:=ARRAY[]::text[];
@@ -103,13 +106,13 @@ BEGIN
                 WHERE tr.topic_context=x.context_key AND tr.site_context=site_id)
               AND EXISTS(SELECT FROM pipeline.authored_source_receipts_v1 ar
                 JOIN pipeline.operation_dag_business_runs_v1 r ON r.run_id=ar.run_id AND r.tenant_id=t
+                JOIN pipeline.knowledge_editions_v2 e ON e.run_id=ar.run_id AND e.instance=ar.instance
+                  AND e.context_key=ar.context_key AND e.edition=v_edition
                 WHERE ar.context_key=x.context_key AND ar.source_key=x.source_key AND ar.snapshot_key=x.snapshot_key
                   AND pipeline.site_architect_policy_context_matches_v1(r.context_key,ar.context_key,t));
         IF NOT FOUND THEN RAISE EXCEPTION 'Source disclosure denied' USING ERRCODE='AV001'; END IF;
-        SELECT policy_doc INTO policy FROM kb.source_policy_revisions_v1
-            WHERE context_key=s->>'context_key' AND source_kind='authored' AND source_key=s->>'source_key'
-            ORDER BY revision DESC LIMIT 1;
-        IF FOUND AND policy->>'status' IS DISTINCT FROM 'enabled'
+        policy:=pipeline.source_policy_at_edition_v2(s->>'context_key','authored',s->>'source_key',v_edition);
+        IF policy#>>'{policy,status}' IS DISTINCT FROM 'enabled'
         THEN RAISE EXCEPTION 'Source disabled' USING ERRCODE='AV001'; END IF;
         source_texts:=array_append(source_texts,material->>'text');
     END LOOP;

@@ -1,5 +1,4 @@
 // Signed MCP acceptance. Use a disposable tenant with the fixture grants.
-import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -30,12 +29,14 @@ const planPage = (key,locale) => ({key,locale,market:"GB",topic_key:"products",k
 async function thousandCards() {
   // Synthetic catalogue entities keep this test independent of paid providers.
   const entities = Array.from({length:1000},(_,i)=>({key:"model-"+i,title:"Model "+i}));
-  await execute("planning.site_plan.commit",2,{...site,expected_revision:0,reason:"Catalogue",
-    plan:{pages:[planPage("model-0","en")],assignments:[],exceptions:[]}});
-  // The MCP envelope intentionally bounds the node count. Only the inventory
-  // fixture is provisioned out of band. All editorial writes go through MCP.
-  const sql = await readFile(new URL("./content-inventory.sql", import.meta.url));
-  execFileSync(process.argv[4],["-X","-v","ON_ERROR_STOP=1","-v","site_key="+site.site_key],{input:sql});
+  const plan={...site,expected_revision:0,upload_id:randomUUID(),part_count:5};
+  const upload = action => execute("planning.site_plan.upload",1,{...plan,action});
+  const checksums=[];
+  for(let i=0;i<5;i++){
+    const pages=entities.slice(i*200,(i+1)*200).map(e=>planPage(e.key,"en"));
+    checksums.push((await upload({kind:"part",index:i,pages,assignments:[]})).checksum);
+  }
+  assert.equal((await upload({kind:"commit",checksums,reason:"Catalogue",exceptions:[]})).status,"committed");
   const pages = new Map();
   let snapshot,offset=0;
   do {
@@ -74,9 +75,9 @@ async function thousandCards() {
     assert.equal(row.page_key,items[n].change.page.page_key);
     assert.equal(row.outcome,n<20?"excluded":n>=25 && n<28?"conflict":"saved");
   }
-  const audit=await recovered("cms.content.history",1,{page:page(all[20].page_key),limit:10});
-  assert.equal(audit.entries.length,1);
-  assert.equal(audit.entries[0].origin.batch_id,"catalogue");
+  const audit=await recovered("cms.content.history",2,{page:page(all[20].page_key),limit:10});
+  assert.equal(audit.history.entries.length,1);
+  assert.equal(audit.origins[all[20].revision_id].batch_id,"catalogue");
   console.log("CATALOGUE=PASS saved=977 excluded=20 conflict=3");
 }
 
@@ -115,7 +116,11 @@ async function smallBatch() {
   const fr = await save("translation",[translation]);
   assert.equal(fr.items[0].outcome,"saved");
   const history = await execute("cms.content.history",1,{page:page(ids.three),limit:10});
-  assert.deepEqual(history.entries[0].origin,{batch_id:"translation",context:translation.context});
+  assert.ok(!("origin" in history.entries[0]));
+  const extended = await execute("cms.content.history",2,{page:page(ids.three),limit:10});
+  assert.deepEqual(extended.history,history);
+  const origin=extended.origins[history.entries[0].revision_id];
+  assert.deepEqual(origin,{batch_id:"translation",context:translation.context});
   console.log("AUTHORING=PASS");
   const req = {page:p,revision_id,reason:"Verify model",comments:["Check size"],assessment_refs:["check-size"]};
   const submitted = await execute("cms.content.request_review",1,req);
@@ -125,7 +130,10 @@ async function smallBatch() {
   await fresh.open();
   const reopen = executeSite.bind(null,fresh,observer);
   const reviews = await reopen("cms.content.review_history",1,{page:p,revision_id,limit:10});
-  assert.deepEqual(reviews.entries[0].context,submitted.context);
+  assert.ok(!("context" in reviews.entries[0]));
+  const detailed = await reopen("cms.content.review_history",2,{page:p,revision_id,limit:10});
+  assert.deepEqual(detailed.history,reviews);
+  assert.deepEqual(detailed.contexts[reviews.entries[0].receipt.dispatch_key],submitted.context);
   const decision = {page:p,revision_id,expected_review_number:1,action:"approve",reason:"Checked",
     previous_event:reviews.entries[0].receipt.dispatch_key};
   const { previous_event,...legacy } = decision;
@@ -168,7 +176,7 @@ async function smallBatch() {
   const snapshot = (selection,h) => ({revision:selection.receipt,history:h});
   const from = snapshot(original,revisions.entries[2]);
   const to = snapshot(newer,revisions.entries[1]);
-  const frSnapshot = snapshot(await read(page(ids.three)),history.entries[0]);
+  const frSnapshot = {...snapshot(await read(page(ids.three)),history.entries[0]),origin};
   const compare = (from,to) => reopen("cms.content.compare",2,{from,to});
   const diff = await compare(from,to);
   assert.equal(diff.same_page,true);
@@ -179,5 +187,25 @@ async function smallBatch() {
   const stale = await compare(to,frSnapshot);
   assert.equal(stale.same_page,false);
   assert.equal(stale.translation_outdated,true);
+  const ref = snap => ({page_key:snap.revision.page.page_key,revision_id:snap.revision.revision_id});
+  const saved = (from,to,error) => reopen("cms.content.compare_saved",1,{...site,from,to},error);
+  assert.deepEqual(await saved(ref(to),ref(frSnapshot)),stale);
+  await saved(ref(to),{...ref(frSnapshot),page_key:ids.two},denied);
   console.log("COMPARE=PASS");
+
+  // Both revisions fit separately. Their combined bodies exceed the signed command limit.
+  const large = card(ids.one,"Large",restored.receipt.revision_id);
+  const runs=Array.from({length:50},()=>({kind:"text",text:"Repair and test."}));
+  large.change.content.blocks=Array.from({length:100},(_,i)=>({key:"s"+i,body:{kind:"text",runs},evidence:[]}));
+  assert.ok(2*Buffer.byteLength(JSON.stringify(large.change.content))>384*1024);
+  const left=(await save("large-one",[large])).items[0];
+  large.change.expected_revision_id=left.revision_id;
+  large.change.content.blocks[99].body.runs=[{kind:"text",text:"Corrected"}];
+  const right=(await save("large-two",[large])).items[0];
+  assert.equal(left.outcome,"saved");
+  assert.equal(right.outcome,"saved");
+  const delta=await saved({page_key:ids.one,revision_id:left.revision_id},{page_key:ids.one,revision_id:right.revision_id});
+  assert.deepEqual(delta.changes.map(c=>c.block_key),["s99"]);
+  assert.equal(delta.changes[0].body_changed,true);
+  console.log("LARGE_COMPARE=PASS");
 }

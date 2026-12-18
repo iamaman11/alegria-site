@@ -1348,7 +1348,8 @@ The existing native `get_run` readback includes `failure_observations` for faile
 #### Stage 6 batches, comparison and review
 
 Apply `20261219_0004_authored_batches.sql` after site planning. Grant
-EXECUTE on these additional functions to the restricted schema writer,
+EXECUTE on the first three functions below to the restricted schema writer
+and on the last three to the restricted reader,
 then re-export the PostgreSQL and SEO Steps catalogs. Existing v1 function
 grants stay in place. Grant each effect only to its intended principals.
 
@@ -1357,6 +1358,9 @@ grants stay in place. Grant each effect only to its intended principals.
 | `commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb)` | `postgres.cms.content.commit_v2` |
 | `request_cms_review_v1(uuid,text,bytea,bytea,text,text)` | `postgres.cms.content.request_review` |
 | `review_cms_content_v2(uuid,text,bytea,bytea,text,text)` | `postgres.cms.content.review_v2` |
+| `list_cms_content_history_v2(uuid,text,bytea,bytea,text)` | `postgres.cms.content.history` |
+| `list_cms_content_review_history_v2(uuid,text,bytea,bytea,text)` | `postgres.cms.content.review_history` |
+| `compare_saved_content_v1(uuid,text,bytea,bytea,text)` | `postgres.cms.content.compare_saved` |
 
 1. Read page identities with `planning.site_inventory.read@2`. Resolve the
    current working revision with `cms.content.read@1` before editing. The
@@ -1375,16 +1379,19 @@ grants stay in place. Grant each effect only to its intended principals.
    per page. Invalid input, scope or evidence aborts the submitted chunk.
    A selective restore is a replace_block edit from a historical snapshot
    against the current base. It creates a new draft.
-4. `cms.content.history@1` includes the batch ID and context under `origin`.
-   Pass `from` and `to` to `cms.content.compare@2`, each with the authored
-   receipt as `revision` and matching history entry as `history`. SEO Steps
-   compares the supplied snapshots without database access. It reports
-   changes to blocks, evidence references, declared unique fields and
-   required answers. Translation drift compares the recorded original to
-   the supplied source revision. It does not fetch the latest source.
+4. Both v1 history operations keep their original response. In
+   `cms.content.history@2`, read the same page under `history` and look up
+   batch metadata in `origins[revision_id]`. For saved pages, send
+   `cms.content.compare_saved@1` with `tenant_id`, `site_key` and two
+   references `from` and `to`, each containing `page_key` and `revision_id`.
+   Both snapshots stay inside the PostgreSQL owner. Only the diff crosses MCP.
+   For inline comparisons use `cms.content.compare@2` with two snapshots.
+   Each contains `revision` (the receipt), `history` (the matching entry)
+   and optionally `origin`. Both paths use the same pure comparator.
 5. Submit the latest draft through `cms.content.request_review@1` with
    page, revision_id, reason, comments and assessment_refs. Recover the
-   event from `cms.content.review_history@1`. Its dispatch_key is the
+   event from `cms.content.review_history@2` under `history.entries`. Find
+   the comments in `contexts[dispatch_key]`. The dispatch key is the
    `previous_event` for `cms.content.review@2`. Supply page, revision_id,
    expected_review_number, reason and approve, block or reopen as action.
    The installed effect determines the role, and the run binds the actor.
@@ -2001,6 +2008,8 @@ An operator must independently approve the exact input JSON in
 `pipeline.editorial_suggestion_grants_v1.brief`, with a unique
 `authorization_id`, tenant, principal, expiry, and verified model tariff.
 Use the full model context ceiling for `max_input_tokens` including framing.
+The fixed two-message text request must also fit a conservative allowance
+of one token per serialized UTF-8 byte plus 128 framing tokens.
 The input and output rates are USD micros per million tokens. The owner
 reserves the maximum input and requested output cost, rounding each up
 separately. Set `revoked` to cancel an unused grant. Keep sensitive input
@@ -2010,12 +2019,16 @@ Temporal History and PostgreSQL are approved.
 Use the inventory page key, locale, instructions, exact model, output and
 cost caps. For each requested block include a unique key, instruction,
 topic context, bare authored source and snapshot keys, zero-based section
-ID and exact section text. Only enabled, reproducible authored material
-with an import receipt in this site is eligible. The fixed OpenAI endpoint
+ID and exact section text. The site scope supplies
+the lowercase market and locale for the source edition. Both an import
+receipt for that exact snapshot and an enabled source policy are required
+in that edition. Unscoped imports and policies from other editions cannot
+authorize disclosure. The fixed OpenAI endpoint
 receives the brief, locale and section keys, instructions and text.
 The worker binds citations from the checked input and reports token usage
 and calculated cost. Check factual support before saving. Discarding the
 result leaves the page unchanged. To accept or edit it, pass its
 `content` to C02 against the expected revision. Review and publication
-remain separate. A reservation without a verified receipt blocks another
+remain separate. An unusable proposal with verified usage has a charged
+receipt and a null result. A reservation without a verified receipt blocks another
 send. Reconcile it with the provider before approving a new grant.

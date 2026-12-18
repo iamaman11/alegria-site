@@ -26,9 +26,18 @@ try {
   const inventory = await execute("planning.site_inventory.read",2,{...site,offset:0,limit:10});
   const page = {...site,page_key:inventory.items[0].page_node_key};
   const text = "Warranty lasts five years.";
-  const {source} = await execute("evidence.authored_source.import",2,{request:{kind:"text",
-    material:{scope:{...site,topic_key:"products"},origin:"author_statement",origin_reference:randomUUID(),
-      observed_at_utc_seconds:Math.floor(Date.now()/1000),permission:"reproduction_permitted",text}}});
+  const scope={...site,topic_key:"products"};
+  const gb={market:"gb",language:"en"},fr={market:"fr",language:"fr"};
+  const material={scope,origin:"author_statement",origin_reference:randomUUID(),
+    observed_at_utc_seconds:Math.floor(Date.now()/1000),permission:"reproduction_permitted",text};
+  const register=edition=>execute("evidence.authored_source.import",2,{edition,request:{kind:"text",material}});
+  const {source}=await register(fr);
+  const policy=(edition,expected_revision,status)=>execute("evidence.source_policy.commit",2,
+    {edition,request:{expected_revision,policy:{scope,source:{kind:"authored",key:source.source_key},
+      revision:expected_revision+1,status,reason:"Regional policy",freshness_ttl_days:90,
+      authority:{authority_class:"official_publisher",trust_level:4,independence_group_key:"manufacturer"}}}});
+  await policy(fr,0,"enabled");
+  await policy(fr,1,"enabled");
   const section = {key:"summary",instruction:"Explain the warranty",text,
     context_key:"topic|"+site.site_key+"|products",source_key:source.source_key,
     snapshot_key:source.snapshot_key,section_id:0};
@@ -37,24 +46,32 @@ try {
   const suggest = (brief,error) => execute("editorial.draft.suggest",1,brief,
     error && "editorial.suggestion."+error);
   // Only the test administrator may approve a disclosure, independently of MCP.
-  function approve(brief) {
-    execFileSync(process.argv[3],["-X","-v","ON_ERROR_STOP=1","-v","brief="+JSON.stringify(brief)],{
+  function approve(brief,allowance=4096) {
+    execFileSync(process.argv[3],["-X","-v","ON_ERROR_STOP=1","-v","brief="+JSON.stringify(brief),"-v","allowance="+allowance],{
       input:`INSERT INTO pipeline.editorial_suggestion_grants_v1
         (authorization_id,tenant_id,principal_id,brief,expires_at,max_input_tokens,input_rate,output_rate)
         VALUES (:'brief'::jsonb->>'authorization_id','mcp-fixture','32085907-1ada-4de0-89da-642cb58cbcba',
-          :'brief'::jsonb,clock_timestamp()+interval '10 minutes',4096,1000000,2000000);`});
+          :'brief'::jsonb,clock_timestamp()+interval '10 minutes',:'allowance',1000000,2000000);`});
     return brief;
   }
   await suggest(input,"denied");
   approve(input);
+  await suggest(input,"denied"); // Only a French import exists.
+  await register(gb);
+  await suggest(input,"denied"); // No GB policy yet.
+  await policy(gb,0,"withdrawn");
+  await suggest(input,"denied"); // Higher French revision must never win.
+  await policy(gb,1,"enabled");
+  await suggest(approve({...input,authorization_id:randomUUID()},1),"budget_exceeded");
+  console.log("EDITION_AND_INPUT_CAP=PASS");
   await suggest({...input,brief:"Other disclosure"},"denied");
   await suggest(approve({...input,authorization_id:randomUUID(),max_cost_usd_micros:1}),"budget_exceeded");
   await suggest(approve({...input,authorization_id:randomUUID(),sections:[{...section,text:"Other"}]}),"source_mismatch");
   // The fixture returns "summary". A different requested key invalidates the response
   // after reservation. A fresh request cannot obtain another send permit.
-  const unconfirmed = approve({...input,authorization_id:randomUUID(),sections:[{...section,key:"other"}]});
-  await suggest(unconfirmed,"invalid_response_or_usage");
-  await suggest(unconfirmed,"already_used");
+  const rejected = approve({...input,authorization_id:randomUUID(),sections:[{...section,key:"other"}]});
+  await suggest(rejected,"invalid_response_or_usage");
+  await suggest(rejected,"already_used");
   const doc = await suggest(input);
   assert.deepEqual(doc.page,page);
   assert.equal(doc.cost_usd_micros,140);
@@ -73,12 +90,12 @@ try {
   assert.equal(result.items[0].outcome,"saved");
   assert.deepEqual((await read()).receipt.content,content);
   const counts = execFileSync(process.argv[3],["-XAt","-v","ON_ERROR_STOP=1",
-    "-v","site="+site.site_key],{encoding:"utf8",input:`SELECT count(*),count(r.authorization_id),sum(actual_cost)
+    "-v","site="+site.site_key],{encoding:"utf8",input:`SELECT count(*),count(r.authorization_id),count(r.result),sum(actual_cost)
       FROM pipeline.editorial_suggestion_attempts_v1 a
       JOIN pipeline.editorial_suggestion_grants_v1 g USING(authorization_id)
       LEFT JOIN pipeline.editorial_suggestion_receipts_v1 r USING(authorization_id)
       WHERE g.brief#>>'{page,site_key}'=:'site';`});
-  assert.equal(counts.trim(),"2|1|140");
+  assert.equal(counts.trim(),"2|2|1|280");
   console.log("SUGGESTION=PASS");
 } finally {
   await client.close();

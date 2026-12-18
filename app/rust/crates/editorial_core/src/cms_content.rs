@@ -1042,8 +1042,6 @@ impl CmsContentHistoryV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CmsContentHistoryEntryV1 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<batch::BatchOrigin>,
     pub revision_id: String,
     pub number: u64,
     pub base_revision_id: Option<String>,
@@ -1318,8 +1316,6 @@ impl CmsContentReviewHistoryV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CmsContentReviewHistoryEntryV1 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<batch::ReviewContext>,
     pub receipt: CmsContentReviewReceiptV1,
     pub occurred_at_utc_seconds: u64,
 }

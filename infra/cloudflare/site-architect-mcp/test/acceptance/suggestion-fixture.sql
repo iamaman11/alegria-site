@@ -14,6 +14,6 @@ GRANT EXECUTE ON FUNCTION
     pipeline.confirm_editorial_suggestion_v1(uuid,text,bytea,bytea,bigint,integer,bigint)
     TO b3editorial;
 UPDATE pipeline.site_architect_execution_policies_v1
-SET revision=revision+1, allowed_effects=array_append(allowed_effects,'editorial.provider.suggest')
+SET revision=revision+1, allowed_effects=allowed_effects || ARRAY['editorial.provider.suggest','postgres.evidence.source_policy.commit']
 WHERE start_role='b3policy' AND context_key='workspace|accept';
 COMMIT;

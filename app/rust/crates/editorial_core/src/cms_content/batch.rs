@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Original {
+pub struct RevisionRef {
     pub page_key: String,
     pub revision_id: String,
 }
@@ -13,7 +13,7 @@ pub struct Original {
 #[serde(deny_unknown_fields)]
 pub struct EditorialContext {
     pub locale: String,
-    pub original: Option<Original>,
+    pub original: Option<RevisionRef>,
     pub manual: bool,
     pub brief: String,
     pub required_answers: Vec<String>,
@@ -211,6 +211,22 @@ pub struct ReviewContext {
 pub struct EditorialReceipt {
     pub receipt: CmsContentReviewReceiptV1,
     pub context: ReviewContext,
+}
+
+/// Keep V1 page and cursor validation unchanged. Keys are immutable revision
+/// IDs and review dispatch keys respectively. Legacy entries have no metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContentHistory {
+    pub history: CmsContentHistoryPageV1,
+    pub origins: std::collections::BTreeMap<String, BatchOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewHistory {
+    pub history: CmsContentReviewHistoryPageV1,
+    pub contexts: std::collections::BTreeMap<String, ReviewContext>,
 }
 
 #[cfg(test)]

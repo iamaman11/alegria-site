@@ -1465,9 +1465,33 @@
       "operations": [
         "planning.site_plan.upload@1"
       ]
+    },
+    {
+      "id": "STATE-29",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.history@2"
+      ]
+    },
+    {
+      "id": "STATE-30",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.review_history@2"
+      ]
+    },
+    {
+      "id": "STATE-31",
+      "decision": "KEEP",
+      "operations": [
+        "cms.content.compare_saved@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
+    "cms.content.history@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/reads.rs",
+    "cms.content.review_history@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/reads.rs",
+    "cms.content.compare_saved@1": "app/rust/services/temporal_pg_effects/src/cms_content_owner/reads.rs",
     "editorial.draft.suggest@1": "app/rust/crates/editorial_core/src/suggestion.rs",
     "cms.content.compare@2": "app/rust/crates/editorial_core/src/cms_content/compare.rs",
     "cms.content.commit@2": "app/rust/services/temporal_pg_effects/src/cms_content_owner/batch.rs",
@@ -4143,25 +4167,35 @@
             ],
             "readback": []
           },
-          "cms.content.history@1": {
-            "mode": "retain",
+          "cms.content.history@2": {
+            "mode": "revise",
             "owner": "postgres_store",
             "effect": "R",
             "authority": "cms.history.read",
             "sources": [
               "cms.content.history@1"
             ],
-            "readback": []
+            "readback": [],
+            "ports": {
+              "input": "CmsContentHistoryV1",
+              "output": "ContentHistory",
+              "failure": "CmsContentFailureV1"
+            }
           },
-          "cms.content.review_history@1": {
-            "mode": "retain",
+          "cms.content.review_history@2": {
+            "mode": "revise",
             "owner": "postgres_store",
             "effect": "R",
             "authority": "cms.review.read",
             "sources": [
               "cms.content.review_history@1"
             ],
-            "readback": []
+            "readback": [],
+            "ports": {
+              "input": "CmsContentReviewHistoryV1",
+              "output": "ReviewHistory",
+              "failure": "CmsContentFailureV1"
+            }
           },
           "cms.content.approved@1": {
             "mode": "retain",
@@ -4198,6 +4232,19 @@
         "acceptance": "Показать изменения конкретных блоков и утверждений, включая отставание перевода после изменения оригинала.",
         "stage": 6,
         "operations": {
+          "cms.content.compare_saved@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "R",
+            "authority": "cms.compare_saved.read",
+            "sources": ["cms.content.compare@1"],
+            "readback": [],
+            "ports": {
+              "input": "SavedPair",
+              "output": "ContentDiff",
+              "failure": "CmsContentFailureV1"
+            }
+          },
           "cms.content.compare@2": {
             "mode": "revise",
             "owner": "seo_steps",
@@ -4218,7 +4265,7 @@
           "from_actions": [
             "C03"
           ],
-          "example": "Два снимка и режим сравнения. Различать разные страницы и версии одной страницы."
+          "example": "Для сохранённых страниц передать ключи и ID редакций в compare_saved. Для локального сравнения передать два снимка."
         }
       },
       "C05": {
@@ -8800,6 +8847,6 @@
         "change": "extend"
       }
     },
-    "final_count": 141
+    "final_count": 142
   }
 }

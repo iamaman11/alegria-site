@@ -227,14 +227,13 @@ session recovery and restoration of one selected block.
 
 ```sh
 node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json
-node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json --thousand /path/to/test-psql
+node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json --thousand
 ```
 
-The second command requires an executable psql wrapper targeting that same
-test database, accepting standard psql arguments and SQL on stdin. The command
-creates a fresh site through MCP. The Worker limits JSON nodes per command,
-so `content-inventory.sql` provisions 999 additional empty inventory records
-alongside one planned page. The 1,000 model names are synthetic entity data.
+The first command also checks the unchanged v1 history payloads, the v2
+metadata and a comparison whose two saved snapshots exceed 384 KiB together.
+The second command creates a fresh site through MCP, uploads 1,000 synthetic
+models in five parts and commits one plan without SQL seeding.
 The test obtains all keys through a pinned inventory selection and writes
 all content through MCP. It protects 20 manual revisions, checks a pilot of
 five, simulates three intervening edits, then resumes from another session
@@ -261,7 +260,9 @@ out of the stand. From the Worker directory run
 node --experimental-strip-types test/acceptance/suggestion.mjs /path/to/fixture.json /path/to/test-psql
 ```
 
-The test checks missing and altered approvals, budget, source substitution,
+The test checks missing and altered approvals, a withdrawn GB policy with
+a higher enabled FR revision, missing local imports, undersized input
+allowances, verified charges for rejected drafts, source substitution,
 an invalid response after reservation, single use, receipt cost, an unchanged
 page before acceptance and an edited C02 save with the original evidence.
 It makes no paid request and does not verify a live provider.

@@ -853,7 +853,7 @@ struct OpenAiEditorialChoice {
 #[derive(serde::Deserialize)]
 struct OpenAiEditorialResponseMessage {
     role: String,
-    content: String,
+    content: Option<String>,
     #[serde(default)]
     refusal: Option<String>,
     #[serde(default)]
@@ -895,10 +895,18 @@ struct OpenAiEditorialOutputDetails {
     rejected_prediction_tokens: u32,
 }
 
-pub(crate) fn decode_openai_editorial_response(
+// Billing is independent of whether the proposed document is usable.
+fn editorial_response_usage(
     raw: &[u8],
     model: &str,
-) -> Result<(String, String, crate::generation::EditorialUsageV1), EditorialEffectFailureV1> {
+) -> Result<
+    (
+        String,
+        Vec<OpenAiEditorialChoice>,
+        crate::generation::EditorialUsageV1,
+    ),
+    EditorialEffectFailureV1,
+> {
     use EditorialEffectFailureV1 as Failure;
     if raw.is_empty() || raw.len() > 4_194_304 {
         return Err(Failure::OutcomeUnknown);
@@ -935,11 +943,38 @@ pub(crate) fn decode_openai_editorial_response(
     {
         return Err(Failure::OutcomeUnknown);
     }
-    let choice = response
-        .choices
-        .into_iter()
-        .next()
-        .ok_or(Failure::OutcomeUnknown)?;
+    Ok((
+        response.id,
+        response.choices,
+        crate::generation::EditorialUsageV1 {
+            billable_input_tokens: usage.prompt_tokens,
+            billable_output_tokens: usage.completion_tokens,
+        },
+    ))
+}
+
+pub fn suggestion_charge(
+    raw: &[u8],
+    quote: &crate::generation::EditorialBillingQuoteV1,
+) -> Result<(crate::generation::EditorialUsageV1, u64), EditorialEffectFailureV1> {
+    let (_, _, usage) = editorial_response_usage(raw, &quote.model)?;
+    if usage.billable_input_tokens > quote.max_billable_input_tokens
+        || usage.billable_output_tokens == 0
+        || usage.billable_output_tokens > quote.max_billable_output_tokens
+    {
+        return Err(EditorialEffectFailureV1::OutcomeUnknown);
+    }
+    Ok((usage, quote.cost(usage)?))
+}
+
+pub(crate) fn decode_openai_editorial_response(
+    raw: &[u8],
+    model: &str,
+) -> Result<(String, String, crate::generation::EditorialUsageV1), EditorialEffectFailureV1> {
+    use EditorialEffectFailureV1 as Failure;
+    let (id, choices, usage) = editorial_response_usage(raw, model)?;
+    let choice = choices.into_iter().next().ok_or(Failure::OutcomeUnknown)?;
+    let content = choice.message.content.ok_or(Failure::OutcomeUnknown)?;
     if choice.index != 0
         || choice.finish_reason != "stop"
         || choice.message.role != "assistant"
@@ -947,19 +982,12 @@ pub(crate) fn decode_openai_editorial_response(
         || choice.message.tool_calls.is_some()
         || choice.message.function_call.is_some()
         || choice.message.audio.is_some()
-        || choice.message.content.is_empty()
-        || choice.message.content.len() > DAG_MAX_RESULT_BYTES
+        || content.is_empty()
+        || content.len() > DAG_MAX_RESULT_BYTES
     {
         return Err(Failure::OutcomeUnknown);
     }
-    Ok((
-        response.id,
-        choice.message.content,
-        crate::generation::EditorialUsageV1 {
-            billable_input_tokens: usage.prompt_tokens,
-            billable_output_tokens: usage.completion_tokens,
-        },
-    ))
+    Ok((id, content, usage))
 }
 
 /// The generation owner emits the same central typed DTO descriptor and

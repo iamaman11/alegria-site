@@ -1,5 +1,6 @@
 //! Authored CMS I/O on the existing restricted PG owner, not a new worker.
 pub(crate) mod batch;
+pub(crate) mod reads;
 use editorial_core::cms_content::{
     CmsContentApprovedRequestV1, CmsContentApprovedV1, CmsContentCommitV1, CmsContentCompareV1,
     CmsContentComparisonV1, CmsContentFailureV1 as Failure, CmsContentHistoryPageV1,

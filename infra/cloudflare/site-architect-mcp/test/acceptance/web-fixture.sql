@@ -21,6 +21,9 @@ GRANT EXECUTE ON FUNCTION pipeline.request_cms_review_v1(uuid,text,bytea,bytea,t
 GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO schema_reader;
+GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v2(uuid,text,bytea,bytea,text) TO schema_reader;
+GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_review_history_v2(uuid,text,bytea,bytea,text) TO schema_reader;
+GRANT EXECUTE ON FUNCTION pipeline.compare_saved_content_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text) TO schema_reader;
@@ -93,7 +96,7 @@ INSERT INTO pipeline.site_architect_execution_policies_v1(
 VALUES ('b3policy','workspace|accept','mcp-fixture','32085907-1ada-4de0-89da-642cb58cbcba',1,
     ARRAY['postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_plan.read','postgres.page_route.read','postgres.site_inventory.read_v2','postgres.site.topic.list',
  'postgres.cms.content.commit_v2','postgres.cms.content.request_review','postgres.cms.content.review_v2',
- 'postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.approved','postgres.cms.content.review_history','postgres.cms.content.review',
+ 'postgres.cms.content.compare_saved','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.approved','postgres.cms.content.review_history','postgres.cms.content.review',
  'postgres.site_state.read','postgres.evidence.authored_source.import','postgres.evidence.sources.read',
  'web.public_page.fetch_and_persist','web.site.crawl_and_persist','evidence.raw_source.register'],
     524288,6,600,0);

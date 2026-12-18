@@ -292,13 +292,14 @@ END;
 $$;
 REVOKE ALL ON FUNCTION pipeline.commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb) FROM PUBLIC;
 
-CREATE OR REPLACE FUNCTION pipeline.list_cms_content_history_v1(
+-- Keep both legacy history functions and their wire schemas unchanged.
+CREATE FUNCTION pipeline.list_cms_content_history_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;
-    v_before BIGINT;v_limit INTEGER;v_entries JSONB;v_next BIGINT;
+    v_before BIGINT;v_limit INTEGER;v_entries JSONB;v_next BIGINT;v_meta JSONB;
 BEGIN
     IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 393216
     THEN RAISE EXCEPTION 'CMS history input denied' USING ERRCODE='AV001'; END IF;
@@ -316,9 +317,9 @@ BEGIN
            OR (v_input->>'before_number')::numeric>9223372036854775807))
     THEN RAISE EXCEPTION 'CMS history selector denied' USING ERRCODE='AV001'; END IF;
     v_before:=(v_input->>'before_number')::bigint;v_limit:=(v_input->>'limit')::integer;
-    PERFORM pipeline.require_site_architect_single_external_v1(
+    PERFORM pipeline.require_site_architect_single_external_v2(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
-        'cms.content.history','postgres_store','postgres.cms.content.history','cms.content.history_request');
+        'cms.content.history','postgres_store','postgres.cms.content.history','cms.content.history_request',2,1);
     PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
     IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
     THEN RAISE EXCEPTION 'CMS history page scope denied' USING ERRCODE='AV001'; END IF;
@@ -333,20 +334,22 @@ BEGIN
         ORDER BY authored_number DESC LIMIT v_limit+1
     )
     SELECT coalesce(jsonb_agg(jsonb_build_object(
-        'origin',origin,'revision_id',revision_id,'number',authored_number,
+        'revision_id',revision_id,'number',authored_number,
         'base_revision_id',authored_base_revision_id,'principal',authored_principal,
         'reason',revision_reason,'title',title,'status',revision_status,
         'created_at_utc_seconds',floor(extract(epoch FROM created_at))::bigint,
         'dispatch_key',authored_dispatch_key,'input_sha256',authored_input_sha256)
         ORDER BY authored_number DESC) FILTER (WHERE position<=v_limit),'[]'::jsonb),
+        coalesce(jsonb_object_agg(revision_id,origin) FILTER (WHERE position<=v_limit AND origin IS NOT NULL),'{}'),
         CASE WHEN count(*)>v_limit THEN min(authored_number) FILTER (WHERE position<=v_limit) END
-    INTO v_entries,v_next FROM selected;
-    RETURN jsonb_build_object('page',v_page,'entries',v_entries,'next_before_number',v_next,
+    INTO v_entries,v_meta,v_next FROM selected;
+    RETURN jsonb_build_object('origins',v_meta,'history',jsonb_build_object('page',v_page,'entries',v_entries,'next_before_number',v_next,
         'legacy_history',EXISTS(SELECT 1 FROM site.cms_page_revisions
             WHERE page_node_key=v_key AND authored_schema_revision IS NULL)
-            OR EXISTS(SELECT 1 FROM site.page_drafts WHERE page_node_key=v_key));
+            OR EXISTS(SELECT 1 FROM site.page_drafts WHERE page_node_key=v_key)));
 END;
 $$;
+REVOKE ALL ON FUNCTION pipeline.list_cms_content_history_v2(uuid,text,bytea,bytea,text) FROM PUBLIC;
 
 ALTER TABLE site.cms_publish_events ADD COLUMN review_context jsonb;
 CREATE FUNCTION pipeline.apply_cms_review_v2(
@@ -501,13 +504,13 @@ RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET row_s
 $$;
 REVOKE ALL ON FUNCTION pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text) FROM PUBLIC;
 
-CREATE OR REPLACE FUNCTION pipeline.list_cms_content_review_history_v1(
+CREATE FUNCTION pipeline.list_cms_content_review_history_v2(
     p_run UUID,p_parent_run TEXT,p_parent BYTEA,p_input BYTEA,p_instance TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog SET row_security=off AS $$
 DECLARE v_tenant TEXT:=pipeline.current_session_tenant_v1();
     v_input JSONB;v_page JSONB;v_site TEXT;v_key TEXT;v_id TEXT;v_hash TEXT;
-    v_before BIGINT;v_limit INTEGER;v_entries JSONB;v_next BIGINT;
+    v_before BIGINT;v_limit INTEGER;v_entries JSONB;v_next BIGINT;v_meta JSONB;
 BEGIN
     IF v_tenant IS NULL OR p_input IS NULL OR octet_length(p_input) NOT BETWEEN 1 AND 16384
     THEN RAISE EXCEPTION 'CMS review history input denied' USING ERRCODE='AV001'; END IF;
@@ -525,9 +528,9 @@ BEGIN
            OR (v_input->>'before_number')::numeric>9223372036854775807))
     THEN RAISE EXCEPTION 'CMS review history selector denied' USING ERRCODE='AV001'; END IF;
     v_before:=(v_input->>'before_number')::bigint;v_limit:=(v_input->>'limit')::integer;
-    PERFORM pipeline.require_site_architect_single_external_v1(
+    PERFORM pipeline.require_site_architect_single_external_v2(
         p_run,p_parent_run,p_parent,p_input,p_instance,v_site,
-        'cms.content.review_history','postgres_store','postgres.cms.content.review_history','cms.content.review_history_request');
+        'cms.content.review_history','postgres_store','postgres.cms.content.review_history','cms.content.review_history_request',2,1);
     PERFORM 1 FROM site.page_nodes WHERE page_node_key=v_key FOR SHARE;
     IF NOT EXISTS(SELECT 1 FROM pipeline.authored_cms_page_scope_v1(v_site,v_key,v_tenant))
     THEN RAISE EXCEPTION 'CMS review history scope denied' USING ERRCODE='AV001'; END IF;
@@ -541,14 +544,54 @@ BEGIN
           AND (v_before IS NULL OR (event_payload->>'review_number')::bigint<v_before)
         ORDER BY n DESC LIMIT v_limit+1
     ), visible AS (SELECT * FROM selected ORDER BY n DESC LIMIT v_limit)
-    SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('receipt',event_payload,'context',review_context,
+    SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('receipt',event_payload,
         'occurred_at_utc_seconds',floor(extract(epoch FROM occurred_at))::bigint) ORDER BY n DESC)
         FROM visible),'[]'::jsonb),
+        coalesce((SELECT jsonb_object_agg(event_payload->>'dispatch_key',review_context)
+            FROM visible WHERE review_context IS NOT NULL),'{}'),
         CASE WHEN (SELECT count(*) FROM selected)>v_limit THEN (SELECT min(n) FROM visible) END
-    INTO v_entries,v_next;
-    RETURN jsonb_build_object('page',v_page,'revision_id',v_id,'revision_input_sha256',v_hash,
-        'entries',v_entries,'next_before_number',v_next);
+    INTO v_entries,v_meta,v_next;
+    RETURN jsonb_build_object('contexts',v_meta,'history',jsonb_build_object('page',v_page,'revision_id',v_id,'revision_input_sha256',v_hash,
+        'entries',v_entries,'next_before_number',v_next));
 END;
 $$;
+REVOKE ALL ON FUNCTION pipeline.list_cms_content_review_history_v2(uuid,text,bytea,bytea,text) FROM PUBLIC;
 
+-- Resolve both references under one authorized site read. The pure Rust
+-- comparator consumes these snapshots locally. Only the diff leaves the owner.
+CREATE FUNCTION pipeline.compare_saved_content_v1(
+    p_run uuid,p_parent_run text,p_parent bytea,p_input bytea,p_instance text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET row_security=off AS $$
+DECLARE
+    body jsonb:=convert_from(p_input,'UTF8')::jsonb;
+    tenant text:=pipeline.current_session_tenant_v1();
+    subject text:='site|'||(body->>'site_key');
+    pair jsonb;
+BEGIN
+    IF tenant IS NULL OR body->>'tenant_id' IS DISTINCT FROM tenant
+       OR coalesce(subject,'') COLLATE "C" !~ '^site[|][a-z0-9][a-z0-9_-]{0,63}$'
+    THEN RAISE EXCEPTION 'Invalid comparison scope' USING ERRCODE='AV001'; END IF;
+    PERFORM pipeline.require_site_architect_single_external_v2(
+        p_run,p_parent_run,p_parent,p_input,p_instance,subject,
+        'cms.content.compare_saved','postgres_store','postgres.cms.content.compare_saved','cms.content.saved_pair',1,1);
+    SELECT jsonb_object_agg(side,jsonb_build_object(
+        'revision',jsonb_build_object('page',jsonb_build_object('tenant_id',tenant,'site_key',body->>'site_key',
+            'page_key',r.page_node_key),'content',r.body_payload)||common.fields,
+        'history',jsonb_build_object('title',r.title,'status',r.revision_status,
+            'created_at_utc_seconds',floor(extract(epoch FROM r.created_at))::bigint)||common.fields,
+        'origin',CASE WHEN b.batch_id IS NOT NULL THEN jsonb_build_object('batch_id',b.batch_id,'context',b.context) END))
+    INTO pair FROM (VALUES ('from'),('to')) sides(side)
+    JOIN site.cms_page_revisions r ON r.page_node_key=body->side->>'page_key'
+        AND r.revision_id=body->side->>'revision_id' AND r.authored_schema_revision=1
+    LEFT JOIN site.cms_batch_items_v2 b ON b.revision_id=r.revision_id
+    CROSS JOIN LATERAL (SELECT jsonb_build_object('revision_id',r.revision_id,'number',r.authored_number,
+        'base_revision_id',r.authored_base_revision_id,'principal',r.authored_principal,'reason',r.revision_reason,
+        'dispatch_key',r.authored_dispatch_key,'input_sha256',r.authored_input_sha256) AS fields) common
+    WHERE EXISTS(SELECT FROM pipeline.authored_cms_page_scope_v1(subject,r.page_node_key,tenant));
+    IF (pair ?& ARRAY['from','to']) IS NOT TRUE
+    THEN RAISE EXCEPTION 'Comparison unavailable' USING ERRCODE='AV001'; END IF;
+    RETURN pair;
+END;
+$$;
+REVOKE ALL ON FUNCTION pipeline.compare_saved_content_v1(uuid,text,bytea,bytea,text) FROM PUBLIC;
 COMMIT;

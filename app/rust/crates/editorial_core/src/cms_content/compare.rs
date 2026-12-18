@@ -9,6 +9,51 @@ use operation_protocol::{Operation, OperationContract, OperationRef, OwnerPureOp
 pub struct Snapshot {
     pub revision: CmsContentReceiptV1,
     pub history: CmsContentHistoryEntryV1,
+    pub origin: Option<batch::BatchOrigin>,
+}
+
+/// Only these identifiers cross MCP for a comparison of saved revisions.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPair {
+    pub tenant_id: String,
+    pub site_key: String,
+    pub from: batch::RevisionRef,
+    pub to: batch::RevisionRef,
+}
+
+impl SavedPair {
+    pub fn validate(&self, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        for reference in [&self.from, &self.to] {
+            let page = CmsContentPageV1 {
+                tenant_id: self.tenant_id.clone(),
+                site_key: self.site_key.clone(),
+                page_key: reference.page_key.clone(),
+            };
+            if !page.valid_for(tenant) {
+                return Err(CmsContentFailureV1::AdmissionDenied);
+            }
+            if !key(&reference.revision_id) {
+                return Err(CmsContentFailureV1::InvalidInput);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check(&self, pair: &SnapshotPair, tenant: &str) -> Result<(), CmsContentFailureV1> {
+        for (reference, snapshot) in [(&self.from, &pair.from), (&self.to, &pair.to)] {
+            let r = &snapshot.revision;
+            if self.tenant_id != tenant
+                || r.page.tenant_id != tenant
+                || self.site_key != r.page.site_key
+                || reference.page_key != r.page.page_key
+                || reference.revision_id != r.revision_id
+            {
+                return Err(CmsContentFailureV1::ReceiptInvalid);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Snapshot {
@@ -138,8 +183,8 @@ impl OwnerPureOperation for CompareSnapshots {
                 })
             }
         }
-        let before = input.from.history.origin.as_ref().map(|o| &o.context);
-        let after = input.to.history.origin.as_ref().map(|o| &o.context);
+        let before = input.from.origin.as_ref().map(|o| &o.context);
+        let after = input.to.origin.as_ref().map(|o| &o.context);
         let left = before.map_or(&[][..], |c| c.unique_fields.as_slice());
         let right = after.map_or(&[][..], |c| c.unique_fields.as_slice());
         let translation_outdated = after
@@ -198,8 +243,8 @@ mod tests {
             input_sha256: "a".repeat(64),
         };
         Snapshot {
+            origin: None,
             history: CmsContentHistoryEntryV1 {
-                origin: None,
                 revision_id: id.into(),
                 number: 1,
                 base_revision_id: None,

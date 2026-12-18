@@ -184,7 +184,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    // Independently specify the seven authored-CMS contracts and exact DTO
+    // Independently specify the authored-CMS contracts and exact DTO
     // descriptors. Do not trust the exported worker catalog as its own oracle.
     use editorial_core::cms_content::{
         CmsContentWriteV1,CmsContentReceiptV1,CmsContentReadV1,CmsContentStateV1,
@@ -222,7 +222,11 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
         }};
     }
+    use editorial_core::cms_content::{batch::{ContentHistory,ReviewHistory},compare::{SavedPair,ContentDiff}};
     let cms_contracts=[
+        expected_cms!("history","history_request","history_with_origins",CmsContentHistoryV1,ContentHistory,2,"history"),
+        expected_cms!("review_history","review_history_request","history_with_contexts",CmsContentReviewHistoryV1,ReviewHistory,2,"review_history"),
+        expected_cms!("compare_saved","saved_pair","diff",SavedPair,ContentDiff,1,"compare_saved"),
         expected_cms!("commit","batch","batch_receipt",ContentBatch,BatchReceipt,2,"commit_v2"),
         expected_cms!("request_review","assessment","editorial_receipt",RequestReview,EditorialReceipt,1,"request_review"),
         expected_cms!("review","decision","editorial_receipt",ReviewDecision,EditorialReceipt,2,"review_v2"),
@@ -1098,6 +1102,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_review_history_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.compare_saved_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1218,6 +1225,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)",true),
         ("pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_cms_content_history_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_cms_content_review_history_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.compare_saved_content_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text)",false),
