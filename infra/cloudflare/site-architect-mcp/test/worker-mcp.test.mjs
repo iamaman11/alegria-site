@@ -37,6 +37,13 @@ export default {
             || payload.input.raw_text !== "Ж".repeat(128 * 1024))) {
             return Response.json({ code: "wrong_document" }, { status: 400 });
           }
+          if (mode === "large_site_plan") {
+            const pages = (payload.input.changes ?? payload.input).plan.pages;
+            if (action !== "execute" || pages.length !== 1000
+              || !pages.every((page, i) => page.key === "guide-" + i && page.menu.position === i)) {
+              throw Error("incomplete site plan");
+            }
+          }
           const op = { id: "semantic.entity_spans", revision: 1 };
           const artifact = { id: "semantic.entity_span_input", revision: 1 };
           const fingerprint = "f".repeat(64);
@@ -517,6 +524,30 @@ test("the Worker serves both stateless MCP versions behind the same Access gate"
         request_id, operation, input: { section_id: "large", raw_text: "Ж".repeat(128 * 1024) },
       }, "large_input");
       assert.equal(large.structuredContent.result.status, "accepted");
+      const changes = {
+        tenant_id: "editor", site_key: "guides", expected_revision: 0, reason: "First structure",
+        plan: {
+          pages: Array.from({ length: 1000 }, (_, i) => ({
+            key: "guide-" + i, topic_key: "machines", market: "GB", locale: "en", path: "/guide-" + i + "/",
+            parent: null, translation_group: null, kind: "article", intent: "informational",
+            seo_title: "Repair " + i, h1: "Repair " + i, breadcrumb: "Guide " + i, links: [],
+            menu: { group: "main", label: "Guide " + i, position: i, pinned: false },
+          })),
+          assignments: [], exceptions: [], experiment: null,
+        },
+      };
+      for (const [id, input] of [
+        ["planning.site_plan.author", { changes, inventory: [] }],
+        ["planning.site_plan.commit", changes],
+      ]) {
+        const plan = await call("execute", { request_id, operation: { id, revision: 2 }, input }, "large_site_plan");
+        assert.equal(plan.structuredContent.result.status, "accepted", id);
+      }
+      // A dense array can exceed the traversal budget while still fitting in bytes.
+      const dense = await call("execute", {
+        request_id, operation, input: { values: Array(65_536).fill(0) },
+      }, "unexpected_dispatch");
+      assert.equal(dense.structuredContent.result.code, "invalid_or_oversized_native_command");
       const oversized = await call("execute", {
         request_id, operation, input: { section_id: "oversized", raw_text: "x".repeat(384 * 1024) },
       }, "native");

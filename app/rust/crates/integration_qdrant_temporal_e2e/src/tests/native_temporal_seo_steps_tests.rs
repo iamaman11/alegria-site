@@ -142,7 +142,7 @@ async fn seo_steps_native_v2_three_independent_one_step_operations_and_replay() 
     assert_eq!(build_id.len(), 40);
     let schemas = seo_steps_owner_schemas().unwrap();
     use seo_steps::site_plan_author::{AuthorSitePlan,SitePlanEditsV1,PageEditV1,AuthoredPageKindV1,AuthoredIntentV1};
-    assert_eq!(schemas.len(), 30);
+    assert_eq!(schemas.len(), 31);
     for contract in [
         seo_steps::graph_impact::DetectPublishingRebuildImpactV2::contract(),
         seo_steps::owner_pure_operations::graph_links::RecommendInternalLinksV2::contract(),

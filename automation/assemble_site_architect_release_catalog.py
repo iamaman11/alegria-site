@@ -79,6 +79,9 @@ def export_specs() -> list[tuple[str, str, str, str, list[str], list[str]]]:
     ):
         for owner in owners:
             specs.append((group, owner, owner, BY_OWNER[owner].binary, [], [EXPORT]))
+    # C07 has its own admission policy and export on the same provider binary.
+    specs.append(("effect", "editorial-suggestion", "editorial-provider",
+                  BY_OWNER["editorial-provider"].binary, [], ["--export-suggestion-catalog-v3"]))
     for kind in ("semantic", "seo_signals", "commercial_signals"):
         specs.append(("pure", kind, "semantic", BY_OWNER["semantic"].binary,
                       [f"ALEGRIA_SEMANTIC_PURE_WORKER_KIND={kind}"], [EXPORT]))

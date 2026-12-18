@@ -13,6 +13,7 @@ pub mod site_architecture;
 pub mod site_identity;
 pub mod site_inventory;
 pub mod site_plan_read;
+pub mod site_plan_upload;
 pub mod site_project;
 pub mod site_state;
 

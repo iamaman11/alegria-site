@@ -102,11 +102,13 @@ indexPhrases("planning.site_inventory.read", "list pages", "show pages", "спи
 indexPhrases("planning.site_plan.read", "read site plan", "структура сайта", "план сайта");
 indexPhrases("planning.site_plan.author", "create page", "add page", "создать страницу", "добавить страницу", "изменить структуру сайта");
 indexPhrases("planning.site_plan.commit", "save site plan", "сохранить план сайта");
+indexPhrases("planning.site_plan.upload", "large site plan", "upload plan in parts", "большой план сайта", "загрузить план частями");
 indexPhrases("planning.page_route.commit", "redirect", "move published page", "редирект", "настроить редирект", "перенести опубликованную страницу");
 indexPhrases("cms.content.read", "read page", "открыть страницу", "прочитать страницу");
 indexPhrases("cms.content.commit", "edit page", "change title", "edit title", "update title", "редактировать страницу", "изменить страницу", "изменить заголовок", "поменять заголовок");
 indexPhrases("cms.content.history", "page history", "история страницы", "история изменений страницы");
 indexPhrases("cms.content.compare", "compare revisions", "сравнить версии", "сравнить редакции");
+indexPhrases("cms.content.compare_saved", "compare saved revisions", "сравнить сохранённые редакции", "сравнить большие страницы");
 indexPhrases("cms.content.review", "review page", "approve page", "согласовать страницу", "одобрить страницу");
 indexPhrases("cms.content.approved", "approved revision", "согласованная редакция");
 indexPhrases("cms.content.review_history", "review history", "история согласований");

@@ -11,6 +11,7 @@ operation_protocol = { path = "../operation_protocol", features = ["owner-schema
 planning_contracts = { path = "../planning_contracts" }
 primitives = { path = "../primitives" }
 scraper = { workspace = true }
+source_section_contracts = { path = "../source_section_contracts" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

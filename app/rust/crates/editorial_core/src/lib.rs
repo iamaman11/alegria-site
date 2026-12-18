@@ -16,3 +16,4 @@ pub mod owner_pure_operations;
 pub mod publication_links;
 pub mod publishing_contracts;
 pub mod site_design;
+pub mod suggestion;

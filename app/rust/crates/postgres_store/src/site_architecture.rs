@@ -7,7 +7,7 @@ use planning_contracts::site_architecture::{
 use sqlx::{types::Json, PgPool};
 use truth_domain::knowledge_schema_store::KnowledgeSchemaFailureV1 as Failure;
 
-fn check_receipt(
+pub(super) fn check_receipt(
     receipt: &PlanRevision,
     tenant: &str,
     site: &str,

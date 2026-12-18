@@ -416,8 +416,8 @@ effects individually in the installed policy (`postgres.site.project.create`,
 `postgres.site_state.read`). Re-export the pinned schemas for both the
 knowledge and observation owners.
 
-Install `20261219_0003_site_architecture.sql` before updating the catalog.
-Grant EXECUTE on `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
+Apply migrations through `20261219_0006_site_plan_upload.sql` before updating the catalog.
+Grant EXECUTE on `pipeline.upload_site_plan_v1`, `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
 to the knowledge writer and `pipeline.read_site_plan_v2` and
 `pipeline.read_site_inventory_v2` to the knowledge reader. The exact signatures
 are in the web fixture. Re-export both the knowledge-schema and SEO Steps
@@ -433,6 +433,37 @@ across the site and separate labels for the SEO title, H1, menu and breadcrumb.
 Assignments may be deferred with a reason. The commit projects page identities
 into the existing topic scopes and page nodes. An omitted existing page,
 a changed identity or a changed path conflicts with the saved plan.
+
+#### Multipart site plans
+
+For plans larger than a single command, call `planning.site_plan.upload@1`
+through `site_architect_execute`. It uses the same `postgres.site_plan.commit_v2`
+permission. Each call gets a fresh request ID. Keep the same tenant, workspace,
+principal, site, expected revision, upload ID (a lowercase UUID works) and
+part count. The following example uses JavaScript objects as MCP inputs.
+
+```js
+const batch = {tenant_id, site_key, expected_revision: 0, upload_id, part_count: 2};
+const first = {...batch, action: {kind: "part", index: 0, pages: firstPages, assignments: []}};
+const second = {...batch, action: {kind: "part", index: 1, pages: remainingPages, assignments}};
+const commit = {...batch, action: {kind: "commit", checksums: [firstHash, secondHash],
+  reason: "Add product guides", exceptions: [], experiment: null}};
+```
+
+Send up to 64 parts in any order, each within the 384 KiB command limit.
+Use each `staged` receipt's checksum at its zero-based index. Repeating an
+identical part returns the same checksum. For changed content start a new
+upload. Parts expire after 24 hours, with at most 128 active parts per site.
+The next upload removes expired rows. A successful multipart commit clears
+all uploads for that site's previous revision.
+
+Commit checks the ordered manifest, validates the whole plan (up to 1,000
+pages and 2,000 assignments), then saves one revision and its page nodes in
+one transaction. Until `committed`, readers see the previous plan. On a
+revision conflict, read the current plan before retrying. For an uncertain
+outcome, use `get_run` with the original request ID.
+
+#### Site routes and reads
 
 Use `planning.page_route.commit@2` for desired moves, merges and retirements
 on those keys. Pin the site revision, source path and any observed CMS
@@ -691,7 +722,11 @@ GetOperation also reports `native_single_input`: the exact object shape,
 input/output port schemas and canonical input JSON byte limit used by
 the native authoring boundary. It is absent for uninstalled declarations.
 The native command budget is 384 KiB of UTF-8 JSON, including the
-operation reference, metadata and escaping. Individual literal DTOs and
+operation reference, metadata and escaping. The MCP Worker also limits
+a signed command to 65,536 JSON values (including arrays and objects)
+and nesting depth 32. A full plan with 1,000 short pages and menus fits.
+Longer text, assignments and inventory count toward the same limits.
+Individual literal DTOs and
 their aggregate share this upper bound. The checked serialized DAG Start
 is bounded at 1536 KiB and the completed receipt at 1792 KiB, including
 byte-array expansion and the retained external artifacts. Both fit the
@@ -1310,6 +1345,59 @@ CMS operations advertise their own `cms.content.failure@1` descriptor. Invalid a
 
 The existing native `get_run` readback includes `failure_observations` for failed parent executions: exact failed child operation, instance, phase, History event ID and a bounded owner-authored diagnostic (code and optional zero-based item index), or null when the owner has not supplied a safe diagnostic. No raw provider error, input DTO or stack trace is exported. CMS structural codes identify the invalid block index or null for a document-level error. Failure observation does not attest that an external effect did or did not occur; reconcile uncertain effects before retrying.
 
+#### Stage 6 batches, comparison and review
+
+Apply `20261219_0004_authored_batches.sql` after site planning. Grant
+EXECUTE on the first three functions below to the restricted schema writer
+and on the last three to the restricted reader,
+then re-export the PostgreSQL and SEO Steps catalogs. Existing v1 function
+grants stay in place. Grant each effect only to its intended principals.
+
+| Function in pipeline | Installed effect |
+|---|---|
+| `commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb)` | `postgres.cms.content.commit_v2` |
+| `request_cms_review_v1(uuid,text,bytea,bytea,text,text)` | `postgres.cms.content.request_review` |
+| `review_cms_content_v2(uuid,text,bytea,bytea,text,text)` | `postgres.cms.content.review_v2` |
+| `list_cms_content_history_v2(uuid,text,bytea,bytea,text)` | `postgres.cms.content.history` |
+| `list_cms_content_review_history_v2(uuid,text,bytea,bytea,text)` | `postgres.cms.content.review_history` |
+| `compare_saved_content_v1(uuid,text,bytea,bytea,text)` | `postgres.cms.content.compare_saved` |
+
+1. Read page identities with `planning.site_inventory.read@2`. Resolve the
+   current working revision with `cms.content.read@1` before editing. The
+   public pointer can differ. Check content against C01 as appropriate.
+2. Send `cms.content.commit@2` with tenant_id, site_key, batch_id and 1–25
+   distinct pages per call. Each item contains a v1 full or patch request
+   in `change` and an editorial `context`. Include locale, manual, brief,
+   required_answers, constraints, unique_fields and template_exceptions.
+   For a translation, pin original.page_key and original.revision_id.
+   The owner validates scope, media and evidence before committing.
+3. Keep the same batch ID across chunks. A repeat of the same item returns
+   its recorded outcome. Reusing the ID with a changed item for that page
+   fails. Use a new batch ID after resolving conflicts. An automated change
+   skips manual, v1 and legacy revisions at the expected base. Only use
+   `manual=true` for an explicit human edit. Stale versions return a conflict
+   per page. Invalid input, scope or evidence aborts the submitted chunk.
+   A selective restore is a replace_block edit from a historical snapshot
+   against the current base. It creates a new draft.
+4. Both v1 history operations keep their original response. In
+   `cms.content.history@2`, read the same page under `history` and look up
+   batch metadata in `origins[revision_id]`. For saved pages, send
+   `cms.content.compare_saved@1` with `tenant_id`, `site_key` and two
+   references `from` and `to`, each containing `page_key` and `revision_id`.
+   Both snapshots stay inside the PostgreSQL owner. Only the diff crosses MCP.
+   For inline comparisons use `cms.content.compare@2` with two snapshots.
+   Each contains `revision` (the receipt), `history` (the matching entry)
+   and optionally `origin`. Both paths use the same pure comparator.
+5. Submit the latest draft through `cms.content.request_review@1` with
+   page, revision_id, reason, comments and assessment_refs. Recover the
+   event from `cms.content.review_history@2` under `history.entries`. Find
+   the comments in `contexts[dispatch_key]`. The dispatch key is the
+   `previous_event` for `cms.content.review@2`. Supply page, revision_id,
+   expected_review_number, reason and approve, block or reopen as action.
+   The installed effect determines the role, and the run binds the actor.
+   Legacy review cannot bypass the split permissions on batch revisions.
+   Each edit requires a fresh review. Publishing has separate authorization.
+
 ### Stage 7 — authored site design revisions
 
 The existing PostgreSQL owner exposes `design.site_spec.commit`, `design.site_spec.read`, and `design.site_spec.history` @1 through native MCP/Temporal. Commit supplies a registered site identity, exact expected revision (0 for the first), reason and typed design snapshot. Read selects latest authored or exact historical revision; history returns bounded metadata only. The site identity is reused, revisions are immutable, and no public release pointer changes. Design validation checks the full authored token/component contract; private font assets are denied pending independently admitted media rights. Actual Astro rendering remains separate. The installed policy requires the three corresponding postgres effects and existing restricted reader/writer function grants; the disposable CI fixture is not production installation.
@@ -1901,3 +1989,46 @@ cargo test --locked -p infrastructure --lib private_preview_renders_at_mobile_an
 образа выполните через MCP `quality.browser.observe_private@1` и проверьте
 результат через `get_run`. Для динамических сценариев с JavaScript у CI есть
 отдельный тест с системным профилем изоляции.
+
+### Optional editorial suggestion (C07)
+
+Direct C02 editing works with the provider disabled. To enable
+`editorial.draft.suggest@1`, apply `20261219_0005_editorial_suggestion.sql`
+after the authored batch migration. The release and CI catalog builder automatically runs both
+`temporal_editorial_provider --export-trusted-catalog-v3` and
+`temporal_editorial_provider --export-suggestion-catalog-v3` from the same
+build. Allow `editorial.provider.suggest` only for authorized principals.
+Add EXECUTE on the following pipeline functions to the independent editorial
+provider login. Keep all three suggestion tables inaccessible to the worker.
+
+- `begin_editorial_suggestion_v1(uuid,text,bytea,bytea,text,text,text,bytea)`
+- `confirm_editorial_suggestion_v1(uuid,text,bytea,bytea,bigint,integer,bigint)`
+
+An operator must independently approve the exact input JSON in
+`pipeline.editorial_suggestion_grants_v1.brief`, with a unique
+`authorization_id`, tenant, principal, expiry, and verified model tariff.
+Use the full model context ceiling for `max_input_tokens` including framing.
+The fixed two-message text request must also fit a conservative allowance
+of one token per serialized UTF-8 byte plus 128 framing tokens.
+The input and output rates are USD micros per million tokens. The owner
+reserves the maximum input and requested output cost, rounding each up
+separately. Set `revoked` to cancel an unused grant. Keep sensitive input
+out of the brief unless its disclosure to the provider and retention in
+Temporal History and PostgreSQL are approved.
+
+Use the inventory page key, locale, instructions, exact model, output and
+cost caps. For each requested block include a unique key, instruction,
+topic context, bare authored source and snapshot keys, zero-based section
+ID and exact section text. The site scope supplies
+the lowercase market and locale for the source edition. Both an import
+receipt for that exact snapshot and an enabled source policy are required
+in that edition. Unscoped imports and policies from other editions cannot
+authorize disclosure. The fixed OpenAI endpoint
+receives the brief, locale and section keys, instructions and text.
+The worker binds citations from the checked input and reports token usage
+and calculated cost. Check factual support before saving. Discarding the
+result leaves the page unchanged. To accept or edit it, pass its
+`content` to C02 against the expected revision. Review and publication
+remain separate. An unusable proposal with verified usage has a charged
+receipt and a null result. A reservation without a verified receipt blocks another
+send. Reconcile it with the provider before approving a new grant.

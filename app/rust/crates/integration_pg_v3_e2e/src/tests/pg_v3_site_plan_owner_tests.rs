@@ -184,7 +184,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         .env("WORKER_BUILD_ID",&build).output().unwrap();
     assert!(schema_export.status.success(),"knowledge schema catalog export failed");
     let schema_doc:serde_json::Value=serde_json::from_slice(&schema_export.stdout).unwrap();
-    // Independently specify the seven authored-CMS contracts and exact DTO
+    // Independently specify the authored-CMS contracts and exact DTO
     // descriptors. Do not trust the exported worker catalog as its own oracle.
     use editorial_core::cms_content::{
         CmsContentWriteV1,CmsContentReceiptV1,CmsContentReadV1,CmsContentStateV1,
@@ -193,20 +193,26 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         CmsContentCompareV1,CmsContentComparisonV1,CmsContentReviewHistoryV1,
         CmsContentReviewHistoryPageV1,CmsContentApprovedRequestV1,CmsContentApprovedV1,
     };
+    use editorial_core::cms_content::batch::{ContentBatch,BatchReceipt,RequestReview,ReviewDecision,EditorialReceipt};
     macro_rules! expected_cms {
-        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {
+            expected_cms!($name,$input_schema,$output_schema,$input,$output,1,$name)
+        };
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty,$revision:literal,$effect:literal) => {{
             struct Expected;
             impl Operation for Expected {
                 type Input=$input;
                 type Output=$output;
                 type Failure=CmsContentFailureV1;
                 fn contract() -> operation_protocol::OperationContract {
-                    truth_domain::verified_support_contract::contract(
+                    let mut contract=truth_domain::verified_support_contract::contract(
                         concat!("cms.content.",$name),"postgres_store",
                         &[("input",concat!("cms.content.",$input_schema))],
                         ("output",concat!("cms.content.",$output_schema)),
-                        Some(concat!("postgres.cms.content.",$name)),
-                    )
+                        Some(concat!("postgres.cms.content.",$effect)),
+                    );
+                    contract.reference.revision=$revision;
+                    contract
                 }
             }
             let failure=descriptor::<CmsContentFailureV1>(
@@ -216,7 +222,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             (Expected::contract(),owner_schema::<Expected>(failure).unwrap())
         }};
     }
+    use editorial_core::cms_content::{batch::{ContentHistory,ReviewHistory},compare::{SavedPair,ContentDiff}};
     let cms_contracts=[
+        expected_cms!("history","history_request","history_with_origins",CmsContentHistoryV1,ContentHistory,2,"history"),
+        expected_cms!("review_history","review_history_request","history_with_contexts",CmsContentReviewHistoryV1,ReviewHistory,2,"review_history"),
+        expected_cms!("compare_saved","saved_pair","diff",SavedPair,ContentDiff,1,"compare_saved"),
+        expected_cms!("commit","batch","batch_receipt",ContentBatch,BatchReceipt,2,"commit_v2"),
+        expected_cms!("request_review","assessment","editorial_receipt",RequestReview,EditorialReceipt,1,"request_review"),
+        expected_cms!("review","decision","editorial_receipt",ReviewDecision,EditorialReceipt,2,"review_v2"),
         expected_cms!("commit","commit_request","receipt",CmsContentWriteV1,CmsContentReceiptV1),
         expected_cms!("read","read_request","state",CmsContentReadV1,CmsContentStateV1),
         expected_cms!("history","history_request","history_page",CmsContentHistoryV1,CmsContentHistoryPageV1),
@@ -292,7 +305,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     ];
     use truth_domain::knowledge_editions::*;
     use planning_contracts::site_architecture::{CommitPlanV2, CommitRouteV2, ReadPlanV2, ReadInventoryV2};
+    use planning_contracts::site_plan_upload::UploadSitePlan;
     let knowledge_contracts=[
+        UploadSitePlan::contract(),
         CommitPlanV2::contract(),CommitRouteV2::contract(),ReadPlanV2::contract(),ReadInventoryV2::contract(),
         SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         ReviewSourceSearchV2::contract(),
@@ -332,6 +347,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<BrowseQuestions>(failure).unwrap()
         } else if contract.reference==CommitSiteTopic::contract().reference {
             owner_schema::<CommitSiteTopic>(failure).unwrap()
+        } else if contract.reference==UploadSitePlan::contract().reference {
+            owner_schema::<UploadSitePlan>(failure).unwrap()
         } else if contract.reference==CommitPlanV2::contract().reference {
             owner_schema::<CommitPlanV2>(failure).unwrap()
         } else if contract.reference==CommitRouteV2::contract().reference {
@@ -437,6 +454,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
 
+    let cms_count = cms_contracts.len();
     for (contract,schema) in cms_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap_or_else(||
@@ -447,7 +465,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
-    eprintln!("CI_NATIVE_CMS_CATALOG=PASS seven_exact_contracts dto_schemas pinned_routes");
+    eprintln!("CI_NATIVE_CMS_CATALOG=PASS exact_contracts={cms_count} dto_schemas pinned_routes");
     for (contract,schema) in design_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -979,6 +997,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0001_site_identity.sql",include_str!("../../../../../db/migrations/20261219_0001_site_identity.sql")),
         ("20261219_0002_topic_revision_patch.sql",include_str!("../../../../../db/migrations/20261219_0002_topic_revision_patch.sql")),
         ("20261219_0003_site_architecture.sql",include_str!("../../../../../db/migrations/20261219_0003_site_architecture.sql")),
+        ("20261219_0004_authored_batches.sql",include_str!("../../../../../db/migrations/20261219_0004_authored_batches.sql")),
+        ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1078,8 +1098,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.request_cms_review_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_review_history_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
+         GRANT EXECUTE ON FUNCTION pipeline.compare_saved_content_v1(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1098,6 +1124,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO {raw_owner};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.upload_site_plan_v1(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
@@ -1175,6 +1202,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     for (signature,write) in [
         ("pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.upload_site_plan_v1(uuid,text,bytea,bytea,text,text,jsonb)",true),
         ("pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text)",false),
@@ -1193,8 +1221,14 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_site_design_history_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_cms_content_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.request_cms_review_v1(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.review_cms_content_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.commit_cms_content_v1(uuid,text,bytea,bytea,text,text,boolean,jsonb)",true),
         ("pipeline.read_cms_content_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_cms_content_history_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.list_cms_content_review_history_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.compare_saved_content_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_cms_content_history_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.review_cms_content_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_cms_content_comparison_v1(uuid,text,bytea,bytea,text)",false),
@@ -1273,7 +1307,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         .bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1
         (start_role,context_key,tenant_id,principal_id,revision,allowed_effects,max_source_bytes,max_effect_dispatches,max_run_seconds,max_voyage_run_cost_micros)
-        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site_state.read','postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_inventory.read_v2','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,6,600,0)")
+        VALUES($1::name,$2,$3,'ci-native-principal',1,ARRAY['publication.media.inspect','publication.media.materialize','publication.media.rendition','publication.preview.build','publication.preview.read','publication.browser.observe_private','publication.release.prepare','publication.release.check_astro','publication.deliver','publication.readback','postgres.site_state.read','postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_inventory.read_v2','postgres.site.topic.list','postgres.knowledge.schema.read','postgres.knowledge.schema.commit','postgres.evidence.authored_source.import','postgres.evidence.sources.read','postgres.knowledge.research_question.commit','postgres.knowledge.research_questions.query','knowledge.embeddings.compute','knowledge.rerank','knowledge.multimodal.compute','web.public_page.fetch_and_persist','evidence.raw_source.register','postgres.site_plan.read','postgres.site_plan.commit','postgres.site_inventory.read','postgres.page_route.commit','postgres.page_route.read','postgres.media.library.commit','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','postgres.design.site_spec.commit','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.cms.content.commit_v2','postgres.cms.content.request_review','postgres.cms.content.review_v2','postgres.cms.content.commit','postgres.cms.content.read','postgres.cms.content.history','postgres.cms.content.review','postgres.cms.content.compare','postgres.cms.content.review_history','postgres.cms.content.approved'],524288,6,600,0)")
         .bind(policy_start).bind(workspace).bind(tenant).execute(&pg.pool).await.unwrap();
     for owned_context in [context,topic.context_key(),"site|furniture-shop"] {
         sqlx::query("INSERT INTO pipeline.site_architect_execution_policies_v1

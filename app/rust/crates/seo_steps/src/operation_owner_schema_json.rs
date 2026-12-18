@@ -316,6 +316,7 @@ static OPERATIONS: std::sync::LazyLock<Vec<Registration>> = std::sync::LazyLock:
         leaf::<BuildSeoOpportunities>(ExternalOrProduced),
         leaf::<PrepareOpportunityInput>(ExternalOrProduced),
         leaf::<BuildInformationArchitecture>(External),
+        leaf::<editorial_core::cms_content::compare::CompareSnapshots>(External),
         leaf::<planning_contracts::site_architecture::AuthorPlanV2>(External),
         leaf::<RecommendInternalLinks>(External),
         named_ports::<RecommendInternalLinksV2>(
@@ -766,9 +767,10 @@ mod tests {
     fn editorial_effect_schemas_do_not_install_pure_routes() {
         let effects = editorial_effect_owner_schemas().unwrap();
         let pure = seo_steps_owner_schemas().unwrap();
-        assert_eq!(effects.len(), 2);
+        assert_eq!(effects.len(), 3);
         for contract in [
             GenerateEditorialDraft::contract(),
+            editorial_core::suggestion::SuggestDraft::contract(),
             SubmitManualEditorialDraft::contract(),
         ] {
             let entry = &effects[&contract.reference];
@@ -938,7 +940,7 @@ mod tests {
     #[test]
     fn all_schemas_are_actual_owner_dto_structures_and_failure_is_precise() {
         let schemas = seo_steps_owner_schemas().unwrap();
-        assert_eq!(schemas.len(), 30);
+        assert_eq!(schemas.len(), 31);
         for (operation, entry) in &schemas {
             let contract = [
                 CompareMonitoringSeries::contract(),
@@ -961,6 +963,7 @@ mod tests {
                 DetectPublishingRebuildImpactV2::contract(),
                 ReconcileSite::contract(),
                 AuthorSitePlan::contract(),
+                editorial_core::cms_content::compare::CompareSnapshots::contract(),
                 planning_contracts::site_architecture::AuthorPlanV2::contract(),
                 CheckCmsReviewDecision::contract(),
                 RedactEditorialPii::contract(),

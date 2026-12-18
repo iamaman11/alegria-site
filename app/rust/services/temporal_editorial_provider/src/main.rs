@@ -3,6 +3,8 @@
 //! History and the independently issued SQL admission precede every send.
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
+mod suggestion;
+
 use anyhow::{ensure, Context, Result};
 use editorial_core::editorial_effect_contracts::{EditorialProviderV1, GenerateEditorialDraft};
 use editorial_core::generation::{
@@ -10,9 +12,10 @@ use editorial_core::generation::{
     ValidatedOpenAiEditorialResult, OPENAI_EDITORIAL_CHAT_ENDPOINT,
 };
 use editorial_core::operation_owner_schema_json::{
-    decode_editorial_generation_request, editorial_effect_owner_schemas,
-    encode_editorial_generation_catalog, encode_editorial_generation_receipt,
+    decode_editorial_generation_request, decode_suggestion, editorial_effect_owner_schemas,
+    encode_editorial_generation_catalog, encode_editorial_generation_receipt, suggestion_body,
 };
+use editorial_core::suggestion::SuggestDraft;
 use http_client::SingleJsonPost;
 use operation_protocol::{
     enforce_json_budget, owner_content_hash, AdmittedArtifactV1, ArtifactBinding, Operation,
@@ -36,13 +39,19 @@ use uuid::Uuid;
 const QUEUE: &str = "alegria-editorial-provider-owner-v1";
 
 fn route(build: &str) -> Result<PinnedOwnerRouteV1> {
+    provider_route(build, GenerateEditorialDraft::contract())
+}
+
+fn provider_route(
+    build: &str,
+    contract: operation_protocol::OperationContract,
+) -> Result<PinnedOwnerRouteV1> {
     ensure!(
         build.len() == 40
             && build.bytes().all(|b| b.is_ascii_hexdigit())
             && build.bytes().any(|b| b != b'0'),
         "immutable source SHA required"
     );
-    let contract = GenerateEditorialDraft::contract();
     Ok(PinnedOwnerRouteV1 {
         operation: contract.reference.clone(),
         owner: contract.owner.clone(),
@@ -77,7 +86,12 @@ fn workflow_error(_: anyhow::Error) -> WorkflowTermination {
 
 fn validate_preflight(request: &OwnerValidationRequestV1) -> Result<OwnerValidationResultV1> {
     request.validate_shape()?;
-    let contract = GenerateEditorialDraft::contract();
+    let suggest = request.operation == SuggestDraft::contract().reference;
+    let contract = if suggest {
+        SuggestDraft::contract()
+    } else {
+        GenerateEditorialDraft::contract()
+    };
     ensure!(
         request.operation == contract.reference
             && request.owner == contract.owner
@@ -92,6 +106,11 @@ fn validate_preflight(request: &OwnerValidationRequestV1) -> Result<OwnerValidat
         .external_inputs
         .get(&PortId::from("input"))
         .context("generation request missing")?;
+    if suggest {
+        let brief = decode_suggestion(&input.payload, &request.scope.tenant_id)?;
+        suggestion_body(&brief)?;
+        return Ok(OwnerValidationResultV1::accepted(request)?);
+    }
     let decoded = decode_editorial_generation_request(&input.payload, &request.scope)?;
     ensure!(
         decoded.provider == EditorialProviderV1::Openai,
@@ -101,10 +120,10 @@ fn validate_preflight(request: &OwnerValidationRequestV1) -> Result<OwnerValidat
     Ok(OwnerValidationResultV1::accepted(request)?)
 }
 
-fn prepare_invocation(
-    invocation: &OwnerInvocationV1,
-) -> Result<(&[u8], PreparedEditorialGeneration)> {
-    let contract = GenerateEditorialDraft::contract();
+fn admitted_input<'a>(
+    invocation: &'a OwnerInvocationV1,
+    contract: &operation_protocol::OperationContract,
+) -> Result<&'a [u8]> {
     let checked = &invocation.checked_dispatch;
     ensure!(
         checked.operation == contract.reference
@@ -113,21 +132,28 @@ fn prepare_invocation(
             && checked.idempotency == contract.idempotency
             && invocation.command_bytes == b"{}"
             && invocation.bound_inputs.len() == 1,
-        "generation invocation mismatch"
+        "provider invocation mismatch"
     );
     let port = PortId::from("input");
     let bound = invocation
         .bound_inputs
         .get(&port)
-        .context("generation request missing")?;
+        .context("provider input missing")?;
     ensure!(
         matches!(&bound.source,ArtifactBinding::External{artifact} if artifact==&bound.artifact_id)
             && bound.produced_evidence.is_none()
             && bound.artifact.scope == checked.scope
             && bound.artifact.schema == contract.inputs[&port],
-        "generation input not admitted"
+        "provider input not admitted"
     );
-    let source = bound.artifact.payload.as_slice();
+    Ok(&bound.artifact.payload)
+}
+
+fn prepare_invocation(
+    invocation: &OwnerInvocationV1,
+) -> Result<(&[u8], PreparedEditorialGeneration)> {
+    let checked = &invocation.checked_dispatch;
+    let source = admitted_input(invocation, &GenerateEditorialDraft::contract())?;
     let decoded = decode_editorial_generation_request(source, &checked.scope)?;
     ensure!(
         decoded.provider == EditorialProviderV1::Openai,
@@ -330,6 +356,11 @@ impl EditorialActivities {
         )
         .await
         .map_err(|_| terminal("editorial.generation.history_unverified"))?;
+        if invocation.checked_dispatch.operation == SuggestDraft::contract().reference {
+            return self
+                .suggest(invocation, proof.parent_start_bytes(), &execution.run_id)
+                .await;
+        }
         let (source, prepared) = prepare_invocation(invocation)
             .map_err(|_| terminal("editorial.generation.invalid_request"))?;
         let checked = &invocation.checked_dispatch;
@@ -498,7 +529,14 @@ impl AlegriaOwnerOperationV1Workflow {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<OwnerResultV1> {
         let invocation = ctx.state(|s| s.invocation.clone());
-        prepare_invocation(&invocation).map_err(workflow_error)?;
+        if invocation.checked_dispatch.operation == SuggestDraft::contract().reference {
+            let bytes =
+                admitted_input(&invocation, &SuggestDraft::contract()).map_err(workflow_error)?;
+            decode_suggestion(bytes, &invocation.checked_dispatch.scope.tenant_id)
+                .map_err(|e| workflow_error(e.into()))?;
+        } else {
+            prepare_invocation(&invocation).map_err(workflow_error)?;
+        }
         let mut options = ActivityOptions::schedule_to_close_timeout(Duration::from_secs(300));
         // Retry only transient reads/preclaim uncertainty. SQL permanently
         // fences the paid send, even after an Activity process crash.
@@ -536,6 +574,24 @@ async fn run_worker() -> Result<()> {
         &contract.reference,
         &editorial_effect_owner_schemas()?[&contract.reference],
     )?;
+    let suggest = SuggestDraft::contract();
+    let installed = bundle
+        .routes
+        .catalog()
+        .contract(&suggest.reference)
+        .is_some();
+    if installed {
+        ensure!(
+            bundle.routes.catalog().contract(&suggest.reference) == Some(&suggest)
+                && bundle.routes.trusted_snapshot_for([&suggest.reference])?
+                    == vec![provider_route(&build, suggest.clone())?],
+            "installed suggestion route mismatch"
+        );
+        bundle.verify_caller_schema(
+            &suggest.reference,
+            &editorial_effect_owner_schemas()?[&suggest.reference],
+        )?;
+    }
     // The deployment must inject these secrets only into this dedicated
     // worker's process. No caller/plan or catalog contains credentials.
     let dsn = std::env::var("EDITORIAL_PROVIDER_DATABASE_URL")
@@ -561,6 +617,18 @@ async fn run_worker() -> Result<()> {
         rights,
         "independent editorial provider role not provisioned"
     );
+    if installed {
+        let limited:bool=sqlx::query_scalar("SELECT
+           has_function_privilege(current_user,'pipeline.begin_editorial_suggestion_v1(uuid,text,bytea,bytea,text,text,text,bytea)','EXECUTE')
+           AND has_function_privilege(current_user,'pipeline.confirm_editorial_suggestion_v1(uuid,text,bytea,bytea,bigint,integer,bigint)','EXECUTE')
+           AND NOT EXISTS (SELECT FROM unnest(ARRAY['pipeline.editorial_suggestion_grants_v1','pipeline.editorial_suggestion_attempts_v1','pipeline.editorial_suggestion_receipts_v1']) t
+             WHERE has_any_column_privilege(current_user,t,'SELECT,INSERT,UPDATE') OR has_table_privilege(current_user,t,'DELETE,TRUNCATE'))")
+           .fetch_one(&pool).await?;
+        ensure!(
+            limited,
+            "suggestion owner requires function-only permissions"
+        );
+    }
     let endpoint = std::env::var("TEMPORAL_URL")?;
     let namespace = std::env::var("TEMPORAL_NAMESPACE")?;
     let runtime = Runtime::from_current_tokio(
@@ -598,6 +666,17 @@ async fn run_worker() -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == "--export-suggestion-catalog-v3" {
+            ensure!(args.next().is_none(), "unexpected catalog export argument");
+            println!(
+                "{}",
+                encode_editorial_generation_catalog(&provider_route(
+                    &std::env::var("WORKER_BUILD_ID")?,
+                    SuggestDraft::contract()
+                )?)?
+            );
+            return Ok(());
+        }
         if argument == "--export-trusted-catalog-v3" {
             ensure!(args.next().is_none(), "unexpected catalog export argument");
             println!(
@@ -660,6 +739,17 @@ mod tests {
         }
         .decide()
         .is_err());
+    }
+
+    // Only the test executable can substitute the outbound provider response.
+    #[tokio::test]
+    #[ignore = "requires isolated Temporal, PostgreSQL and a synthetic response"]
+    async fn isolated_suggestion_worker() {
+        assert_eq!(
+            std::env::var("EDITORIAL_PROVIDER_OPENAI_API_KEY").unwrap(),
+            "fixture-only"
+        );
+        run_worker().await.unwrap()
     }
 
     #[test]

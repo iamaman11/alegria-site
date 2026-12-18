@@ -252,10 +252,12 @@ export function canonicalInlineInputJson(input: Record<string, unknown>): string
   return canonicalBoundedJson(input, MAX_INLINE_INPUT_JSON_BYTES);
 }
 
-export function canonicalBoundedJson(input: Record<string, unknown>, maxBytes: number): string {
+export function canonicalBoundedJson(
+  input: Record<string, unknown>, maxBytes: number, maxNodes = 4096,
+): string {
   let nodes = 0;
   const normalize = (value: unknown, depth: number): unknown => {
-    if (++nodes > 4096 || depth > 32) throw new Error("unbounded inline JSON");
+    if (++nodes > maxNodes || depth > 32) throw new Error("unbounded inline JSON");
     if (value === null || typeof value === "string" || typeof value === "boolean") return value;
     if (typeof value === "number" && Number.isFinite(value)) return value;
     if (Array.isArray(value)) return value.map((part) => normalize(part, depth + 1));

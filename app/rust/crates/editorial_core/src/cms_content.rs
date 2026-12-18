@@ -1,6 +1,8 @@
 //! Canonical authored page content. Pure structural validation only:
 //! references do not attest existence, scope, freshness or publication authority.
 
+pub mod batch;
+pub mod compare;
 use std::{collections::BTreeSet, fmt};
 
 use schemars::JsonSchema;

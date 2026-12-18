@@ -202,7 +202,7 @@ fn rounded_charge(tokens: u64, rate: u64) -> Result<u64, Failure> {
 }
 
 impl EditorialBillingQuoteV1 {
-    fn cost(&self, usage: EditorialUsageV1) -> Result<u64, Failure> {
+    pub(crate) fn cost(&self, usage: EditorialUsageV1) -> Result<u64, Failure> {
         rounded_charge(
             usage.billable_input_tokens,
             self.input_usd_micros_per_million_tokens,

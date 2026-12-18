@@ -190,7 +190,7 @@ node --experimental-strip-types test/acceptance/site-identity.mjs /path/to/fixtu
 
 ## Stage 5 site-wide planning
 
-Install the migrations through `20261219_0003_site_architecture.sql` and
+Install the migrations through `20261219_0006_site_plan_upload.sql` and
 the web fixture on a fresh PostgreSQL instance. Include the current
 `temporal_seo_steps_pure --export-trusted-catalog-v3` entries alongside
 the knowledge-schema and site-knowledge-reads exports. Start that owner
@@ -207,3 +207,62 @@ edits, reopens the plan by project title, checks pagination across the
 edit, and tests route and scope conflicts. Each successful planning call
 is delivered twice with the same request ID and read through both sessions.
 The final site has five revisions and three pending route decisions.
+
+### Multipart plan acceptance
+
+On the same isolated stand, run
+`node test/acceptance/site-plan-upload.mjs /path/to/fixture.json`.
+This writes a fresh site through signed MCP, stages 1,000 pages in five parts
+across sessions and reads back every field. It checks missing, changed and
+repeated parts, wrong checksum order, rollback after an unknown topic on the
+last page, concurrent commits and rejection of a stale retry.
+
+## Stage 6 content batches and editorial review
+
+Use the stage 5 signed MCP setup with a fresh disposable database, migrations
+through `20261219_0006_site_plan_upload.sql`, the current web fixture and
+both current owner catalogs. The first command checks initial authoring,
+translation lineage, separate review rights, comparison, stale edits,
+session recovery and restoration of one selected block.
+
+```sh
+node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json
+node --experimental-strip-types test/acceptance/content-batch.mjs /path/to/fixture.json --thousand
+```
+
+The first command also checks the unchanged v1 history payloads, the v2
+metadata and a comparison whose two saved snapshots exceed 384 KiB together.
+The second command creates a fresh site through MCP, uploads 1,000 synthetic
+models in five parts and commits one plan without SQL seeding.
+The test obtains all keys through a pinned inventory selection and writes
+all content through MCP. It protects 20 manual revisions, checks a pilot of
+five, simulates three intervening edits, then resumes from another session
+with the same batch ID. Expected outcomes are 977 saved, 20 excluded and
+three stale. Replayed pilot receipts must match and still have one revision.
+
+### C07 on the disposable stage 6 stand
+
+Install the migrations and web fixture first. Apply `suggestion-fixture.sql`
+with the same psql `pass` variable. Assemble both editorial catalog exports
+as described in the [installation notes](../../../../site_architect/README.md).
+Build the isolated test executable with
+`cargo test --locked -p temporal_editorial_provider --no-run`.
+Run it alongside the other owners with the same catalog, build and Temporal
+settings, `ALEGRIA_ENABLE_EDITORIAL_PROVIDER_OWNER_V1=true`,
+`EDITORIAL_PROVIDER_DATABASE_URL` for b3editorial,
+`EDITORIAL_PROVIDER_OPENAI_API_KEY=fixture-only` and `EDITORIAL_TEST_RESPONSE`
+pointing to the absolute path of `suggestion-response.json`. Use the test
+executable arguments `--ignored --exact tests::isolated_suggestion_worker --nocapture`.
+Only this test build replaces the outbound HTTP call. Keep real credentials
+out of the stand. From the Worker directory run
+
+```sh
+node --experimental-strip-types test/acceptance/suggestion.mjs /path/to/fixture.json /path/to/test-psql
+```
+
+The test checks missing and altered approvals, a withdrawn GB policy with
+a higher enabled FR revision, missing local imports, undersized input
+allowances, verified charges for rejected drafts, source substitution,
+an invalid response after reservation, single use, receipt cost, an unchanged
+page before acceptance and an edited C02 save with the original evidence.
+It makes no paid request and does not verify a live provider.
