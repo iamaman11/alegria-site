@@ -618,6 +618,7 @@ mod tests {
         .execute(&admin)
         .await?;
         let grants = [
+            format!("GRANT EXECUTE ON FUNCTION pipeline.tenant_truth_scope_ready_v1(text,text,uuid) TO {role}"),
             format!("GRANT USAGE ON SCHEMA pipeline, extracted, raw, kb TO {role}"),
             format!(
                 "GRANT SELECT ON pipeline.execution_runs, pipeline.pg_effect_v3_admissions, \
@@ -665,10 +666,64 @@ mod tests {
         accepted.command.run_id = Uuid::new_v4();
         accepted.command.scope.run_id = accepted.command.run_id.to_string();
         accepted.command.context_key = format!("operator-e2e-{}", Uuid::new_v4());
+        // The disposable login needs the same immutable ownership bindings as
+        // an installed operator. A table grant alone must never suffice.
+        assert!(enforce_authoritative_pg_tenant(&operator, "test-tenant")
+            .await
+            .is_err());
+        sqlx::query("INSERT INTO pipeline.tenant_role_ownership(role_name,tenant_id) VALUES ($1::name,'test-tenant')")
+            .bind(&role)
+            .execute(&admin)
+            .await?;
+        let marker = Uuid::new_v4().simple().to_string();
+        let source = format!("https://ci-{marker}.example.gov/fees");
+        sqlx::query(
+            "INSERT INTO kb.visa_contexts(context_key,country_code,visa_family,citizenship_code)
+            VALUES ($1,$2,'tourist','BY')",
+        )
+        .bind(&accepted.command.context_key)
+        .bind(format!("X{}", &marker[..8]))
+        .execute(&admin)
+        .await?;
+        sqlx::query("INSERT INTO pipeline.tenant_context_ownership(context_key,tenant_id) VALUES ($1,'test-tenant')")
+            .bind(&accepted.command.context_key)
+            .execute(&admin)
+            .await?;
+        sqlx::query(
+            "INSERT INTO kb.sources(source_key,source_type,source_label,trust_level)
+            VALUES ($1,'government','Operator test',5)",
+        )
+        .bind(&source)
+        .execute(&admin)
+        .await?;
+        let page: i64 = sqlx::query_scalar(
+            "INSERT INTO raw.pages(url,domain,dtype,tenant_id)
+            VALUES ($1,$2,'government','test-tenant') RETURNING id",
+        )
+        .bind(&source)
+        .bind(format!("ci-{marker}.example.gov"))
+        .fetch_one(&admin)
+        .await?;
+        let section: i64 = sqlx::query_scalar(
+            "INSERT INTO raw.sections(page_id,content_md,content_hash,tenant_id)
+            VALUES ($1,'35 EUR',$2,'test-tenant') RETURNING id",
+        )
+        .bind(page)
+        .bind(&marker)
+        .fetch_one(&admin)
+        .await?;
+        sqlx::query("INSERT INTO extracted.rule_candidates
+            (rule_candidate_id,context_key,raw_section_id,role,concept_canonical_key,
+             raw_mention,confidence,evidence_section_id,evidence_quote,span_start,span_end,
+             source_key,source_snapshot_hash,llm_provider,llm_model,prompt_version,epistemic_status,tenant_id)
+            VALUES ($1,$2,$3,'FEE_ITEM','consular_fee','35 EUR',0.98,$3,'35 EUR',0,6,
+                    $4,$1,'chat_manual','fixture','fixture@1','needs_hitl','test-tenant')")
+            .bind(&marker).bind(&accepted.command.context_key).bind(section).bind(&source)
+            .execute(&admin).await?;
         sqlx::query(
             "INSERT INTO pipeline.execution_runs
-             (run_id, workflow_run_id, workflow_type, context_key, status)
-             VALUES ($1, $2, 'seo_site_build', $3, 'verifying')",
+             (run_id, workflow_run_id, workflow_type, context_key, status, tenant_id)
+             VALUES ($1, $2, 'seo_site_build', $3, 'verifying', 'test-tenant')",
         )
         .bind(accepted.command.run_id)
         .bind(&accepted.workflow_run_id)
