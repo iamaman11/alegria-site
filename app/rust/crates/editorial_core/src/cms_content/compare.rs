@@ -294,6 +294,35 @@ mod tests {
     }
 
     #[test]
+    fn saved_comparison_requires_exact_ordered_revisions_in_tenant() {
+        let pair = SnapshotPair {
+            from: snapshot("left"),
+            to: snapshot("right"),
+        };
+        let reference = |key: &str| batch::RevisionRef {
+            page_key: key.into(),
+            revision_id: key.into(),
+        };
+        let mut query = SavedPair {
+            tenant_id: "t".into(),
+            site_key: "s".into(),
+            from: reference("left"),
+            to: reference("right"),
+        };
+        query.validate("t").unwrap();
+        query.check(&pair, "t").unwrap();
+        assert_eq!(
+            query.validate("other"),
+            Err(CmsContentFailureV1::AdmissionDenied)
+        );
+        query.to.revision_id = "left".into();
+        assert_eq!(
+            query.check(&pair, "t"),
+            Err(CmsContentFailureV1::ReceiptInvalid)
+        );
+    }
+
+    #[test]
     fn rejects_foreign_pages_and_mixed_history() {
         let mut input = SnapshotPair {
             from: snapshot("first"),

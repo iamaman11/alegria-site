@@ -108,6 +108,7 @@ indexPhrases("cms.content.read", "read page", "открыть страницу",
 indexPhrases("cms.content.commit", "edit page", "change title", "edit title", "update title", "редактировать страницу", "изменить страницу", "изменить заголовок", "поменять заголовок");
 indexPhrases("cms.content.history", "page history", "история страницы", "история изменений страницы");
 indexPhrases("cms.content.compare", "compare revisions", "сравнить версии", "сравнить редакции");
+indexPhrases("cms.content.compare_saved", "compare saved revisions", "сравнить сохранённые редакции", "сравнить большие страницы");
 indexPhrases("cms.content.review", "review page", "approve page", "согласовать страницу", "одобрить страницу");
 indexPhrases("cms.content.approved", "approved revision", "согласованная редакция");
 indexPhrases("cms.content.review_history", "review history", "история согласований");

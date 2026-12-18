@@ -172,11 +172,17 @@ async function smallBatch() {
   await save("bad-locale",[card(ids.three,"Wrong")],denied);
   console.log("RESUME_AND_RESTORE=PASS");
 
-  const revisions = await reopen("cms.content.history",1,{page:p,limit:10});
-  const snapshot = (selection,h) => ({revision:selection.receipt,history:h});
-  const from = snapshot(original,revisions.entries[2]);
-  const to = snapshot(newer,revisions.entries[1]);
-  const frSnapshot = {...snapshot(await read(page(ids.three)),history.entries[0]),origin};
+  const revisions = await reopen("cms.content.history",2,{page:p,limit:10});
+  const snapshot = (selection,metadata) => {
+    const revision = selection.receipt;
+    const history = metadata.history.entries.find(h=>h.revision_id===revision.revision_id);
+    const origin = metadata.origins[revision.revision_id];
+    assert.ok(history && origin);
+    return {revision,history,origin};
+  };
+  const from = snapshot(original,revisions);
+  const to = snapshot(newer,revisions);
+  const frSnapshot = snapshot(await read(page(ids.three)),extended);
   const compare = (from,to) => reopen("cms.content.compare",2,{from,to});
   const diff = await compare(from,to);
   assert.equal(diff.same_page,true);

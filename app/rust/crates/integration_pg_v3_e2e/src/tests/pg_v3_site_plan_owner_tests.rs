@@ -454,6 +454,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
 
+    let cms_count = cms_contracts.len();
     for (contract,schema) in cms_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap_or_else(||
@@ -464,7 +465,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
-    eprintln!("CI_NATIVE_CMS_CATALOG=PASS ten_exact_contracts dto_schemas pinned_routes");
+    eprintln!("CI_NATIVE_CMS_CATALOG=PASS exact_contracts={cms_count} dto_schemas pinned_routes");
     for (contract,schema) in design_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
