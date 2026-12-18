@@ -38,6 +38,7 @@ GRANT USAGE ON SCHEMA raw TO raw_owner;
 GRANT INSERT,SELECT ON raw.pages,raw.sections TO raw_owner;
 GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO raw_owner;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
+GRANT EXECUTE ON FUNCTION pipeline.upload_site_plan_v1(uuid,text,bytea,bytea,text,text,jsonb) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text) TO schema_reader;

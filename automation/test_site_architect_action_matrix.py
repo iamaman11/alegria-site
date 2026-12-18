@@ -256,7 +256,7 @@ class ActionMatrixTests(unittest.TestCase):
         review = self.original["product_review"]
         specs = {k: v for row in review["actions"].values() for k, v in row["operations"].items()}
         self.assertEqual(len(specs), review["final_count"])
-        self.assertEqual(Counter(retain=57, revise=64, split=6, expose=4, add=9),
+        self.assertEqual(Counter(retain=57, revise=64, split=7, expose=4, add=9),
                          Counter(row["mode"] for row in specs.values()))
         self.assertEqual({source for v in specs.values() for source in v["sources"]},
                          review["contracts"].keys())

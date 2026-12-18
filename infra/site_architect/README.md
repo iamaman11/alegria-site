@@ -416,8 +416,8 @@ effects individually in the installed policy (`postgres.site.project.create`,
 `postgres.site_state.read`). Re-export the pinned schemas for both the
 knowledge and observation owners.
 
-Install `20261219_0003_site_architecture.sql` before updating the catalog.
-Grant EXECUTE on `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
+Apply migrations through `20261219_0006_site_plan_upload.sql` before updating the catalog.
+Grant EXECUTE on `pipeline.upload_site_plan_v1`, `pipeline.commit_site_plan_v2` and `pipeline.commit_page_route_v2`
 to the knowledge writer and `pipeline.read_site_plan_v2` and
 `pipeline.read_site_inventory_v2` to the knowledge reader. The exact signatures
 are in the web fixture. Re-export both the knowledge-schema and SEO Steps
@@ -433,6 +433,37 @@ across the site and separate labels for the SEO title, H1, menu and breadcrumb.
 Assignments may be deferred with a reason. The commit projects page identities
 into the existing topic scopes and page nodes. An omitted existing page,
 a changed identity or a changed path conflicts with the saved plan.
+
+#### Multipart site plans
+
+For plans larger than a single command, call `planning.site_plan.upload@1`
+through `site_architect_execute`. It uses the same `postgres.site_plan.commit_v2`
+permission. Each call gets a fresh request ID. Keep the same tenant, workspace,
+principal, site, expected revision, upload ID (a lowercase UUID works) and
+part count. The following example uses JavaScript objects as MCP inputs.
+
+```js
+const batch = {tenant_id, site_key, expected_revision: 0, upload_id, part_count: 2};
+const first = {...batch, action: {kind: "part", index: 0, pages: firstPages, assignments: []}};
+const second = {...batch, action: {kind: "part", index: 1, pages: remainingPages, assignments}};
+const commit = {...batch, action: {kind: "commit", checksums: [firstHash, secondHash],
+  reason: "Add product guides", exceptions: [], experiment: null}};
+```
+
+Send up to 64 parts in any order, each within the 384 KiB command limit.
+Use each `staged` receipt's checksum at its zero-based index. Repeating an
+identical part returns the same checksum. For changed content start a new
+upload. Parts expire after 24 hours, with at most 128 active parts per site.
+The next upload removes expired rows. A successful multipart commit clears
+all uploads for that site's previous revision.
+
+Commit checks the ordered manifest, validates the whole plan (up to 1,000
+pages and 2,000 assignments), then saves one revision and its page nodes in
+one transaction. Until `committed`, readers see the previous plan. On a
+revision conflict, read the current plan before retrying. For an uncertain
+outcome, use `get_run` with the original request ID.
+
+#### Site routes and reads
 
 Use `planning.page_route.commit@2` for desired moves, merges and retirements
 on those keys. Pin the site revision, source path and any observed CMS

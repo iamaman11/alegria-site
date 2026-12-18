@@ -14,6 +14,7 @@ use planning_contracts::site_architecture::{
 use planning_contracts::site_identity::{CreateSiteProject, EditSiteProject};
 use planning_contracts::site_inventory::ReadSiteInventory;
 use planning_contracts::site_plan_read::ReadSitePlan;
+use planning_contracts::site_plan_upload::UploadSitePlan;
 use planning_contracts::site_project::{
     CommitSiteProject, CommitSiteTopic, CommitSiteTopicV2, ListSiteProjects, ListSiteTopics,
 };
@@ -160,6 +161,8 @@ knowledge_operations! {
         "pipeline.commit_site_topic_v2(uuid,text,bytea,bytea,text,text)";
     ListSiteTopics: Reader => read(list_site_topics),
         "pipeline.list_site_topics_v1(uuid,text,bytea,bytea,text)";
+    UploadSitePlan: Writer => keyed(postgres_store::site_plan_upload::upload_site_plan),
+        "pipeline.upload_site_plan_v1(uuid,text,bytea,bytea,text,text,jsonb)";
     CommitPlanV2: Writer => keyed(postgres_store::site_architecture::commit_site_plan_v2),
         "pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb)";
     CommitRouteV2: Writer => keyed(postgres_store::site_architecture::commit_page_route_v2),

@@ -301,7 +301,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     ];
     use truth_domain::knowledge_editions::*;
     use planning_contracts::site_architecture::{CommitPlanV2, CommitRouteV2, ReadPlanV2, ReadInventoryV2};
+    use planning_contracts::site_plan_upload::UploadSitePlan;
     let knowledge_contracts=[
+        UploadSitePlan::contract(),
         CommitPlanV2::contract(),CommitRouteV2::contract(),ReadPlanV2::contract(),ReadInventoryV2::contract(),
         SaveSchema::contract(),SaveDictionary::contract(),ImportMaterial::contract(),SavePolicy::contract(),SaveCandidate::contract(),SaveExpertDecision::contract(),SaveQuestion::contract(),SaveVerified::contract(),BrowseEvidence::contract(),BrowseKnowledge::contract(),BrowseQuestions::contract(),
         ReviewSourceSearchV2::contract(),
@@ -341,6 +343,8 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
             owner_schema::<BrowseQuestions>(failure).unwrap()
         } else if contract.reference==CommitSiteTopic::contract().reference {
             owner_schema::<CommitSiteTopic>(failure).unwrap()
+        } else if contract.reference==UploadSitePlan::contract().reference {
+            owner_schema::<UploadSitePlan>(failure).unwrap()
         } else if contract.reference==CommitPlanV2::contract().reference {
             owner_schema::<CommitPlanV2>(failure).unwrap()
         } else if contract.reference==CommitRouteV2::contract().reference {
@@ -989,6 +993,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0002_topic_revision_patch.sql",include_str!("../../../../../db/migrations/20261219_0002_topic_revision_patch.sql")),
         ("20261219_0003_site_architecture.sql",include_str!("../../../../../db/migrations/20261219_0003_site_architecture.sql")),
         ("20261219_0004_authored_batches.sql",include_str!("../../../../../db/migrations/20261219_0004_authored_batches.sql")),
+        ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1111,6 +1116,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT USAGE ON SEQUENCE raw.pages_id_seq,raw.sections_id_seq TO {raw_owner};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.upload_site_plan_v1(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text) TO {schema_reader};
@@ -1188,6 +1194,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     for (signature,write) in [
         ("pipeline.commit_site_topic_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.commit_site_plan_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.upload_site_plan_v1(uuid,text,bytea,bytea,text,text,jsonb)",true),
         ("pipeline.commit_page_route_v2(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_plan_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v2(uuid,text,bytea,bytea,text)",false),

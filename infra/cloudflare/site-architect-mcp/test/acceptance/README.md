@@ -190,7 +190,7 @@ node --experimental-strip-types test/acceptance/site-identity.mjs /path/to/fixtu
 
 ## Stage 5 site-wide planning
 
-Install the migrations through `20261219_0004_authored_batches.sql` and
+Install the migrations through `20261219_0006_site_plan_upload.sql` and
 the web fixture on a fresh PostgreSQL instance. Include the current
 `temporal_seo_steps_pure --export-trusted-catalog-v3` entries alongside
 the knowledge-schema and site-knowledge-reads exports. Start that owner
@@ -208,10 +208,19 @@ edit, and tests route and scope conflicts. Each successful planning call
 is delivered twice with the same request ID and read through both sessions.
 The final site has five revisions and three pending route decisions.
 
+### Multipart plan acceptance
+
+On the same isolated stand, run
+`node test/acceptance/site-plan-upload.mjs /path/to/fixture.json`.
+This writes a fresh site through signed MCP, stages 1,000 pages in five parts
+across sessions and reads back every field. It checks missing, changed and
+repeated parts, wrong checksum order, rollback after an unknown topic on the
+last page, concurrent commits and rejection of a stale retry.
+
 ## Stage 6 content batches and editorial review
 
 Use the stage 5 signed MCP setup with a fresh disposable database, migrations
-through `20261219_0004_authored_batches.sql`, the current web fixture and
+through `20261219_0006_site_plan_upload.sql`, the current web fixture and
 both current owner catalogs. The first command checks initial authoring,
 translation lineage, separate review rights, comparison, stale edits,
 session recovery and restoration of one selected block.

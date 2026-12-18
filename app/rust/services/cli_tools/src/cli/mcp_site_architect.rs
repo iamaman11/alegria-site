@@ -2023,7 +2023,11 @@ mod site_architect_mcp_tests {
         assert_eq!(commit["effect"], "W");
         assert_eq!(commit["readback"], json!(["P12"]));
         assert_eq!(commit["sources"], json!(["publishing.release.verify_astro@1"]));
-        assert_eq!(missing["final_count"], 140);
+        assert_eq!(missing["final_count"], 141);
+        let plan = read("L03");
+        let upload = &plan["final_operations"]["planning.site_plan.upload@1"];
+        assert_eq!(upload["authority"], "plan.commit");
+        assert_eq!(upload["readback"], json!(["L04"]));
         assert_eq!(read("M12")["resolution"]["basis"], "control_plane");
         assert_eq!(read("Q05")["final_operations"]["quality.findings.compare@1"]["effect"], "P");
         assert!(task["final_operations"].as_object().unwrap().is_empty());

@@ -1458,6 +1458,13 @@
       "operations": [
         "editorial.draft.suggest@1"
       ]
+    },
+    {
+      "id": "STATE-28",
+      "decision": "KEEP",
+      "operations": [
+        "planning.site_plan.upload@1"
+      ]
     }
   ],
   "declared_rust_contracts": {
@@ -1673,6 +1680,7 @@
     "knowledge.peers.cluster@1": "app/rust/crates/truth_domain/src/peer_clustering.rs",
     "knowledge.source_vectors.analyze@2": "app/rust/crates/truth_domain/src/source_similarity_pairs.rs",
     "planning.site_plan.author@2": "app/rust/crates/planning_contracts/src/site_architecture.rs",
+    "planning.site_plan.upload@1": "app/rust/crates/planning_contracts/src/site_plan_upload.rs",
     "planning.site_plan.commit@2": "app/rust/crates/planning_contracts/src/site_architecture.rs",
     "planning.page_route.commit@2": "app/rust/crates/planning_contracts/src/site_architecture.rs",
     "planning.site_plan.read@2": "app/rust/crates/planning_contracts/src/site_architecture.rs",
@@ -3909,6 +3917,19 @@
               "failure": "PlanCommitFailure"
             }
           },
+          "planning.site_plan.upload@1": {
+            "mode": "split",
+            "owner": "postgres_store",
+            "effect": "W",
+            "authority": "plan.commit",
+            "sources": ["planning.site_plan.commit@1"],
+            "readback": ["L04"],
+            "ports": {
+              "input": "PlanUpload",
+              "output": "UploadReceipt",
+              "failure": "KnowledgeSchemaFailureV1"
+            }
+          },
           "planning.page_route.commit@2": {
             "mode": "revise",
             "owner": "postgres_store",
@@ -3934,7 +3955,7 @@
             "L04",
             "G07"
           ],
-          "example": "Авторские назначения, меню и версия. Сохранить альтернативы и отложенные решения."
+          "example": "Авторские назначения, меню и версия. Сохранить альтернативы и отложенные решения. Для большого плана передать части с одним upload_id и expected_revision, затем отправить commit с контрольными суммами по порядку."
         }
       },
       "L04": {
@@ -8779,6 +8800,6 @@
         "change": "extend"
       }
     },
-    "final_count": 140
+    "final_count": 141
   }
 }
