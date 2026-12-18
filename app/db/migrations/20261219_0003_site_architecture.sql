@@ -120,7 +120,7 @@ BEGIN
     -- Walk from roots so that each parent exists when a child is inserted.
     FOR p,depth IN
         WITH RECURSIVE tree(item,d) AS (
-            SELECT x,0 FROM jsonb_array_elements(pages) x WHERE x->>'parent' IS NULL
+            SELECT x,1 FROM jsonb_array_elements(pages) x WHERE x->>'parent' IS NULL
             UNION ALL
             SELECT x,t.d+1 FROM tree t JOIN jsonb_array_elements(pages) x ON x->>'parent'=t.item->>'key'
             WHERE t.d<1000
@@ -128,7 +128,10 @@ BEGIN
     LOOP
         k:=p->>'key'; ident:=ids->k; v_scope:=ident->>'scope'; v_node:=ident->>'page_node_key';
         ctx:='topic|'||(body->>'site_key')||'|'||(p->>'topic_key');
-        parent_node:=ids->(p->>'parent')->>'page_node_key';
+        -- V1 snapshots contain a single scope. Keep cross-topic edges in
+        -- the whole-site document and mount each subtree at its real depth.
+        parent_node:=CASE WHEN ids->(p->>'parent')->>'scope'=v_scope
+            THEN ids->(p->>'parent')->>'page_node_key' END;
         path:=lower(rtrim(p->>'path','/'));
         IF NOT (project->'locales' ? (p->>'locale')) OR (markets IS NOT NULL AND NOT markets ? (p->>'market'))
            OR NOT EXISTS(SELECT FROM site.site_topic_revisions_v1 t
@@ -164,9 +167,11 @@ BEGIN
             canonical_slug,canonical_url_path,parent_page_node_key,hierarchy_depth,menu_group,
             canonical_url_family,lifecycle_state,derivation_version)
         VALUES(v_node,v_scope,ident->>'page_type',ident->>'intent',ident->>'slug',p->>'path',
-            parent_node,depth,coalesce(p#>>'{menu,group}',''),'topic','planned','site_plan@2')
+            parent_node,depth,coalesce(p#>>'{menu,group}','site'),
+            CASE WHEN parent_node IS NULL THEN 'site_root' ELSE 'site_child' END,'planned','site_plan@2')
         ON CONFLICT (page_node_key) DO UPDATE SET parent_page_node_key=excluded.parent_page_node_key,
-            hierarchy_depth=excluded.hierarchy_depth,menu_group=excluded.menu_group,updated_at=now();
+            hierarchy_depth=excluded.hierarchy_depth,menu_group=excluded.menu_group,
+            canonical_url_family=excluded.canonical_url_family,updated_at=now();
     END LOOP;
     IF EXISTS(SELECT FROM jsonb_each(ids) i WHERE NOT EXISTS(
         SELECT FROM site.page_nodes n WHERE n.page_node_key=i.value->>'page_node_key'

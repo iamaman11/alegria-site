@@ -29,7 +29,7 @@ const guide = { ...page("repair", "machines", "en", "Repair", 1),
 const translated = { ...page("reparer", "machines", "fr", "Réparer", 1),
   translation_group: "repairs" };
 const contact = { ...page("contact", "support", "en", "Contact", 3),
-  kind: "contact", menu: { group: "main", label: "Help", pinned: true, position: 3 } };
+  kind: "contact", parent: guide.key, menu: { group: "main", label: "Help", pinned: true, position: 3 } };
 const old = { ...page("old", "machines", "en", "Legacy", 2), parent: guide.key };
 const group = { group: "washing", market: "GB", locale: "en", visitor_task: "Fix washer",
   queries: ["fix washer", "repair washer", "repair machine", "washer repair", "washer fix",
@@ -79,6 +79,19 @@ try {
   assert.equal(before.total, 4);
   const read = (view, extra = {}) => executeSite(observer, editor, "planning.site_plan.read", 2,
     { ...site, view, offset: 0, limit: 10, ...extra });
+  // Topic snapshots must remain independently reconcilable. The site-wide
+  // parent of contact belongs to another topic and is visible in v2.
+  for (const topic_key of ["machines", "support"]) {
+    const snapshot = await execute("planning.site_plan.read", 1, {
+      tenant_id, scope: { site_key: site.site_key, topic_key, market: "gb", locale: "en" },
+    });
+    const nodes = snapshot.tree.page_nodes;
+    assert.equal(nodes.length, topic_key === "machines" ? 2 : 1);
+    for (const node of nodes) {
+      assert.equal(node.hierarchy_depth, node.canonical_url_path === "/repair/" ? 1 : 2);
+      assert.equal(Boolean(node.parent_page_node_key), node.canonical_url_path === "/old/");
+    }
+  }
   const initial = await read("pages", { limit: 1 });
   assert.deepEqual(initial.pages, [guide]);
   console.log("COMMIT=PASS");
