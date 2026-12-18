@@ -84,7 +84,10 @@ async fn pg_v3_cms_native_independent_review_and_selection() {
     eprintln!("CI_TEMPORAL_SUPERSEDED_PUBLICATION_CATALOG_DENIED=PASS");
     let publishing_schemas=publishing_effect_owner_schemas().unwrap();
     for contract in publishing_effect_contracts() {
-        let entry=publishing_entries.iter().find(|e|e["contract"]["reference"]["id"]==contract.reference.id.as_str()).unwrap();
+        // A single publication operation can expose several wire revisions.
+        let reference=serde_json::to_value(&contract.reference).unwrap();
+        let entry=publishing_entries.iter().find(|e|e["contract"]["reference"]==reference)
+            .unwrap_or_else(||panic!("missing exact publication operation {reference}"));
         assert_eq!(entry["contract"],serde_json::to_value(&contract).unwrap());
         assert_eq!(entry["owner_schema"],serde_json::to_value(&publishing_schemas[&contract.reference]).unwrap());
         let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
