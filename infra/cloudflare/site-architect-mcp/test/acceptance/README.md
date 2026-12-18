@@ -293,3 +293,24 @@ as the fixture installer. Use the printed site key. Pass the JSON to the
 private Astro build with an empty staged assets directory. Compare revisions
 1, 2 and 3. Text padding on care and repair should be 8, 24 and 24 pixels.
 On setup it should be 8, 8 and 24 pixels. No public delivery is involved.
+
+### Media revisions and release refusal
+
+On the disposable design fixture above, use the matching v2 publication and
+PG owners with the updated policy in `web-fixture.sql`. The publication role
+uses the existing begin and confirm functions and an empty private release
+root. Run from the Worker directory.
+
+```sh
+node --experimental-strip-types test/acceptance/media.mjs "$CONFIG"
+psql -X -v ON_ERROR_STOP=1 -v site="$SITE" -f test/acceptance/media-preflight.sql
+```
+
+Set `SITE` to the fresh site key printed by the first command. Run the second
+command as the disposable database owner. The signed scenario registers the
+test image and font, renders a WebP twice, binds it to a block and card,
+approves both pages and withdraws the license. It checks paged usage, a font
+template override, independent reads and rejection of expired, unauthorized,
+stale and mismatched variant registrations. The SQL assertion requires the
+exact media denial after checking the pinned snapshot and approvals. Neither
+command delivers a release or changes any public pointer.

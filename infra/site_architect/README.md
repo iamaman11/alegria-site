@@ -1449,6 +1449,54 @@ CMS revision, grants publication rights or changes a public pointer.
 
 `media.library.commit`, `media.library.read`, and `media.library.list` @1 use the existing restricted PostgreSQL owner and native MCP/Temporal. Commit supplies site, asset key, expected revision, title/source/reason, rights statement and confirmed materialization references (run ID and dispatch key). The restricted function resolves original and each optional raster variant exclusively from the existing immutable publication owner attempt/result ledger in the exact site/tenant. Rust checks the typed manifest identity and complete receipt before committing the transaction. No arbitrary path or caller manifest, no second byte store. Read selects exact/current; list selects current by key/title substring or paginated history. Rights are authored claims, not legal certification or release authorization. No automatic transform or CMS admission is claimed. Installed policy uses the three postgres.media.library effects and existing function-only reader/writer roles. Physical owner integration remains an acceptance obligation.
 
+### Stage 7 — versioned media rights and placements
+
+Apply `20261219_0008_media_versions.sql` after the design migration. Rebuild
+the PostgreSQL and publication owners and install their matching trusted
+catalogue and DTOs together. Grant only the operations needed by each role
+and its installed start policy.
+
+| Owner | Function in `pipeline` | Allowed effect |
+| --- | --- | --- |
+| Writer | `commit_media_library_v2(uuid,text,bytea,bytea,text,text)` | `postgres.media.library.commit_v2` |
+| Reader | `list_media_library_v2(uuid,text,bytea,bytea,text)` | `postgres.media.library.list_v2` |
+| Reader | `read_media_usage_v2(uuid,text,bytea,bytea,text)` | `postgres.media.library.usage_v2` |
+| Publication | Existing exact begin and confirm functions | `publication.media.rendition_v2` |
+
+Keep the private SQL helpers ungranted. The legacy `publication.media.rendition`
+permission still authorizes the original physical-file operation. Omit
+that permission from roles restricted to licensed catalogue transforms.
+Existing v1 records have no purpose or locale and default to no derivative
+permission. A v2 registration can add these fields to a new revision.
+
+1. Inspect and materialize an authorized source with the existing site-scoped
+   v2 operations. Take the manifest and `dispatch_references.one_step` from
+   observed history. Submit `media.library.commit@2` with `draft` (the v1
+   document including source, rights, expected revision and original reference),
+   the exact `inspection`, `purpose`, optional `locale` and `allow_derivatives`.
+   Keep the returned version reference. Read the immutable record through
+   `media.library.read@1`. Rights are owner declarations. Unknown and restricted
+   files remain private. License expiry is exclusive, in UTC seconds.
+2. For each desired bound, pass `asset_key`, `asset_revision` and `transform`
+   to `media.asset.rendition@2`. The latter contains the registered site and
+   original manifest, maximum width and height, and JPEG quality or lossless
+   WebP. The worker checks current rights and permission on each new dispatch.
+   The 64-entry process cache verifies original and variant bytes again on a hit.
+   A cold worker can encode again and reuse the verified content-addressed file.
+   Register variant references together in the next revision of that asset.
+3. Filter current records with `media.library.list@2` by purpose, locale,
+   original format or hash, rights, named variant or `has_variants`. Follow
+   `next` as `after` with the same filters, up to 50 records per call.
+   Licensing status and byte identity are independent. If multiple current
+   records match a CMS byte reference, binding fails closed.
+4. Use `media.library.usage@2` with a site, asset key, exact asset revision,
+   optional variant and limit. Follow the opaque cursor until null. Rows identify
+   CMS block keys, one-based card positions and design font slots with template
+   names. A delivery key identifies a finalized release containing that revision.
+   Historical use does not imply the resource is live. A new restricted revision
+   retains the old placements and blocks their release in Astro preflight.
+   Existing public artifacts require a separate approved replacement or removal.
+
 ### Stage 7 — exact media binding on authored revisions
 
 CMS media blocks/cards and asset fonts retain the existing exact byte identity (storage_key, content_hash). On a new commit the PostgreSQL owner resolves it against a unique current site media catalogue object, checks format and authored rights eligibility at observed time, and pins the asset key, catalogue revision and variant in immutable `media_bindings` on the existing CMS/design revision. No change to the already accepted CMS wire contract; no physical read in PostgreSQL. Unknown, ambiguous, foreign or restricted resources fail before a revision is written. WOFF/WOFF2 font identity is admitted; signature recognition is not full font decoding. Historical reads remain unchanged. Current rights and exact bytes must be independently rechecked at release, not inferred from historical admission. Usage discovery and the positive physical media/CMS/design scenario remain to be implemented and accepted.

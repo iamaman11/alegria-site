@@ -282,20 +282,24 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         MediaAssetDraftV1, MediaLibraryFailureV1, MediaLibraryReceiptV1, MediaLibraryReadV1,
         MediaLibraryStateV1, MediaLibraryListV1, MediaLibraryPageV1, MediaUsageRequestV1, MediaUsagePageV1,
     };
+    use editorial_core::media_library::versions::*;
     macro_rules! expected_media {
-        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {{
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty) => {expected_media!($name,$input_schema,$output_schema,$input,$output,1,$name)};
+        ($name:literal,$input_schema:literal,$output_schema:literal,$input:ty,$output:ty,$revision:literal,$effect:literal) => {{
             struct Expected;
             impl Operation for Expected {
                 type Input=$input;
                 type Output=$output;
                 type Failure=MediaLibraryFailureV1;
                 fn contract() -> operation_protocol::OperationContract {
-                    truth_domain::verified_support_contract::contract(
+                    let mut op=truth_domain::verified_support_contract::contract(
                         concat!("media.library.",$name),"postgres_store",
                         &[("input",concat!("media.library.",$input_schema))],
                         ("output",concat!("media.library.",$output_schema)),
-                        Some(concat!("postgres.media.library.",$name)),
-                    )
+                        Some(concat!("postgres.media.library.",$effect)),
+                    );
+                    op.reference.revision=$revision;
+                    op
                 }
             }
             let failure=descriptor::<MediaLibraryFailureV1>(
@@ -306,6 +310,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         }};
     }
     let media_contracts=[
+        expected_media!("usage","version_query","placement_page",AssetVersionQuery,AssetUsagePage,2,"usage_v2"),
+        expected_media!("list","filter","asset_page",MediaLibraryFilter,AssetPage,2,"list_v2"),
+        expected_media!("commit","registration","version_ref",AuthorizedMediaRegistration,AssetVersionRef,2,"commit_v2"),
         expected_media!("commit","commit_request","revision",MediaAssetDraftV1,MediaLibraryReceiptV1),
         expected_media!("read","read_request","state",MediaLibraryReadV1,MediaLibraryStateV1),
         expected_media!("list","list_request","page",MediaLibraryListV1,MediaLibraryPageV1),
@@ -493,7 +500,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         observation_routes.push((contract,route));
         document["entries"].as_array_mut().unwrap().push(entry.clone());
     }
-    eprintln!("CI_NATIVE_MEDIA_LIBRARY_CATALOG=PASS four_exact_contracts dto_schemas pinned_routes");
+    eprintln!("CI_NATIVE_MEDIA_LIBRARY_CATALOG=PASS seven_exact_contracts dto_schemas pinned_routes");
 
     // The publication owner is the only physical file writer. Its complete
     // pinned catalogue is required by the production worker at startup.
@@ -1008,6 +1015,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0004_authored_batches.sql",include_str!("../../../../../db/migrations/20261219_0004_authored_batches.sql")),
         ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
         ("20261219_0007_design_assignments.sql",include_str!("../../../../../db/migrations/20261219_0007_design_assignments.sql")),
+        ("20261219_0008_media_versions.sql",include_str!("../../../../../db/migrations/20261219_0008_media_versions.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1100,6 +1108,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.site_plan_snapshot_rows_v1(text) TO {writer};
          GRANT EXECUTE ON FUNCTION pipeline.begin_publishing_owner_v1(uuid,text,text,text,bytea,text,jsonb),
              pipeline.confirm_publishing_owner_v1(uuid,text,uuid,bytea) TO {publication_owner};
+         GRANT EXECUTE ON FUNCTION pipeline.commit_media_library_v2(uuid,text,bytea,bytea,text,text) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
+         GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v2(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1225,6 +1236,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.list_site_projects_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_plan_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_site_inventory_v1(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.commit_media_library_v2(uuid,text,bytea,bytea,text,text)",true),
+        ("pipeline.list_media_library_v2(uuid,text,bytea,bytea,text)",false),
+        ("pipeline.read_media_usage_v2(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)",false),

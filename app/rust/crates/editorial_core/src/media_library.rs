@@ -7,6 +7,8 @@ use media_asset_contracts::{MediaFormatV1, MediaManifestV1};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod versions;
+
 const MAX_LIBRARY_ROWS: u16 = 50;
 
 fn key(value: &str) -> bool {

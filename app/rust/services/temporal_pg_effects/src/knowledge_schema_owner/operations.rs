@@ -73,6 +73,9 @@ use super::super::cms_content_owner::{
     SelectApprovedCmsContent,
 };
 
+use super::super::media_library_owner::versions::{
+    filter_media, locate_media, register_media, FilterMedia, LocateMedia, RegisterMedia,
+};
 use super::super::media_library_owner::{
     commit_media, list_media, read_media, read_media_usage, CommitMediaLibrary, ListMediaLibrary,
     ReadMediaLibrary, ReadMediaUsage,
@@ -109,6 +112,12 @@ knowledge_operations! {
 
 
     // Media
+    RegisterMedia: Writer => keyed(register_media),
+        "pipeline.commit_media_library_v2(uuid,text,bytea,bytea,text,text)";
+    FilterMedia: Reader => read(filter_media),
+        "pipeline.list_media_library_v2(uuid,text,bytea,bytea,text)";
+    LocateMedia: Reader => read(locate_media),
+        "pipeline.read_media_usage_v2(uuid,text,bytea,bytea,text)";
     CommitMediaLibrary: Writer => keyed(commit_media),
         "pipeline.commit_media_library_v1(uuid,text,bytea,bytea,text,text)";
     ReadMediaLibrary: Reader => read(read_media),
