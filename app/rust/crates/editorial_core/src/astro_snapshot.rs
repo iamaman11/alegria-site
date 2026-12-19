@@ -1283,6 +1283,7 @@ mod tests {
                 hash.update(row.sha256)
             }
             pinned::SnapshotRef {
+                base_delivery_key: None,
                 scope: first.design.scope.clone(),
                 design_revision: 1,
                 plan_revision: 1,

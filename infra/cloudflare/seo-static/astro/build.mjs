@@ -1,7 +1,7 @@
 // Internal process interface, invoked only with a Rust-validated snapshot and
 // owner-staged, physically verified bytes. Never deploy from this script.
 import { build } from "astro";
-import { lstat, mkdir, copyFile, writeFile, cp, mkdtemp, rm, symlink } from "node:fs/promises";
+import { readFile, lstat, mkdir, copyFile, writeFile, cp, mkdtemp, rm, symlink } from "node:fs/promises";
 import { isAbsolute, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -9,7 +9,24 @@ import config from "./astro.config.mjs";
 import { loadSnapshot, releaseOrigin, releaseSitemaps, selectedAssets, validateRoutes } from "./src/lib/snapshot.ts";
 
 const state = process.env.ALEGRIA_ASTRO_INCREMENTAL_STATE;
-if (state) {
+const dependencies = process.env.ALEGRIA_ASTRO_DEPENDENCIES;
+const batch = process.env.ALEGRIA_ASTRO_BATCH;
+if (dependencies || batch) {
+  if (state || releaseOrigin() || (dependencies && batch)) throw new Error("Conflicting private modes");
+  const {inputs} = await import("./incremental.mjs");
+  const snapshot = loadSnapshot();
+  validateRoutes(snapshot);
+  const pages = inputs(snapshot, undefined);
+  if (dependencies) {
+    await writeFile(dependencies, JSON.stringify(pages), {flag:"wx"});
+  } else {
+    const expected = new Map(pages.map(page => [page.path,page.input]));
+    const selected = JSON.parse(await readFile(batch, "utf8"));
+    if (!Array.isArray(selected) || selected.some(p => !expected.has(p.path) || expected.get(p.path) !== p.input)
+        || new Set(selected.map(p => p.path)).size !== selected.length) throw new Error("Invalid private batch");
+    await render(process.env.ALEGRIA_ASTRO_OUTPUT, selected.map(p => p.path));
+  }
+} else if (state) {
   if (process.env.ALEGRIA_ASTRO_OUTPUT) throw new Error("Conflicting output modes");
   const {publish} = await import("./incremental.mjs");
   console.log(JSON.stringify(await publish(state, render)));

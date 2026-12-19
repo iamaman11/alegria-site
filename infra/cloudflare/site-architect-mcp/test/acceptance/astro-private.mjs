@@ -40,7 +40,7 @@ try {
     design, set: [], remove: [] });
   await run("publishing.snapshot.read", 1, selection, "publishing.snapshot.missing_revision");
   const inventory = [];
-  let snapshot;
+  let snapshot, firstItem, firstRevision;
   for (let offset = 0; offset < count; offset += 25) {
     const result = await run("planning.site_inventory.read", 2, { ...scope, offset, limit: 25, snapshot });
     snapshot = result.snapshot;
@@ -54,6 +54,10 @@ try {
     }));
     const saved = await run("cms.content.commit", 2, { ...scope, batch_id: "manual-" + offset, items });
     assert.ok(saved.items.every(row => row.outcome === "saved"));
+    if (!offset) {
+      firstItem = items[0];
+      firstRevision = saved.items.find(row => row.page_key === firstItem.change.page.page_key).revision_id;
+    }
   }
   assert.equal(inventory.length, count);
   const pin = await run("publishing.snapshot.read", 1, selection);
@@ -61,9 +65,28 @@ try {
   assert.equal(pin.parts, Math.ceil(count / 512));
   console.log("PIN", JSON.stringify(pin));
   await run("publishing.astro.build", 1, { ...pin, parts_sha256: "0".repeat(64) }, "publishing.identity_mismatch");
+  const interrupt = process.argv.includes("--interrupt");
+  if (interrupt) {
+    assert.equal(count, 513);
+    await run("publishing.astro.build", 1, pin, "publishing.invalid_input");
+    const second = await run("publishing.snapshot.read", 1, selection);
+    assert.notEqual(second.snapshot_key, pin.snapshot_key);
+    assert.equal(second.parts_sha256, pin.parts_sha256);
+    // This must still reach the interrupted batch. Partial checkpoints
+    // are not transferable, even with byte-identical input.
+    await run("publishing.astro.build", 1, second, "publishing.invalid_input");
+  }
   const { doc, reference } = await run("publishing.astro.build", 1, pin, undefined, false, true);
   assert.deepEqual(doc.snapshot, pin);
   assert.ok(doc.file_count >= count + 2);
+  assert.deepEqual(doc.progress, interrupt ? {rendered: 257, reused: 0, resumed: 256}
+    : {rendered: count, reused: 0, resumed: 0});
+  if (interrupt) {
+    const replay = await run("publishing.astro.build", 1, pin);
+    assert.equal(replay.manifest_hash, doc.manifest_hash);
+    assert.deepEqual(replay.progress, {rendered: 0, reused: 513, resumed: 0});
+    console.log("RESUMED_ASTRO=PASS same_snapshot_only 256_recovered 257_rendered");
+  }
   const target = inventory.at(-1);
   const request = { page: { scope, build_run_id: reference.run_id, dispatch_key: reference.dispatch_key,
     snapshot_hash: doc.snapshot_hash, page_key: target.page_node_key, byte_offset: 0 }, manifest_hash: doc.manifest_hash,
@@ -82,6 +105,40 @@ try {
       assert.equal(output.browser.content_hash, output.page.content_hash);
       assert.equal(output.browser.request.viewport_width_css_px, width);
     } else assert.equal(output.browser, null);
+  }
+  if (count === 3) {
+    await run("publishing.snapshot.read", 1, {...selection, base_delivery_key: "0".repeat(64)},
+      "publishing.snapshot.admission_denied");
+    const again = await run("publishing.astro.build", 1, pin);
+    assert.deepEqual(again.progress, {rendered: 0, reused: 3, resumed: 0});
+    assert.equal(again.manifest_hash, doc.manifest_hash);
+    const edit = async (label, changes, expected_revision_id) => {
+      Object.assign(firstItem.change.content, changes);
+      firstItem.change.expected_revision_id = expected_revision_id;
+      const saved = await run("cms.content.commit", 2, {...scope, batch_id: label, items: [firstItem]});
+      assert.equal(saved.items[0].outcome, "saved");
+      const next = await run("publishing.snapshot.read", 1, selection);
+      const built = await run("publishing.astro.build", 1, next, undefined, false, true);
+      console.log("EDIT", label, built.reference.dispatch_key, built.doc.progress);
+      return {revision: saved.items[0].revision_id, ...built};
+    };
+    const meta = await edit("edit-description", {meta_description: "Changed description"}, firstRevision);
+    assert.deepEqual(meta.doc.progress, {rendered: 1, reused: 2, resumed: 0});
+    const renamed = await edit("edit-title", {title: "Shared navigation label"}, meta.revision);
+    assert.deepEqual(renamed.doc.progress, {rendered: 3, reused: 0, resumed: 0});
+    const other = inventory.find(row => row.page_node_key !== firstItem.change.page.page_key);
+    const preview = await run("publishing.preview.read", 2, {...request, page: {...request.page,
+      build_run_id: renamed.reference.run_id, dispatch_key: renamed.reference.dispatch_key,
+      snapshot_hash: renamed.doc.snapshot_hash, page_key: other.page_node_key},
+      manifest_hash: renamed.doc.manifest_hash, observe_browser: false});
+    assert.match(preview.page.html_chunk, /Shared navigation label/);
+    const restored = await run("publishing.snapshot.read", 1, {...selection,
+      overrides: [{page_key: firstItem.change.page.page_key, revision_id: firstRevision}]});
+    assert.equal(restored.parts_sha256, pin.parts_sha256);
+    const original = await run("publishing.astro.build", 1, restored);
+    assert.deepEqual(original.progress, {rendered: 0, reused: 3, resumed: 0});
+    assert.equal(original.snapshot_hash, doc.snapshot_hash);
+    console.log("SELECTIVE_ASTRO=PASS unchanged description shared_navigation historical_revision");
   }
   console.log("PRIVATE_ASTRO=PASS", count, doc.file_count, doc.manifest_hash);
 } finally {

@@ -33,6 +33,7 @@ pub(super) async fn pin(
             .await
             .map_err(failure)?;
     if receipt.scope != request.scope
+        || receipt.base_delivery_key != request.base_delivery_key
         || receipt.plan_revision != request.plan_revision
         || receipt.design_revision != request.design_revision
         || receipt.builder_source_sha != build

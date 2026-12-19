@@ -35,6 +35,7 @@ fn summarize(
     let assets = count.checked_sub(1).ok_or(F::ReadbackMismatch)?;
     Ok((
         BuildReceipt {
+            progress: None,
             snapshot: pin.clone(),
             snapshot_hash,
             manifest_hash: digest(&bytes),
@@ -96,9 +97,15 @@ pub async fn build_pinned(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let snapshot = pin.assemble(tenant, parts)?;
-    let (hash, files) = render(&snapshot, tenant, work, root, builder, Profile::Pinned).await?;
+    let (hash, files, progress) = tokio::time::timeout(
+        Duration::from_secs(120),
+        selective::render(pool, pin, &snapshot, work, root, builder),
+    )
+    .await
+    .map_err(|_| F::StorageUnavailable)??;
     ensure_current(pin, tenant)?;
-    let (receipt, manifest) = summarize(pin, hash, &files)?;
+    let (mut receipt, manifest) = summarize(pin, hash, &files)?;
+    receipt.progress = Some(progress);
     write_new(&work.join("manifest.json"), &manifest)?;
     Ok(receipt)
 }
@@ -129,7 +136,16 @@ fn reopen(
         return Err(F::IdentityMismatch);
     }
     let files = observe_output(&work.join("output"), tenant, &snapshot, Profile::Pinned)?;
-    let (actual, manifest) = summarize(&receipt.snapshot, receipt.snapshot_hash.clone(), &files)?;
+    let (mut actual, manifest) =
+        summarize(&receipt.snapshot, receipt.snapshot_hash.clone(), &files)?;
+    if let Some(stats) = &receipt.progress {
+        if u64::from(stats.rendered) + u64::from(stats.reused) + u64::from(stats.resumed)
+            != u64::from(receipt.snapshot.pages)
+        {
+            return Err(F::ReadbackMismatch);
+        }
+        actual.progress = Some(stats.clone());
+    }
     if &actual != receipt
         || regular_bytes(&work.join("manifest.json"), MAX_PINNED_BYTES as u64)? != manifest
     {
@@ -186,6 +202,7 @@ mod tests {
     #[test]
     fn private_counts_exclude_only_the_marker_from_plan_estimates() {
         let pin = SnapshotRef {
+            base_delivery_key: None,
             scope: SiteDesignScopeV1 {
                 site_key: "shop".into(),
                 tenant_id: "tenant".into(),

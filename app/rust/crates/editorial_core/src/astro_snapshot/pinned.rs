@@ -53,6 +53,8 @@ impl SnapshotFailure {
 #[serde(deny_unknown_fields)]
 pub struct DraftSelection {
     pub scope: SiteDesignScopeV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_delivery_key: Option<String>,
     pub plan_revision: u64,
     pub design_revision: u64,
     /// Optional exact historical edits within this plan. The rest are the
@@ -64,9 +66,10 @@ impl DraftSelection {
         if !self.scope.valid_for(tenant) {
             return Err(SnapshotFailure::AdmissionDenied);
         }
-        if ![self.plan_revision, self.design_revision]
-            .into_iter()
-            .all(|n| (1..=i64::MAX as u64).contains(&n))
+        if self.base_delivery_key.as_ref().is_some_and(|k| !hex(k, 64))
+            || ![self.plan_revision, self.design_revision]
+                .into_iter()
+                .all(|n| (1..=i64::MAX as u64).contains(&n))
         {
             return Err(SnapshotFailure::InvalidInput);
         }
@@ -87,6 +90,8 @@ impl DraftSelection {
 #[serde(deny_unknown_fields)]
 pub struct SnapshotRef {
     pub scope: SiteDesignScopeV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_delivery_key: Option<String>,
     pub plan_revision: u64,
     pub design_revision: u64,
     pub snapshot_key: String,
@@ -116,6 +121,7 @@ impl SnapshotRef {
         if !self.scope.valid_for(&self.scope.tenant_id)
             || !(1..=MAX_PAGES).contains(&self.pages)
             || self.parts != self.pages.div_ceil(PART_PAGES)
+            || self.base_delivery_key.as_ref().is_some_and(|k| !hex(k, 64))
             || !hex(&self.snapshot_key, 64)
             || !hex(&self.parts_sha256, 64)
             || !hex(&self.builder_source_sha, 40)
@@ -214,7 +220,16 @@ impl Operation for ReadSnapshot {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BuildProgress {
+    pub rendered: u32,
+    pub reused: u32,
+    pub resumed: u32,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BuildReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<BuildProgress>,
     pub snapshot: SnapshotRef,
     pub snapshot_hash: String,
     pub manifest_hash: String,

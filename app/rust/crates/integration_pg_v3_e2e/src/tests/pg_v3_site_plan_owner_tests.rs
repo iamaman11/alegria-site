@@ -1064,6 +1064,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0007_design_assignments.sql",include_str!("../../../../../db/migrations/20261219_0007_design_assignments.sql")),
         ("20261219_0008_media_versions.sql",include_str!("../../../../../db/migrations/20261219_0008_media_versions.sql")),
         ("20261219_0009_private_astro.sql",include_str!("../../../../../db/migrations/20261219_0009_private_astro.sql")),
+        ("20261219_0010_astro_incremental.sql",include_str!("../../../../../db/migrations/20261219_0010_astro_incremental.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -6477,6 +6478,9 @@ FROM policy JOIN scope USING(context_key)")
                         "SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
                         .bind(&delivery_key).fetch_one(&mut *tx).await.unwrap();
                     assert_eq!(count,0);
+                    let base_sql="SELECT pipeline.astro_finalized_selection_v1($1,$2,$3)";
+                    assert!(sqlx::query_scalar::<_,Option<serde_json::Value>>(base_sql)
+                        .bind(tenant).bind(context).bind(&delivery_key).fetch_one(&mut *tx).await.unwrap().is_none());
                     assert!(finalize_astro_site_in_tx(
                         &mut tx,tenant,context,origin,&delivery_typed,&typed,&links,&uri,&run_id,false,
                     ).await.unwrap());
@@ -6523,6 +6527,18 @@ FROM policy JOIN scope USING(context_key)")
                     assert!(!finalize_astro_site_in_tx(
                         &mut tx,tenant,context,origin,&delivery_typed,&typed,&links,&uri,&run_id,true,
                     ).await.unwrap());
+                    let base:serde_json::Value=sqlx::query_scalar(base_sql)
+                        .bind(tenant).bind(context).bind(&delivery_key).fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(base["scope"],site_scope);
+                    assert_eq!(base["pages"].as_array().unwrap().len(),selections.len());
+                    for selected in &selections {
+                        assert!(base["pages"].as_array().unwrap().contains(selected));
+                    }
+                    for (t,c) in [(tenant,"site|other"),("another-tenant",context)] {
+                        assert!(sqlx::query_scalar::<_,Option<serde_json::Value>>(base_sql)
+                            .bind(t).bind(c).bind(&delivery_key).fetch_one(&mut *tx).await.unwrap().is_none());
+                    }
+                    eprintln!("CI_ASTRO_FINALIZED_SELECTION=PASS retire={retire} scoped_exact_revisions");
                     // The original verification can recover its committed
                     // receipt without a fresh HTTP effect. The SQL test is
                     // isolated in this fixture transaction; the production

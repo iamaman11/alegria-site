@@ -151,6 +151,7 @@ mod execution {
         self, ASTRO_VERSION as BUILDER_VERSION,
     };
     mod multipart;
+    mod selective;
     pub use multipart::{build_pinned, read_pinned, verify_pinned};
 
     #[derive(Clone, Copy)]
@@ -453,13 +454,28 @@ mod execution {
         builder: &InstalledAstroBuilder,
         profile: Profile<'_>,
     ) -> Result<(String, BTreeMap<String, AstroFileObservationV1>), F> {
-        let limit = if matches!(profile, Profile::Pinned) {
-            multipart::MAX_PINNED_BYTES
-        } else {
-            MAX_SNAPSHOT_BYTES
-        };
-        let paths = stage_snapshot(work, media_root, tenant, snapshot, limit)?;
-        let snapshot_hash = digest(&regular_bytes(&paths.snapshot_path, limit as u64)?);
+        let paths = stage_snapshot(work, media_root, tenant, snapshot, MAX_SNAPSHOT_BYTES)?;
+        let snapshot_hash = digest(&regular_bytes(
+            &paths.snapshot_path,
+            MAX_SNAPSHOT_BYTES as u64,
+        )?);
+        run_builder(builder, &paths, work, profile, BuilderStep::Full).await?;
+        let files = observe_output(&paths.output_path, tenant, snapshot, profile)?;
+        Ok((snapshot_hash, files))
+    }
+
+    enum BuilderStep<'a> {
+        Full,
+        Dependencies(&'a Path),
+        Batch(&'a Path),
+    }
+    async fn run_builder(
+        builder: &InstalledAstroBuilder,
+        paths: &PreparedAstroBuild,
+        work: &Path,
+        profile: Profile<'_>,
+        step: BuilderStep<'_>,
+    ) -> Result<(), F> {
         let builder_root = builder.entrypoint.parent().ok_or(F::InvalidPath)?;
         #[derive(serde::Deserialize)]
         struct Package {
@@ -502,6 +518,15 @@ mod execution {
         if let Profile::Release(origin) = profile {
             child.env("ALEGRIA_ASTRO_RELEASE_ORIGIN", origin);
         }
+        match step {
+            BuilderStep::Full => {}
+            BuilderStep::Dependencies(path) => {
+                child.env("ALEGRIA_ASTRO_DEPENDENCIES", path);
+            }
+            BuilderStep::Batch(path) => {
+                child.env("ALEGRIA_ASTRO_BATCH", path);
+            }
+        }
         let mut child = child.spawn().map_err(|_| F::StorageUnavailable)?;
         let status = match tokio::time::timeout(Duration::from_secs(120), child.wait()).await {
             Ok(result) => result.map_err(|_| F::StorageUnavailable)?,
@@ -515,8 +540,7 @@ mod execution {
             tracing::warn!(exit_code = status.code(), "private Astro build failed");
             return Err(F::InvalidInput);
         }
-        let files = observe_output(&paths.output_path, tenant, snapshot, profile)?;
-        Ok((snapshot_hash, files))
+        Ok(())
     }
 
     /// Reobserve the exact physical candidate, including absence of extra
