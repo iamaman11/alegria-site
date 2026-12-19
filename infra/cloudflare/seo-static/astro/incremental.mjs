@@ -19,7 +19,7 @@ function renderer() {
   return digest(encode([process.version, sources.map(name => [name,digest(readFileSync(join(project,name)))])]));
 }
 
-function inputs(snapshot, origin) {
+export function inputs(snapshot, origin) {
   const {pages, ...global} = snapshot;
   const shared = digest(encode([renderer(), origin, global]));
   const home = routes(snapshot).paths.get("/");
@@ -39,7 +39,8 @@ function inputs(snapshot, origin) {
     visit(page.revision.content.blocks);
     const input = digest(encode([shared,page,targets,
       (template.header || template.footer) && home && label(home),
-      menu && [menu.shared.map(label),menu.children.map(label),breadcrumbPages(snapshot,page).map(label)]]));
+      menu && [menu.shared.map(label),menu.children.map(label)],
+      (origin || menu) && breadcrumbPages(snapshot,page).map(label)]));
     return {path:page.url_path,input};
   });
 }

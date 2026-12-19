@@ -97,6 +97,7 @@ fn build_catalog(build: &str) -> Result<Catalog> {
                     "media.asset.inspect"
                     | "media.asset.materialize"
                     | "media.asset.rendition"
+                    | "publishing.astro.build"
                     | "publishing.preview.build"
                     | "publishing.preview.read"
                     | "quality.browser.observe_private"
@@ -566,7 +567,7 @@ mod tests {
         let build = "a".repeat(40);
         let document = export_catalog(&build).unwrap();
         let contracts = publishing_effect_contracts();
-        assert_eq!(contracts.len(), 12);
+        assert_eq!(contracts.len(), 14);
         assert!(parse_queue("postgres_store").is_err());
         assert_eq!(
             parse_queue("publication_runtime").unwrap(),
@@ -592,6 +593,7 @@ mod tests {
                 "media.asset.inspect"
                 | "media.asset.materialize"
                 | "media.asset.rendition"
+                | "publishing.astro.build"
                 | "publishing.preview.build"
                 | "publishing.preview.read"
                 | "quality.browser.observe_private"

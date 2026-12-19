@@ -1507,6 +1507,154 @@ CMS media blocks/cards and asset fonts retain the existing exact byte identity (
 
 The physical inspect/materialize operations now use the explicit site-scoped source contract at operation revision 2 and input schema revision 2. They resolve a registered owned site through the same installed native policy as the catalogue. The shared exact node admission verifies the operation and schema revision and exact Start bytes, including site identity. The existing publication attempt/result ledger, separate authority LOGIN, content-addressed storage and independent physical readback are retained. The typed Rust authority checks the exact source SHA-256 and site context for these operations; other publication effects retain their existing admission. No per-operation approval is required for these two site media operations beyond the installed policy's explicit effects. The subsequent `20261211_0002_publication_dispatch_ledger.sql` migration generalizes the same ledger to `(run_id, dispatch_key)` with a unique run/instance fence, preserving existing bytes and nonces. Site-media admission identifies the exact node from the attested parent; identical inputs in different nodes remain independent. Catalogue resolution joins the exact dispatch. The native CI scenario exercises two materializations within one DAG and a catalogue reference to the second result. CI success and physical installation remain separate obligations. The local physical media operations are independent of a public HTTPS origin: a site can prepare its private files before choosing or provisioning a domain. Public release origin checks remain unchanged. The native media store now contains a bounded image rendition implementation using image-rs (PNG/JPEG/WebP input, explicit WebP lossless or JPEG output, aspect-ratio bounds, orientation, immutable source/output manifests, decoded output verification). Unit tests cover pixel decoding, alpha, no upscaling, deterministic retry and site isolation. `media.asset.rendition@1` now uses the same native publication route, site policy, dispatch ledger and typed DTOs. The catalogue resolves variants only from confirmed rendition results whose exact original manifest matches the registered original. The signed native E2E scenario includes physical rendition, rejection of unrelated variants, catalogue readback and CMS use of the derivative. The existing `get_run` exposes `dispatch_references` by caller-defined step ID (for single-operation execution, `one_step`). Each value is the exact `{run_id, dispatch_key}` ready to use as an original or variant reference in `media.library.commit`. This is a convenience view of the observed parent receipt, not a new authorization, database record, independent owner proof or automatic cross-run DAG dependency. The receiving catalogue independently verifies it against the durable owner result. Execution and installation still require CI/runtime acceptance.
 
+### Этап 8. Приватная сборка по снимку плана
+
+Эти три операции можно вызвать по отдельности через `execute`. Каждая проходит
+собственную проверку входа, запуск Temporal и проверку результата через
+`get_run`. Исходные операции `publishing.preview.build@1` и
+`publishing.preview.read@1` сохраняют свои схемы, ограничения и разрешения.
+
+| Операция | Владелец и разрешение | Что передать |
+|---|---|---|
+| `publishing.snapshot.read@1` | postgres_store · `postgres.publishing.snapshot.read` | `scope` с tenant_id и site_key, `plan_revision`, `design_revision`, `overrides`, необязательный `base_delivery_key` |
+| `publishing.astro.build@1` | publication_runtime · `publication.astro.build` | Полный выход первой операции без изменений, в отдельном запуске |
+| `publishing.preview.read@2` | publication_runtime · `publication.preview.read_v2` | Ссылка на страницу, хеш манифеста, размеры окна и режим наблюдения |
+
+Выберите план и привязанный к нему дизайн. Без `base_delivery_key` P04
+берёт последние авторские редакции, включая черновики. Чтобы взять контент
+из подтверждённого выпуска, передайте его `delivery_key` в поле
+`base_delivery_key` (64 строчные шестнадцатеричные цифры). Для того же tenant
+и сайта нужны допуск Astro, доказательство проверки и зафиксированные события
+CMS с совпадающими ключами и хешем кандидата. Одна лишь доставка не подходит.
+Ссылка на выпуск возвращается в квитанции и проверяется при сборке.
+
+В обоих режимах `overrides` содержит до 512 пар `page_key` и `revision_id`.
+Используйте стабильный `page_node_key` из инвентаря. Явная редакция имеет
+приоритет. В режиме базового выпуска для новых страниц она обязательна.
+Состав страниц определяет выбранный план. Страницы вне плана в сборку
+не входят. Дизайн, маршруты и привязки медиа читаются по правилам приватного
+снимка. Выбор прошлых текстов не возвращает публичный указатель назад
+и не переносит согласования или права предыдущего выпуска.
+
+PostgreSQL при READ COMMITTED проверяет точный Start и в одной STABLE-функции
+читает все части по 512 страниц. Сохраняются исходные байты, привязки медиа,
+маршруты, версии дизайна и контента. Квитанция содержит число страниц и частей,
+SHA-256 конкатенации двоичных SHA-256 частей по порядку, версию Astro, SHA
+сборщика и срок 24 часа. Повтор того же запуска возвращает исходную ссылку.
+Истечение срока запрещает новую сборку и открытие через P06. Ранее выданные
+результаты в History сохраняются по правилам хранения Temporal.
+
+P05 проверяет проект, версию сборщика, порядок, хеши, общие зависимости
+и уникальность страниц. Перед рендером Astro рассчитывает ключи для всех
+страниц. Они учитывают код сборщика, Node, зависимости проекта, дизайн,
+медиа, маршруты, редакцию страницы, цели внутренних ссылок, меню и хлебные
+крошки. Общие данные могут вызвать пересборку всего сайта. Rust проверяет
+соответствие путей и повторно читает HTML по BLAKE3 из доверенных записей
+PostgreSQL. При повреждении или потере файла страница рендерится заново.
+Изменённые страницы собираются пакетами до 256 с полным контекстом сайта.
+Стили, служебные файлы и медиа проверяются и при полном попадании в кеш.
+
+**Возобновление P05.** Сначала проверьте исходный запуск через `get_run`.
+После подтверждённого сбоя запустите P05 с новым request_id и той же
+неизменённой квитанцией P04. Действуют срок снимка и исходный WORKER_BUILD_ID.
+Каждый проверенный пакет записывается атомарно. Незавершённый запуск
+может передать страницы только тому же снимку. Для другого снимка нужны
+подтверждённый результат P05, тот же tenant, сайт и сборщик, действующая
+исходная ссылка и совпадающий ключ зависимостей. В `progress` указаны
+`rendered` (пересобрано), `reused` (из завершённых запусков) и `resumed`
+(из незавершённых). Счётчики не меняют хеш манифеста. Для P06 используйте
+ссылку на новый успешный запуск. Частичный результат недоступен для чтения.
+
+Файл `manifest.json` в приватном рабочем каталоге связывает ссылку, BLAKE3
+снимка и упорядоченную карту путей с длинами и BLAKE3 файлов. В Temporal
+попадает компактная квитанция. Расчёт превышения 20 000 и 100 000 файлов
+исключает служебный маркер. Для внешней доставки потребуется отдельный
+расчёт с фактическими картами сайта и правилами выбранной цели.
+
+Для P06 передайте объект `page` с полями `scope`, `build_run_id` (UUID запроса
+P05), `dispatch_key` из `get_run.result.dispatch_references.one_step`,
+`snapshot_hash` из результата P05, `page_key` и `byte_offset` (первый равен 0).
+На верхнем уровне укажите `manifest_hash` из P05, `viewport_width_css_px`,
+`viewport_height_css_px` и `observe_browser`. Значение false даёт статический
+HTML с продолжением по `next_byte_offset`, заголовок, описание, canonical,
+число ссылок и первые ссылки в пределах 64 записей и 8 КиБ. Значение true
+дополнительно требует работающий встроенный Chromium с изоляцией. Замер
+относится к полной странице. При ошибке браузера операция завершается отказом.
+Оба режима сверяют весь физический набор файлов. Публичный URL не создаётся.
+
+**Проверка A9.** Поле `audit` относится к полному HTML выбранной страницы,
+включая чтение с ненулевым `page.byte_offset`. Для ссылки на доказательство
+сохраните UUID запуска P06 и выход `one_step/output` из `get_run`. В нём
+есть ссылка на P05, хеш манифеста, путь, редакция, BLAKE3 страницы и
+параметры окна. Старые квитанции до A9 остаются без `audit`.
+
+- `routes_checked` учитывает все страницы закреплённого плана. Проверяются
+  соответствие ключей, путей и локалей снимку и наличие файлов по манифесту.
+  Расхождения пути и языка видны в строках `route`. Пара `locale_mismatch`
+  содержит сначала язык плана, затем язык снимка. Текст, метаданные и
+  исходящие переходы проверяются для запрошенной страницы. Для обхода всего
+  сайта повторите P06 для каждого ключа с одним манифестом.
+- `metadata.issues` показывает расхождения с редакцией CMS и режимом сборки,
+  `issues` с планом, структурой навигации и правилами маршрутов. При включённой
+  навигации проверяются цепочка родителей, подписи хлебных крошек и явно
+  заданное меню локали и рынка. Автоматическое меню без задания в плане
+  проверяется по наличию целей. Отдельно видны якоря `id` и `a[name]`.
+- `transitions` содержит выведенные ссылки в порядке документа, затем
+  пропущенные связи и расхождения маршрутов. Сверяются зона, блок, текст,
+  href, декодированный фрагмент на целевой странице, путь и редакция цели.
+  Файл цели повторно проверяется по хешу при чтении якорей. `planned` и
+  `reached` считают уникальные связи плана в основном содержимом. Ссылка
+  в меню не заменяет авторскую. `rendered` включает все зоны и повторы.
+- Для продолжения передайте `audit.next_offset` как верхнеуровневый
+  `audit_offset` нового запроса до получения null. Это независимый от HTML
+  индекс строки с нуля. Окно содержит до 16 строк в пределах 20 КиБ.
+  `total_rows` и `total_findings` относятся ко всей проверке.
+  `g07_rows` выделяет редакционные расхождения для
+  `planning.links.recommend@2`. `q01_rows` выделяет все проблемные
+  строки окна для технического аудита вместе с обоими списками проблем
+  страницы. Индексы абсолютные. Передайте ссылку на результат и номера строк
+  в задачу анализа. Сам P06 не запускает G07 или будущий Q01 и не меняет граф.
+- Конечная цель после переноса и снятие определяются по закреплённым решениям
+  и проверенным файлам. `redirect`, `gone` и `missing` описывают локальный
+  результат. `external_unchecked` означает отсутствие внешнего запроса.
+  Проверка ответов провайдера по HTTPS относится к P10.
+
+В закрытом профиле ожидаются `noindex,nofollow`, отсутствие canonical и
+JSON-LD. В режиме подготовки выпуска проверяется единственный canonical
+на заданном origin и граф schema.org с WebPage, BreadcrumbList и FAQPage
+при наличии соответствующего содержимого. Сверяются адрес, язык, название,
+описание, порядок и ссылки крошек, вопросы и ответы. Контексты JSON-LD
+из сети не загружаются. Это проверка формата, который выпускает данный
+рендерер. Она не доказывает индексацию или поддержку поисковиком.
+
+P06 проверяет срок при повторном обращении и после браузерного замера.
+Каталог сборки должен оставаться доступным только владельцу. Не раздавайте
+его через HTTP. Уже выданные копии и история Temporal живут по правилам
+хранения установки. В браузере служебный адрес на `preview.invalid`
+сохраняет реальный путь страницы. Разрешены только локальные ресурсы сборки.
+
+**Установка.** После `20261219_0008_media_versions.sql` примените
+`20261219_0009_private_astro.sql`, `20261219_0010_astro_incremental.sql` и
+`20261219_0011_astro_preview_plan.sql`. Роли чтения PG выдайте EXECUTE только
+на новый вход `pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text)`.
+Доверенному runtime Publishing нужен SELECT на `pipeline.astro_snapshots_v1`
+и `pipeline.astro_snapshot_parts_v1`, SELECT на представления
+`pipeline.astro_render_sources_v1` и `pipeline.astro_preview_plan_v1`,
+а также INSERT на `pipeline.astro_render_pages_v1`.
+Удаление снимка при очистке также удаляет его записи кеша. Приватные
+каталоги результатов очищайте отдельно с учётом срока ссылок.
+Отдельная роль авторизации Publishing
+сохраняет только begin/confirm. Обновите оба каталога с одним WORKER_BUILD_ID
+и выдайте необходимые разрешения из таблицы. Публичные назначения не требуются.
+Предусмотрите удаление просроченных копий согласно политике установки.
+
+**Границы.** До 16 МиБ на часть и 256 МиБ на весь вход, 512 МиБ на файлы
+результата и 120 секунд на выборочную сборку P05 за один запуск. Действуют также ограничения плана,
+процесса и History. Части читаются в память. Локальный тест большого
+рендера не доказывает прохождение этих ограничений. Стенд большого рендера проверяет Astro отдельно.
+Для публичного режима нужны отдельные проверка цели, решение человека,
+допуск, доставка, внешняя сверка и фиксация.
+
 ### Stage 8: private Astro input (source implementation)
 
 The private `AstroSiteSnapshotV1` reuses persisted authored CMS receipts,

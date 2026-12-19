@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
+use editorial_core::astro_snapshot::pinned::SnapshotFailure;
 use editorial_core::cms_content::CmsContentFailureV1;
 use editorial_core::media_library::MediaLibraryFailureV1;
 use editorial_core::site_design::DesignFailureV1;
@@ -33,11 +34,25 @@ enum Access {
 #[derive(Debug)]
 pub(crate) enum InvocationFailure {
     Storage(Failure),
+    Snapshot(SnapshotFailure),
     Content(CmsContentFailureV1),
     Design(DesignFailureV1),
     Media(MediaLibraryFailureV1),
 }
 
+impl From<SnapshotFailure> for InvocationFailure {
+    fn from(failure: SnapshotFailure) -> Self {
+        Self::Snapshot(failure)
+    }
+}
+impl PgFailure for SnapshotFailure {
+    fn activity(self) -> ActivityError {
+        diagnostic_failure(
+            self.diagnostic_message(),
+            matches!(self, Self::Pending | Self::StorageUnavailable),
+        )
+    }
+}
 impl From<Failure> for InvocationFailure {
     fn from(failure: Failure) -> Self {
         Self::Storage(failure)
@@ -66,6 +81,7 @@ impl InvocationFailure {
     pub(crate) fn temporal_message(&self) -> String {
         match self {
             Self::Storage(failure) => failure.temporal_message(),
+            Self::Snapshot(failure) => failure.diagnostic_message(),
             Self::Content(failure) => failure.diagnostic_message(),
             Self::Design(failure) => failure.diagnostic_message(),
             Self::Media(failure) => failure.diagnostic_message(),
@@ -76,6 +92,7 @@ impl InvocationFailure {
 impl std::fmt::Display for InvocationFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Snapshot(failure) => formatter.write_str(&failure.diagnostic_message()),
             Self::Storage(failure) => std::fmt::Display::fmt(failure, formatter),
             Self::Content(failure) => formatter.write_str(&failure.diagnostic_message()),
             Self::Design(failure) => formatter.write_str(&failure.diagnostic_message()),
@@ -212,6 +229,7 @@ macro_rules! knowledge_operations {
 }
 
 mod operations;
+mod snapshot;
 
 fn registration(operation: &OperationRef) -> Option<&'static Registration> {
     REGISTRATIONS

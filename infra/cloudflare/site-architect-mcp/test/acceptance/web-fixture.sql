@@ -17,6 +17,7 @@ GRANT EXECUTE ON FUNCTION pipeline.read_media_library_v1(uuid,text,bytea,bytea,t
 GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb) TO schema_writer;
+GRANT EXECUTE ON FUNCTION pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text) TO schema_reader;
 GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO schema_writer;
 GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO schema_reader;
@@ -101,6 +102,7 @@ INSERT INTO pipeline.site_architect_execution_policies_v1(
 VALUES ('b3policy','workspace|accept','mcp-fixture','32085907-1ada-4de0-89da-642cb58cbcba',1,
     ARRAY['postgres.site.project.create','postgres.site.project.edit','postgres.site.project.commit','postgres.site.project.list','postgres.site.topic.commit','postgres.site.topic.edit','postgres.site_plan.commit_v2','postgres.page_route.commit_v2','postgres.site_plan.read_v2','postgres.site_plan.read','postgres.page_route.read','postgres.site_inventory.read_v2','postgres.site.topic.list',
  'postgres.design.site_spec.commit','postgres.design.site_spec.commit_v2','postgres.design.site_spec.read','postgres.design.site_spec.history','postgres.design.site_spec.resolve',
+ 'postgres.publishing.snapshot.read','publication.astro.build','publication.preview.read_v2',
  'postgres.media.library.commit_v2','postgres.media.library.list_v2','postgres.media.library.usage_v2',
  'publication.media.materialize','publication.media.rendition_v2','postgres.media.library.read','postgres.media.library.list','postgres.media.library.usage','publication.media.inspect',
  'postgres.cms.content.commit_v2','postgres.cms.content.request_review','postgres.cms.content.review_v2',

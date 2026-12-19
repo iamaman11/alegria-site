@@ -331,7 +331,41 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         CommitEntityDictionary::contract(),ReadEntityDictionary::contract(),
         ImportAuthoredSource::contract(),ImportSuppliedPdf::contract(),ImportSuppliedOffice::contract(),ReadSourceCatalog::contract(),PrepareSourceEmbeddings::contract(),PrepareSourceRerank::contract(),ReviewSourceSearch::contract(),ReadSourceMatrix::contract(),PrepareKnowledgeGraph::contract(),PreparePageInventory::contract(),PrepareTopicGraph::contract(),PrepareSiteGraph::contract(),CompareGraphRevisions::contract(),PrepareSiteGraphV2::contract(),CompareGraphRevisionsV2::contract(),
         CommitSourcePolicy::contract(),ReadSourcePolicy::contract(),CommitKnowledgeCandidate::contract(),ReadKnowledgeCandidate::contract(),RecordCandidateExpertDecision::contract(),QueryExpertDecisions::contract(),AssessKnowledgeAdmissibility::contract(),CommitVerifiedKnowledge::contract(),ReadVerifiedKnowledge::contract(),SearchVerifiedKnowledge::contract(),CommitResearchQuestion::contract(),QueryResearchQuestions::contract(),RecordSourceFragmentDecision::contract(),ReadSourceFragmentDecision::contract()];
-    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()+media_contracts.len());
+    use editorial_core::astro_snapshot::pinned::{DraftSelection,SnapshotFailure};
+    struct ExpectedSnapshot;
+    impl Operation for ExpectedSnapshot {
+        type Input=DraftSelection;
+        type Output=editorial_core::astro_snapshot::pinned::SnapshotRef;
+        type Failure=SnapshotFailure;
+        fn contract() -> operation_protocol::OperationContract {
+            editorial_core::publishing_contracts::publishing_contract(
+                "publishing.snapshot.read","postgres_store",
+                &[("input","publishing.snapshot.selection")],
+                ("output","publishing.snapshot.pinned"),
+                Some("postgres.publishing.snapshot.read"),
+            )
+        }
+    }
+    let snapshot_contracts=[(
+        ExpectedSnapshot::contract(),
+        owner_schema::<ExpectedSnapshot>(descriptor::<SnapshotFailure>(
+            &ArtifactSchema {id:"publishing.snapshot.failure".into(),revision:1},
+            WireRole::SerializeFailure,
+        ).unwrap()).unwrap(),
+    )];
+    assert_eq!(schema_doc["entries"].as_array().unwrap().len(),
+        knowledge_contracts.len()+cms_contracts.len()+design_contracts.len()
+        +media_contracts.len()+snapshot_contracts.len());
+    for (contract,schema) in snapshot_contracts {
+        let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
+            e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
+        assert_eq!(entry["native_effect_admission"],"local_policy_v1");
+        assert_eq!(entry["owner_schema"],serde_json::to_value(&schema).unwrap());
+        let route:PinnedOwnerRouteV1=serde_json::from_value(entry["route"].clone()).unwrap();
+        assert_eq!(route.build_id,build);
+        observation_routes.push((contract,route));
+        document["entries"].as_array_mut().unwrap().push(entry.clone());
+    }
     for contract in knowledge_contracts {
         let entry=schema_doc["entries"].as_array().unwrap().iter().find(|e|
             e["contract"]==serde_json::to_value(&contract).unwrap()).unwrap();
@@ -512,12 +546,25 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
     assert!(publishing_export.status.success(),"publication catalog export failed");
     let publishing_document:serde_json::Value=serde_json::from_slice(&publishing_export.stdout).unwrap();
     let publication_entries=publishing_document["entries"].as_array().unwrap();
+    let mut local_publication=std::collections::BTreeSet::from([
+        ("media.asset.inspect",2),("media.asset.materialize",2),
+        ("media.asset.rendition",1),("media.asset.rendition",2),
+        ("publishing.astro.build",1),("publishing.preview.build",1),
+        ("publishing.preview.read",1),("publishing.preview.read",2),
+        ("quality.browser.observe_private",1),("publishing.release.prepare",1),
+        ("publishing.release.check_astro",1),("publishing.release.deliver_astro",1),
+        ("publishing.release.verify_astro",1),
+    ]);
+    assert_eq!(publication_entries.len(),local_publication.len()+1);
     for entry in publication_entries {
-        let local=matches!(entry["contract"]["reference"]["id"].as_str(),
-            Some("media.asset.inspect"|"media.asset.materialize"|"media.asset.rendition"|"publishing.preview.build"|"publishing.preview.read"|"quality.browser.observe_private"|"publishing.release.prepare"|"publishing.release.check_astro"|"publishing.release.deliver_astro"|"publishing.release.verify_astro"));
+        let reference=&entry["contract"]["reference"];
+        let key=(reference["id"].as_str().unwrap(),reference["revision"].as_u64().unwrap());
+        let local=local_publication.remove(&key);
+        if !local { assert_eq!(key,("quality.browser.observe",1)); }
         assert_eq!(entry.get("native_effect_admission").and_then(serde_json::Value::as_str),
             if local {Some("local_policy_v1")} else {None});
     }
+    assert!(local_publication.is_empty());
     document["entries"].as_array_mut().unwrap()
         .extend(publication_entries.iter().cloned());
 
@@ -1016,6 +1063,9 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0006_site_plan_upload.sql",include_str!("../../../../../db/migrations/20261219_0006_site_plan_upload.sql")),
         ("20261219_0007_design_assignments.sql",include_str!("../../../../../db/migrations/20261219_0007_design_assignments.sql")),
         ("20261219_0008_media_versions.sql",include_str!("../../../../../db/migrations/20261219_0008_media_versions.sql")),
+        ("20261219_0009_private_astro.sql",include_str!("../../../../../db/migrations/20261219_0009_private_astro.sql")),
+        ("20261219_0010_astro_incremental.sql",include_str!("../../../../../db/migrations/20261219_0010_astro_incremental.sql")),
+        ("20261219_0011_astro_preview_plan.sql",include_str!("../../../../../db/migrations/20261219_0011_astro_preview_plan.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration
@@ -1116,6 +1166,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
          GRANT EXECUTE ON FUNCTION pipeline.list_media_library_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb) TO {schema_writer};
+         GRANT EXECUTE ON FUNCTION pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
          GRANT EXECUTE ON FUNCTION pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text) TO {schema_writer};
          GRANT EXECUTE ON FUNCTION pipeline.read_site_design_v1(uuid,text,bytea,bytea,text) TO {schema_reader},{schema_foreign};
@@ -1244,6 +1295,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("pipeline.list_media_library_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.read_media_usage_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_design_v2(uuid,text,bytea,bytea,text,text,jsonb)",true),
+        ("pipeline.pin_astro_snapshot_v1(uuid,text,bytea,bytea,text,text,text)",false),
         ("pipeline.resolve_site_design_v1(uuid,text,bytea,bytea,text)",false),
         ("pipeline.commit_site_design_v1(uuid,text,bytea,bytea,text,text)",true),
         ("pipeline.read_site_design_v1(uuid,text,bytea,bytea,text)",false),
@@ -6427,6 +6479,9 @@ FROM policy JOIN scope USING(context_key)")
                         "SELECT count(*) FROM pipeline.publishing_finalizations_v1 WHERE delivery_key=$1")
                         .bind(&delivery_key).fetch_one(&mut *tx).await.unwrap();
                     assert_eq!(count,0);
+                    let base_sql="SELECT pipeline.astro_finalized_selection_v1($1,$2,$3)";
+                    assert!(sqlx::query_scalar::<_,Option<serde_json::Value>>(base_sql)
+                        .bind(tenant).bind(context).bind(&delivery_key).fetch_one(&mut *tx).await.unwrap().is_none());
                     assert!(finalize_astro_site_in_tx(
                         &mut tx,tenant,context,origin,&delivery_typed,&typed,&links,&uri,&run_id,false,
                     ).await.unwrap());
@@ -6473,6 +6528,18 @@ FROM policy JOIN scope USING(context_key)")
                     assert!(!finalize_astro_site_in_tx(
                         &mut tx,tenant,context,origin,&delivery_typed,&typed,&links,&uri,&run_id,true,
                     ).await.unwrap());
+                    let base:serde_json::Value=sqlx::query_scalar(base_sql)
+                        .bind(tenant).bind(context).bind(&delivery_key).fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(base["scope"],site_scope);
+                    assert_eq!(base["pages"].as_array().unwrap().len(),selections.len());
+                    for selected in &selections {
+                        assert!(base["pages"].as_array().unwrap().contains(selected));
+                    }
+                    for (t,c) in [(tenant,"site|other"),("another-tenant",context)] {
+                        assert!(sqlx::query_scalar::<_,Option<serde_json::Value>>(base_sql)
+                            .bind(t).bind(c).bind(&delivery_key).fetch_one(&mut *tx).await.unwrap().is_none());
+                    }
+                    eprintln!("CI_ASTRO_FINALIZED_SELECTION=PASS retire={retire} scoped_exact_revisions");
                     // The original verification can recover its committed
                     // receipt without a fresh HTTP effect. The SQL test is
                     // isolated in this fixture transaction; the production

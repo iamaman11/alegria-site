@@ -49,7 +49,8 @@ function compositionHint({reference, inputs}: z.infer<typeof declarationSchema>[
   // Publishing validates external inputs only, even when the previous
   // operation exports the exact schema accepted by the next one.
   if (Object.keys(inputs).length === 1 && inputs.input?.revision === 1
-      && ((key(reference) === "publishing.release.deliver_astro@1" && inputs.input.id === "publishing.release.astro_admission")
+      && ((key(reference) === "publishing.astro.build@1" && inputs.input.id === "publishing.snapshot.pinned")
+        || (key(reference) === "publishing.release.deliver_astro@1" && inputs.input.id === "publishing.release.astro_admission")
         || (key(reference) === "publishing.release.verify_astro@1" && inputs.input.id === "publishing.release.astro_delivery"))) {
     return {composition_hint: "Start a separate run. Use execute_dag with the saved output of the completed prerequisite. Publishing rejects same-run produced inputs."};
   }
@@ -123,6 +124,8 @@ indexPhrases("media.asset.inspect", "inspect image", "проверить изо�
 indexPhrases("media.asset.materialize", "import image", "загрузить изображение");
 indexPhrases("media.asset.rendition", "resize image", "изменить размер изображения");
 indexPhrases("media.library.commit", "save media", "сохранить в медиатеку");
+indexPhrases("publishing.snapshot.read", "pin site snapshot", "снимок сайта", "закрепить снимок сайта");
+indexPhrases("publishing.astro.build", "build astro", "собрать сайт в astro", "сборка astro");
 indexPhrases("publishing.preview.read", "read preview", "get preview", "открыть предпросмотр");
 indexPhrases("quality.browser.observe_private", "inspect preview in browser", "открыть предпросмотр в браузере");
 indexPhrases("quality.technical.audit", "technical audit", "технический аудит");

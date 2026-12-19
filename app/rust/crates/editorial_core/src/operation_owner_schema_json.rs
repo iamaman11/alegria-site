@@ -1158,6 +1158,8 @@ pub fn publishing_effect_owner_schemas(
         typed_owner_schema::<MaterializeMediaAsset>()?,
         typed_owner_schema::<RenderImageRendition>()?,
         typed_owner_schema::<crate::media_asset::RenderAssetVariant>()?,
+        typed_owner_schema::<crate::astro_snapshot::pinned::BuildPinned>()?,
+        typed_owner_schema::<crate::astro_snapshot::pinned::ReadPreview>()?,
         typed_owner_schema::<BuildPrivateAstroPreview>()?,
         typed_owner_schema::<ReadPrivateAstroPage>()?,
         typed_owner_schema::<CheckAstroRelease>()?,
@@ -1181,6 +1183,8 @@ pub enum PreparedPublishingEffectV1 {
     MaterializeMedia(Box<crate::media_asset::SiteMediaSourceV2>),
     ImageRendition(Box<crate::media_asset::ImageRenditionRequestV1>),
     AssetVariant(Box<crate::media_asset::VariantRequest>),
+    PinnedBuild(Box<crate::astro_snapshot::pinned::SnapshotRef>),
+    PinnedPreview(Box<crate::astro_snapshot::pinned::PreviewRequest>),
     AstroPreview(Box<crate::astro_snapshot::AstroBuildRequestV1>),
     AstroPageRead(Box<crate::astro_snapshot::PrivateAstroPageReadV1>),
     AstroObserve(Box<crate::astro_snapshot::PrivateAstroBrowserRequestV1>),
@@ -1246,6 +1250,20 @@ pub fn prepare_publishing_effect(
         input.validate(&input.site.tenant_id)?;
         return Ok(Prepared::ImageRendition(Box::new(input)));
     }
+    if operation == &crate::astro_snapshot::pinned::BuildPinned::contract().reference
+        && inputs.len() == 1
+    {
+        let input: crate::astro_snapshot::pinned::SnapshotRef = decode(inputs, "input")?;
+        input.validate()?;
+        return Ok(Prepared::PinnedBuild(Box::new(input)));
+    }
+    if operation == &crate::astro_snapshot::pinned::ReadPreview::contract().reference
+        && inputs.len() == 1
+    {
+        let input: crate::astro_snapshot::pinned::PreviewRequest = decode(inputs, "input")?;
+        input.validate()?;
+        return Ok(Prepared::PinnedPreview(Box::new(input)));
+    }
     if operation == &crate::astro_snapshot::BuildPrivateAstroPreview::contract().reference
         && inputs.len() == 1
     {
@@ -1299,7 +1317,7 @@ pub fn prepare_publishing_effect(
 }
 
 /// All effect contracts, without a new route or executable authority.
-pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 12] {
+pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 14] {
     use crate::browser_quality::ObserveBrowserQuality;
     use crate::media_asset::{InspectMediaAsset, MaterializeMediaAsset, RenderImageRendition};
     [
@@ -1307,6 +1325,8 @@ pub fn publishing_effect_contracts() -> [operation_protocol::OperationContract; 
         MaterializeMediaAsset::contract(),
         RenderImageRendition::contract(),
         crate::media_asset::RenderAssetVariant::contract(),
+        crate::astro_snapshot::pinned::BuildPinned::contract(),
+        crate::astro_snapshot::pinned::ReadPreview::contract(),
         crate::astro_snapshot::BuildPrivateAstroPreview::contract(),
         crate::astro_snapshot::ReadPrivateAstroPage::contract(),
         crate::astro_snapshot::ObservePrivateAstroPage::contract(),
@@ -1441,6 +1461,8 @@ impl PublishingStartAuthorityV1 {
             _ => None,
         };
         let astro_scope = match &prepared {
+            PreparedPublishingEffectV1::PinnedBuild(input) => Some(&input.scope),
+            PreparedPublishingEffectV1::PinnedPreview(input) => Some(&input.page.scope),
             PreparedPublishingEffectV1::AstroPreview(input) => Some(&input.scope),
             PreparedPublishingEffectV1::AstroPageRead(input) => Some(&input.scope),
             PreparedPublishingEffectV1::AstroObserve(input) => Some(&input.page.scope),
@@ -1518,6 +1540,8 @@ pub enum PublishingEffectOutputV1 {
     MediaManifest(Box<crate::media_asset::MediaManifestV1>),
     ImageRendition(Box<crate::media_asset::ImageRenditionV1>),
     AssetVariant(Box<crate::media_asset::AssetVariantManifest>),
+    PinnedBuild(Box<crate::astro_snapshot::pinned::BuildReceipt>),
+    PinnedPreview(Box<crate::astro_snapshot::pinned::PreviewReceipt>),
     AstroPreview(Box<crate::astro_snapshot::PrivateAstroCandidateV1>),
     AstroPage(Box<crate::astro_snapshot::PrivateAstroPageV1>),
     AstroObservation(Box<crate::astro_snapshot::PrivateAstroBrowserObservationV1>),
@@ -1560,6 +1584,16 @@ impl PublishingEffectOutputV1 {
             ),
             Self::ImageRendition(value) => (
                 RenderImageRendition::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::PinnedBuild(value) => (
+                crate::astro_snapshot::pinned::BuildPinned::contract(),
+                "output",
+                serde_json::to_vec(value),
+            ),
+            Self::PinnedPreview(value) => (
+                crate::astro_snapshot::pinned::ReadPreview::contract(),
                 "output",
                 serde_json::to_vec(value),
             ),
@@ -1636,7 +1670,7 @@ mod publishing_effect_tests {
         let contracts = publishing_effect_contracts();
         let schemas = publishing_effect_owner_schemas().unwrap();
         assert_eq!(contracts.len(), schemas.len());
-        assert_eq!(contracts.len(), 12);
+        assert_eq!(contracts.len(), 14);
         assert!(contracts
             .iter()
             .all(|contract| contract.owner.as_str() == "publication_runtime"));
@@ -1809,4 +1843,9 @@ pub fn suggestion_receipt(
         "response_content_hash":operation_protocol::owner_content_hash(response),
         "billable_input_tokens":result.billable_input_tokens,"billable_output_tokens":result.billable_output_tokens,
         "calculated_cost_usd_micros":result.cost_usd_micros})).map_err(|_|EditorialEffectFailureV1::InvalidDraft)
+}
+
+/// Decode the closed schema emitted by Astro. Never fetch JSON-LD contexts.
+pub(crate) fn decode_astro_graph(raw: &str) -> Option<crate::astro_snapshot::audit::seo::Graph> {
+    serde_json::from_str(raw).ok()
 }

@@ -91,7 +91,7 @@ pub async fn execute_native_publication_runtime(
                 Ok(O::ImageRendition(Box::new(result)))
             }
         }
-        P::AstroPreview(_)
+        P::PinnedBuild(_) | P::PinnedPreview(_) | P::AstroPreview(_)
         | P::AstroPageRead(_)
         | P::AstroObserve(_)
         | P::AstroReleasePrepare(_)

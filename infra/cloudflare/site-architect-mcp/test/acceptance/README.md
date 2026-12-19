@@ -269,7 +269,7 @@ It makes no paid request and does not verify a live provider.
 
 ### Stage 7 design and independent media reads
 
-Apply through `20261219_0007_design_assignments.sql` before the current web
+Apply through `20261219_0011_astro_preview_plan.sql` before the current web
 fixture. Use the signed local Worker setup above with the PostgreSQL owner,
 SEO Steps pure owner and publication owner. Include their exact catalogue
 exports in the installed bundle. The disposable publication login needs
@@ -314,3 +314,52 @@ template override, independent reads and rejection of expired, unauthorized,
 stale and mismatched variant registrations. The SQL assertion requires the
 exact media denial after checking the pinned snapshot and approvals. Neither
 command delivers a release or changes any public pointer.
+
+### Stage 8 private Astro
+
+Use the disposable database and signed Worker above. Apply migrations through
+`20261219_0011_astro_preview_plan.sql` before `web-fixture.sql`. Install the knowledge
+schema and Publishing catalogues with matching build IDs and the stage 7
+publication roles. Grant the runtime SELECT on the snapshot tables and the render source and preview plan views, and INSERT on the page checkpoint table
+as described in the [installation notes](../../../../site_architect/README.md).
+Keep public destinations empty. From the Worker directory run:
+
+```sh
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 3
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 512
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 513
+node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 3 --browser
+```
+
+Each scenario creates a new plan and author drafts. It checks refusal before
+content exists, verifies the parts count and build reference, rejects changed
+part and manifest hashes, then reads the same HTML in another MCP session.
+The three-page run also checks a missing finalization, identical manifests on
+a warm build, one changed description, a changed shared menu and explicit
+selection of the original revision. The A9 fixture deliberately disagrees with
+the plan on the title, breadcrumb and one editorial link. It checks an
+authored anchor, a real and missing fragment on another generated page,
+an external URL without network access, and an invalid evidence offset.
+Large sites check the first and final transition windows of the directory
+against the same file hash, beyond the initial HTML chunk and link sample.
+The first three runs check static readback. The last requires the sandboxed
+browser driver on the Publishing worker and asserts real measurements.
+
+For recovery testing, use a separate disposable worker. Copy
+`test/acceptance/interrupt-astro.mjs` next to `build.mjs` in an isolated
+copy of the Astro project and set only this worker's `ALEGRIA_ASTRO_ENTRYPOINT`
+to that absolute file. Run
+`node --experimental-strip-types test/acceptance/astro-private.mjs "$CONFIG" 513 --interrupt`.
+The fixture exits on the second cold batch. Two different snapshot keys
+must each encounter the fault. Reissuing the first pin recovers 256 pages,
+renders 257 and allows a subsequent all-hit run with the same manifest.
+The normal installation always uses `build.mjs`.
+
+The PostgreSQL workspace test checks the actual ledger before and after
+finalization, a moved and a retired page, and wrong tenant and site scopes.
+
+For a separate local renderer test, run
+`node ../seo-static/astro/test/scale.mjs 512 513 10011 100000` with Node 26.
+This compares all paths and SHA-256 hashes after one edit with a clean build
+in a private directory. It uses synthetic snapshots, a reserved .test origin
+and no Cloudflare credentials. It does not exercise Temporal or a provider.
