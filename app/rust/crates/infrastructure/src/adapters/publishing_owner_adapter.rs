@@ -622,11 +622,39 @@ impl PublishingOwnerAdapter {
             .await?;
         let receipt: BuildReceipt =
             serde_json::from_slice(&payload).map_err(|_| F::ContentMismatch)?;
+        use seo_steps::publishing_operations::astro_snapshot::audit::PreviewPlan;
+        let pin = &receipt.snapshot;
+        let expires_at = pin.expires_at_utc_seconds;
+        if pin.scope != request.page.scope
+            || receipt.snapshot_hash != request.page.snapshot_hash
+            || receipt.manifest_hash != request.manifest_hash
+        {
+            return Err(F::IdentityMismatch.into());
+        }
+        // Historical receipts predate A9. Do not attach new observations
+        // when replaying them. New executions always require a bound plan.
+        let plan = if replay.is_some_and(|stored| stored.audit.is_none()) {
+            None
+        } else {
+            let (Json(pages), Json(identities)) = sqlx::query_as(
+                "SELECT pages,identities FROM pipeline.astro_preview_plan_v1
+                 WHERE snapshot_key=$1 AND tenant_id=$2 AND site_context=$3 AND receipt=$4",
+            )
+            .bind(&pin.snapshot_key)
+            .bind(tenant)
+            .bind(context)
+            .bind(Json(pin))
+            .fetch_optional(&self.runtime_pool)
+            .await
+            .map_err(sql_error)?
+            .ok_or(F::StaleRelease)?;
+            Some(PreviewPlan { pages, identities })
+        };
         let work = super::astro_build_adapter::private_work(&self.root, &reference.dispatch_key)?;
         let tenant = tenant.to_owned();
         let page = request.clone();
         let (mut preview, browser) = tokio::task::spawn_blocking(move || {
-            super::astro_build_adapter::read_pinned(&work, &tenant, &page, &receipt)
+            super::astro_build_adapter::read_pinned(&work, &tenant, &page, &receipt, plan.as_ref())
         })
         .await
         .map_err(|_| F::StorageUnavailable)??;
@@ -647,6 +675,15 @@ impl PublishingOwnerAdapter {
             } else {
                 super::playwright_rs_adapter::observe_private(&input, verified).await?
             });
+        }
+        // The browser may have consumed the remainder of the lease.
+        if std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| F::StorageUnavailable)?
+            .as_secs()
+            >= expires_at as u64
+        {
+            return Err(F::StaleRelease.into());
         }
         Ok(preview)
     }

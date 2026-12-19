@@ -1,6 +1,7 @@
 //! Private, typed Astro build input. No public delivery authority is inferred
 //! from a valid snapshot. SQL must load exact persisted revisions and the
 //! publication owner must independently verify physical bytes before building.
+pub mod audit;
 pub mod pinned;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -887,7 +888,7 @@ mod tests {
         site_design::{SiteDesignRevisionSummaryV1, SiteDesignScopeV1},
     };
 
-    fn fixture() -> AstroSiteSnapshotV1 {
+    pub(super) fn fixture() -> AstroSiteSnapshotV1 {
         let scope = SiteDesignScopeV1 {
             tenant_id: "tenant".into(),
             site_key: "catalog".into(),
@@ -1322,6 +1323,7 @@ mod tests {
         assert_ne!(old.reference.revision, new.reference.revision);
         assert_ne!(old.effects, new.effects);
         let mut request = pinned::PreviewRequest {
+            audit_offset: None,
             page: PrivateAstroPageReadV1 {
                 scope: fixture().design.scope,
                 build_run_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),

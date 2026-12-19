@@ -258,6 +258,8 @@ impl Operation for BuildPinned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_offset: Option<u32>,
     pub page: PrivateAstroPageReadV1,
     pub manifest_hash: String,
     pub viewport_width_css_px: u32,
@@ -285,6 +287,8 @@ impl PreviewRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<audit::PageAudit>,
     pub request: PreviewRequest,
     pub page: PrivateAstroPageV1,
     pub title: String,
@@ -346,8 +350,8 @@ impl PreviewReceipt {
                 .map(str::to_owned)
         };
         let title = text("head title").ok_or(F::ContentMismatch)?;
-        let canonical = attr("head link[rel=canonical]", "href");
-        let description = attr("head meta[name=description]", "content");
+        let canonical = attr("head link[rel~=canonical i]", "href");
+        let description = attr("head meta[name=description i]", "content");
         let mut links = Vec::new();
         let mut link_count = 0;
         let mut remaining = 8192usize;
@@ -372,6 +376,7 @@ impl PreviewReceipt {
             links,
             link_count,
             browser: None,
+            audit: None,
         })
     }
 }

@@ -1844,3 +1844,8 @@ pub fn suggestion_receipt(
         "billable_input_tokens":result.billable_input_tokens,"billable_output_tokens":result.billable_output_tokens,
         "calculated_cost_usd_micros":result.cost_usd_micros})).map_err(|_|EditorialEffectFailureV1::InvalidDraft)
 }
+
+/// Decode the closed schema emitted by Astro. Never fetch JSON-LD contexts.
+pub(crate) fn decode_astro_graph(raw: &str) -> Option<crate::astro_snapshot::audit::seo::Graph> {
+    serde_json::from_str(raw).ok()
+}

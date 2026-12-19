@@ -64,6 +64,7 @@ pub fn check_astro_page(
         .ok_or(F::ContentMismatch)?;
     let design_revision = snapshot.design.summary.revision.to_string();
     if let Some(origin) = origin {
+        astro_snapshot::audit::check_release_metadata(&document, page, origin)?;
         let path = if page.url_path == "/" {
             "/"
         } else {

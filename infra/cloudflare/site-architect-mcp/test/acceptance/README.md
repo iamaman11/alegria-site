@@ -269,7 +269,7 @@ It makes no paid request and does not verify a live provider.
 
 ### Stage 7 design and independent media reads
 
-Apply through `20261219_0010_astro_incremental.sql` before the current web
+Apply through `20261219_0011_astro_preview_plan.sql` before the current web
 fixture. Use the signed local Worker setup above with the PostgreSQL owner,
 SEO Steps pure owner and publication owner. Include their exact catalogue
 exports in the installed bundle. The disposable publication login needs
@@ -318,9 +318,9 @@ command delivers a release or changes any public pointer.
 ### Stage 8 private Astro
 
 Use the disposable database and signed Worker above. Apply migrations through
-`20261219_0010_astro_incremental.sql` before `web-fixture.sql`. Install the knowledge
+`20261219_0011_astro_preview_plan.sql` before `web-fixture.sql`. Install the knowledge
 schema and Publishing catalogues with matching build IDs and the stage 7
-publication roles. Grant the runtime SELECT on the snapshot tables and render source view, and INSERT on the page checkpoint table
+publication roles. Grant the runtime SELECT on the snapshot tables and the render source and preview plan views, and INSERT on the page checkpoint table
 as described in the [installation notes](../../../../site_architect/README.md).
 Keep public destinations empty. From the Worker directory run:
 
@@ -336,7 +336,13 @@ content exists, verifies the parts count and build reference, rejects changed
 part and manifest hashes, then reads the same HTML in another MCP session.
 The three-page run also checks a missing finalization, identical manifests on
 a warm build, one changed description, a changed shared menu and explicit
-selection of the original revision. The first three runs check static readback. The last requires the sandboxed
+selection of the original revision. The A9 fixture deliberately disagrees with
+the plan on the title, breadcrumb and one editorial link. It checks an
+authored anchor, a real and missing fragment on another generated page,
+an external URL without network access, and an invalid evidence offset.
+Large sites check the first and final transition windows of the directory
+against the same file hash, beyond the initial HTML chunk and link sample.
+The first three runs check static readback. The last requires the sandboxed
 browser driver on the Publishing worker and asserts real measurements.
 
 For recovery testing, use a separate disposable worker. Copy

@@ -116,10 +116,8 @@ fn reopen(
     receipt: &BuildReceipt,
 ) -> Result<(AstroSiteSnapshotV1, Files), F> {
     ensure_current(&receipt.snapshot, tenant)?;
-    if !fs::symlink_metadata(work)
-        .map_err(|_| F::ReadbackMismatch)?
-        .is_dir()
-    {
+    let staging = fs::symlink_metadata(work).map_err(|_| F::ReadbackMismatch)?;
+    if !staging.is_dir() || staging.mode() & 0o077 != 0 {
         return Err(F::ReadbackMismatch);
     }
     let bytes = regular_bytes(&work.join("snapshot.json"), MAX_PINNED_BYTES as u64)?;
@@ -161,6 +159,7 @@ pub fn read_pinned(
     tenant: &str,
     request: &PreviewRequest,
     receipt: &BuildReceipt,
+    plan: Option<&seo_steps::publishing_operations::astro_snapshot::audit::PreviewPlan>,
 ) -> Result<(PreviewReceipt, Option<VerifiedPrivateBrowserPage>), F> {
     request.validate()?;
     if request.page.scope != receipt.snapshot.scope
@@ -184,14 +183,28 @@ pub fn read_pinned(
     } else {
         None
     };
-    Ok((
-        PreviewReceipt::from_html(
-            request.clone(),
-            page,
-            std::str::from_utf8(&html).map_err(|_| F::ContentMismatch)?,
-        )?,
-        browser,
-    ))
+    let html = std::str::from_utf8(&html).map_err(|_| F::ContentMismatch)?;
+    let mut preview = PreviewReceipt::from_html(request.clone(), page, html)?;
+    if let Some(plan) = plan {
+        preview.audit = Some(plan.inspect(
+            &snapshot,
+            &files,
+            &preview,
+            receipt.snapshot.plan_revision,
+            html,
+            |path| {
+                let file = page_file(path);
+                let observed = files.get(&file).ok_or(F::ReadbackMismatch)?;
+                let bytes = regular_bytes(&work.join("output").join(file), MAX_ASSET_BYTES as u64)?;
+                if digest(&bytes) != observed.content_hash {
+                    return Err(F::ReadbackMismatch);
+                }
+                String::from_utf8(bytes).map_err(|_| F::ContentMismatch)
+            },
+        )?);
+    }
+    ensure_current(&receipt.snapshot, tenant)?;
+    Ok((preview, browser))
 }
 
 #[cfg(test)]

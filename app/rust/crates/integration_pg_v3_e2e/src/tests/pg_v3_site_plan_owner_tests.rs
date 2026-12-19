@@ -1065,6 +1065,7 @@ async fn verify_site_plan_native(acceptance: SitePlanAcceptance) {
         ("20261219_0008_media_versions.sql",include_str!("../../../../../db/migrations/20261219_0008_media_versions.sql")),
         ("20261219_0009_private_astro.sql",include_str!("../../../../../db/migrations/20261219_0009_private_astro.sql")),
         ("20261219_0010_astro_incremental.sql",include_str!("../../../../../db/migrations/20261219_0010_astro_incremental.sql")),
+        ("20261219_0011_astro_preview_plan.sql",include_str!("../../../../../db/migrations/20261219_0011_astro_preview_plan.sql")),
     ] {
         if name == "20261217_0004_edition_revision_keys.sql" {
             // Exercise a populated upgrade, then apply the same migration

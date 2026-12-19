@@ -1029,9 +1029,13 @@ pub(super) async fn observe_private(
     if verified.page.request != request.page {
         return Err(Failure::IdentityMismatch);
     }
+    let url = seo_steps::publishing_operations::astro_snapshot::audit::private_document_url(
+        &verified.page.url_path,
+    )?
+    .to_string();
     let input = BrowserObserveRequestV1 {
         source: BrowserObserveSourceV1::OfflineSnapshot {
-            url: SNAPSHOT_URL.into(),
+            url: url.clone(),
             content_hash: verified.page.content_hash.clone(),
             html: verified.html.clone(),
         },
@@ -1039,8 +1043,8 @@ pub(super) async fn observe_private(
         viewport_height_css_px: request.viewport_height_css_px,
     };
     let document = BrowserDocument {
-        navigation_url: SNAPSHOT_URL.into(),
-        observed_url: SNAPSHOT_URL.into(),
+        navigation_url: url.clone(),
+        observed_url: url,
         body: verified.html.into_bytes(),
         mime: "text/html; charset=utf-8".into(),
         status: 200,

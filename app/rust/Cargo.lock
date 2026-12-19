@@ -1228,6 +1228,7 @@ dependencies = [
  "editorial_domain",
  "media_asset_contracts",
  "operation_protocol",
+ "percent-encoding",
  "planning_contracts",
  "primitives",
  "schemars 1.2.3",
